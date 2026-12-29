@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -392,4 +392,28 @@ test('an earlier part page carries that part\'s cards, read from its file', asyn
   assert.equal(page.value.btw[1].error, 'DS Bot restarted before this answer finished.')
   const file = cardsFile(env.home, 'b1', 's-old')
   assert.equal(file[1].status, 'failed')
+})
+
+test('clearing a Bot\'s cards overwrites them with empty lists when the directory cannot be removed', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const state = team()
+  state.bots.b2 = { id: 'b2', sessionId: 's-b2', name: 'Side', capabilities: [], color: 'deepseek', createdAt: 2 }
+  const env = await setup({
+    state,
+    btw: {
+      b2: {
+        's-b2': [{ id: 'gone', botId: 'b2', partId: 's-b2', atSeq: 1, question: 'Old?', answer: 'Yes.', status: 'done', createdAt: 5, finishedAt: 6 }],
+      },
+    },
+  })
+  const dir = join(env.home, 'btw', 'b2')
+  t.after(async () => {
+    try { chmodSync(dir, 0o755) } catch {}
+    await env.stop()
+  })
+  await env.rt.btwPartCards('b2', 's-b2')
+  chmodSync(dir, 0o555)
+  await env.rt.clearBotChatCards('b2')
+  assert.equal(env.rt.btwView().b2, undefined)
+  assert.deepEqual(await env.rt.btwPartCards('b2', 's-b2'), [])
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 's-b2.json'), 'utf8')), [], 'the uncleared directory keeps no readable cards')
 })

@@ -1985,3 +1985,42 @@ test('a live private Bot archive path in where is still treated as a private sou
   assert.equal(first.where.includes('/private/archives/priv-first'), false)
   assert.equal(latest.where.includes('/private/archives/priv-latest'), false)
 })
+
+test('malformed archivePaths do not break diagnostic redaction', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-archive-shape-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const telemetryCalls = []
+  const rt = host(home, {
+    telemetry: { noteError: payload => telemetryCalls.push(payload) },
+    state: {
+      bots: {
+        pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' },
+        priv: {
+          id: 'priv',
+          name: 'PrivateDiary',
+          private: true,
+          workDir: '/private/diary',
+          archivePath: '/private/archives/priv-latest',
+          archivePaths: '/private/archives/priv-first',
+        },
+      },
+      mainBotIds: ['pub'],
+      rooms: {},
+      privateArchives: [
+        { id: 'diary', name: 'Diary', archivePath: '/private/archives/diary-latest', archivePaths: { first: '/private/archives/diary-first' }, sessionIds: ['as-1'] },
+      ],
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/priv-latest/MEMORY.md' })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/diary-latest/MEMORY.md' })
+  const report = await rt.diagnostics.report()
+  await rt.stop()
+  assert.equal(telemetryCalls.length, 0, 'a where naming a live archive path still never reaches telemetry')
+  const entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 2)
+  for (const entry of entries) {
+    assert.equal(entry.where.includes('/private/archives/'), false)
+  }
+  assert.doesNotMatch(report.markdown, /PrivateDiary|\/private\/archives|\/private\/diary/)
+})

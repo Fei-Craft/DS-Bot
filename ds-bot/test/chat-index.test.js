@@ -604,3 +604,56 @@ test('concurrent pending purge writes keep every id and leave no temp files behi
   assert.deepEqual(temps, [], 'no temp file is left behind')
   await rt.purgeChatIndexSessions([])
 })
+
+test('a read-only host neither retries pending purges nor writes the pending file or index', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-readonly-'))
+  const disposers = []
+  const events = Array.from({ length: 4 }, (_, seq) => imEvent(seq, 'telegram', `CANARY_PURGE_RO hello ${seq}`))
+  const { historyEntry } = await import('../src/host/parts.js')
+  const makeRt = (readOnly) => {
+    const rt = {
+      home,
+      ctx: {
+        effect: fn => disposers.push(fn()),
+        sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+      },
+      partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+      resolveAgent: async () => ({ session: { seq: events.length } }),
+      historyEntry: (event, group) => historyEntry(event, group),
+      clock: time => String(time),
+      warn: () => {},
+      readOnly: () => readOnly,
+    }
+    rt.onStoreLoaded = fn => { rt.loaded = fn; return () => {} }
+    install(rt)
+    return rt
+  }
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt1 = makeRt(undefined)
+  assert.ok((await rt1.searchOwnChat('b', 'CANARY_PURGE_RO')).lines.length > 0)
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  assert.deepEqual(await rt1.purgeChatIndexSessions(['s1']), ['s1'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  const pendingFile = join(home, 'chat-index-purge.json')
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'])
+  await Promise.all(disposers.splice(0).map(close => close()))
+
+  const rt2 = makeRt('the team is open in another dsh')
+  rt2.loaded({ readOnly: true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'], 'a read-only load leaves the pending file untouched')
+  rt2.loaded({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'], 'a still-read-only host does not retry the purge')
+  const raw = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  try {
+    assert.ok(raw.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n > 0, 'a read-only host deletes no index rows')
+  } finally { raw.close() }
+  assert.deepEqual(await rt2.purgeChatIndexSessions([]), ['s1'], 'the read-only purge reports the pending id and writes nothing')
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'])
+})

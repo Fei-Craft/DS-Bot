@@ -1611,3 +1611,38 @@ test('provider alias normalization, prototype safety, 100B cap, and fail-closed 
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('a cleared private chat session stays private through retiredChatSessions', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-retired-chat-'))
+  const env = makeRt(home)
+  env.rt.state.bots.priv1.retiredChatSessions = ['priv-retired-1']
+  try {
+    assert.equal(env.rt.telemetry.isPrivateSession('priv-retired-1'), true)
+    assert.equal(env.rt.telemetry.isPrivateSession('priv-retired-1', { failClosed: true }), true)
+    await env.rt.telemetry.update({ noticeAccepted: true, usage: false, errors: true })
+    assert.equal(await env.rt.telemetry.noteError({ source: 'turn', errorName: 'TypeError', where: 'own chat', sessionId: 'priv-retired-1' }), false)
+    assert.equal(env.sent.filter(payload => payload.type === 'error').length, 0)
+  } finally {
+    await env.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('malformed archivePaths do not break telemetry privacy checks', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-archive-shape-'))
+  const env = makeRt(home)
+  env.rt.state.bots.priv1.archivePaths = '/private/archives/priv1-first'
+  env.rt.state.privateArchives.push({ id: 'arch-2', name: 'OldDiary', archivePath: '/private/archives/arch-2-latest', archivePaths: { first: '/private/archives/arch-2-first' }, sessionIds: ['arch-2-sess'] })
+  try {
+    await env.rt.telemetry.update({ noticeAccepted: true, usage: false, errors: true })
+    assert.equal(env.rt.telemetry.isPrivateSession('priv1', { failClosed: true }), true)
+    assert.equal(env.rt.telemetry.isPrivateSession('pub1', { failClosed: true }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where: '/private/archives/arch-2-latest/MEMORY.md' }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where: '/private/archives/priv1-latest/journal.jsonl' }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'turn', errorName: 'TypeError', where: 'own chat', sessionId: 'priv1' }), false)
+    assert.equal(env.sent.filter(payload => payload.type === 'error').length, 0)
+  } finally {
+    await env.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

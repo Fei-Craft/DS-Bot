@@ -1985,6 +1985,7 @@ export function install(rt) {
       purgedSessions.add(id)
       forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
     }
+    if (rt.readOnly?.() !== undefined) return [...pending]
     await writePendingPurges()
     const index = await openIndex()
     if (disposed || index === null || index !== chatIndex) {
@@ -2042,7 +2043,8 @@ export function install(rt) {
     return [...failed]
   }
 
-  const offLoaded = rt.onStoreLoaded?.(() => {
+  const offLoaded = rt.onStoreLoaded?.(({ readOnly } = {}) => {
+    if (readOnly === true || rt.readOnly?.() !== undefined) return
     void purgeChatIndexSessions([]).catch((error) => rt.warn('ds-bot: retrying pending chat index purges failed: %s', error))
   })
 

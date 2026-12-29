@@ -5,7 +5,7 @@
 // Cards live in a file per Bot and part (<home>/btw/<botId>/<partId>.json), not
 // in state.json, so a save never rewrites them; only the host that owns the
 // team writes them.
-import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { replaceFile } from './files.js'
 import { assembleLlmStream } from './models.js'
@@ -533,8 +533,19 @@ export function install(rt) {
     for (const key of historicalParts) if (key.startsWith(histPrefix)) historicalParts.delete(key)
     await writing.catch(() => {})
     if (cardsDir !== undefined && writes()) {
-      await rm(join(cardsDir, botId), { recursive: true, force: true })
-        .catch(error => rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error))
+      try {
+        await rm(join(cardsDir, botId), { recursive: true, force: true })
+      } catch (error) {
+        rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error)
+        try {
+          const dir = join(cardsDir, botId)
+          for (const name of await readdir(dir)) {
+            if (name.endsWith('.json')) await writeFile(join(dir, name), '[]', 'utf8')
+          }
+        } catch (fallbackError) {
+          rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
+        }
+      }
     }
   }
 
