@@ -18,13 +18,7 @@ const MOUSE_CODES = new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE])
 export const isMouseBindingCode = code => MOUSE_CODES.has(code)
 export const isMouseBinding = binding => Boolean(binding && MOUSE_CODES.has(binding.code))
 
-export const SHORTCUT_GROUPS = [
-  { id: 'navigation', label: 'Navigation' },
-  { id: 'panels', label: 'Panels' },
-  { id: 'conversation', label: 'Conversation' },
-  { id: 'application', label: 'Application' },
-  { id: 'chats', label: 'Quick switch' },
-]
+export { SHORTCUT_GROUPS, bindingToDshModifiers, pluginShortcutDefaults } from './shortcuts-plugin.js'
 
 // Platform-neutral binding shape:
 // - `mod`: Cmd on macOS, Ctrl on Windows/Linux.
@@ -143,41 +137,6 @@ export const SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map(def => [def.i
  */
 export function shortcutsForHost(host = 'desktop') {
   return SHORTCUT_DEFS.filter(def => Array.isArray(def.hosts) && def.hosts.includes(host))
-}
-
-/**
- * Converts a normalized shortcut binding into DSH ShortcutRegistry modifier tokens.
- */
-export function bindingToDshModifiers(binding) {
-  if (!binding) return []
-  const mods = []
-  if (binding.mod) mods.push('primary')
-  if (binding.ctrl) mods.push('control')
-  if (binding.alt) mods.push('alt')
-  if (binding.shift) mods.push('shift')
-  return mods
-}
-
-/**
- * Builds DSH ShortcutRegistry per-profile defaults from a unified shortcut definition.
- * Desktop profiles derive from `def.defaultBinding` unless `def.plugin.desktopModifiers`
- * overrides them to avoid host shortcut collisions; `web:linux` is omitted to match DSH's
- * web-profile validation rules.
- */
-export function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code
-  if (!code || isMouseBindingCode(code)) return {}
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding)
-  const webModifiers = def?.plugin?.webModifiers
-  return {
-    'desktop:macos': { code, modifiers: desktopModifiers },
-    'desktop:windows': { code, modifiers: desktopModifiers },
-    'desktop:linux': { code, modifiers: desktopModifiers },
-    ...(webModifiers ? {
-      'web:macos': { code, modifiers: webModifiers },
-      'web:windows': { code, modifiers: webModifiers },
-    } : {}),
-  }
 }
 
 // Modifier-only keys cannot form a standalone shortcut.

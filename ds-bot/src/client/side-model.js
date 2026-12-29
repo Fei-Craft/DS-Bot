@@ -144,7 +144,7 @@ export const panelHasStrip = (canBrowse, tabCount, sideCount, hasTask = false, f
   (canBrowse === true && tabCount > 0) || sideCount > 0 || hasTask === true || fileCount > 0 || workspaceCount > 0 || workerCount > 0
 
 // The panel tab that takes the user's own order for a Worker, before there is one.
-export const NEW_WORKER = 'new'
+export { NEW_WORKER } from './worker-keys.js'
 
 // The strip `···` menu keys, in order. 'sep' joins the two groups only when
 // both have entries.
