@@ -23,7 +23,8 @@ const randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter(color => color !== avoid.color)
   return { shape: pick(shapes), color: pick(colors) }
 }
-const isUsableApiModel = (models, ref) => Boolean(ref) && modelsFor(models).some(item => item.ref === ref && item.needsKey !== true)
+const findApiModel = (apiModels, ref) => (ref ? apiModels.find(item => item.ref === ref) : undefined)
+const isValidApiSelection = (entry, pickedNeedsKey) => Boolean(entry && (entry.needsKey !== true || pickedNeedsKey))
 const withoutWorkerModel = (value) => {
   const next = { ...value }
   delete next.workerModel
@@ -41,20 +42,26 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [name, setName] = useState(() => initialDraft?.name ?? start?.name ?? '')
   const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
   const defaultWorkMode = roster.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct'
+  const apiModels = modelsFor(roster.models)
+  const draftWorkerModel = initialDraft?.routing?.workerModel
+  const draftWorkerEntry = draftWorkerModel && !isLocalRoute(draftWorkerModel) ? findApiModel(apiModels, draftWorkerModel) : undefined
+  const draftWorkerValid = !draftWorkerModel || isLocalRoute(draftWorkerModel) || isValidApiSelection(draftWorkerEntry, Boolean(initialDraft?.workerModelPickedNeedsKey))
   const [routing, setRouting] = useState(() => {
     const draftRouting = initialDraft?.routing
     if (!draftRouting) return {}
-    if (draftRouting.workerModel && !isLocalRoute(draftRouting.workerModel) && !isUsableApiModel(roster.models, draftRouting.workerModel)) {
-      return withoutWorkerModel(draftRouting)
-    }
-    return draftRouting
+    return draftWorkerValid ? draftRouting : withoutWorkerModel(draftRouting)
   })
+  const [workerModelPickedNeedsKey, setWorkerModelPickedNeedsKey] = useState(
+    () => Boolean(draftWorkerValid && draftWorkerEntry?.needsKey === true && initialDraft?.workerModelPickedNeedsKey),
+  )
   const workMode = routing.workMode ?? defaultWorkMode
-  const apiModels = modelsFor(roster.models)
   const defaultModel = startModel(roster)
-  const draftModelValid = isUsableApiModel(roster.models, initialDraft?.model)
+  const draftModelEntry = findApiModel(apiModels, initialDraft?.model)
+  const draftModelValid = isValidApiSelection(draftModelEntry, Boolean(initialDraft?.modelPickedNeedsKey))
   const [model, setModel] = useState(() => (draftModelValid ? initialDraft.model : defaultModel))
-  const [modelPickedNeedsKey, setModelPickedNeedsKey] = useState(false)
+  const [modelPickedNeedsKey, setModelPickedNeedsKey] = useState(
+    () => Boolean(draftModelValid && draftModelEntry?.needsKey === true && initialDraft?.modelPickedNeedsKey),
+  )
   const [agentModel, setAgentModel] = useState(() => initialDraft?.agentModel ?? '')
   const [ownLook, setOwnLook] = useState(() => Boolean(initialDraft?.ownLook))
   const [effort, setEffort] = useState(() => (draftModelValid ? initialDraft?.effort : undefined))
@@ -84,17 +91,23 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     if (inline && initialDraft) onDraftChange?.(null)
   }, [])
   const local = mode === 'local'
-  const selectedApiModel = model ? apiModels.find(item => item.ref === model) : undefined
-  const invalidModel = Boolean(model) && (
-    !selectedApiModel || (selectedApiModel.needsKey === true && !modelPickedNeedsKey)
-  )
-  const localAgentsVerified = localAgents.known && !localAgents.error
-  const invalidAgentModel = agentModel !== '' && localAgentsVerified && !localAgents.agents.some(agent => agent.route === routeOf(agentModel))
+  const selectedApiModel = findApiModel(apiModels, model)
+  const invalidModel = Boolean(model) && !isValidApiSelection(selectedApiModel, modelPickedNeedsKey)
+  const localAgentsVerified = localAgents.known && !localAgents.error && !localAgents.scanning
+  const hasLocalRoute = (ref) => {
+    const route = routeOf(ref)
+    return localAgents.agents.some(agent => agent.route === route)
+      || (roster.models ?? []).some(item => isLocalRoute(item?.ref) && routeOf(item.ref) === route)
+  }
+  const invalidAgentModel = agentModel !== '' && localAgentsVerified && !hasLocalRoute(agentModel)
   const validAgentModel = invalidAgentModel ? '' : agentModel
+  const selectedWorkerApiModel = routing.workerModel && !isLocalRoute(routing.workerModel)
+    ? findApiModel(apiModels, routing.workerModel)
+    : undefined
   const invalidWorkerModel = Boolean(routing.workerModel) && (
     isLocalRoute(routing.workerModel)
-      ? (localAgentsVerified && !localAgents.agents.some(agent => agent.route === routeOf(routing.workerModel)))
-      : !isUsableApiModel(roster.models, routing.workerModel)
+      ? (localAgentsVerified && !hasLocalRoute(routing.workerModel))
+      : !isValidApiSelection(selectedWorkerApiModel, workerModelPickedNeedsKey)
   )
   const activeRouting = invalidWorkerModel ? withoutWorkerModel(routing) : routing
   useEffect(() => {
@@ -118,8 +131,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   useEffect(() => {
     if (invalidWorkerModel) {
       setRouting(prev => (prev.workerModel ? withoutWorkerModel(prev) : prev))
+      setWorkerModelPickedNeedsKey(false)
+    } else if (workerModelPickedNeedsKey && selectedWorkerApiModel && selectedWorkerApiModel.needsKey !== true) {
+      setWorkerModelPickedNeedsKey(false)
     }
-  }, [invalidWorkerModel])
+  }, [invalidWorkerModel, workerModelPickedNeedsKey, selectedWorkerApiModel])
   const activeModel = (invalidModel ? '' : model) || defaultModel
   const activeEffort = invalidModel ? undefined : effort
   const chosen = local ? validAgentModel : activeModel
@@ -194,7 +210,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const openModels = manageModels(actions)
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
   const snapshotDraft = () => ({
-    look, image, moreOpen, name, mode, routing: activeRouting, model: activeModel, agentModel: validAgentModel, ownLook,
+    look, image, moreOpen, name, mode, routing: activeRouting, model: activeModel,
+    modelPickedNeedsKey: !invalidModel && modelPickedNeedsKey,
+    workerModelPickedNeedsKey: !invalidWorkerModel && workerModelPickedNeedsKey,
+    agentModel: validAgentModel, ownLook,
     effort: activeEffort, agentEffort: validAgentModel ? agentEffort : undefined, pickedPreset: validPickedPreset, role, instructions, workDir, extraDirs,
   })
   const openSettingsForModel = (page = 'models', id = null) => {
@@ -364,7 +383,15 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions: modelMenuActions })) : null,
         !local ? h(WorkMode, {
           mode: workMode, model: activeRouting.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
-          change: patch => setRouting(prev => ({ ...prev, ...patch })),
+          change: (patch) => {
+            if ('workerModel' in patch) {
+              const nextWorker = patch.workerModel
+              setWorkerModelPickedNeedsKey(
+                Boolean(nextWorker) && !isLocalRoute(nextWorker) && findApiModel(apiModels, nextWorker)?.needsKey === true,
+              )
+            }
+            setRouting(prev => ({ ...prev, ...patch }))
+          },
         }) : null,
         !local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Agent preset')),

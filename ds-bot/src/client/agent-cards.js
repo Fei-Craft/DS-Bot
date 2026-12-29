@@ -21,7 +21,6 @@ export function useLocalAgents(wanted) {
   const load = (endpoint) => {
     const mine = ++genRef.current
     setScanning(true)
-    setError(false)
     return call(endpoint)
       .then((next) => {
         if (genRef.current === mine) {

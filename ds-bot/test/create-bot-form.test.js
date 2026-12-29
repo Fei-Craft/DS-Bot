@@ -941,4 +941,264 @@ test('kept-alive overlay CreateBot invalidates deleted or newly needsKey API mod
   assert.equal(modelMenuProps.bot.model, undefined)
   assert.equal(modelMenuProps.bot.effort, undefined)
   assert.ok(button('Configure a model'))
+
+  // 5. Router mode: explicitly picking a needsKey API workerModel stays selected until removed,
+  // while a previously usable workerModel whose key is later cleared resets to Same as Bot.
+  const createdWorker = []
+  render({ models: [providerA, providerCNeedsKey] }, {
+    actions: { openModels() {}, createBot: async payload => { createdWorker.push(payload); return { id: 'b-wk' } } },
+  })
+  expandMore()
+  button('Router').props.onClick()
+  workerMenuProps.onPick('providerC/m3')
+  assert.equal(workerMenuProps.bot.model, 'providerC/m3')
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(createdWorker.length, 1)
+  assert.equal(createdWorker[0].workMode, 'router')
+  assert.equal(createdWorker[0].workerModel, 'providerC/m3')
+
+  // Removing providerC clears the explicitly picked needsKey workerModel.
+  props.roster = { ...props.roster, models: [providerA] }
+  rerender()
+  assert.equal(workerMenuProps.bot.model, undefined)
+
+  // Picking a usable workerModel and then clearing its key resets workerModel.
+  render({ models: [providerA, providerB] }, { actions: { openModels() {} } })
+  expandMore()
+  button('Router').props.onClick()
+  workerMenuProps.onPick('providerB/m2')
+  assert.equal(workerMenuProps.bot.model, 'providerB/m2')
+  props.roster = { ...props.roster, models: [providerA, { ...providerB, needsKey: true }] }
+  rerender()
+  assert.equal(workerMenuProps.bot.model, undefined)
+})
+
+test('inline CreateBot draft round-trip preserves explicitly picked needsKey model and workerModel', () => {
+  const providerA = { ref: 'providerA/m1', provider: 'providerA', providerName: 'Provider A' }
+  const providerCNeedsKey = { ref: 'providerC/m3', provider: 'providerC', providerName: 'Provider C', needsKey: true }
+  let stashedDraft = null
+
+  render({ models: [providerA, providerCNeedsKey] }, {
+    inline: true,
+    actions: { openModels() {} },
+    onDraftChange: (draft) => { stashedDraft = draft },
+  })
+  modelMenuProps.onPick('providerC/m3')
+  expandMore()
+  button('Router').props.onClick()
+  workerMenuProps.onPick('providerC/m3')
+  assert.equal(modelMenuProps.bot.model, 'providerC/m3')
+  assert.equal(workerMenuProps.bot.model, 'providerC/m3')
+
+  // Leave to Models via ModelMenu footer, capturing the inline draft snapshot.
+  modelMenuProps.actions.openModels()
+  assert.equal(stashedDraft?.model, 'providerC/m3')
+  assert.equal(stashedDraft?.modelPickedNeedsKey, true)
+  assert.equal(stashedDraft?.routing?.workerModel, 'providerC/m3')
+  assert.equal(stashedDraft?.workerModelPickedNeedsKey, true)
+
+  // Returning without adding the key preserves both explicit needsKey selections.
+  render({ models: [providerA, providerCNeedsKey] }, {
+    inline: true,
+    initialDraft: stashedDraft,
+    actions: { openModels() {} },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerC/m3')
+  assert.equal(workerMenuProps.bot.model, 'providerC/m3')
+
+  // Returning after deleting providerC falls back cleanly.
+  render({ models: [providerA] }, {
+    inline: true,
+    initialDraft: stashedDraft,
+    actions: { openModels() {} },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerA/m1')
+  assert.equal(workerMenuProps.bot.model, undefined)
+
+  // Returning after adding the key keeps providerC/m3 and clears the needsKey override so a later key removal invalidates.
+  render({ models: [providerA, { ...providerCNeedsKey, needsKey: false }] }, {
+    inline: true,
+    initialDraft: stashedDraft,
+    actions: { openModels() {} },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerC/m3')
+  assert.equal(workerMenuProps.bot.model, 'providerC/m3')
+  props.roster = { ...props.roster, models: [providerA, providerCNeedsKey] }
+  rerender()
+  assert.equal(modelMenuProps.bot.model, 'providerA/m1')
+  assert.equal(workerMenuProps.bot.model, undefined)
+})
+
+test('local-agents Refresh after scan failure preserves selected route while in flight, and mergeLocalAgents routes stay valid in Router mode', async () => {
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const runAsync = async ({ roster, initialDraft, actions = {}, fetchImpl }) => {
+    const localSlots = new Map()
+    const effectSlots = new Map()
+    const pendingEffects = []
+    let path = 'root'
+    let i = 0
+    let tree = null
+    let lastWorkerMenu = null
+    const walk = (node, p = 'root') => {
+      if (node === null || node === undefined || node === false || node === true) return node
+      if (Array.isArray(node)) return node.map((child, idx2) => walk(child, `${p}[${idx2}]`))
+      if (typeof node !== 'object') return node
+      if (typeof node.type === 'function') {
+        const prevPath = path
+        const prevI = i
+        path = `${p}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+        i = 0
+        const out = walk(node.type(node.props), path)
+        path = prevPath
+        i = prevI
+        return out
+      }
+      return { ...node, props: { ...node.props, children: walk(node.props?.children, p) } }
+    }
+    const draw = () => {
+      path = 'root/CreateBot'
+      i = 0
+      tree = walk(localMod.exports.CreateBot({ roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions, onBack() {}, onCreated() {}, inline: true, initialDraft }), path)
+      while (pendingEffects.length > 0) {
+        const run = pendingEffects.shift()
+        run()
+      }
+    }
+    const localReact = {
+      createElement: (type, p, ...children) => {
+        if (typeof type === 'function' && type.name === 'ModelMenu' && p.bot.id === 'worker-model') lastWorkerMenu = p
+        return { type, props: { ...p, children } }
+      },
+      Fragment: 'fragment',
+      useCallback: (fn, deps) => {
+        const key = `${path}#${i++}`
+        const prev = localSlots.get(key)
+        if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+        localSlots.set(key, { deps, value: fn })
+        return fn
+      },
+      useId: () => 'bt-id-refresh',
+      useMemo: (make, deps) => {
+        const key = `${path}#${i++}`
+        const prev = localSlots.get(key)
+        if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+        const value = make()
+        localSlots.set(key, { deps, value })
+        return value
+      },
+      useEffect: (fn, deps) => {
+        const key = `${path}#${i++}`
+        const prev = effectSlots.get(key)
+        const changed = !prev || !Array.isArray(deps) || !Array.isArray(prev.deps) || deps.length !== prev.deps.length || deps.some((v, k) => !Object.is(v, prev.deps[k]))
+        if (changed) {
+          effectSlots.set(key, { deps, cleanup: prev?.cleanup })
+          pendingEffects.push(() => {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            effectSlots.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
+          })
+        }
+      },
+      useLayoutEffect: fn => { fn() },
+      useState: (init) => {
+        const key = `${path}#${i++}`
+        if (!localSlots.has(key)) localSlots.set(key, typeof init === 'function' ? init() : init)
+        return [localSlots.get(key), (value) => {
+          const prev = localSlots.get(key)
+          const next = typeof value === 'function' ? value(prev) : value
+          if (Object.is(next, prev)) return
+          localSlots.set(key, next)
+          draw()
+        }]
+      },
+      useRef: (current) => {
+        const key = `${path}#${i++}`
+        if (!localSlots.has(key)) localSlots.set(key, { current })
+        return localSlots.get(key)
+      },
+    }
+    const localMod = { exports: {} }
+    runInNewContext(outputFiles[0].text, {
+      module: localMod, exports: localMod.exports, btoa, atob, TextEncoder, fetch: fetchImpl,
+      setTimeout, clearTimeout,
+      document: dom.window.document,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      require: name => (name === 'react' ? localReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+    })
+    draw()
+    await flush()
+    await flush()
+    const find = (match) => {
+      const out = []
+      const visit = (node) => {
+        if (node === null || node === undefined || node === false || node === true) return
+        if (Array.isArray(node)) { node.forEach(visit); return }
+        if (typeof node !== 'object') return
+        if (match(node)) out.push(node)
+        visit(node.props?.children)
+      }
+      visit(tree)
+      return out
+    }
+    return {
+      button: text => find(n => n.type === 'button' && flatten(n).join('') === text)[0],
+      workerMenu: () => lastWorkerMenu,
+    }
+  }
+
+  // 1. After an initial scan failure, clicking Refresh must NOT clear the preserved agentModel while scanning is in flight.
+  let resolveRefresh
+  let calls = 0
+  const created = []
+  const view = await runAsync({
+    roster: { models: MODELS },
+    initialDraft: { name: 'RetryBot', mode: 'local', agentModel: 'local-acp-live/default', agentEffort: 'high', moreOpen: true },
+    actions: { createBot: async payload => { created.push(payload); return { id: 'b-retry' } } },
+    fetchImpl: () => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error('offline'))
+      return new Promise((resolve) => { resolveRefresh = resolve })
+    },
+  })
+  assert.equal(view.button('Create').props.disabled, false)
+  // Trigger Refresh in CliList — request stays pending.
+  view.button('Refresh').props.onClick()
+  await flush()
+  assert.equal(calls, 2)
+  assert.equal(view.button('Create').props.disabled, false)
+  // Resolve Refresh with the live agent — selection and effort stay intact and submit cleanly.
+  resolveRefresh({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [{ route: 'local-acp-live', name: 'Live ACP', available: true }] } }) })
+  await flush()
+  await flush()
+  assert.equal(view.button('Create').props.disabled, false)
+  view.button('Create').props.onClick()
+  await flush()
+  assert.equal(created.length, 1)
+  assert.equal(created[0].model, 'local-acp-live/default')
+  assert.equal(created[0].effort, 'high')
+
+  // 2. Router mode: a local workerModel present in roster.models (from mergeLocalAgents) stays selected
+  // even when local-agents returns an empty list.
+  const createdMerged = []
+  const mergedView = await runAsync({
+    roster: {
+      models: [
+        ...MODELS,
+        { ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', provider: 'local-codex-cli', providerName: 'Codex' },
+      ],
+    },
+    initialDraft: { name: 'MergedWorkerBot', mode: 'model', moreOpen: true, routing: { workMode: 'router' } },
+    actions: { createBot: async payload => { createdMerged.push(payload); return { id: 'b-merged' } } },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) }),
+  })
+  mergedView.workerMenu().onStageEngineSwitch({ target: 'local-codex-cli/default' })
+  await flush()
+  await flush()
+  assert.equal(mergedView.workerMenu().bot.model, 'local-codex-cli/default')
+  mergedView.button('Create').props.onClick()
+  await flush()
+  assert.equal(createdMerged.length, 1)
+  assert.equal(createdMerged[0].workMode, 'router')
+  assert.equal(createdMerged[0].workerModel, 'local-codex-cli/default')
 })
