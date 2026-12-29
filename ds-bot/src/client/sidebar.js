@@ -2176,7 +2176,8 @@ function useLandOnMainBot(roster, useSessions, actions) {
       return undefined
     }
     if (current.kind === 'follow-room') {
-      actionsRef.current?.openSession?.(current.id)
+      if (typeof actionsRef.current?.landOn === 'function') actionsRef.current.landOn(current.id)
+      else actionsRef.current?.openSession?.(current.id)
       return undefined
     }
     if (current.kind !== 'home') return undefined
