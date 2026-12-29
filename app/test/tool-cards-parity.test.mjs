@@ -845,7 +845,7 @@ test('Subagent card opens child session in viewer, and background job card strea
     histInst.unmount()
 
     // 6. Active job_list card preserves non-empty historical snapshot when live job-list is empty (pruned/restarted),
-    //    hides stale Stop buttons, and unsubscribes from feed.
+    //    hides stale Stop buttons, unsubscribes from feed, and falls back from spinning 'working' to static 'muted'.
     const prunedFeedListeners = new Set()
     const prunedFeed = { on: (fn) => { prunedFeedListeners.add(fn); return () => prunedFeedListeners.delete(fn) } }
     h.sandbox.__testCall = async () => ({ jobs: [] })
@@ -865,7 +865,53 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.doesNotMatch(h.textOf(prunedTree), /No jobs/)
     assert.equal(h.all(prunedTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop').length, 0)
     assert.equal(prunedFeedListeners.size, 0)
+    const [prunedListDot] = h.all(prunedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(prunedListDot?.props?.['data-state'], 'muted', 'pruned job_list snapshot must stop spinning and fall back to muted')
     prunedInst.unmount()
+
+    // 6b. Frozen job_list / job_output snapshots without live monitoring (no sessionId/jobId or pruned liveUnavailable)
+    //     render static 'muted' instead of spinning 'working'.
+    const unmonitoredListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-static [bash] running — dev' }],
+      }),
+    })
+    const [unmonitoredListDot] = h.all(unmonitoredListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(unmonitoredListDot?.props?.['data-state'], 'muted', 'unmonitored job_list snapshot without sessionId must be muted')
+    unmonitoredListInst.unmount()
+
+    const prunedOutFeedListeners = new Set()
+    const prunedOutFeed = { on: (fn) => { prunedOutFeedListeners.add(fn); return () => prunedOutFeedListeners.delete(fn) } }
+    h.sandbox.__testCall = async () => ({ jobs: [] })
+    const prunedOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      feed: prunedOutFeed,
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-pruned-1' }, {
+        content: [{ type: 'text', text: 'Still running...\n[status: running]' }],
+      }),
+    })
+    prunedOutInst.render()
+    await tick()
+    const prunedOutTree = prunedOutInst.render()
+    const [prunedOutDot] = h.all(prunedOutTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(prunedOutDot?.props?.['data-state'], 'muted', 'pruned job_output snapshot must fall back to muted after liveUnavailable')
+    assert.equal(prunedOutFeedListeners.size, 0)
+    prunedOutInst.unmount()
+
+    const unmonitoredOutInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_output', {}, {
+        content: [{ type: 'text', text: 'Legacy output...\n[status: running]' }],
+      }),
+    })
+    const [unmonitoredOutDot] = h.all(unmonitoredOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(unmonitoredOutDot?.props?.['data-state'], 'muted', 'unmonitored job_output snapshot without sessionId/jobId must be muted')
+    unmonitoredOutInst.unmount()
 
     // 7. JobStopButton localizes host errors via hostText in non-English locales.
     const { JobStopButton, ensureLocale, installLocale } = h.exports
