@@ -1029,6 +1029,35 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       migrated = true
     }
     state.mainBotIds = state.mainBotIds.filter(id => state.bots[id])
+    const forbiddenCleanupKeys = new Set(['__proto__', 'constructor', 'prototype'])
+    const sanitizePendingCleanup = (raw) => {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+      const next = {}
+      if (raw.secrets === true) next.secrets = true
+      if (raw.coordWorks === true) next.coordWorks = true
+      if (Array.isArray(raw.archiveSessions)) {
+        const seen = new Set()
+        const valid = []
+        for (const sid of raw.archiveSessions) {
+          if (typeof sid !== 'string' || sid.trim() === '' || forbiddenCleanupKeys.has(sid) || seen.has(sid)) continue
+          seen.add(sid)
+          valid.push(sid)
+        }
+        if (valid.length > 0) next.archiveSessions = valid
+      }
+      if (Array.isArray(raw.rooms)) {
+        const seen = new Set()
+        const valid = []
+        for (const item of raw.rooms) {
+          if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+          if (typeof item.roomId !== 'string' || item.roomId.trim() === '' || forbiddenCleanupKeys.has(item.roomId) || seen.has(item.roomId)) continue
+          seen.add(item.roomId)
+          valid.push({ roomId: item.roomId, ...(item.wasAdmin === true ? { wasAdmin: true } : {}) })
+        }
+        if (valid.length > 0) next.rooms = valid
+      }
+      return Object.keys(next).length > 0 ? next : undefined
+    }
     if (!Array.isArray(state.deletedBots)) state.deletedBots = []
     else {
       const forbiddenDeletedIds = new Set(['__proto__', 'constructor', 'prototype'])
@@ -1276,6 +1305,15 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           delete entry.archivePath
           migrated = true
         }
+        if (entry.pendingCleanup !== undefined) {
+          const sanitized = sanitizePendingCleanup(entry.pendingCleanup)
+          if (sanitized === undefined) {
+            delete entry.pendingCleanup
+            migrated = true
+          } else {
+            entry.pendingCleanup = sanitized
+          }
+        }
         cleanDeleted.push(entry)
       }
       if (cleanDeleted.length !== state.deletedBots.length) {
@@ -1307,6 +1345,11 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
             if (validSids.length > 0) next.sessionIds = validSids
           }
           if (Number.isFinite(item.deletedAt)) next.deletedAt = item.deletedAt
+          if (item.pendingCleanup !== undefined) {
+            const sanitized = sanitizePendingCleanup(item.pendingCleanup)
+            if (sanitized !== undefined) next.pendingCleanup = sanitized
+            else migrated = true
+          }
           cleanPending.push(next)
         }
         if (cleanPending.length === 0) {

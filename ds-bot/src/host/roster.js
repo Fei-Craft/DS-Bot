@@ -156,7 +156,7 @@ export function install(rt) {
       })
     } catch (error) {
       rt.warn?.('ds-bot: stopping coordination works failed: %s', error?.message ?? error)
-      return { stoppedWorkIds: [], wokenWorkIds: [] }
+      return { stoppedWorkIds: [], wokenWorkIds: [], error }
     }
 
     for (const { res } of settledEvents) {
@@ -2525,6 +2525,8 @@ export function install(rt) {
       const prevRoomStates = []
       const touched = []
       const roomDrops = []
+      const droppedRoomSids = []
+      const pendingRoomCleanups = []
       for (const room of Object.values(state.rooms)) {
         const isMember = room.members.includes(id)
         const hasGroupArtifacts = room.sessions?.[id] !== undefined || room.segments?.[id] !== undefined
@@ -2533,6 +2535,7 @@ export function install(rt) {
           room.sessions?.[id],
           ...(room.segments?.[id] ?? []).map(segment => segment?.sessionId),
         ].filter(sessionId => typeof sessionId === 'string' && sessionId !== '')
+        droppedRoomSids.push(...droppedSids)
         const roomSnap = {
           room,
           wasMember: isMember,
@@ -2564,12 +2567,25 @@ export function install(rt) {
           room.members = room.members.filter(member => member !== id)
           if (roomSnap.wasAdmin) room.admin = null
           touched.push(room)
+          pendingRoomCleanups.push({ roomId: room.id, ...(roomSnap.wasAdmin ? { wasAdmin: true } : {}) })
         }
         if (roomSnap.hadSession) delete room.sessions[id]
         if (roomSnap.hadSegments) delete room.segments[id]
         if (roomSnap.hadMemberDir) delete room.memberDirs[id]
         if (roomSnap.hadCleanFloor) delete room.cleanFloor[id]
         roomDrops.push(roomSnap)
+      }
+      const pendingArchiveSessions = [...new Set([
+        ...parts,
+        ...knownWorkerParts,
+        ...groupSessions,
+        ...droppedRoomSids,
+      ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))]
+      deletedRecord.pendingCleanup = {
+        secrets: true,
+        coordWorks: true,
+        ...(pendingArchiveSessions.length > 0 ? { archiveSessions: pendingArchiveSessions } : {}),
+        ...(pendingRoomCleanups.length > 0 ? { rooms: pendingRoomCleanups } : {}),
       }
       const releaseRetains = bot.private === true
         ? []
@@ -2620,6 +2636,17 @@ export function install(rt) {
         const cleanupWarnings = []
         if (isSameLease(deleteLease)) {
           let postCommitStateChanged = false
+          const liveDeletedRecord = () => (state.deletedBots ?? []).find(entry => entry === deletedRecord)
+          const markPendingArchiveDone = (sid) => {
+            const pending = liveDeletedRecord()?.pendingCleanup
+            if (!Array.isArray(pending?.archiveSessions)) return
+            const next = pending.archiveSessions.filter(item => item !== sid)
+            if (next.length !== pending.archiveSessions.length) {
+              if (next.length === 0) delete pending.archiveSessions
+              else pending.archiveSessions = next
+              postCommitStateChanged = true
+            }
+          }
           sentKickoffs.delete(id)
           clearPresetWarnings(id)
           // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
@@ -2628,17 +2655,30 @@ export function install(rt) {
           // re-anchor in `settleWork` skips exactly THIS Bot's works (its foreground would
           // belong to a dead roster entry) while cascade-stopped children of other, living
           // bots still re-anchor their reports normally.
-          await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id, deletingBotName: bot.name })
-            .catch(error => rt.warn('ds-bot: stopping coordination works for deleted Bot %s failed: %s', bot.name, error))
+          const stopCoordRes = await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id, deletingBotName: bot.name })
+            .catch((error) => {
+              rt.warn('ds-bot: stopping coordination works for deleted Bot %s failed: %s', bot.name, error)
+              return { error }
+            })
+          if (stopCoordRes?.error !== undefined) {
+            cleanupWarnings.push(stopCoordRes.error?.message ?? String(stopCoordRes.error))
+          } else {
+            const pending = liveDeletedRecord()?.pendingCleanup
+            if (pending?.coordWorks === true) {
+              delete pending.coordWorks
+              postCommitStateChanged = true
+            }
+          }
           const workerParts = await Promise.resolve(rt.retireWorkers?.(id))
             .catch((error) => {
               rt.warn('ds-bot: retiring workers for deleted Bot %s failed: %s', bot.name, error)
+              cleanupWarnings.push(error?.message ?? String(error))
               return []
             }) ?? []
           const extraWorkerParts = workerParts.filter(part => typeof part === 'string' && part !== '')
           for (const part of extraWorkerParts) parts.add(part)
           if (extraWorkerParts.length > 0 && isSameLease(deleteLease)) {
-            const liveDeleted = (state.deletedBots ?? []).find(entry => entry === deletedRecord)
+            const liveDeleted = liveDeletedRecord()
             if (liveDeleted !== undefined) {
               const existing = new Set(liveDeleted.sessionIds ?? [])
               let added = false
@@ -2651,6 +2691,20 @@ export function install(rt) {
               if (added) {
                 liveDeleted.sessionIds = [...existing]
                 postCommitStateChanged = true
+              }
+              if (liveDeleted.pendingCleanup !== undefined) {
+                const pendingSids = new Set(liveDeleted.pendingCleanup.archiveSessions ?? [])
+                let addedPending = false
+                for (const part of extraWorkerParts) {
+                  if (!pendingSids.has(part)) {
+                    pendingSids.add(part)
+                    addedPending = true
+                  }
+                }
+                if (addedPending) {
+                  liveDeleted.pendingCleanup.archiveSessions = [...pendingSids]
+                  postCommitStateChanged = true
+                }
               }
             }
             if (closedArchive !== undefined) {
@@ -2674,7 +2728,10 @@ export function install(rt) {
           rt.forgetBotTasks?.(bot)
           rt.forgetBotPermissions?.(id)
           await rt.releaseBot(id, [...parts, ...groupSessions], bot)
-            .catch(error => rt.warn('ds-bot: releasing turns for deleted Bot %s failed: %s', bot.name, error))
+            .catch((error) => {
+              rt.warn('ds-bot: releasing turns for deleted Bot %s failed: %s', bot.name, error)
+              cleanupWarnings.push(error?.message ?? String(error))
+            })
           rt.forgetBotRequests?.(id)
           rt.dropBotLedgers?.(id)
           const noteCleanups = preSaveNoteCleanup === undefined ? [] : [preSaveNoteCleanup]
@@ -2708,23 +2765,40 @@ export function install(rt) {
             if (snap.hadMemberDir && room.memberDirs !== undefined) room.memberDirs[id] = snap.memberDir
             if (snap.hadCleanFloor && room.cleanFloor !== undefined) room.cleanFloor[id] = snap.cleanFloor
             noteCleanups.push(rt.dropGroupSession(room, id))
+            for (const sid of snap.droppedSids) {
+              if (!parts.has(sid)) markPendingArchiveDone(sid)
+            }
             postCommitStateChanged = true
           }
           await Promise.allSettled(noteCleanups)
+          let roomsCleanupFailed = false
           await rt.forgetBotRoomReports?.(id, touched)
-            .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
+            .catch((error) => {
+              roomsCleanupFailed = true
+              rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error)
+              cleanupWarnings.push(error?.message ?? String(error))
+            })
           try {
             await followMemberNames(touched)
           } catch (error) {
+            roomsCleanupFailed = true
             rt.warn('ds-bot: updating group names after deleting %s failed: %s', bot.name, error)
             cleanupWarnings.push(error?.message ?? String(error))
           }
-          if (postCommitStateChanged && isSameLease(deleteLease)) {
-            await rt.save(deleteLease === undefined ? undefined : { lease: deleteLease })
-              .catch(error => rt.warn('ds-bot: saving post-delete cleanup for %s failed: %s', bot.name, error))
+          if (!roomsCleanupFailed) {
+            const pending = liveDeletedRecord()?.pendingCleanup
+            if (pending?.rooms !== undefined) {
+              delete pending.rooms
+              postCommitStateChanged = true
+            }
           }
           try {
             await rt.forgetBotSecrets(id)
+            const pending = liveDeletedRecord()?.pendingCleanup
+            if (pending?.secrets === true) {
+              delete pending.secrets
+              postCommitStateChanged = true
+            }
           } catch (error) {
             rt.warn('ds-bot: removing secrets for deleted Bot %s failed: %s', bot.name, error)
             cleanupWarnings.push(error?.message ?? String(error))
@@ -2742,14 +2816,41 @@ export function install(rt) {
             // Past parts are archived too: a part move can leave tasks on the old Session,
             // which otherwise stays armed and invisible. Already-archived ids are a no-op.
             for (const part of parts) {
+              let archivedPart = true
               await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
-                .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
+                .catch((error) => {
+                  archivedPart = false
+                  rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error)
+                  cleanupWarnings.push(error?.message ?? String(error))
+                })
+              if (archivedPart) markPendingArchiveDone(part)
               try {
                 rt.releaseSession?.(part, { reason: 'bot-deleted' })
               } catch (error) {
                 rt.warn('ds-bot: releasing session %s for deleted Bot %s failed: %s', part, bot.name, error)
                 cleanupWarnings.push(error?.message ?? String(error))
               }
+            }
+            for (const knownSid of knownWorkerParts) {
+              if (!parts.has(knownSid)) {
+                let archivedKnown = true
+                await ctx.workspaceRegistry.archiveSession(knownSid, { stopActivity: true })
+                  .catch((error) => {
+                    archivedKnown = false
+                    rt.warn('ds-bot: worker session %s for deleted Bot %s not archived: %s', knownSid, bot.name, error)
+                    cleanupWarnings.push(error?.message ?? String(error))
+                  })
+                if (archivedKnown) markPendingArchiveDone(knownSid)
+              }
+            }
+            const liveDeleted = liveDeletedRecord()
+            if (liveDeleted?.pendingCleanup !== undefined && isPendingCleanupEmpty(liveDeleted.pendingCleanup)) {
+              delete liveDeleted.pendingCleanup
+              postCommitStateChanged = true
+            }
+            if (postCommitStateChanged && isSameLease(deleteLease)) {
+              await rt.save(deleteLease === undefined ? undefined : { lease: deleteLease })
+                .catch(error => rt.warn('ds-bot: saving post-delete cleanup for %s failed: %s', bot.name, error))
             }
             for (const entry of [...botAfterDeleteHooks]) {
               try {
@@ -3118,6 +3219,7 @@ export function install(rt) {
           archivePath: _archivePath,
           sessionIds: _sessionIds,
           sessionState: restoredSessionState,
+          pendingCleanup: restoredPendingCleanup,
           avatarImageFile,
           kickoff: _kickoff,
           sessionMissing: _sessionMissing,
@@ -3271,6 +3373,12 @@ export function install(rt) {
             const verifyPrivacy = await rt.checkPrivacyChange(bot, { ...privacySpec, defer: true })
             verifyPrivacy?.()
           }
+          // If deleteBot crashed before finishing post-commit cleanup, flush the secrets
+          // contract before restoring the Bot so secrets never survive a crash+restore.
+          if (restoredPendingCleanup?.secrets === true) {
+            await rt.forgetBotSecrets(targetId)
+              .catch(err => rt.warn('ds-bot: flushing pending secret cleanup before restoring %s failed: %s', restoredName, err))
+          }
           assertWriteLease(lease, 'roster/restore-bot')
           if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
           if (Object.hasOwn(state.bots, targetId)) throw new Error('Bot already exists')
@@ -3332,6 +3440,15 @@ export function install(rt) {
         }
         const allowedSessionIds = collectBotOwnSessionIds(stillThere, bot)
         const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
+        if (Array.isArray(restoredPendingCleanup?.rooms) && restoredPendingCleanup.rooms.length > 0) {
+          for (const item of restoredPendingCleanup.rooms) {
+            const room = rt.roomOf?.(item.roomId)
+            if (room === undefined) continue
+            if (item.wasAdmin === true) rt.goalAdminCleared?.(room, 'the admin was deleted')
+            rt.goalMemberRemoved?.(room, targetId)
+            rt.cancelMemberTasks?.(room, targetId, 'Bot was deleted')
+          }
+        }
         Object.defineProperty(state.bots, targetId, { value: bot, writable: true, enumerable: true, configurable: true })
         if (!Object.hasOwn(state.bots, targetId)) throw new Error('Could not restore Bot record')
         const sessionStateRollback = applyRestoredSessionState(restoredSessionState, allowedSessionIds, ownedByOthers)
@@ -3452,6 +3569,159 @@ export function install(rt) {
     && a.deletedAt === b.deletedAt
     && a.archivePath === b.archivePath
 
+  const isPendingCleanupEmpty = pending => pending === undefined || pending === null
+    || (pending.secrets !== true
+      && pending.coordWorks !== true
+      && (!Array.isArray(pending.archiveSessions) || pending.archiveSessions.length === 0)
+      && (!Array.isArray(pending.rooms) || pending.rooms.length === 0))
+
+  async function runPendingDeleteCleanup(botId, botName, pending, { recordExtraSessions } = {}) {
+    if (isPendingCleanupEmpty(pending)) return { changed: false, empty: true }
+    let changed = false
+    if (pending.coordWorks === true) {
+      const stopRes = await stopCoordWorks({
+        botId,
+        reason: `${botName} was deleted from the team before it could finish.`,
+        by: 'roster:deleteBot:recover',
+        deletingBotId: botId,
+        deletingBotName: botName,
+      }).catch(error => ({ error }))
+      const extraWorkers = await Promise.resolve(rt.retireWorkers?.(botId))
+        .catch(() => []) ?? []
+      const validExtra = extraWorkers.filter(sid => typeof sid === 'string' && sid !== '')
+      if (validExtra.length > 0) {
+        const sids = new Set(Array.isArray(pending.archiveSessions) ? pending.archiveSessions : [])
+        for (const sid of validExtra) sids.add(sid)
+        pending.archiveSessions = [...sids]
+        recordExtraSessions?.(validExtra)
+        changed = true
+      }
+      if (stopRes?.error === undefined) {
+        delete pending.coordWorks
+        changed = true
+      }
+    }
+    if (Array.isArray(pending.rooms) && pending.rooms.length > 0) {
+      const remainingRooms = []
+      for (const item of pending.rooms) {
+        const room = rt.roomOf?.(item.roomId)
+        if (room === undefined) {
+          changed = true
+          continue
+        }
+        if (item.wasAdmin === true) rt.goalAdminCleared?.(room, 'the admin was deleted')
+        rt.goalMemberRemoved?.(room, botId)
+        rt.cancelMemberTasks?.(room, botId, 'Bot was deleted')
+        let roomFailed = false
+        await rt.forgetBotRoomReports?.(botId, [room])
+          .catch((error) => {
+            roomFailed = true
+            rt.warn('ds-bot: pending room-report cleanup for deleted Bot %s failed: %s', botName, error)
+          })
+        try {
+          await followMemberNames([room])
+        } catch (error) {
+          roomFailed = true
+          rt.warn('ds-bot: pending group-name update after deleting %s failed: %s', botName, error)
+        }
+        if (roomFailed) remainingRooms.push(item)
+        else changed = true
+      }
+      if (remainingRooms.length === 0) delete pending.rooms
+      else pending.rooms = remainingRooms
+    }
+    if (pending.secrets === true) {
+      try {
+        await rt.forgetBotSecrets(botId)
+        delete pending.secrets
+        changed = true
+      } catch (error) {
+        rt.warn('ds-bot: pending secret cleanup for deleted Bot %s failed: %s', botName, error)
+      }
+    }
+    if (Array.isArray(pending.archiveSessions) && pending.archiveSessions.length > 0) {
+      const ownedByActive = collectActiveOwnedSessionIds()
+      const remainingSessions = []
+      for (const sid of pending.archiveSessions) {
+        if (typeof sid !== 'string' || sid === '' || ownedByActive.has(sid)) {
+          changed = true
+          continue
+        }
+        let archived = true
+        await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
+          .catch((error) => {
+            archived = false
+            rt.warn('ds-bot: pending session archive %s for deleted Bot %s failed: %s', sid, botName, error)
+          })
+        if (archived) {
+          changed = true
+          try {
+            rt.releaseSession?.(sid, { reason: 'bot-deleted' })
+          } catch (error) {
+            rt.warn('ds-bot: pending session release %s for deleted Bot %s failed: %s', sid, botName, error)
+          }
+        } else {
+          remainingSessions.push(sid)
+        }
+      }
+      if (remainingSessions.length === 0) delete pending.archiveSessions
+      else pending.archiveSessions = remainingSessions
+    }
+    return { changed, empty: isPendingCleanupEmpty(pending) }
+  }
+
+  let drainingDeleteCleanups = null
+  function drainPendingDeleteCleanups() {
+    if (drainingDeleteCleanups !== null) return drainingDeleteCleanups
+    drainingDeleteCleanups = (async () => {
+      if (rt.readOnly?.() !== undefined) return
+      const entries = [...(state.deletedBots ?? [])].filter(entry => !isPendingCleanupEmpty(entry?.pendingCleanup))
+      if (entries.length === 0) return
+      for (const entry of entries) {
+        if (rt.readOnly?.() !== undefined) return
+        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) continue
+        let lease
+        try {
+          lease = captureWriteLease('roster/drain-pending-delete-cleanup')
+        } catch {
+          return
+        }
+        const live = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, entry))
+        if (live === undefined || isPendingCleanupEmpty(live.pendingCleanup)) continue
+        if (Object.hasOwn(state.bots ?? {}, entry.id)) {
+          delete live.pendingCleanup
+          await rt.save(lease === undefined ? undefined : { lease }).catch(() => {})
+          continue
+        }
+        const pendingCopy = structuredClone(live.pendingCleanup)
+        const extraSessionIds = []
+        const { changed, empty } = await runPendingDeleteCleanup(entry.id, entry.name || entry.id, pendingCopy, {
+          recordExtraSessions: sids => extraSessionIds.push(...sids),
+        })
+        if (!isSameLease(lease)) return
+        const stillLive = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, entry))
+        if (stillLive === undefined) continue
+        if (extraSessionIds.length > 0) {
+          const merged = new Set(stillLive.sessionIds ?? [])
+          for (const sid of extraSessionIds) merged.add(sid)
+          stillLive.sessionIds = [...merged]
+        }
+        if (empty) {
+          delete stillLive.pendingCleanup
+        } else if (changed) {
+          stillLive.pendingCleanup = pendingCopy
+        }
+        if (changed || empty || extraSessionIds.length > 0) {
+          await rt.save(lease === undefined ? undefined : { lease })
+            .catch(err => rt.warn('ds-bot: saving pending delete cleanup for %s failed: %s', entry.name || entry.id, err))
+        }
+      }
+    })().finally(() => {
+      drainingDeleteCleanups = null
+    })
+    return drainingDeleteCleanups
+  }
+
   function toPendingPurge(entry) {
     return {
       id: entry.id,
@@ -3459,6 +3729,7 @@ export function install(rt) {
       ...(entry.avatarImageFile === undefined ? {} : { avatarImageFile: entry.avatarImageFile }),
       ...(Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0 ? { sessionIds: entry.sessionIds } : {}),
       ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}),
+      ...(!isPendingCleanupEmpty(entry.pendingCleanup) ? { pendingCleanup: structuredClone(entry.pendingCleanup) } : {}),
     }
   }
 
@@ -3472,6 +3743,11 @@ export function install(rt) {
   async function finishPurgeCleanup(record, lease) {
     const purgedEntries = new Map([[record.id, record]])
     if (!isSameLease(lease)) return
+    if (!isPendingCleanupEmpty(record.pendingCleanup)) {
+      await runPendingDeleteCleanup(record.id, record.name || record.id, structuredClone(record.pendingCleanup))
+        .catch(err => rt.warn('ds-bot: pending delete cleanup during purge for %s failed: %s', record.name || record.id, err))
+      if (!isSameLease(lease)) return
+    }
     removePendingPurge(record)
     clearPurgedPrivateArchivePaths(purgedEntries)
     const unreferencedSessionIds = Array.isArray(record.sessionIds) && record.sessionIds.length > 0
@@ -3721,6 +3997,7 @@ export function install(rt) {
       ? undefined
       : new Set(allowedEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
     if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
+    await drainPendingDeleteCleanups()
     await drainPendingPurges()
     if (purgingOps.size > 0) {
       await Promise.allSettled(purgingOps.values())
@@ -3873,5 +4150,6 @@ export function install(rt) {
   rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
     if (readOnly) return
     for (const room of staleRooms) void retitleRoom(room)
+    void drainPendingDeleteCleanups().catch(err => rt.warn('ds-bot: pending delete cleanup failed: %s', err))
   })
 }

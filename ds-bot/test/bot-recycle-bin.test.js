@@ -4188,6 +4188,12 @@ test('deleteBot records knownWorkerParts and late retireWorkers sessionIds on de
   // Simulate both a pre-existing worker session (known before saveForDelete) and a
   // concurrently bound worker session returned only by retireWorkers post-commit.
   host.rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    readonly: false,
+    transaction: fn => fn(),
+    listWorks: () => [],
+    listCalls: () => [],
+    listWaits: () => [],
     workers: {
       list: botId => (botId === 'vault'
         ? [{ id: 'w-1', sessionId: 'worker-known-1', previousSessions: ['worker-prev-0'] }]
@@ -5283,6 +5289,256 @@ test('pre-commit deleteBot abort preserves browser hold, initiative timing, and 
   assert.equal(host.rt.workedSince('worker', beforeTurnEnded), false, 'initiative timing must clear after deleteBot commits')
   assert.equal(host.rt.isComputerBusy('worker'), false, 'computer-use runtime state must clear after deleteBot commits')
 })
+
+test('deleteBot persists pendingCleanup before saveForDelete and startup recovery drains armed sessions, secrets, and group goal/tasks after a crash', async (t) => {
+  const initialState = {
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      // Another active Bot whose session must never be archived even if tampered into pendingCleanup.
+      live: { id: 'live', name: 'Live', role: '', instructions: '', sessionId: 'live-sess', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'crashed',
+        name: 'Crashed',
+        role: 'Ops',
+        instructions: 'Watch alerts',
+        deletedAt: Date.now() - 60_000,
+        sessionId: 'crashed-part-2',
+        sessionIds: ['crashed', 'crashed-part-2', 'crashed-group-sess'],
+        pendingCleanup: {
+          secrets: true,
+          coordWorks: true,
+          archiveSessions: ['crashed', 'crashed-part-2', 'crashed-group-sess', 'live-sess', '__proto__'],
+          rooms: [{ roomId: 'room-1', wasAdmin: true }, { roomId: '__proto__' }],
+        },
+      },
+    ],
+    rooms: {
+      'room-1': {
+        id: 'room-1',
+        name: 'Ops Room',
+        members: ['chief'],
+        admin: null,
+        sessions: { chief: 'room-1-chief' },
+        goal: {
+          title: 'Ship release',
+          status: 'active',
+          current: 0,
+          revision: 1,
+          stages: [
+            {
+              title: 'Stage 1',
+              tasks: [
+                { id: 'gt-1', botId: 'crashed', title: 'Deploy', status: 'working' },
+              ],
+            },
+          ],
+        },
+        tasks: {
+          't-1': { id: 't-1', botId: 'crashed', title: 'Check logs', status: 'active', startedAt: Date.now() - 1000 },
+        },
+      },
+    },
+  }
+
+  const host = startHost(initialState)
+  t.after(() => host.stop())
+
+  const archivedCalls = []
+  const origArchive = host.ctx.workspaceRegistry.archiveSession
+  host.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    archivedCalls.push({ sid, opts })
+    return origArchive(sid, opts)
+  }
+  const forgottenSecretBots = []
+  const origForgetSecrets = host.rt.forgetBotSecrets
+  host.rt.forgetBotSecrets = async (botId) => {
+    forgottenSecretBots.push(botId)
+    return origForgetSecrets(botId)
+  }
+
+  await host.rt.load()
+  await host.rt.purgeExpiredDeletedBots()
+
+  // Verify every deleted session (direct + group) was archived with stopActivity: true, while live-sess was untouched.
+  for (const sid of ['crashed', 'crashed-part-2', 'crashed-group-sess']) {
+    const call = archivedCalls.find(item => item.sid === sid)
+    assert.ok(call, `startup recovery must archive ${sid}`)
+    assert.equal(call.opts?.stopActivity, true, `startup recovery must pass stopActivity: true for ${sid}`)
+  }
+  assert.equal(archivedCalls.some(item => item.sid === 'live-sess'), false, 'must never archive a session owned by a live Bot')
+  assert.ok(forgottenSecretBots.includes('crashed'), 'startup recovery must wipe pending secrets')
+
+  // Verify group goal was paused (wasAdmin), goal task annotated, and member task cancelled.
+  const room = host.rt.roomOf('room-1')
+  assert.equal(room.goal.status, 'paused', 'active group goal must pause when deleted admin cleanup recovers')
+  assert.equal(room.goal.stages[0].tasks[0].status, 'pending')
+  assert.equal(room.tasks['t-1'].status, 'cancelled', 'open member task must cancel during crash recovery')
+
+  // Verify pendingCleanup is cleared on disk after recovery completes.
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const entry = (disk.deletedBots ?? []).find(item => item.id === 'crashed')
+  assert.ok(entry, 'crashed Bot remains in Recently deleted until expired/purged')
+  assert.equal(entry.pendingCleanup, undefined, 'pendingCleanup must be cleared from disk once drained')
+})
+
+test('restoreBot and purgeDeletedBot flush pendingCleanup when a Bot was deleted right before a crash', async (t) => {
+  // 1. Immediate restore after crashed delete: strips pendingCleanup and still flushes secrets + room goal/tasks.
+  const hostRestore = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now() - 10_000,
+        sessionId: 'alpha',
+        sessionIds: ['alpha'],
+        pendingCleanup: {
+          secrets: true,
+          archiveSessions: ['alpha'],
+          rooms: [{ roomId: 'room-a', wasAdmin: true }],
+        },
+      },
+    ],
+    rooms: {
+      'room-a': {
+        id: 'room-a',
+        name: 'Room A',
+        members: ['chief'],
+        admin: null,
+        sessions: { chief: 'room-a-chief' },
+        goal: { title: 'Goal A', status: 'active', current: 0, revision: 1, stages: [{ title: 'S1', tasks: [] }] },
+        tasks: { 'ta-1': { id: 'ta-1', botId: 'alpha', title: 'Task A', status: 'active', startedAt: Date.now() - 1000 } },
+      },
+    },
+  })
+  t.after(() => hostRestore.stop())
+  const restoredSecretsFlushed = []
+  const origForgetRestore = hostRestore.rt.forgetBotSecrets
+  hostRestore.rt.forgetBotSecrets = async (botId) => {
+    restoredSecretsFlushed.push(botId)
+    return origForgetRestore(botId)
+  }
+  await hostRestore.rt.load()
+  // Re-attach pendingCleanup to simulate restore racing ahead of background startup drain.
+  const alphaEntry = hostRestore.rt.state.deletedBots.find(item => item.id === 'alpha')
+  alphaEntry.pendingCleanup = { secrets: true, rooms: [{ roomId: 'room-a', wasAdmin: true }] }
+  hostRestore.rt.roomOf('room-a').goal.status = 'active'
+  hostRestore.rt.roomOf('room-a').tasks['ta-1'].status = 'active'
+  restoredSecretsFlushed.length = 0
+
+  const restored = await hostRestore.rt.restoreBot('alpha')
+  assert.equal(restored.bot.pendingCleanup, undefined, 'restored Bot must never retain pendingCleanup')
+  assert.deepEqual(restoredSecretsFlushed, ['alpha'], 'restoreBot must flush pending secrets cleanup')
+  assert.equal(hostRestore.rt.roomOf('room-a').goal.status, 'paused', 'restoreBot must flush pending admin goal pause')
+  assert.equal(hostRestore.rt.roomOf('room-a').tasks['ta-1'].status, 'cancelled', 'restoreBot must cancel pending member tasks')
+
+  // 2. Immediate purge after crashed delete: still archives sessions with stopActivity: true and wipes secrets.
+  const hostPurge = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'beta',
+        name: 'Beta',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now() - 10_000,
+        sessionId: 'beta',
+        sessionIds: ['beta'],
+      },
+    ],
+  })
+  t.after(() => hostPurge.stop())
+  await hostPurge.rt.load()
+  const betaEntry = hostPurge.rt.state.deletedBots.find(item => item.id === 'beta')
+  betaEntry.pendingCleanup = { secrets: true, archiveSessions: ['beta'] }
+
+  const purgeArchived = []
+  const purgeSecrets = []
+  hostPurge.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    purgeArchived.push({ sid, opts })
+  }
+  hostPurge.rt.forgetBotSecrets = async (botId) => {
+    purgeSecrets.push(botId)
+  }
+
+  await hostPurge.rt.purgeDeletedBot('beta')
+  assert.ok(purgeArchived.some(item => item.sid === 'beta' && item.opts?.stopActivity === true), 'purgeDeletedBot must archive pending sessions with stopActivity: true')
+  assert.deepEqual(purgeSecrets, ['beta'], 'purgeDeletedBot must wipe pending secrets')
+})
+
+test('deleteBot surfaces cleanupWarnings for stopCoordWorks, retireWorkers, releaseBot, forgetBotRoomReports, and archiveSession failures', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      worker: { id: 'worker', name: 'Worker', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    rooms: {
+      'room-w': {
+        id: 'room-w',
+        name: 'Work Room',
+        members: ['chief', 'worker'],
+        admin: 'chief',
+        sessions: { chief: 'room-w-chief', worker: 'room-w-worker' },
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  host.rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    readonly: false,
+    transaction: () => { throw new Error('coord stop failed') },
+    listWorks: () => [],
+    listCalls: () => [],
+    listWaits: () => [],
+    workers: { list: () => [] },
+  })
+  host.rt.retireWorkers = async () => { throw new Error('retire workers failed') }
+  host.rt.releaseBot = async () => { throw new Error('release bot failed') }
+  host.rt.forgetBotRoomReports = async () => { throw new Error('room reports failed') }
+  host.ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'worker') throw new Error('archive session failed')
+  }
+
+  const res = await host.rt.deleteBot('worker')
+  assert.ok(res && Array.isArray(res.warnings), 'deleteBot must return warnings when core cleanup steps fail')
+  for (const expected of [
+    'coord stop failed',
+    'retire workers failed',
+    'release bot failed',
+    'room reports failed',
+    'archive session failed',
+  ]) {
+    assert.ok(res.warnings.some(msg => msg.includes(expected)), `cleanupWarnings must include "${expected}", got: ${JSON.stringify(res.warnings)}`)
+  }
+
+  // Failed archiveSession and coordWorks/rooms must remain persisted in pendingCleanup for retry.
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const deleted = (disk.deletedBots ?? []).find(entry => entry.id === 'worker')
+  assert.ok(deleted?.pendingCleanup, 'failed post-commit cleanup steps must remain in pendingCleanup on disk')
+  assert.equal(deleted.pendingCleanup.coordWorks, true)
+  assert.ok(deleted.pendingCleanup.archiveSessions.includes('worker'))
+  assert.ok(deleted.pendingCleanup.rooms.some(item => item.roomId === 'room-w'))
+  assert.equal(deleted.pendingCleanup.secrets, undefined, 'succeeded secrets cleanup must be cleared from pendingCleanup')
+})
+
 
 
 
