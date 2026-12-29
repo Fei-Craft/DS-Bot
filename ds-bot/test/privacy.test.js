@@ -9026,6 +9026,106 @@ test('PR #4632 R8 R14: closure locks for newline statement boundary and uncondit
   assert.ok((readVar(plainGroup.endState.localVars, 'n') || []).includes('bb'), 'non-conditional string group write keeps bb concat')
 })
 
+test('PR #4632 R8 R15: MF1 sibling argument frames of conditional command inherit command condition', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Whitespace-separated or adjacent argument groups belong to the SAME skipped Write-Output call.
+  const attacks = [
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\')($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') $($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output ($z=\'q\') ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output ($z=\'q\') $($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') ($w=\'r\') ($f=\'x\'); ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'sibling argument groups of skipped command must inherit conditional (real path is ./' + P + '): ' + JSON.stringify(leaked))
+
+  // Post-guard unit locks (run after fix; pre-fix stops at guard above):
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const unionFlow = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') ($f=\'x\'; $h=$f)', env.project, {}, opts)
+  assert.ok((readVar(unionFlow.endState.localVars, 'f') || []).includes('1'), 'second argument frame write must union old value 1: ' + JSON.stringify(readVar(unionFlow.endState.localVars, 'f')))
+  const plainFlow = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Output ($z=\'q\') ($f=\'x\')', env.project, {}, opts)
+  assert.deepEqual(readVar(plainFlow.endState.localVars, 'f'), ['x'], 'unconditional command second argument must stay exact overwrite')
+})
+
+test('PR #4632 R8 R15: MF2 escaped backtick-hash in PowerShell is literal and does not hide following commands', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // In PowerShell backtick escapes #, so `# is a literal '#' argument and '; Get-Content' still executes.
+  const attacks = [
+    '$f=\'1\'; Write-Output `#x; ' + r13Tail(),
+    '$f=\'1\'; Write-Output `#; ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'escaped backtick-hash must not turn rest of line into a comment (real path is ./' + P + '): ' + JSON.stringify(leaked))
+})
+
+test('PR #4632 R8 R15: MF3 PowerShell block comments preserve chain continuation across lines', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const attacks = [
+    '$f=\'1\'; Write-Error \'skip\' && <# c #>\n($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && <# multi\nline #>\n($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || <# c #>\n$($f=\'x\'); ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'PowerShell <# ... #> trivia must not consume pending chain (real path is ./' + P + '): ' + JSON.stringify(leaked))
+})
+
+test('PR #4632 R8 R15: closure locks for argument region statement boundaries and unescaped comments', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r15-closure-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+
+  // After newline or ';' following a closed command argument, the next group is a NEW non-conditional statement.
+  for (const script of [
+    '$f=\'1\'; Write-Output ($f=\'b\')\n($f=\'x\')',
+    '$f=\'1\'; Write-Output ($f=\'b\'); ($f=\'x\')',
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\')\n($f=\'x\')',
+  ]) {
+    const fl = privacyExports.analyzeShellFlow(script, project, {}, opts)
+    assert.deepEqual(readVar(fl.endState.localVars, 'f'), ['x'], 'group after statement boundary must not inherit argument condition: ' + script)
+  }
+  const lineComment = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Output \'ok\' # note\n($f=\'b\')', project, {}, opts)
+  assert.deepEqual(readVar(lineComment.endState.localVars, 'f'), ['b'], 'unescaped # comment line stays non-conditional statement boundary')
+})
+
 
 
 

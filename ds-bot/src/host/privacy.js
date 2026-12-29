@@ -3292,7 +3292,7 @@ function decodeAnsiCEscape(text, slashIdx) {
   return { decoded: `\\${nextCh}`, consumed: 2 }
 }
 
-function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion } = {}) {
+function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion, powerShell = false } = {}) {
   const events = []
   let current = []
   let segStart = -1
@@ -3314,16 +3314,24 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   const activeCmdEventByDepth = new Map()
   let subshellDepth = 0
   let pendingChainSep = ''
+  let currentArgOwnerIdx = -1
+  const argOwnerStack = []
   const pushSubshell = (kind = 'subshell') => {
     const grouping = kind === 'group'
     const chainSep = pendingChainSep
+    const argOwnerIdx = currentArgOwnerIdx
+    argOwnerStack.push(argOwnerIdx)
     pendingChainSep = ''
-    events.push({ kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}), ...(chainSep ? { chainSep } : {}) })
+    const ev = { kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}), ...(chainSep ? { chainSep } : {}) }
+    if ((grouping || kind === 'subst') && argOwnerIdx >= 0) ev.argOwnerIdx = argOwnerIdx
+    events.push(ev)
+    currentArgOwnerIdx = -1
     subshellDepth += 1
     afterSubstClose = false
   }
   const popSubshell = () => {
     events.push({ kind: 'pop' })
+    currentArgOwnerIdx = argOwnerStack.length > 0 ? argOwnerStack.pop() : -1
     subshellDepth = Math.max(0, subshellDepth - 1)
     for (const depth of [...activeCmdEventByDepth.keys()]) {
       if (depth > subshellDepth) activeCmdEventByDepth.delete(depth)
@@ -3559,6 +3567,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         ...(pendingChainSep ? { chainSep: pendingChainSep } : {}),
       }
       events.push(ev)
+      currentArgOwnerIdx = (nextSep === '(' || nextSep === '$(') ? events.length - 1 : -1
       pendingChainSep = ''
       if (!activeCmdEventByDepth.has(subshellDepth)) activeCmdEventByDepth.set(subshellDepth, ev)
       // Only claim pending brace words created at this subshell depth so inner `$(...)`
@@ -3574,11 +3583,14 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       }
       current = []
       segStart = -1
-    } else if (nextSep === '&&' || nextSep === '||') {
-      pendingChainSep = nextSep
-    } else if (nextSep === '' || nextSep === ';' || nextSep === '|' || nextSep === '&') {
-      // Chain RHS allows newline trivia ([newlines]); only real statement/pipeline boundaries clear pending.
-      pendingChainSep = ''
+    } else {
+      if (nextSep === '&&' || nextSep === '||') {
+        pendingChainSep = nextSep
+      } else if (nextSep === '' || nextSep === ';' || nextSep === '|' || nextSep === '&') {
+        // Chain RHS allows newline trivia ([newlines]); only real statement/pipeline boundaries clear pending.
+        pendingChainSep = ''
+      }
+      if (nextSep !== '(' && nextSep !== '$(') currentArgOwnerIdx = -1
     }
     if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r'
       || nextSep === '|' || nextSep === '&&' || nextSep === '||' || nextSep === '&') {
@@ -3763,7 +3775,24 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       quote = ch
       continue
     }
-    if (ch === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()`]/.test(text[i - 1]))) {
+    if (powerShell && ch === '`' && text[i + 1] === '#') {
+      // PowerShell backtick escapes '#': literal argument text, never a comment or substitution frame.
+      startToken(i)
+      markBraceLiteral('#')
+      buf += '#'
+      prevUnquotedDollar = false
+      prevUnquotedDotLen = -1
+      i += 1
+      continue
+    }
+    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0) {
+      // PowerShell block comment <# ... #> is whitespace trivia: never emit cmd or clear pending chain.
+      if (hasToken) flushToken()
+      const blockEnd = text.indexOf('#>', i + 2)
+      i = blockEnd === -1 ? text.length : blockEnd + 1
+      continue
+    }
+    if (ch === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
       // Unquoted line comment at word start: skip trivia up to (not including) the line break.
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
       continue
@@ -6462,7 +6491,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   let loopDepth = 0
   const branchStack = []
   let prevSep = ''
-  let pendingArgGroupCond = false
+  const cmdConditionalByIdx = new Map()
   let cwdUncertain = initialUncertain
   let uncertainCwdBlocked = false
   let andFallback = null
@@ -6497,7 +6526,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
   }
 
-  const events = parseShellFlow(rawText, { braceExpansion, posixEscape })
+  const events = parseShellFlow(rawText, { braceExpansion, posixEscape, powerShell })
   // Pre-gather PowerShell assignments from RAW source text so parenthesized RHS operands
   // (`$f = $a + ($b)`, `$f = ($a)+$b`) are evaluated as one expression instead of being split
   // into `$f = $a +` plus separate shell-group events by the POSIX-oriented flow tokenizer.
@@ -6536,14 +6565,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   let psBlockIdx = 0
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
-    const argGroupCond = pendingArgGroupCond
-    pendingArgGroupCond = false
     if (event.kind === 'push') {
       const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
+      const argOwnerCond = groupOnly && event.argOwnerIdx !== undefined && cmdConditionalByIdx.get(event.argOwnerIdx) === true
       const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
         && groupCondStack[groupCondStack.length - 1] === true
       const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
-      groupCondStack.push(groupOnly && (argGroupCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
+      groupCondStack.push(groupOnly && (argOwnerCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
       pushGroupOnly.push(groupOnly)
       if (groupOnly) {
         prevSep = ''
@@ -7036,7 +7064,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (!openedAndChainCd && nextSep !== '&&') {
       restoreAndFallback()
     }
-    pendingArgGroupCond = conditional && (nextSep === '(' || nextSep === '$(')
+    cmdConditionalByIdx.set(evIdx, conditional)
     prevSep = nextSep
   }
   restoreAndFallback()
@@ -7852,20 +7880,19 @@ export function install(rt) {
       let loopDepth = 0
       const branchStack = []
       let prevSep = ''
-      let pendingArgGroupCond = false
-      const events = parseShellFlow(segmentText, { braceExpansion, posixEscape })
+      const cmdConditionalByIdx = new Map()
+      const events = parseShellFlow(segmentText, { braceExpansion, posixEscape, powerShell })
       const psBlocks = powerShell && depth < 3 ? extractPowerShellScriptBlocks(segmentText) : []
       let psBlockIdx = 0
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
-        const argGroupCond = pendingArgGroupCond
-        pendingArgGroupCond = false
         if (event.kind === 'push') {
           const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
+          const argOwnerCond = groupOnly && event.argOwnerIdx !== undefined && cmdConditionalByIdx.get(event.argOwnerIdx) === true
           const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
             && groupCondStack[groupCondStack.length - 1] === true
           const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
-          groupCondStack.push(groupOnly && (argGroupCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
+          groupCondStack.push(groupOnly && (argOwnerCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
           pushGroupOnly.push(groupOnly)
           if (groupOnly) {
             prevSep = ''
@@ -7935,7 +7962,7 @@ export function install(rt) {
           }
           if (expandedLine.length > 0) add(expandedLine.join(' '))
         }
-        pendingArgGroupCond = conditional && (nextSep === '(' || nextSep === '$(')
+        cmdConditionalByIdx.set(evIdx, conditional)
         prevSep = nextSep
       }
       return localVars
