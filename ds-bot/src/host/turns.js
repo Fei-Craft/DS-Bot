@@ -10,6 +10,7 @@ import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -480,7 +481,7 @@ export function install(rt) {
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...((alone || given?.duty) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...((alone || given?.duty || isWorkerResultSource(info)) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...given,
       ...(byUser ? { byUser: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
@@ -3006,6 +3007,16 @@ export function install(rt) {
   // DSH tool/call events: mirror them onto the live turn so the group clock, work
   // grace, tool count and status views see what the CLI is doing.
   const noteLocalAgentEvent = (id, event) => {
+    if (rt.workerOwners?.has(id)) {
+      if (event?.type === 'idle' || event?.type === 'thought') rt.noteWorkerActivity?.(id, undefined, event.type === 'thought')
+      else if ((event?.type === 'activity' || event?.type === 'status') && event.team !== true) {
+        const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+        const shown = event.team !== false && localTeamCall(text) ? '' : rt.redactWorkerText?.(id, text) ?? text
+        const doing = localActivityOf(shown)
+        if (doing !== undefined) rt.noteWorkerActivity?.(id, event.waiting === true ? { ...doing, waiting: true } : doing, false, event.type === 'activity' ? text : undefined)
+      }
+      return
+    }
     const entry = live.get(id)
     if (entry?.turn === undefined || event === undefined) return
     entry.local = true
@@ -3362,16 +3373,18 @@ export function install(rt) {
     return merged
   }
 
-  const doingOf = (entry, groupSessionId) => {
+  // `redact` is a Worker's own scope. Secrets go before a cut could leave half of one.
+  const doingOf = (entry, groupSessionId, redact) => {
     const call = [...(entry.calls?.values() ?? [])].at(-1)
-    const sanitize = value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+    const sanitize = redact === undefined ? value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+      : value => (typeof value === 'string' ? redact(value) : value)
     if (call === undefined) {
       if (entry.localDoing === undefined) return {}
       const { since, ...local } = entry.localDoing
-      return { ...sanitize(local), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
+      return { ...(redact === undefined ? sanitize(local) : { ...local, note: sanitize(local.note) }), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
     }
     const toolSince = Number.isFinite(call.since) ? { toolSince: call.since } : {}
-    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
+    if ((groupSessionId !== undefined || redact !== undefined) && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
     try { args = JSON.parse(call.args || '{}') } catch { args = {} }
@@ -4805,6 +4818,8 @@ export function install(rt) {
       ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
       ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
       ...(source.via !== undefined ? { via: source.via } : {}),
+      ...(source.trust ? { trust: source.trust } : {}),
+      ...(source.trustResolved === true ? { trustResolved: true } : {}),
       ...(source.resultOnly ? { resultOnly: true } : {}),
       ...(source.again ? { again: true } : {}),
       ...(source.stopped ? { stopped: true } : {}),
@@ -4845,6 +4860,8 @@ export function install(rt) {
         ...(source.goal !== undefined ? { goal: source.goal } : {}),
         ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
         ...(source.via !== undefined ? { via: source.via } : {}),
+        ...(source.trust ? { trust: source.trust } : {}),
+        ...(source.trustResolved === true ? { trustResolved: true } : {}),
       })
       rt.roomRelayTaken?.(roomId, source.exchangeId)
       return
@@ -5153,6 +5170,7 @@ export function install(rt) {
     } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
       queueRoomMessage(rt.roomOf(id).id, {
         text: reminderText(textOf(event.data.content)),
+        schedule: true,
         ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
       })
     } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {

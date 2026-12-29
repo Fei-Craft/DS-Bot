@@ -198,6 +198,8 @@ export function install(rt) {
   let startupRecovery = null
   let migratedLegacy = false
   let disposed = false
+  /** @type {Set<AbortController>} */
+  const activeStartupControllers = new Set()
   const offLockTakeover = rt.onLockTakeover?.(({ ready }) => {
     if (ready && !disposed) {
       void adoptLiveWork({ lazy: true }).catch(error => rt.warn('ds-bot: adopting work after lock takeover failed: %s', error))
@@ -206,6 +208,11 @@ export function install(rt) {
   rt.ctx?.effect?.(() => () => {
     disposed = true
     offLockTakeover?.()
+    const error = Object.assign(new Error('Host disposed during startup recovery'), { code: 'HOST_DISPOSED' })
+    for (const controller of activeStartupControllers) {
+      try { controller.abort(error) } catch {}
+    }
+    activeStartupControllers.clear()
   }, 'ds-bot: resume lifecycle')
 
   // DSH 0.3.0 ships an optional `@deepseek-ai/dsh-session-auto-resume` bundle that
@@ -717,12 +724,14 @@ export function install(rt) {
       const tracked = coordDb.getForegroundWork(bot.id)?.meta?.directTurn
       if (!tracked || rt.chatOf?.(bot.id) !== tracked.sessionId || rt.live?.get(tracked.sessionId)?.turn !== undefined) continue
       const { sessionId, turn } = tracked
+      const controller = new AbortController()
+      activeStartupControllers.add(controller)
       try {
         let userInput = false
         let resumeInput = false
         let endedTurn
         let foundStart = false
-        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
         for await (const event of rt.eventsBackwards(sessionId, signal, HISTORY_SCAN_PAGES)) {
           if (event.type === 'session/end-seed' && event.data?.inherited === true) break
           if (event.type === 'turn/end') {
@@ -744,11 +753,14 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        if (disposed || controller.signal.aborted) break
         if (rt.isCorruptSessionError?.(error)) {
           await rt.noteCorruptSession?.(sessionId, error)
         } else {
           rt.warn?.('ds-bot: checking interrupted foreground turn for %s failed: %s', sessionId, error?.message ?? error)
         }
+      } finally {
+        activeStartupControllers.delete(controller)
       }
     }
     return recoveries
@@ -903,12 +915,26 @@ export function install(rt) {
 
       const deliveryStatusTimeoutMs = () => Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
       const queryStartupDeliveryStatus = async (sessionId, query) => {
+        if (disposed) {
+          throw Object.assign(new Error('Host disposed during startup recovery'), { code: 'HOST_DISPOSED', sessionId })
+        }
         const timeoutMs = deliveryStatusTimeoutMs()
         const controller = new AbortController()
+        activeStartupControllers.add(controller)
         let timer
+        let onAbort
+        const queryPromise = Promise.resolve().then(() => rt.queryDeliveryStatus(sessionId, query, { signal: controller.signal }))
+        queryPromise.catch(() => {})
         return Promise.race([
-          rt.queryDeliveryStatus(sessionId, query, { signal: controller.signal }),
+          queryPromise,
           new Promise((_, reject) => {
+            onAbort = () => {
+              reject(controller.signal.reason ?? Object.assign(
+                new Error(`Delivery status check for ${sessionId} aborted`),
+                { code: 'HOST_DISPOSED', sessionId },
+              ))
+            }
+            controller.signal.addEventListener('abort', onAbort, { once: true })
             timer = setTimeout(() => {
               const error = Object.assign(
                 new Error(`Delivery status check for ${sessionId} did not finish within ${timeoutMs}ms`),
@@ -917,8 +943,13 @@ export function install(rt) {
               controller.abort(error)
               reject(error)
             }, timeoutMs)
+            timer.unref?.()
           }),
-        ]).finally(() => clearTimeout(timer))
+        ]).finally(() => {
+          clearTimeout(timer)
+          if (onAbort !== undefined) controller.signal.removeEventListener('abort', onAbort)
+          activeStartupControllers.delete(controller)
+        })
       }
       const reconcileInterruptedDelivery = async (work, sessionId, query) => {
         let deliveryStatus
@@ -1107,7 +1138,7 @@ export function install(rt) {
               ...reconciled,
             })
           }
-        } else if (reconciled.action === 'yielded' || deliveryStatus?.consumed === true) {
+        } else if (deliveryStatus?.consumed === true || deliveryStatus?.status === 'completed') {
           rt.markWorkDeliveredPairs?.(work, work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0, sessionId)
         }
       }
@@ -1166,11 +1197,29 @@ export function install(rt) {
           : (Number.isInteger(work.activeTurn) ? { turn: work.activeTurn } : undefined)
 
         if (!query) {
+          if (work.status === 'stopping') {
+            if (work.kind === 'foreground') {
+              coordDb.recoverStrandedForegroundWork?.(work.workId, { reason: 'restart_stopping_foreground', allowStopping: true })
+            } else {
+              const settled = coordDb.settleWork({
+                workId: work.workId,
+                outcome: 'stopped',
+                force: true,
+                error: { code: 'work/stopped', message: 'Stopped before host restart' },
+              })
+              if (settled.settled) rt.emitWorkSettled?.({ outcome: 'stopped', ...settled })
+            }
+            continue
+          }
           // Direct-dispatched `task` works without a durable delivery key or unread inbox messages
           // (e.g. legacy `state.json` left-over tasks) cannot be replayed via `kickScheduler`; let
           // `reconcileTasksAfterRestart` inspect and settle them as `interrupted`.
           if (work.kind === 'task' && coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length === 0) {
             if (emptyWorkShell(coordDb, work)) dropEmptyShell(coordDb, work)
+            continue
+          }
+          if (work.kind === 'foreground') {
+            coordDb.recoverStrandedForegroundWork?.(work.workId, { reason: 'restart_no_delivery_key' })
             continue
           }
           if (emptyWorkShell(coordDb, work)) {
@@ -1307,7 +1356,29 @@ export function install(rt) {
             if (target !== undefined) pendingSecretTargetIds.add(target.targetId)
           }
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds })
+        // Pending question/view cards are the only live owners of `user_question`
+        // waits: a wait whose card is gone from both maps can never be answered and
+        // would leave its work parked in `waiting` forever after a restart.
+        const pendingQuestionCards = []
+        for (const [sessionId, card] of Object.entries(rt.state.questions ?? {})) {
+          if (card === undefined || card === null) continue
+          const cardId = typeof card.id === 'string' && card.id !== '' ? card.id : undefined
+          pendingQuestionCards.push({
+            cardKind: 'question',
+            ...(cardId === undefined ? { targetId: `question:${sessionId}` } : { cardId }),
+            ...(typeof card.callId === 'string' && card.callId !== '' ? { callId: card.callId } : {}),
+          })
+        }
+        for (const [sessionId, card] of Object.entries(rt.state.views ?? {})) {
+          if (card === undefined || card === null) continue
+          const viewId = typeof card.id === 'string' && card.id !== '' ? card.id : undefined
+          pendingQuestionCards.push({
+            cardKind: 'view',
+            ...(viewId === undefined ? { targetId: `view:${sessionId}` } : { cardId: viewId }),
+            ...(typeof card.callId === 'string' && card.callId !== '' ? { callId: card.callId } : {}),
+          })
+        }
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds, pendingQuestionCards })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
