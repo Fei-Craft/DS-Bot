@@ -692,6 +692,26 @@ test('Unified right sidebar coexists across Details, Side chat, Files, Preview, 
     assert.equal(snap.view, 'details')
     assert.equal(snap.rightPanel, null)
 
+    // A file opened from a Worker Session goes back to it, whatever else is open.
+    for (const others of [[], ['files']]) {
+      if (others.length > 0) team.actions.openFiles()
+      team.actions.openWorker('b1', { id: 'w1', title: 'Draft' })
+      team.actions.openFile('src/app.js')
+      assert.equal(probe.render().props.view, 'workspace')
+      team.actions.closeWorkspaceTab(appPreviewId)
+      snap = probe.render().props
+      assert.equal(snap.view, 'worker')
+      assert.equal(team.snapshots.ui().worker, 'w1')
+      assert.deepEqual(plain(snap.rightPanel?.tabs ?? []), others)
+    }
+    // Once that Worker's tab is closed, there is nothing to go back to.
+    team.actions.openFile('src/app.js')
+    team.actions.closeWorker('b1', 'w1')
+    team.actions.closeWorkspaceTab(appPreviewId)
+    assert.equal(probe.render().props.view, 'workspace')
+    team.actions.closeWorkspaceTab('files')
+    assert.equal(probe.render().props.view, 'details')
+
     team.actions.openFiles()
     team.actions.openFile('src/app.js')
     team.actions.closeWorkspaceTab(appPreviewId)

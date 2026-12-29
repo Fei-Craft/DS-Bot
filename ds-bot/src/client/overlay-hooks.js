@@ -1,19 +1,43 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { acquireInert, releaseInert } from './inert.js'
 
-export { acquireInert, releaseInert }
-export { collectFocusableControls, hasRelevantModalMutation, settingsOwnsKeyboard, useModalFocusTrap } from './overlay-focus.js'
-
-const useSafeLayoutEffect = (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof useLayoutEffect === 'function')
+export const useSafeLayoutEffect = (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof useLayoutEffect === 'function')
   ? useLayoutEffect
   : useEffect
 
+// Ref-counted inert locks shared across SettingsTour and foreground modals
+// (ShortcutsDialog, PresetConfigModal, etc.) so overlapping mount/unmount and
+// MutationObserver timing never clobbers another modal's background isolation.
+const inertLocks = new WeakMap()
+
+export function acquireInert(element) {
+  if (!element || typeof element !== 'object') return
+  const existing = inertLocks.get(element)
+  if (existing) {
+    existing.count += 1
+    element.inert = true
+    return
+  }
+  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) })
+  element.inert = true
+}
+
+export function releaseInert(element) {
+  if (!element || typeof element !== 'object') return
+  const existing = inertLocks.get(element)
+  if (!existing) return
+  existing.count -= 1
+  if (existing.count <= 0) {
+    inertLocks.delete(element)
+    element.inert = existing.initial
+  }
+}
+
 export function useInert(ref, active) {
   useSafeLayoutEffect(() => {
-    const el = ref.current
-    if (!active || !el) return undefined
-    acquireInert(el)
-    return () => releaseInert(el)
+    const element = ref.current
+    if (!active || !element) return undefined
+    acquireInert(element)
+    return () => releaseInert(element)
   }, [ref, active])
 }
 
@@ -44,6 +68,22 @@ export const CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION
 const escapeLayers = []
 export function hasEscapeLayer() {
   return escapeLayers.length > 0
+}
+
+// True when Settings owns the active keyboard modal layer (not covered by another
+// non-leaving modal dialog such as ShortcutsDialog, PresetModal, or a DSH modal).
+export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefined' ? null : document) {
+  if (dialog && dialog.isConnected === false) return false
+  if (!doc || typeof doc.querySelectorAll !== 'function') return true
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+    if (modal === dialog) continue
+    if (dialog && typeof dialog.contains === 'function' && dialog.contains(modal)) continue
+    // `dialog` may be a box inside its own modal, like the Settings window's pages.
+    if (dialog && typeof modal.contains === 'function' && modal.contains(dialog)) continue
+    if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+    return false
+  }
+  return true
 }
 const topEscapeLayer = () => {
   let top = null

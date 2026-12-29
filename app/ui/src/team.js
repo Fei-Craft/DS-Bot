@@ -692,7 +692,11 @@ export function createTeam({ onPluginsChange } = {}) {
       const inheritsCollapse = isNewTab && isPreviewTabId(tabId) && fromCollapsed
       const collapsedPreviewTabs = nextPanel.tabs.filter(id => prev.collapsedPreviewTabs.includes(id) || (inheritsCollapse && id === tabId))
       const details = state.details ?? fallbackId
-      const nextRightPanel = { ...nextPanel, collapsedPreviewTabs }
+      const nextRightPanel = {
+        ...nextPanel, collapsedPreviewTabs,
+        // Closing it goes back to the Worker Session it was opened from.
+        ...(state.view === 'worker' ? { openedFrom: { ...prev.openedFrom, [tabId]: state.worker } } : {}),
+      }
       saveSessionWorkspace(shown.getSnapshot() ?? fallbackSubject, nextRightPanel)
       return {
         ...state,
@@ -1063,12 +1067,17 @@ export function createTeam({ onPluginsChange } = {}) {
           const remaining = prev.tabs.filter(id => id !== targetId)
           const nextPreviews = { ...prev.previews }
           if (isPreviewTabId(targetId)) delete nextPreviews[targetId]
+          const { [targetId]: from, ...openedFrom } = prev.openedFrom ?? {}
+          const owner = snap.byId?.[state.details]?.id ?? snap.roomsById?.[state.details]?.id
+          const back = state.view === 'workspace' && prev.tab === targetId && (state.workerTabs?.[owner] ?? []).some(tab => tab.id === from)
+            ? { view: 'worker', worker: from } : null
           if (remaining.length > 0) {
             const nextRightPanel = syncActivePreviewFields({
               ...prev,
               tabs: remaining,
               tab: prev.tab === targetId ? remaining[remaining.length - 1] : prev.tab,
               previews: nextPreviews,
+              openedFrom,
               collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
               ...(targetId === 'changes' ? { changes: null } : {}),
               ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
@@ -1077,9 +1086,11 @@ export function createTeam({ onPluginsChange } = {}) {
             return {
               ...state,
               rightPanel: nextRightPanel,
+              ...back,
             }
           }
           saveSessionWorkspace(shown.getSnapshot(), null)
+          if (back) return { ...state, rightPanel: null, ...back }
           if (state.view !== 'workspace') return { ...state, rightPanel: null }
           const subjectId = state.details
           const bot = subjectId ? snap.byId?.[subjectId] : undefined
