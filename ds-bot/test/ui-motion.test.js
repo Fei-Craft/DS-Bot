@@ -296,8 +296,14 @@ test('targeted reduced-motion rules override base animations in cascade order', 
   )
   assertRuleAfter(
     islandSrc,
+    /:where\(\.bt-live-wave\s+i\)\{[^}]*--bt-level/,
+    findMediaRuleIndex(islandSrc, /:where\(\.bt-live-wave\s+i\)\{--bt-level:\s*0\}/),
+    'island.js .bt-live-wave i --bt-level @media',
+  )
+  assertRuleAfter(
+    islandSrc,
     waveBase,
-    islandSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-live-wave\s+i\{animation:\s*none\}/),
+    islandSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-live-wave\s+i\{animation:\s*none;\s*--bt-level:\s*0\}/),
     'island.js .bt-live-wave i effects=reduced|off',
   )
 })

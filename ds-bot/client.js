@@ -52191,8 +52191,8 @@ var ISLAND_CSS = `
 .bt-live-panel .bt-seg>.bt-thumb{border-radius:6px}
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
-@media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
-body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-live-wave i{animation:none}
+@media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-live-wave i){--bt-level:0}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-live-wave i{animation:none;--bt-level:0}
 `;
 
 // src/client/ui/layers.js
@@ -52918,7 +52918,10 @@ function HoverTip({
     if (inRect(x, y, p)) return true;
     if (!t2) return false;
     const [a, b2] = tipSide === "top" ? [p, t2] : [t2, p];
-    return x >= Math.min(p.left, t2.left) && x <= Math.max(p.right, t2.right) && y >= a.bottom && y <= b2.top;
+    if (y < a.bottom || y > b2.top) return false;
+    const span = b2.top - a.bottom;
+    const f = span > 0 ? (y - a.bottom) / span : 0.5;
+    return x >= a.left + (b2.left - a.left) * f && x <= a.right + (b2.right - a.right) * f;
   };
   useEscape(() => closeNow("escape"), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react20.useLayoutEffect)(() => {
@@ -52943,6 +52946,10 @@ function HoverTip({
       ptr.current.over = false;
       scheduleHoverClose();
     };
+    const onOut = (e) => {
+      const next = e?.relatedTarget;
+      if (!next || next.tagName === "IFRAME" || next.tagName === "WEBVIEW") onLeave();
+    };
     const onVis = () => {
       if (document.hidden) onLeave();
     };
@@ -52955,6 +52962,7 @@ function HoverTip({
       [window, "scroll", hide, true],
       [window, "pointerdown", hide, true],
       [window, "pointermove", onMove, { passive: true }],
+      [window, "pointerout", onOut],
       [window, "blur", onLeave],
       [document.documentElement, "mouseleave", onLeave],
       [document, "visibilitychange", onVis]

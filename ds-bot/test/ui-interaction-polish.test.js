@@ -515,6 +515,39 @@ test('HoverTip stays open when pointer bridges onto tooltip via pointermove, per
   await wait(120)
   tree = render(Single, {})
   assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'tooltip unmounts cleanly after blur')
+
+  // Trapezoid gap bridge rejects coordinates far outside the trigger near the trigger edge,
+  // and pointerout to null / IFRAME schedules close so hovered tooltips cannot linger over iframes.
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 324, top: 170, bottom: 194, width: 224, height: 24 }) }
+  // Near the trigger edge (y=199, f=5/6), x=120 is well outside the trapezoid (~183..241) and closes.
+  wrap().props.onMouseLeave({ clientX: 120, clientY: 199 })
+  await wait(85)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'wide overhang near trigger edge must not keep tooltip open')
+  await wait(120)
+  tree = render(Single, {})
+
+  // Entering an embedded iframe (pointerout with relatedTarget IFRAME or null) closes a hovered tooltip.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 324, top: 170, bottom: 194, width: 224, height: 24 }) }
+  wrap().props.onMouseLeave({ clientX: 212, clientY: 182 })
+  emitWindow('pointerout', { relatedTarget: { tagName: 'IFRAME' } })
+  await wait(85)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'pointerout into an iframe must schedule tooltip close')
+  await wait(120)
+  tree = render(Single, {})
+  assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'tooltip unmounts after iframe pointerout exit fade')
 })
 
 test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {

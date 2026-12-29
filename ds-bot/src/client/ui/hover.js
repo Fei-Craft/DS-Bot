@@ -270,7 +270,10 @@ export function HoverTip({
     if (inRect(x, y, p)) return true
     if (!t) return false
     const [a, b] = tipSide === 'top' ? [p, t] : [t, p]
-    return x >= Math.min(p.left, t.left) && x <= Math.max(p.right, t.right) && y >= a.bottom && y <= b.top
+    if (y < a.bottom || y > b.top) return false
+    const span = b.top - a.bottom
+    const f = span > 0 ? (y - a.bottom) / span : 0.5
+    return x >= a.left + (b.left - a.left) * f && x <= a.right + (b.right - a.right) * f
   }
 
   useEscape(() => closeNow('escape'), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
@@ -297,6 +300,10 @@ export function HoverTip({
       ptr.current.over = false
       scheduleHoverClose()
     }
+    const onOut = (e) => {
+      const next = e?.relatedTarget
+      if (!next || next.tagName === 'IFRAME' || next.tagName === 'WEBVIEW') onLeave()
+    }
     const onVis = () => { if (document.hidden) onLeave() }
     if (ptr.current.xy) {
       const [x, y] = ptr.current.xy
@@ -307,6 +314,7 @@ export function HoverTip({
       [window, 'scroll', hide, true],
       [window, 'pointerdown', hide, true],
       [window, 'pointermove', onMove, { passive: true }],
+      [window, 'pointerout', onOut],
       [window, 'blur', onLeave],
       [document.documentElement, 'mouseleave', onLeave],
       [document, 'visibilitychange', onVis],
