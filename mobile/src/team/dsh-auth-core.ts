@@ -98,13 +98,13 @@ export function createDshAuthClient(deps: {
   }
 
   const notifyUi = () => {
-    for (const listener of [...uiListeners]) {
+    for (const listener of Array.from(uiListeners)) {
       try { listener() } catch {}
     }
   }
 
   const notifyAuth = () => {
-    for (const listener of [...authListeners]) {
+    for (const listener of Array.from(authListeners)) {
       try { listener() } catch {}
     }
     notifyUi()

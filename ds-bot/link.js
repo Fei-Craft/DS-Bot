@@ -4301,7 +4301,7 @@ var DshApiClient = class {
       accept: "application/json",
       ...init.body !== void 0 ? { "content-type": "application/json" } : {},
       ...bearerToken ? { authorization: `Bearer ${bearerToken}` } : {},
-      ...init.headers ?? {}
+      ...init.headers
     };
     try {
       const response = await this.fetchFn(`${this.baseUrl}${path}`, {
