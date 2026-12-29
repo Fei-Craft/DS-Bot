@@ -38,11 +38,11 @@ function closeTopUiModal(uiSnap, actions) {
   if (uiSnap.palette) { actions.closePalette?.(); return true }
   if (uiSnap.groupSearch) { actions.closeGroupSearch?.(); return true }
   if (uiSnap.releaseNotes) { actions.closeReleaseNotes?.(); return true }
+  if (uiSnap.announcements) { actions.closeAnnouncements?.(); return true }
   if (uiSnap.memory) { actions.closeMemory?.(); return true }
   if (uiSnap.settings) { actions.closeSettings?.(); return true }
   if (uiSnap.newChat) { (actions.closeNewChat ?? actions.closeOverlay)?.(); return true }
   if (uiSnap.exchange) { (actions.closeExchange ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.voice) { actions.closeVoice?.(); return true }
   if (uiSnap.signIn) { actions.closeSignIn?.(); return true }
   if (uiSnap.inbox) { actions.closeInbox?.(); return true }
   return false

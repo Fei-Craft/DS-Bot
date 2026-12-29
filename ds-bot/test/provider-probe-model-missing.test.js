@@ -75,6 +75,35 @@ test('normalized authentication blocks missing-model claims without a status', a
   assert.equal(result.modelMissing, undefined)
 })
 
+test('wrapped errors preserve auth, rate limit and server diagnostics', async () => {
+  for (const fields of [{ status: 403 }, { statusCode: '500' }, { type: 'rate_limit_error' }, { status: 429 }]) {
+    const payload = JSON.stringify({ error: { ...fields, code: 'model_not_found', message: 'model not found' } })
+    for (const sse of [true, false]) {
+      const result = await probeHttpModel({
+        baseURL: 'https://example.invalid/v1', api: 'openai-completions', model: model.id,
+        fetchImpl: async () => new Response(sse ? 'data: ' + payload + '\n\n' : payload,
+          { headers: { 'content-type': sse ? 'text/event-stream' : 'application/json' } }),
+      })
+      assert.equal(result.modelMissing, undefined)
+      assert.equal(result.error, 'model not found')
+    }
+  }
+})
+
+test('stream status and route diagnostics take precedence over model text', async () => {
+  for (const failure of [
+    { statusCode: 403, message: 'model_not_found' },
+    { message: 'Request failed with status code 429: model_not_found' },
+    { message: 'Upstream returned 500: model not found' },
+    { message: 'HTTP/1.1 403: model not found' },
+    { message: "404 Route to model 'manual' not found" },
+    { message: '404 The endpoint for the model is not found' },
+  ]) {
+    const result = await probeStreamModel({ llm: { stream() { throw failure } }, provider: 'test', model })
+    assert.equal(result.modelMissing, undefined, failure.message)
+  }
+})
+
 test('pinned Responses adapter matches direct HTTP diagnostics', async t => {
   let response
   const requests = []

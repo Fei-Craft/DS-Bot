@@ -3,6 +3,8 @@
 // request shapes isolated from provider settings persistence in `providers.js`.
 
 import { maskSecrets } from '../shared/secret-mask.js'
+import { readBoundedText } from '../shared/http-bounded-text.js'
+import { stableCacheKey } from './cache-key.js'
 import { sanitizeMaxTokens } from './provider-schema.js'
 
 export const PROBE_TIMEOUT_MS = 20_000
@@ -11,6 +13,27 @@ const MAX_LISTING_BODY_BYTES = 4 * 1024 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
 const MAX_ERROR_CHARS = 240
 const TEST_MAX_TOKENS = 16
+const OPENCODE_SESSION_HEADER = 'x-opencode-session'
+const OPENCODE_PROVIDERS = new Set(['opencode', 'opencode-go'])
+const OPENCODE_HOST = 'opencode.ai'
+
+function isOpenCodeRoute(provider, baseURL) {
+  if (typeof provider === 'string' && OPENCODE_PROVIDERS.has(provider)) return true
+  if (typeof baseURL !== 'string' || baseURL === '') return false
+  try {
+    return new URL(baseURL).hostname === OPENCODE_HOST
+  } catch {
+    return false
+  }
+}
+
+function probeSessionId(provider, model) {
+  return stableCacheKey(
+    'provider-test',
+    typeof provider === 'string' && provider !== '' ? provider : 'unknown',
+    typeof model === 'string' ? model : '',
+  )
+}
 
 const capacity = (...candidates) => {
   for (const value of candidates) {
@@ -39,15 +62,15 @@ export function sanitizeProbeError(raw, secret) {
 }
 
 const PROVIDER_ERROR_HEAD = /^\s*[^{}\r\n]{0,128}?\bapi\s+error\s*\(\s*([45]\d\d)\s*\)\s*:\s*/i
-const STATUS_HEAD = /^\s*(?:(?:provider\s+)?answered\s+|HTTP[_ ]?)?([45]\d\d)(?:\s*:\s*|\s+|$)/i
+const STATUS_HEAD = /^\s*(?:(?:provider\s+)?(?:answered|returned|status(?:\s+code)?|error\s+code|HTTP(?:\/[\d.]+)?)[:_ =]+)?([45]\d\d)(?:\s*:\s*|\s+|$)/i
 
 export function statusFromError(error) {
-  const direct = error?.status ?? error?.failure?.status
+  const direct = Number(error?.status ?? error?.statusCode ?? error?.failure?.status ?? error?.failure?.statusCode)
   if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct
   const message = typeof error?.message === 'string' ? error.message : String(error ?? '')
   const match = PROVIDER_ERROR_HEAD.exec(message)
     ?? STATUS_HEAD.exec(message)
-    ?? /\b(?:answered\s+|HTTP[_ ]?)([45]\d\d)\b/i.exec(message)
+    ?? /\b(?:(?:answered|returned|status(?:\s+code)?|error\s+code|HTTP(?:\/[\d.]+)?)[:_ =]+)([45]\d\d)\b/i.exec(message)
     ?? /^HTTP_([45]\d\d)$/i.exec(String(error?.code ?? ''))
   return match ? Number(match[1]) : undefined
 }
@@ -76,49 +99,8 @@ function isTimeoutError(error, signal) {
   return error?.code === 'TIMEOUT' || error?.name === 'TimeoutError' || error?.name === 'AbortError'
 }
 
-async function readBoundedText(response, maxBytes, { rejectOverflow = false, firstSseEvent = false } = {}) {
-  const declared = Number(response.headers?.get?.('content-length') ?? Number.NaN)
-  if (rejectOverflow && Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel?.().catch(() => {})
-    throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-  }
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = typeof response.text === 'function' ? await response.text() : ''
-    if (rejectOverflow && Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-    }
-    return text.slice(0, maxBytes)
-  }
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      const byteLength = value?.byteLength ?? 0
-      if (total + byteLength > maxBytes) {
-        if (rejectOverflow) {
-          throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-        }
-        const remaining = maxBytes - total
-        if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: false })
-        break
-      }
-      total += byteLength
-      text += decoder.decode(value, { stream: true })
-      if (firstSseEvent && /(?:^|\r?\n)data:\s*\S[\s\S]*?\r?\n\r?\n/.test(text)) break
-    }
-    text += decoder.decode()
-  } finally {
-    await reader.cancel().catch(() => {})
-  }
-  return text
-}
+const FIRST_SSE_EVENT_RE = /(?:^|\r?\n)data:\s*\S[\s\S]*?\r?\n\r?\n/
 
-// Some gateways (e.g. FastAPI) wrap a human-readable message in a detail object.
-// Do not search arbitrary JSON or validation arrays for model-like text.
 function detailMessage(detail) {
   return nonEmpty(detail, detail?.message, detail?.detail)
 }
@@ -157,7 +139,7 @@ function identifiesMissingModel(status, detail, code, type) {
   const message = String(detail ?? '').trim()
   if (String(type ?? '').toLowerCase() === 'not_found_error' && /^model:\s+\S+/i.test(message)) return true
   // In "endpoint for this model is not found", the missing resource is the route.
-  if (/(?<![\w-])(?:endpoints?|routes?|paths?|urls?|methods?)(?![\w-])[^\r\n.!?]{0,80}\bfor\s+(?:this\s+)?model\b/i.test(message)) return false
+  if (/(?<![\w-])(?:endpoints?|routes?|paths?|urls?|methods?)(?![\w-])[^\r\n.!?]{0,80}\bmodels?\b/i.test(message)) return false
   return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:is\s+)?not found)\b|(?<![\w/-])models\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
 }
 
@@ -174,6 +156,13 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
   try { parsed = JSON.parse(text) } catch { /* plain text is supported below */ }
   if (Array.isArray(parsed)) parsed = parsed[0]
   const error = parsed?.error
+  for (const value of [parsed?.status, parsed?.statusCode, error?.status, error?.statusCode, parsed?.code, error?.code]) {
+    if (/^[1-5][0-9]{2}$/.test(String(value)) && ![400, 404].includes(Number(value))) return false
+    if (/^(?:permission_denied|unauthenticated|resource_exhausted|unavailable|internal)$/i.test(String(value))) return false
+  }
+  for (const value of [parsed?.type, error?.type, rawType, parsed?.code, error?.code, rawCode]) {
+    if (/^(?:authentication|permission|rate_limit|overloaded|api|server|quota|authorization|billing|timeout)(?:_error)?$/i.test(String(value))) return false
+  }
   const detail = extractApiError(text) ?? (parsed === undefined ? text : undefined)
   return identifiesMissingModel(status, detail, error?.code ?? parsed?.code ?? rawCode, error?.type ?? parsed?.type ?? rawType)
 }
@@ -280,10 +269,13 @@ export async function fetchDeepSeekListing({ baseURL, apiKey, signal, fetchImpl 
     break
   }
   if (!response.ok) {
-    const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+    const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
     throw Object.assign(new Error(formatHttpFailure(response.status, errText, apiKey)), { code: 'DISCOVERY_FAILED', status: response.status })
   }
-  const text = await readBoundedText(response, MAX_LISTING_BODY_BYTES, { rejectOverflow: true })
+  const text = await readBoundedText(response, MAX_LISTING_BODY_BYTES, {
+    onOverflow: 'throw',
+    overflowError: () => Object.assign(new Error(`Response exceeded ${MAX_LISTING_BODY_BYTES} bytes`), { code: 'DISCOVERY_FAILED' }),
+  })
   let parsed
   try {
     parsed = JSON.parse(text)
@@ -293,7 +285,7 @@ export async function fetchDeepSeekListing({ baseURL, apiKey, signal, fetchImpl 
   return parseDeepSeekListing(parsed)
 }
 
-function buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens = false }) {
+function buildProbeRequest({ provider, baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens = false }) {
   const base = baseURL.replace(/\/+$/, '')
   const headers = new Headers()
   if (extraHeaders && typeof extraHeaders === 'object' && !Array.isArray(extraHeaders)) {
@@ -303,6 +295,10 @@ function buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCo
   }
   headers.set('content-type', 'application/json')
   headers.set('accept', 'application/json')
+  if (isOpenCodeRoute(provider, baseURL) && !headers.has(OPENCODE_SESSION_HEADER)) {
+    const sessionId = probeSessionId(provider || OPENCODE_HOST, model)
+    if (sessionId !== undefined) headers.set(OPENCODE_SESSION_HEADER, sessionId)
+  }
   if (api === 'anthropic-messages') {
     const root = base.endsWith('/v1') ? base.slice(0, -3) : base
     headers.set('anthropic-version', ANTHROPIC_VERSION)
@@ -349,9 +345,9 @@ function shouldRetryMaxCompletionTokens(errText) {
   return /unsupported|not\s+supported|use\s+['"`]?max_completion_tokens|instead/i.test(errText)
 }
 
-export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeaders, model, signal, fetchImpl = globalThis.fetch }) {
+export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: extraHeaders, model, signal, fetchImpl = globalThis.fetch }) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const req = buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens: attempt === 1 })
+    const req = buildProbeRequest({ provider, baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens: attempt === 1 })
     let response
     try {
       response = await fetchImpl(req.url, {
@@ -371,7 +367,7 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
     }
     const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase()
     if (!response.ok) {
-      const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+      const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
       if (attempt === 0 && api === 'openai-completions' && response.status === 400 && shouldRetryMaxCompletionTokens(errText) && !signal?.aborted) {
         continue
       }
@@ -388,14 +384,15 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
       return { ok: false, code: 'INVALID_RESPONSE', error: 'The endpoint returned HTML instead of an API response; check the endpoint URL' }
     }
     if (contentType.includes('text/event-stream')) {
-      const chunkText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { firstSseEvent: true }).catch(() => '')
+      const chunkText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, {
+        onOverflow: 'truncate',
+        stopWhen: text => FIRST_SSE_EVENT_RE.test(text),
+      }).catch(() => '')
       const sseError = extractSseError(chunkText)
-      if (sseError !== undefined) {
-        return { ok: false, code: 'SERVER', ...(sseError.modelMissing ? { modelMissing: true } : {}), error: sanitizeProbeError(sseError.detail, apiKey) }
-      }
+      if (sseError !== undefined) return { ok: false, code: 'SERVER', ...(sseError.modelMissing ? { modelMissing: true } : {}), error: sanitizeProbeError(sseError.detail, apiKey) }
       return { ok: true }
     }
-    const bodyText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+    const bodyText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
     if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(bodyText)) {
       return { ok: false, code: 'INVALID_RESPONSE', error: 'The endpoint returned HTML instead of an API response; check the endpoint URL' }
     }
@@ -417,9 +414,10 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
   return { ok: false, code: 'INVALID_REQUEST', error: 'HTTP 400' }
 }
 
-export async function probeStreamModel({ llm, provider, model, signal, secret }) {
+export async function probeStreamModel({ llm, provider, model, signal, secret, isPiAi = false }) {
   let sawOutput = false
   let finish
+  const sessionId = isPiAi === true ? probeSessionId(provider, model) : undefined
   try {
     const iterable = llm.stream({
       provider,
@@ -427,6 +425,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret })
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }],
       tools: [],
       maxTokens: TEST_MAX_TOKENS,
+      ...(sessionId !== undefined ? { sessionId } : {}),
       purpose: 'provider-test',
       signal,
     })
