@@ -128,11 +128,6 @@ const initialSystemLanguage = refreshSystemTag
   }), INITIAL_SYSTEM_LANG_WAIT_MS)
   : Promise.resolve()
 
-const renderPane = (name, el) => {
-  document.documentElement.lang = appLocale.getLocale().active
-  root.render(h(ChatErrorBoundary, { name, variant: 'pane' }, el))
-}
-
 void initialSystemLanguage.then(async () => {
   const initialLang = appLocale.getLocale().active
   const initialLoad = initialLang === guessedLang
@@ -141,7 +136,8 @@ void initialSystemLanguage.then(async () => {
   await waitWithin(initialLoad, INITIAL_LOCALE_WAIT_MS)
   if (isQuickAssistantView) {
     const { QuickAssistantApp } = await import('./quick-assistant.js')
-    renderPane('quick-assistant', h(QuickAssistantApp))
+    document.documentElement.lang = appLocale.getLocale().active
+    root.render(h(ChatErrorBoundary, { name: 'quick-assistant', variant: 'pane' }, h(QuickAssistantApp)))
     return false
   }
   // Start the team store immediately before first render (without blocking FCP) so
@@ -174,7 +170,8 @@ void initialSystemLanguage.then(async () => {
       throw err
     })
   ))
-  renderPane('app', h(App, { initialTeam }))
+  document.documentElement.lang = appLocale.getLocale().active
+  root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
   const runDeferredBoot = () => {
