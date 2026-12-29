@@ -3313,9 +3313,12 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   const pendingBraceWordOwners = []
   const activeCmdEventByDepth = new Map()
   let subshellDepth = 0
+  let pendingChainSep = ''
   const pushSubshell = (kind = 'subshell') => {
     const grouping = kind === 'group'
-    events.push({ kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}) })
+    const chainSep = pendingChainSep
+    pendingChainSep = ''
+    events.push({ kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}), ...(chainSep ? { chainSep } : {}) })
     subshellDepth += 1
     afterSubstClose = false
   }
@@ -3553,8 +3556,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         startOffset: segStart === -1 ? endOffset : segStart,
         endOffset,
         ...(afterSubstClose ? { afterSubst: true } : {}),
+        ...(pendingChainSep ? { chainSep: pendingChainSep } : {}),
       }
       events.push(ev)
+      pendingChainSep = ''
       if (!activeCmdEventByDepth.has(subshellDepth)) activeCmdEventByDepth.set(subshellDepth, ev)
       // Only claim pending brace words created at this subshell depth so inner `$(...)`
       // non-file commands (e.g. `printf`/`echo`) never steal outer cross-substitution words.
@@ -3569,6 +3574,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       }
       current = []
       segStart = -1
+    } else if (nextSep === '&&' || nextSep === '||') {
+      pendingChainSep = nextSep
+    } else if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r' || nextSep === '|' || nextSep === '&') {
+      pendingChainSep = ''
     }
     if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r'
       || nextSep === '|' || nextSep === '&&' || nextSep === '||' || nextSep === '&') {
@@ -6524,7 +6533,8 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
       const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
         && groupCondStack[groupCondStack.length - 1] === true
-      groupCondStack.push(groupOnly && (parentGroupCond || prevSep === '&&' || prevSep === '||'))
+      const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
+      groupCondStack.push(groupOnly && (parentGroupCond || entrySep === '&&' || entrySep === '||'))
       pushGroupOnly.push(groupOnly)
       if (groupOnly) {
         prevSep = ''
@@ -6577,10 +6587,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     const bases = cwdSet.size > 0 ? [...cwdSet] : [undefined]
-    const inPipeline = prevSep === '|' || nextSep === '|'
+    const cmdPrevSep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
+    const inPipeline = cmdPrevSep === '|' || nextSep === '|'
     const groupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
       && groupCondStack[groupCondStack.length - 1] === true
-    const conditional = groupCond || prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0
+    const conditional = groupCond || cmdPrevSep === '&&' || cmdPrevSep === '||' || inPipeline || branchDepth > 0
 
     // Handle `for VAR in W1 W2 ...` iteration bindings across all candidate words.
     const isForHeader = isForLoopHeader(event, rawTokens, { braceExpansion })
@@ -7840,7 +7851,8 @@ export function install(rt) {
           const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
           const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
             && groupCondStack[groupCondStack.length - 1] === true
-          groupCondStack.push(groupOnly && (parentGroupCond || prevSep === '&&' || prevSep === '||'))
+          const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
+          groupCondStack.push(groupOnly && (parentGroupCond || entrySep === '&&' || entrySep === '||'))
           pushGroupOnly.push(groupOnly)
           if (groupOnly) {
             prevSep = ''
@@ -7879,7 +7891,8 @@ export function install(rt) {
         }
         const groupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
           && groupCondStack[groupCondStack.length - 1] === true
-        const conditional = groupCond || prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
+        const cmdPrevSep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
+        const conditional = groupCond || cmdPrevSep === '&&' || cmdPrevSep === '||' || cmdPrevSep === '|' || branchDepth > 0
         if (isForLoopHeader(event, rawTokens, { braceExpansion })) {
           const ft = forLoopHeaderTokens(rawTokens)
           const loopVar = ft[1].value
