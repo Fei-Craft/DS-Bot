@@ -2378,3 +2378,33 @@ test('PR #4530 R16b: M5 host environment variables resolve in nested arithmetic 
   assert.deepEqual(await pub.run('bash', { command: 'echo $(( $(echo $HOME) ))', workdir: pub.project }), { ran: true })
   assert.deepEqual(await pub.run('bash', { command: 'echo $(( $(echo 1) ))', workdir: pub.project }), { ran: true })
 })
+
+test('PR #4530 R16c: unquoted heredoc literal quotes do not swallow command substitutions', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    "cat <<EOF\nDon't forget\n$(cat ../../../diary/notes.txt)\nEOF",
+    'cat <<EOF\nSay "hi\n$(cat ../../../diary/notes.txt)\nEOF',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'literal quotes in unquoted heredoc body must not hide command substitution: ' + JSON.stringify({ command, res }))
+  }
+  assert.deepEqual(await priv.run('bash', { command: "cat <<'EOF'\nDon't forget\n$(cat ../../../diary/notes.txt)\nEOF", workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R16c: arithmetic expansion inside nested command substitution preserves following commands', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    'echo $(( $(echo $(( 1 + 2 )); cat ../../../diary/notes.txt) ))',
+    'echo $(( $(echo "$(( 1 + 2 ))"; cat ../../../diary/notes.txt) ))',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'arithmetic expansion inside nested $(...) must not close substitution early: ' + JSON.stringify({ command, res }))
+  }
+  assert.deepEqual(await priv.run('bash', { command: 'echo $(( $(echo $(( 1 + 2 )) ))', workdir: priv.project }), { ran: true })
+})

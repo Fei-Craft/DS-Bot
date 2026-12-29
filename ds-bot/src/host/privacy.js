@@ -1380,14 +1380,16 @@ function scanBalancedArithParens(text, openIdx, hasDollar) {
   return null
 }
 
-function extractArithNestedSubstBodies(text) {
+function extractArithNestedSubstBodies(text, { heredocBody = false } = {}) {
   const out = []
   if (typeof text !== 'string' || text.length === 0) return out
   let outerQuote = null
   let j = 0
   while (j < text.length) {
     const c = text[j]
-    if (outerQuote === "'") {
+    if (heredocBody) {
+      if (c === '\\') { j += 2; continue }
+    } else if (outerQuote === "'") {
       if (c === "'") outerQuote = null
       j += 1
       continue
@@ -1400,8 +1402,8 @@ function extractArithNestedSubstBodies(text) {
       if (c === '"') { outerQuote = null; j += 1; continue }
     } else {
       if (c === '\\') { j += 2; continue }
-      if (c === "'") { outerQuote = "'"; j += 1; continue }
-      if (c === '"') { outerQuote = '"'; j += 1; continue }
+      if (!heredocBody && c === "'") { outerQuote = "'"; j += 1; continue }
+      if (!heredocBody && c === '"') { outerQuote = '"'; j += 1; continue }
     }
     if (c === '`') {
       let k = j + 1
@@ -1426,7 +1428,8 @@ function extractArithNestedSubstBodies(text) {
           if (ch === '\\') { k += 1; continue }
           if (ch === '"') { top.quote = null; continue }
           if (ch === '$' && text[k + 1] === '(') {
-            if (text[k + 2] !== '(') frames.push({ parenDepth: 0, quote: null })
+            if (text[k + 2] === '(') { frames.push({ parenDepth: 1, quote: null }); k += 2; continue }
+            frames.push({ parenDepth: 0, quote: null })
             k += 1
           }
           continue
@@ -1442,7 +1445,8 @@ function extractArithNestedSubstBodies(text) {
           continue
         }
         if (ch === '$' && text[k + 1] === '(') {
-          if (text[k + 2] !== '(') frames.push({ parenDepth: 0, quote: null })
+          if (text[k + 2] === '(') { frames.push({ parenDepth: 1, quote: null }); k += 2; continue }
+          frames.push({ parenDepth: 0, quote: null })
           k += 1
           continue
         }
@@ -4265,7 +4269,7 @@ export function parseShellFlow(text, options = {}) {
           for (const seg of segments) {
             if (!seg.h.quoted && hDepth < 4) {
               const bodyText = text.slice(seg.bodyStart, seg.bodyEnd)
-              for (const sub of extractArithNestedSubstBodies(bodyText)) subTexts.push(sub)
+              for (const sub of extractArithNestedSubstBodies(bodyText, { heredocBody: true })) subTexts.push(sub)
             }
           }
           i = pos - 1
