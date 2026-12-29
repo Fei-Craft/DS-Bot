@@ -75267,14 +75267,22 @@ var localModelLabel = (model) => model.id === "default" && isLocalRoute(model.re
 function useLocalAgents(wanted) {
   const [view, setView] = (0, import_react52.useState)(null);
   const [scanning, setScanning] = (0, import_react52.useState)(false);
+  const [error, setError] = (0, import_react52.useState)(false);
   const genRef = (0, import_react52.useRef)(0);
   const load = (endpoint) => {
     const mine = ++genRef.current;
     setScanning(true);
+    setError(false);
     return call(endpoint).then((next) => {
-      if (genRef.current === mine) setView(next);
+      if (genRef.current === mine) {
+        setView(next);
+        setError(false);
+      }
     }).catch(() => {
-      if (genRef.current === mine) setView((prev) => prev ?? { detected: [], profiles: [], custom: [] });
+      if (genRef.current === mine) {
+        setError(true);
+        setView((prev) => prev ?? { detected: [], profiles: [], custom: [] });
+      }
     }).finally(() => {
       if (genRef.current === mine) setScanning(false);
     });
@@ -75300,7 +75308,7 @@ function useLocalAgents(wanted) {
     ...profiles,
     ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))
   ];
-  return { agents, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
+  return { agents, known: view !== null, scanning, error, refresh: () => load("local-agent-refresh") };
 }
 var shortVersion = (version2) => {
   if (!version2) return "";
@@ -99173,9 +99181,11 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     return draftRouting;
   });
   const workMode = routing.workMode ?? defaultWorkMode;
+  const apiModels = modelsFor(roster.models);
   const defaultModel = startModel(roster);
   const draftModelValid = isUsableApiModel(roster.models, initialDraft2?.model);
   const [model, setModel] = (0, import_react94.useState)(() => draftModelValid ? initialDraft2.model : defaultModel);
+  const [modelPickedNeedsKey, setModelPickedNeedsKey] = (0, import_react94.useState)(false);
   const [agentModel, setAgentModel] = (0, import_react94.useState)(() => initialDraft2?.agentModel ?? "");
   const [ownLook, setOwnLook] = (0, import_react94.useState)(() => Boolean(initialDraft2?.ownLook));
   const [effort, setEffort] = (0, import_react94.useState)(() => draftModelValid ? initialDraft2?.effort : void 0);
@@ -99203,10 +99213,22 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     if (inline && initialDraft2) onDraftChange?.(null);
   }, []);
   const local = mode === "local";
-  const invalidAgentModel = agentModel !== "" && localAgents.known && !localAgents.agents.some((agent) => agent.route === routeOf(agentModel));
+  const selectedApiModel = model ? apiModels.find((item) => item.ref === model) : void 0;
+  const invalidModel = Boolean(model) && (!selectedApiModel || selectedApiModel.needsKey === true && !modelPickedNeedsKey);
+  const localAgentsVerified = localAgents.known && !localAgents.error;
+  const invalidAgentModel = agentModel !== "" && localAgentsVerified && !localAgents.agents.some((agent) => agent.route === routeOf(agentModel));
   const validAgentModel = invalidAgentModel ? "" : agentModel;
-  const invalidWorkerModel = Boolean(routing.workerModel) && (isLocalRoute(routing.workerModel) ? localAgents.known && !localAgents.agents.some((agent) => agent.route === routeOf(routing.workerModel)) : !isUsableApiModel(roster.models, routing.workerModel));
+  const invalidWorkerModel = Boolean(routing.workerModel) && (isLocalRoute(routing.workerModel) ? localAgentsVerified && !localAgents.agents.some((agent) => agent.route === routeOf(routing.workerModel)) : !isUsableApiModel(roster.models, routing.workerModel));
   const activeRouting = invalidWorkerModel ? withoutWorkerModel(routing) : routing;
+  (0, import_react94.useEffect)(() => {
+    if (invalidModel) {
+      setModel(defaultModel);
+      setEffort(void 0);
+      setModelPickedNeedsKey(false);
+    } else if (modelPickedNeedsKey && selectedApiModel && selectedApiModel.needsKey !== true) {
+      setModelPickedNeedsKey(false);
+    }
+  }, [invalidModel, defaultModel, modelPickedNeedsKey, selectedApiModel]);
   (0, import_react94.useEffect)(() => {
     if (invalidAgentModel) {
       setAgentModel("");
@@ -99221,9 +99243,10 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       setRouting((prev) => prev.workerModel ? withoutWorkerModel(prev) : prev);
     }
   }, [invalidWorkerModel]);
-  const activeModel = model || defaultModel;
+  const activeModel = (invalidModel ? "" : model) || defaultModel;
+  const activeEffort = invalidModel ? void 0 : effort;
   const chosen = local ? validAgentModel : activeModel;
-  const chosenEffort = local ? validAgentModel ? agentEffort : void 0 : effort;
+  const chosenEffort = local ? validAgentModel ? agentEffort : void 0 : activeEffort;
   const cancel = () => {
     onDraftChange?.(null);
     onBack?.();
@@ -99282,7 +99305,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : validPickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
-  const hasApiModels = modelsFor(roster.models).length > 0;
+  const hasApiModels = apiModels.some((item) => item.needsKey !== true);
   const openModels = manageModels(actions);
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels);
   const snapshotDraft = () => ({
@@ -99295,7 +99318,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     model: activeModel,
     agentModel: validAgentModel,
     ownLook,
-    effort,
+    effort: activeEffort,
     agentEffort: validAgentModel ? agentEffort : void 0,
     pickedPreset: validPickedPreset,
     role,
@@ -99359,9 +99382,17 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       if (ref !== activeModel) {
         setModel(ref);
         setEffort(void 0);
+        setModelPickedNeedsKey(apiModels.find((item) => item.ref === ref)?.needsKey === true);
       }
     },
-    onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)
+    onPickEffort: (picked) => {
+      if (local) {
+        setAgentEffort(picked ?? null);
+        return;
+      }
+      if (model === "" && activeModel !== "") setModel(activeModel);
+      setEffort(picked ?? null);
+    }
   });
   const card = (0, import_react94.createElement)(
     "div",

@@ -508,16 +508,22 @@ test('ModelMenu footer links inside CreateBot preserve overlay state and inline 
       openSettings: (page, id, opts) => openedSettings.push([page, id, opts]),
     },
   })
-  // When API models exist (even all needsKey), the inline Configure a model button is hidden,
-  // so users go through ModelMenu's footer entry instead.
-  assert.equal(button('Configure a model'), undefined)
-  modelMenuProps.actions.openModels()
+  // When all catalog API models require an API key, no usable API model exists yet, so
+  // the inline Configure a model button is shown alongside ModelMenu's footer links.
+  const configure = button('Configure a model')
+  assert.ok(configure)
+  assert.match(flatten(concrete).join(' '), /Or pick a model in chat later\./)
+  configure.props.onClick()
   assert.equal(openedModels.length, 1)
   assert.equal(openedModels[0]?.keepNewChat, true)
 
-  modelMenuProps.actions.openSettings('models')
+  modelMenuProps.actions.openModels()
   assert.equal(openedModels.length, 2)
   assert.equal(openedModels[1]?.keepNewChat, true)
+
+  modelMenuProps.actions.openSettings('models')
+  assert.equal(openedModels.length, 3)
+  assert.equal(openedModels[2]?.keepNewChat, true)
 
   modelMenuProps.actions.openSettings('local-agents')
   assert.equal(openedSettings.length, 1)
@@ -733,14 +739,36 @@ test('restored inline drafts clear unavailable agentModel, pickedPreset, and loc
   assert.equal(deletedAgentView.button('Create').props.disabled, true)
   assert.match(deletedAgentView.alerts().join(' '), /Select a local agent in More options\./)
 
-  // 2. Failed local-agents scan resolves known=true with empty agents -> Create disabled + No agent CLIs found.
-  const failedScanView = await runWithEffects({
+  // 2. Failed local-agents scan does NOT silently clear an already-selected agentModel or local workerModel.
+  const createdAfterFailedScan = []
+  const failedScanPreservesAgent = await runWithEffects({
     roster: { models: MODELS },
-    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: 'local-acp-gone/default', moreOpen: false },
+    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: 'local-acp-live/default', agentEffort: 'high', moreOpen: false },
+    actions: { createBot: async payload => { createdAfterFailedScan.push(payload); return { id: 'b-fail-agent' } } },
     fetchImpl: async () => { throw new Error('offline') },
   })
-  assert.equal(failedScanView.button('Create').props.disabled, true)
-  assert.match(failedScanView.alerts().join(' '), /No agent CLIs found/)
+  assert.equal(failedScanPreservesAgent.button('Create').props.disabled, false)
+  failedScanPreservesAgent.button('Create').props.onClick()
+  await flush()
+  assert.equal(createdAfterFailedScan.length, 1)
+  assert.equal(createdAfterFailedScan[0].model, 'local-acp-live/default')
+  assert.equal(createdAfterFailedScan[0].effort, 'high')
+
+  const failedScanPreservesWorker = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'RouterBot', mode: 'model', moreOpen: true, routing: { workMode: 'router', workerModel: 'local-acp-live/default' } },
+    fetchImpl: async () => { throw new Error('offline') },
+  })
+  assert.equal(failedScanPreservesWorker.workerModel(), 'local-acp-live/default')
+
+  // When no agentModel is selected, a failed scan still disables Create and reports No agent CLIs found.
+  const failedScanEmpty = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: '', moreOpen: false },
+    fetchImpl: async () => { throw new Error('offline') },
+  })
+  assert.equal(failedScanEmpty.button('Create').props.disabled, true)
+  assert.match(failedScanEmpty.alerts().join(' '), /No agent CLIs found/)
 
   // 3. Existing custom local agent stays enabled and submits its route.
   const createdLocal = []
@@ -851,4 +879,66 @@ test('CreateBot inherits prefs.defaultWorkMode, allows explicit Direct override,
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 4)
   assert.equal('workMode' in created[3], false)
+})
+
+test('kept-alive overlay CreateBot invalidates deleted or newly needsKey API model and effort while preserving explicit needsKey picks', async () => {
+  const providerA = { ref: 'providerA/m1', provider: 'providerA', providerName: 'Provider A' }
+  const providerB = { ref: 'providerB/m2', provider: 'providerB', providerName: 'Provider B' }
+  const providerCNeedsKey = { ref: 'providerC/m3', provider: 'providerC', providerName: 'Provider C', needsKey: true }
+
+  // 1. Provider A is removed and Provider B is added while CreateBot stays mounted:
+  // activeModel switches to providerB/m2 and stale effort is cleared before Create submits.
+  const created1 = []
+  render({ models: [providerA] }, { actions: { openModels() {}, createBot: async payload => { created1.push(payload); return { id: 'b1' } } } })
+  modelMenuProps.onPickEffort('high')
+  assert.equal(modelMenuProps.bot.model, 'providerA/m1')
+  assert.equal(modelMenuProps.bot.effort, 'high')
+
+  props.roster = { ...props.roster, models: [providerB] }
+  rerender()
+  assert.equal(modelMenuProps.bot.model, 'providerB/m2')
+  assert.equal(modelMenuProps.bot.effort, undefined)
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created1.length, 1)
+  assert.equal(created1[0].model, 'providerB/m2')
+  assert.equal('effort' in created1[0], false)
+
+  // 2. Provider A's API key is cleared (needsKey: true) with no other usable models:
+  // activeModel and effort reset, Configure a model appears, and Create omits model/effort.
+  const created2 = []
+  render({ models: [providerA] }, { actions: { openModels() {}, createBot: async payload => { created2.push(payload); return { id: 'b2' } } } })
+  modelMenuProps.onPickEffort('low')
+  props.roster = { ...props.roster, models: [{ ...providerA, needsKey: true }] }
+  rerender()
+  assert.equal(modelMenuProps.bot.model, undefined)
+  assert.equal(modelMenuProps.bot.effort, undefined)
+  assert.ok(button('Configure a model'))
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created2.length, 1)
+  assert.equal('model' in created2[0], false)
+  assert.equal('effort' in created2[0], false)
+
+  // 3. Explicitly picking a needsKey model is preserved across re-renders until it is removed.
+  render({ models: [providerA, providerCNeedsKey] }, { actions: { openModels() {} } })
+  modelMenuProps.onPick('providerC/m3')
+  assert.equal(modelMenuProps.bot.model, 'providerC/m3')
+  // Deleting providerC resets back to defaultModel (providerA/m1).
+  props.roster = { ...props.roster, models: [providerA] }
+  rerender()
+  assert.equal(modelMenuProps.bot.model, 'providerA/m1')
+
+  // 4. Starting with empty catalog -> configuring Provider B -> picking effort -> deleting Provider B clears effort too.
+  render({ models: [] }, { actions: { openModels() {} } })
+  props.roster = { ...props.roster, models: [providerB] }
+  rerender()
+  modelMenuProps.onPickEffort('high')
+  assert.equal(modelMenuProps.bot.model, 'providerB/m2')
+  assert.equal(modelMenuProps.bot.effort, 'high')
+  props.roster = { ...props.roster, models: [] }
+  rerender()
+  assert.equal(modelMenuProps.bot.model, undefined)
+  assert.equal(modelMenuProps.bot.effort, undefined)
+  assert.ok(button('Configure a model'))
 })
