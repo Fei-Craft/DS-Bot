@@ -971,6 +971,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
       if (stopped || rejectedPairing || blockedConfig) return
       setAuthError(null)
+      setError(null)
       failStreak = 0
       capacityStreak = 0
       linkedAt = 0

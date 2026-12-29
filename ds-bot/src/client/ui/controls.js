@@ -271,7 +271,8 @@ export function RecoverableError({
     let outcome
     try {
       outcome = onRetry()
-    } catch {
+    } catch (error) {
+      console.error('ds-bot: recoverable error retry failed', error)
       return
     }
     if (outcome && typeof outcome.then === 'function') {

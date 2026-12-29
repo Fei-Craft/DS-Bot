@@ -256,6 +256,7 @@ export function History({ owner, actions, undo, now }) {
   const reloadQueued = useRef(false)
   const pagingInFlight = useRef(null)
   const failedBefore = useRef(undefined)
+  const undoneIds = useRef(new Set())
   const latest = useRef(0)
   const alive = useRef(true)
   const load = useCallback(async (before) => {
@@ -264,8 +265,12 @@ export function History({ owner, actions, undo, now }) {
       const page = await actions.memoryHistory(owner.id, before)
       if (!alive.current || ticket !== latest.current) return ticket
       failedBefore.current = undefined
+      if (before === undefined && !reloadQueued.current) undoneIds.current.clear()
+      const nextRows = undoneIds.current.size > 0
+        ? page.rows.map(item => (undoneIds.current.has(item.id) ? { ...item, restored: true } : item))
+        : page.rows
       setLoadError('')
-      setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
+      setRows(prev => (before === undefined ? nextRows : [...(prev ?? []), ...nextRows]))
       setMore(page.more)
     } catch (failure) {
       if (!alive.current || ticket !== latest.current) return ticket
@@ -279,6 +284,7 @@ export function History({ owner, actions, undo, now }) {
     alive.current = true
     failedBefore.current = undefined
     pagingInFlight.current = null
+    undoneIds.current.clear()
     setLoadError('')
     setRows(null)
     setMore(null)
@@ -292,6 +298,7 @@ export function History({ owner, actions, undo, now }) {
       reloadInFlight.current = null
       pagingInFlight.current = null
       failedBefore.current = undefined
+      undoneIds.current.clear()
     }
   }, [owner.id])
   const reload = ({ again = false } = {}) => {
@@ -321,7 +328,15 @@ export function History({ owner, actions, undo, now }) {
     reloadInFlight.current = run
     return run
   }
-  const undoRow = async row => (await undo(row) ? reload({ again: true }) : false)
+  const undoRow = async (row) => {
+    if (!await undo(row)) return false
+    undoneIds.current.add(row.id)
+    if (alive.current) {
+      setRows(prev => (prev ? prev.map(item => (item.id === row.id ? { ...item, restored: true } : item)) : prev))
+    }
+    await reload({ again: true })
+    return false
+  }
   const loadMore = (cursor = more) => {
     if (!alive.current || reloadInFlight.current || cursor == null) return Promise.resolve()
     if (pagingInFlight.current) return pagingInFlight.current

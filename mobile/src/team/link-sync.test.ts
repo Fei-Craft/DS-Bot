@@ -661,11 +661,15 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
   let signedIn = false
   let authListener: (() => void) | undefined
   let openAttempts = 0
+  let resolveSecondOpen: (() => void) | undefined
   const h = mountUseTeamLink({
     async onOpen() {
       openAttempts += 1
       if (!signedIn) {
         throw Object.assign(new Error('Sign in required'), { code: 'ACCOUNT_AUTH_REQUIRED' })
+      }
+      if (openAttempts === 2) {
+        await new Promise<void>(resolve => { resolveSecondOpen = resolve })
       }
     },
     async onStateCall() {
@@ -687,14 +691,20 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
   const failed = h.render()
   assert.equal(failed.online, false)
   assert.equal(failed.authError, 'ACCOUNT_AUTH_REQUIRED')
+  assert.ok(failed.error !== null)
   assert.equal(openAttempts, 1)
   t.mock.timers.tick(authRetryMs - 1)
   await flushAsync()
   assert.equal(openAttempts, 1, 'expected 30s auth backoff timer to hold off retries')
 
-  // Completing sign-in triggers subscribeCloudAuth -> cancels backoff and reconnects immediately
+  // Completing sign-in triggers subscribeCloudAuth -> clears both authError and stale error immediately while dialing
   signedIn = true
   authListener?.()
+  const dialing = h.render()
+  assert.equal(dialing.authError, null)
+  assert.equal(dialing.error, null, 'stale auth error copy must clear immediately during post-login reconnect dial')
+
+  resolveSecondOpen?.()
   await flushAsync()
 
   const recovered = h.render()

@@ -43,7 +43,8 @@ export function RecoveryState({
     let outcome: void | Promise<void>
     try {
       outcome = onAction()
-    } catch {
+    } catch (error) {
+      console.error('ds-bot: recovery action failed', error)
       return
     }
     if (outcome && typeof (outcome as Promise<void>).then === 'function') {

@@ -221,6 +221,17 @@ async function loadModules(react) {
     get: (_target, prop) => () => react.createElement('span', { 'data-dsh-icon': String(prop) }),
   })
   const docListeners = new Map()
+  const consoleErrors = []
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn)
+    },
+  }
   runInNewContext(result.outputFiles[0].text, {
     module: mod,
     exports: mod.exports,
@@ -230,7 +241,7 @@ async function loadModules(react) {
       if (id === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitivesStub
       throw new Error(`unexpected require: ${id}`)
     },
-    console: { ...console, error() {} },
+    console: { ...console, error(...args) { consoleErrors.push(args) } },
     setTimeout,
     clearTimeout,
     setInterval,
@@ -242,20 +253,16 @@ async function loadModules(react) {
       innerHeight: 900,
       innerWidth: 1200,
     },
-    document: {
-      visibilityState: 'visible',
-      addEventListener(type, fn) {
-        if (!docListeners.has(type)) docListeners.set(type, new Set())
-        docListeners.get(type).add(fn)
-      },
-      removeEventListener(type, fn) {
-        docListeners.get(type)?.delete(fn)
-      },
-    },
+    document: doc,
     DSH: dshStub,
   })
   return {
     ...mod.exports,
+    consoleErrors,
+    setVisibilityState(state) {
+      doc.visibilityState = state
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    },
     dispatchDocumentEvent(type) {
       for (const fn of docListeners.get(type) ?? []) fn()
     },
@@ -796,11 +803,12 @@ test('History coalesces a second undo reload while the first reload is still in 
   assert.deepEqual(undone, ['a'])
   assert.equal(historyCalls, 2)
 
-  // While reload #1 is still in flight, confirm undo on row B (two clicks).
+  // While reload #1 is still in flight, row A is already marked Undone, so row B is now the only remaining Undo button.
   tree = rt.render(el())
-  findButtons(tree, 'Undo')[1].props.onClick()
+  assert.equal(findButtons(tree, 'Undo').length, 1, 'row A should already be marked Undone while reload #1 is in flight')
+  findButtons(tree, 'Undo')[0].props.onClick()
   tree = rt.render(el())
-  findButtons(tree, 'Undo')[1].props.onClick()
+  findButtons(tree, 'Undo')[0].props.onClick()
   await tick()
   assert.deepEqual(undone, ['a', 'b'])
   assert.equal(historyCalls, 2, 'second reload waits for first reload to finish instead of running in parallel')
@@ -1045,7 +1053,8 @@ test('History preserves existing rows with compact RecoverableError on Load more
   assert.ok(collectText(tree).includes('Fact C'))
   assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, false)
 
-  // 5. Undo reload failure also preserves rows in compact banner and Retry replays first-page reload (undefined).
+  // 5. Undo reload failure also preserves rows in compact banner, marks undone row restored, and Retry replays first-page reload (undefined).
+  assert.equal(findButtons(tree, 'Undo').length, 3)
   findButtons(tree, 'Undo')[0].props.onClick()
   tree = rt.render(el())
   findButtons(tree, 'Undo')[0].props.onClick()
@@ -1056,11 +1065,134 @@ test('History preserves existing rows with compact RecoverableError on Load more
   assert.ok(String(findAlerts(tree)[0].props.className).includes('bt-rec-err-inline'))
   assert.ok(collectText(tree).includes('Undo reload failed'))
   assert.ok(collectText(tree).includes('Fact A'))
+  assert.equal(findButtons(tree, 'Undo').length, 2, 'undone row must immediately show Undone instead of an enabled Undo button when reload fails')
+  assert.ok(collectText(tree).includes('Undone'))
 
   findButtons(tree, 'Retry')[0].props.onClick()
   await tick()
   tree = rt.render(el())
   assert.deepEqual(calls, [undefined, 'c2', 'c2', undefined, undefined])
+  assert.equal(findAlerts(tree).length, 0)
+  rt.cleanup()
+})
+
+test('RecoverableError logs synchronous onRetry throw without getting stuck in Retrying…', async () => {
+  const rt = createRuntime()
+  const { RecoverableError, consoleErrors } = await loadModules(rt.react)
+  const boom = new Error('sync boom')
+  const el = () => rt.react.createElement(RecoverableError, {
+    message: 'Load failed',
+    onRetry: () => { throw boom },
+  })
+  let tree = rt.render(el())
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(consoleErrors.length, 1, 'synchronous onRetry throw must be logged with console.error')
+  assert.equal(consoleErrors[0][1], boom)
+  assert.equal(findButtons(tree, 'Retry')[0]?.props.disabled, false, 'button must not stay stuck in Retrying…')
+  rt.cleanup()
+})
+
+test('UsagePage resets RecoverableError across tab switches, hides retry hint when hidden, and shows compact Retry on loaded-view refresh failure', async () => {
+  const rt = createRuntime()
+  const { UsagePage, setVisibilityState } = await loadModules(rt.react)
+  let calls = 0
+  let resolveAbandoned
+  let rejectSecond
+  const loadedView = {
+    now: '2026-12-19 10',
+    firstHour: '2026-12-19 09',
+    rows: [['2026-12-19 09', 0, 0, 0, 1000, 0, 0, 500, 2]],
+    owners: [{ key: 'b1', kind: 'bot', name: 'Bot' }],
+    models: [{ key: 'm1', model: 'gpt-5', provider: 'openai', name: 'GPT-5' }],
+    kinds: ['chat'],
+    scanning: false,
+  }
+  const actions = {
+    usage: () => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error('Initial usage failure'))
+      if (calls === 2) return Promise.reject(new Error('Visible retry failed'))
+      if (calls === 3) return new Promise(resolve => { resolveAbandoned = resolve })
+      if (calls === 4) return new Promise((_, reject) => { rejectSecond = reject })
+      if (calls === 5) return Promise.resolve(loadedView)
+      if (calls === 6) return Promise.reject(new Error('Range refresh failed'))
+      return Promise.resolve(loadedView)
+    },
+    openSettings() {},
+  }
+  const renderUsage = (active = true) => rt.render(rt.react.createElement(UsagePage, {
+    actions,
+    roster: { bots: [], rooms: [], byId: {} },
+    active,
+  }))
+
+  // 1. Initial load fails -> RecoverableError mounted with visible hint.
+  renderUsage(true)
+  await tick()
+  let tree = renderUsage(true)
+  assert.equal(calls, 1)
+  assert.ok(collectText(tree).includes('Retrying automatically every 10 seconds.'))
+
+  // Hiding the tab omits the 10-second automatic retry hint while scheduling is paused.
+  setVisibilityState('hidden')
+  tree = renderUsage(true)
+  assert.ok(!collectText(tree).includes('Retrying automatically every 10 seconds.'), 'hidden tab must not claim automatic 10s retries')
+  setVisibilityState('visible')
+  await tick()
+  tree = renderUsage(true)
+  assert.equal(calls, 2)
+  assert.ok(collectText(tree).includes('Retrying automatically every 10 seconds.'))
+
+  // 2. Click Retry manually (#3, pending) so RecoverableError sets internal busy=true/inFlight=true,
+  // then switch to another Settings tab (active=false) and back (active=true) while #3 is still pending.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = renderUsage(true)
+  assert.equal(calls, 3)
+  assert.equal(findButtons(tree, 'Retrying…')[0]?.props.disabled, true)
+
+  renderUsage(false)
+  tree = renderUsage(false)
+  renderUsage(true)
+  tree = renderUsage(true)
+  assert.equal(calls, 4, 'returning to Usage tab starts fresh load in effect #2')
+  assert.equal(findButtons(tree, 'Retrying…')[0]?.props.disabled, true, 'automatic reload on returning to failed Usage tab must show Retrying…')
+
+  // Effect #2 (#4) fails quickly while #3 is still abandoned/pending -> Retry button must immediately re-enable.
+  rejectSecond(new Error('Second attempt failed'))
+  await tick()
+  tree = renderUsage(true)
+  assert.ok(collectText(tree).includes('Second attempt failed'))
+  assert.equal(findButtons(tree, 'Retry')[0]?.props.disabled, false, 'Retry button must not stay stuck waiting on abandoned earlier request')
+
+  // Settle abandoned request #3 late to confirm it is ignored.
+  resolveAbandoned(loadedView)
+  await tick()
+
+  // 3. Manual Retry succeeds (#5 -> loadedView), then switching time range fails (#6) -> compact RecoverableError with Retry.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  await tick()
+  tree = renderUsage(true)
+  assert.equal(calls, 5)
+  assert.equal(findAlerts(tree).length, 0)
+
+  const monthBtn = findButtons(tree, '30 days')[0]
+  assert.ok(monthBtn, 'expected 30 days range tab button')
+  monthBtn.props.onClick()
+  renderUsage(true)
+  await tick()
+  tree = renderUsage(true)
+  assert.equal(calls, 6)
+  const alerts = findAlerts(tree)
+  assert.equal(alerts.length, 1)
+  assert.ok(String(alerts[0].props.className).includes('bt-rec-err-inline'), 'loaded-view refresh failure should render compact RecoverableError')
+  assert.ok(collectText(tree).includes('Range refresh failed'))
+
+  // Clicking Retry on the compact banner succeeds (#7) and clears the banner.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  await tick()
+  tree = renderUsage(true)
+  assert.equal(calls, 7)
   assert.equal(findAlerts(tree).length, 0)
   rt.cleanup()
 })

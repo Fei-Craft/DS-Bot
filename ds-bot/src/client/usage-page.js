@@ -722,19 +722,25 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     flushModelColors()
   }
   const [retrying, setRetrying] = useState(false)
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  const [errorEpoch, setErrorEpoch] = useState(0)
+  const failedQueryRef = useRef(false)
+  failedQueryRef.current = queryFailed
   const retryRef = useRef(null)
   useEffect(() => {
     if (!active) {
       setLoading(false)
       setRetrying(false)
       retryRef.current = null
+      if (failedQueryRef.current) setErrorEpoch(n => n + 1)
       return undefined
     }
     let stopped = false
     let timer
     let inFlight = null
-    let hasError = false
+    let hasError = failedQueryRef.current
     const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    setVisible(!isHidden())
     const schedule = (ms) => {
       clearTimeout(timer)
       if (stopped || isHidden()) return
@@ -780,7 +786,9 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       return inFlight ?? load()
     }
     const onVisibility = () => {
-      if (isHidden()) clearTimeout(timer)
+      const hidden = isHidden()
+      setVisible(!hidden)
+      if (hidden) clearTimeout(timer)
       else if (!stopped) void load()
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
@@ -914,9 +922,10 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   if (!view) {
     return error
       ? h(RecoverableError, {
+          key: errorEpoch,
           title: t('Could not load usage'),
           message: hostText(error),
-          hint: t('Retrying automatically every 10 seconds.'),
+          hint: visible ? t('Retrying automatically every 10 seconds.') : '',
           retrying,
           onRetry: () => retryRef.current?.(),
         })
@@ -1028,7 +1037,13 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
       picking ? h(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null),
-    error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
+    error ? (queryFailed ? h(RecoverableError, {
+      key: errorEpoch,
+      compact: true,
+      message: hostText(error),
+      retrying,
+      onRetry: () => retryRef.current?.(),
+    }) : h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error))) : null,
     body)
 }
 

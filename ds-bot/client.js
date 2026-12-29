@@ -51041,7 +51041,8 @@ function RecoverableError({
     let outcome;
     try {
       outcome = onRetry();
-    } catch {
+    } catch (error) {
+      console.error("ds-bot: recoverable error retry failed", error);
       return;
     }
     if (outcome && typeof outcome.then === "function") {
@@ -79689,6 +79690,7 @@ function History({ owner, actions, undo, now: now3 }) {
   const reloadQueued = (0, import_react60.useRef)(false);
   const pagingInFlight = (0, import_react60.useRef)(null);
   const failedBefore = (0, import_react60.useRef)(void 0);
+  const undoneIds = (0, import_react60.useRef)(/* @__PURE__ */ new Set());
   const latest = (0, import_react60.useRef)(0);
   const alive = (0, import_react60.useRef)(true);
   const load = (0, import_react60.useCallback)(async (before) => {
@@ -79697,8 +79699,10 @@ function History({ owner, actions, undo, now: now3 }) {
       const page = await actions.memoryHistory(owner.id, before);
       if (!alive.current || ticket !== latest.current) return ticket;
       failedBefore.current = void 0;
+      if (before === void 0 && !reloadQueued.current) undoneIds.current.clear();
+      const nextRows = undoneIds.current.size > 0 ? page.rows.map((item) => undoneIds.current.has(item.id) ? { ...item, restored: true } : item) : page.rows;
       setLoadError("");
-      setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
+      setRows((prev) => before === void 0 ? nextRows : [...prev ?? [], ...nextRows]);
       setMore(page.more);
     } catch (failure) {
       if (!alive.current || ticket !== latest.current) return ticket;
@@ -79712,6 +79716,7 @@ function History({ owner, actions, undo, now: now3 }) {
     alive.current = true;
     failedBefore.current = void 0;
     pagingInFlight.current = null;
+    undoneIds.current.clear();
     setLoadError("");
     setRows(null);
     setMore(null);
@@ -79725,6 +79730,7 @@ function History({ owner, actions, undo, now: now3 }) {
       reloadInFlight.current = null;
       pagingInFlight.current = null;
       failedBefore.current = void 0;
+      undoneIds.current.clear();
     };
   }, [owner.id]);
   const reload = ({ again = false } = {}) => {
@@ -79754,7 +79760,15 @@ function History({ owner, actions, undo, now: now3 }) {
     reloadInFlight.current = run2;
     return run2;
   };
-  const undoRow = async (row) => await undo(row) ? reload({ again: true }) : false;
+  const undoRow = async (row) => {
+    if (!await undo(row)) return false;
+    undoneIds.current.add(row.id);
+    if (alive.current) {
+      setRows((prev) => prev ? prev.map((item) => item.id === row.id ? { ...item, restored: true } : item) : prev);
+    }
+    await reload({ again: true });
+    return false;
+  };
   const loadMore = (cursor = more) => {
     if (!alive.current || reloadInFlight.current || cursor == null) return Promise.resolve();
     if (pagingInFlight.current) return pagingInFlight.current;
@@ -114389,19 +114403,25 @@ ${normalizedFocusId ?? ""}`;
     flushModelColors();
   };
   const [retrying, setRetrying] = (0, import_react115.useState)(false);
+  const [visible, setVisible] = (0, import_react115.useState)(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  const [errorEpoch, setErrorEpoch] = (0, import_react115.useState)(0);
+  const failedQueryRef = (0, import_react115.useRef)(false);
+  failedQueryRef.current = queryFailed;
   const retryRef = (0, import_react115.useRef)(null);
   (0, import_react115.useEffect)(() => {
     if (!active) {
       setLoading(false);
       setRetrying(false);
       retryRef.current = null;
+      if (failedQueryRef.current) setErrorEpoch((n) => n + 1);
       return void 0;
     }
     let stopped = false;
     let timer3;
     let inFlight = null;
-    let hasError = false;
+    let hasError = failedQueryRef.current;
     const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+    setVisible(!isHidden());
     const schedule = (ms) => {
       clearTimeout(timer3);
       if (stopped || isHidden()) return;
@@ -114445,7 +114465,9 @@ ${normalizedFocusId ?? ""}`;
       return inFlight ?? load();
     };
     const onVisibility3 = () => {
-      if (isHidden()) clearTimeout(timer3);
+      const hidden = isHidden();
+      setVisible(!hidden);
+      if (hidden) clearTimeout(timer3);
       else if (!stopped) void load();
     };
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
@@ -114556,9 +114578,10 @@ ${normalizedFocusId ?? ""}`;
   }, [focusId]);
   if (!view) {
     return error ? (0, import_react115.createElement)(RecoverableError, {
+      key: errorEpoch,
       title: t("Could not load usage"),
       message: hostText(error),
-      hint: t("Retrying automatically every 10 seconds."),
+      hint: visible ? t("Retrying automatically every 10 seconds.") : "",
       retrying,
       onRetry: () => retryRef.current?.()
     }) : (0, import_react115.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react115.createElement)(Skeleton3));
@@ -114707,7 +114730,13 @@ ${normalizedFocusId ?? ""}`;
       view.scanning ? (0, import_react115.createElement)("span", { className: "bt-us-note", role: "status" }, t("Still reading older chats; totals may grow.")) : null,
       picking ? (0, import_react115.createElement)(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null
     ),
-    error ? (0, import_react115.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
+    error ? queryFailed ? (0, import_react115.createElement)(RecoverableError, {
+      key: errorEpoch,
+      compact: true,
+      message: hostText(error),
+      retrying,
+      onRetry: () => retryRef.current?.()
+    }) : (0, import_react115.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, hostText(error)) : null,
     body
   );
 }
