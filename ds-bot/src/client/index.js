@@ -38,6 +38,7 @@ import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwTurnTail } from './btw.js'
 import { WorkerTurnTail } from './worker-result.js'
+import { WORKER_CSS } from './worker-view.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
 import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
@@ -1403,6 +1404,7 @@ export function apply(ctx) {
     [ABOUT_CSS, 'about'],
     [MEMBER_CSS, 'members'],
     [APPROVAL_CARD_CSS, 'approvals'],
+    [WORKER_CSS, 'workers'],
     [TASK_CSS, 'tasks'],
     [DELEGATIONS_CSS, 'delegations'],
     [GROUP_ACTIVITY_CSS, 'group-activity'],

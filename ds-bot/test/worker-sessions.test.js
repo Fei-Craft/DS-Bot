@@ -374,6 +374,31 @@ test('a Worker result wakes the Bot to report unless the dispatch asked for a ca
   }
 })
 
+test('the user starts a Worker on any model: once per request, with a card and without waking the Bot', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-user-'))
+  const db = openCoordinationDb({ home: dir.path })
+  try {
+    const rt = runtime(new Context(), db, { chatTail: () => ({ latestTurn: 4 }) })
+    const row = rt.startUserWorker('b', { goal: ' Fix login\nKeep the API ', model: 'other/model' }, 'k')
+    assert.equal(rt.startUserWorker('b', { goal: 'Fix login', model: 'other/model' }, 'k').id, row.id)
+    assert.deepEqual([row.title, row.model, row.delivery, row.parentSessionId], ['Fix login', 'other/model', 'direct', 'dm'])
+    assert.equal(row.parentTurn, 4, 'a chat not opened since a restart still has its last turn')
+    assert.throws(() => rt.startUserWorker('b', { goal: 'x', model: 'm/x', profile: 'coding' }, 'k0'), /Unknown Worker profile|not both/)
+    assert.equal(rt.startUserWorker('b', { goal: 'x', model: 'other/model', effort: 'max' }, 'k4').effort, 'max')
+    assert.equal(rt.startUserWorker('b', { goal: 'x', effort: null }, 'k5').effort, undefined, 'null is the level of the model itself')
+    assert.throws(() => rt.startUserWorker('b', { goal: ' ' }, 'k2'), /needs a goal/)
+    assert.throws(() => rt.startUserWorker('nobody', { goal: 'x' }, 'k3'), /Unknown Bot/)
+    const settle = () => {
+      const w = db.workers.get(row.id)
+      const running = db.workers.change(w, [w.status], { sessionId: 'ws', status: 'running' })
+      return db.workers.settle(running, done, () => {})
+    }
+    settle()
+    db.workers.amend(db.workers.get(row.id), 'And the docs', 'k4', undefined, 1)
+    assert.equal(db.workers.get(row.id).delivery, 'direct', 'a follow-up keeps its result card')
+  } finally { db.close() }
+})
+
 test('a follow-up on settled private work reports back; answers, silent work and groups keep their delivery', () => {
   const db = openCoordinationDb({ path: ':memory:' })
   try {
@@ -1655,7 +1680,7 @@ test('a queued follow-up that fails before dispatch stays inspectable but does n
   const failed = db.workers.settle(starting, { status: 'failed', summary: 'Model offline' }, () => {})
   const rt = runtime(ctx, db, { readSessionEvidence: async () => ({ status: 'ok', events: [] }) })
   assert.deepEqual((await rt.inspectWorker(bot.id, failed.id)).map(line => line.text), [
-    'Not executed: add details', 'Not executed: and references',
+    'add details', 'and references',
   ])
   assert.match(failed.report.gap, /not dispatched/)
   assert.deepEqual(db.workers.amend(failed, 'new request', 'retry').worker.input, ['new request'])
@@ -1674,7 +1699,7 @@ test('failed and uncertain runs keep abandoned edits inspectable but never execu
       const row = rt.publicWorkersOf(bot.id).find(w => w.id === run.id)
       assert.equal(row.pending, 0)
       assert.deepEqual((await rt.inspectWorker(bot.id, run.id)).map(line => line.text), [
-        'Not executed: abandoned change', 'Not executed: also abandoned',
+        'abandoned change', 'also abandoned',
       ])
       const next = db.workers.amend(run, 'only check status', `${status}-resume`).worker
       assert.equal(next.input.at(-1), 'only check status')
