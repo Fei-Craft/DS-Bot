@@ -16,7 +16,7 @@ function cleanSortedList(list) {
   return [...new Set(list.map(item => String(item ?? '').trim()).filter(Boolean))].sort()
 }
 
-function canonicalize(value) {
+export function canonicalize(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalize).join(',')}]`
   if (value && typeof value === 'object') {
     const keys = Object.keys(value).sort()
@@ -32,7 +32,7 @@ function canonicalize(value) {
  * rather than absent keys so no input can be hidden by omission.
  *
  * @param {object} input
- * @param {string} input.kind - plugin kind (`builtin` | `provider` | `dsh` | `mcp`)
+ * @param {string} input.kind - plugin kind (`builtin` | `provider` | `dsh` | `mcp` | `channel-preset`)
  * @param {string} input.execution - canonical execution tier
  * @param {string[]} [input.capabilities] - declared capabilities
  * @param {string | null} [input.entry] - executable entry point (command / package spec / URL / package name)

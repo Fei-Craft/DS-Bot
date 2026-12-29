@@ -1,14 +1,32 @@
-// Public SDK helpers for authoring DS Bot plugins and replaceable browser providers.
-// Third-party DSH plugins can import these helpers from `ds-bot/plugin-sdk` or
-// `ds-bot/browser-provider` and register via `ctx.dsBotPlugins` / `ctx.dsBotBrowser`.
+// Public SDK helpers for authoring DS Bot plugins, replaceable browser providers,
+// and pluggable desktop link channel plugins / zero-code channel presets.
+// Third-party DSH plugins can import these helpers from `ds-bot/plugin-sdk`,
+// `ds-bot/browser-provider`, or `ds-bot/link-channel` and register via
+// `ctx.dsBotPlugins` / `ctx.dsBotBrowser` / `ctx.dsBotChannels`.
 import { normalizeExecution } from './tiers.js'
+import {
+  CHANNEL_FIELD_TYPES,
+  CHANNEL_PRESET_SCOPES,
+  defineChannelPreset,
+  validateChannelFieldSpec,
+  validateChannelPreset,
+  validateChannelProvider,
+} from './channel-sdk.js'
 
 export { EXECUTION_TIERS, EXECUTION_CAPABILITIES, normalizeExecution, validateExecutionCapabilities } from './tiers.js'
+export {
+  CHANNEL_FIELD_TYPES,
+  CHANNEL_PRESET_SCOPES,
+  defineChannelPreset,
+  validateChannelFieldSpec,
+  validateChannelPreset,
+  validateChannelProvider,
+}
 
 const ID_RE = /^[a-z0-9][a-z0-9:._-]{0,79}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
 
-export const PLUGIN_CATEGORIES = Object.freeze(['browser', 'tools', 'productivity', 'dev', 'data', 'other'])
+export const PLUGIN_CATEGORIES = Object.freeze(['browser', 'connect', 'tools', 'productivity', 'dev', 'data', 'other'])
 
 function cleanPrefixes(list) {
   if (!Array.isArray(list)) return []
@@ -123,5 +141,65 @@ export function defineBrowserProvider(spec) {
     controlsPane: spec.controlsPane ?? usesDefaultMount,
     toolPrefixes: spec.toolPrefixes ?? (hasTools ? spec.toolDefs.map(t => t.name) : ['browser_']),
     mount,
+  })
+}
+
+/**
+ * Define a Tier-2 / custom desktop link channel plugin in the `connect` category.
+ * Enforces `slot: null`, `supportsPerBot: false`, `category: 'connect'`, and
+ * `execution: 'trusted-worker'`, validates `spec.provider` (blocking the reserved
+ * `builtin:` prefix), and auto-wires `mount(host)` to register/unregister the
+ * `HostChannelProvider` cleanly via `host.registerChannelProvider` and `host.onDispose`.
+ *
+ * @param {{
+ *   id: string,
+ *   name: string,
+ *   description?: string,
+ *   version?: string,
+ *   author?: string,
+ *   homepage?: string,
+ *   packageName?: string,
+ *   execution?: string,
+ *   capabilities?: string[],
+ *   replaces?: string[],
+ *   locales?: Record<string, { name?: string, description?: string }>,
+ *   provider: any,
+ * }} spec
+ */
+export function defineLinkChannelPlugin(spec) {
+  if (!spec || typeof spec !== 'object') {
+    throw new TypeError('Link channel plugin definition must be an object.')
+  }
+  const provider = validateChannelProvider(spec.provider)
+  const mount = (host) => {
+    if (typeof host?.registerChannelProvider !== 'function') {
+      throw new Error(`Channel plugin "${spec.id}" cannot mount: channel host context is unavailable.`)
+    }
+    const rawUnregister = host.registerChannelProvider(provider)
+    let disposed = false
+    const unregister = () => {
+      if (disposed) return
+      disposed = true
+      rawUnregister?.()
+    }
+    if (typeof host.onDispose === 'function') {
+      host.onDispose(unregister)
+    }
+    return { dispose: unregister }
+  }
+  const descriptor = defineBotPlugin({
+    ...spec,
+    category: 'connect',
+    slot: null,
+    supportsPerBot: false,
+    supportsGrants: false,
+    controlsPane: false,
+    execution: spec.execution ?? 'trusted-worker',
+    toolPrefixes: [],
+    mount,
+  })
+  return Object.freeze({
+    ...descriptor,
+    provider,
   })
 }

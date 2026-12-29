@@ -34,6 +34,7 @@
     "./deep-view/react": "./src/deep-view/react.js",
     "./plugin-sdk": "./src/host/plugins/sdk.js",
     "./browser-provider": "./src/host/plugins/sdk.js",
+    "./link-channel": "./src/host/plugins/sdk.js",
     "./web-search": "./web-search.js",
     "./web-fetch": "./web-fetch.js",
     "./code-mode": "./code-mode.js",
