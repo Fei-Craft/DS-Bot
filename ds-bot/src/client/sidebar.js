@@ -1749,8 +1749,19 @@ export function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopov
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
   const button = useRef(null)
+  const loadingPopover = open && !PopoverView
   // Hooks first: an update that turns visible after the sidebar mounted would
   // otherwise add hooks on a later render and crash the slot.
+  useEscape(() => { setOpen(false); button.current?.focus() }, loadingPopover, { priority: ESCAPE_PRIORITY.MENU })
+  useEffect(() => {
+    if (!loadingPopover) return undefined
+    const onDown = (event) => {
+      if (event.target instanceof Element && button.current?.contains(event.target)) return
+      setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => { window.removeEventListener('mousedown', onDown) }
+  }, [loadingPopover])
   useEffect(() => {
     if (!open || PopoverView) return undefined
     let alive = true
@@ -1793,7 +1804,7 @@ export function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopov
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
-      'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
+      'aria-haspopup': 'dialog', 'aria-expanded': Boolean(open && PopoverView), 'aria-busy': loadingPopover || undefined, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
     PopoverView ? h(PopoverView, {
       open,

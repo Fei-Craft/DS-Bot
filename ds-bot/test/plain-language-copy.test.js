@@ -21,6 +21,7 @@ const { outputFiles } = await build({
       export { failureText } from './turn-error.js'
       export { QueueDockPresenter } from './queue-dock.js'
       export { TECH_DETAILS_CSS } from './tech-details.js'
+      export { ownerFace } from './usage-page.js'
     `,
     resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
   },
@@ -29,7 +30,7 @@ const { outputFiles } = await build({
   platform: 'browser',
   write: false,
   logLevel: 'silent',
-  external: ['react'],
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 
 const createReactHarness = () => {
@@ -91,12 +92,13 @@ const createReactHarness = () => {
 
 const { react, render, reset } = createReactHarness()
 const mod = { exports: {} }
+const vmWindow = { location: { protocol: 'https:', hostname: 'localhost' } }
 runInNewContext(outputFiles[0].text, {
   module: mod,
   exports: mod.exports,
   require: name => (name === 'react' ? react : {}),
-  window: { location: { protocol: 'https:', hostname: 'localhost' } },
-  location: { protocol: 'https:', hostname: 'localhost' },
+  window: vmWindow,
+  location: vmWindow.location,
   navigator: { platform: 'MacIntel' },
 })
 
@@ -143,6 +145,7 @@ const {
   SecretsPage,
   QueueDockPresenter,
   TECH_DETAILS_CSS,
+  ownerFace,
 } = mod.exports
 
 const allNodes = (node, pred) => {
@@ -397,6 +400,10 @@ test('ToolApprovalCard hides raw tool ID inside pure native uncontrolled Technic
   assert.match(TECH_DETAILS_CSS, /div\.bt-tech\{display:flex;flex-direction:column;align-items:flex-start\}/, 'controlled div.bt-tech keeps flex column layout')
   assert.match(TECH_DETAILS_CSS, /\.bt-tech-panel\{[^}]*margin-top:6px/, 'Technical details panel spacing should use margin-top instead of details gap')
   assert.match(TECH_DETAILS_CSS, /\.bt-tech-toggle\{[^}]*min-height:28px;min-width:28px/, 'Technical details toggle must meet 28x28 hit target')
+  assert.match(TECH_DETAILS_CSS, /\.bt-tech-collapse\{width:100%\}/, 'controlled TechnicalDetails Collapse wrapper must span full width')
+  assert.match(TECH_DETAILS_CSS, /\.bt-tech-chev\{[^}]*transition:transform \d+ms linear\(/, 'chevron transition must use SPRING_SLIDE from springs.js')
+  assert.match(TECH_DETAILS_CSS, /body\[data-bt-effects=off\] \.bt-tech-toggle,body\[data-bt-effects=off\] \.bt-tech-chev\{transition:none\}/, 'TECH_DETAILS_CSS must honor data-bt-effects=off')
+  assert.match(TECH_DETAILS_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-tech-toggle,\.bt-tech-chev\{transition:none\}\}/, 'TECH_DETAILS_CSS must honor prefers-reduced-motion: reduce')
 
   const panel = allNodes(details, n => n.props?.className === 'bt-tech-panel')[0]
   assert.ok(panel, 'Technical details panel must be rendered inside <details>')
@@ -435,6 +442,8 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
   toggle.props.onClick()
   tree = render(SecretCard, regularProps)
   const expandedToggle = allNodes(tree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0]
+  const collapseBox = allNodes(tree, n => n.props?.className?.includes('bt-collapse') && n.props?.className?.includes('bt-tech-collapse'))[0]
+  assert.ok(collapseBox, 'controlled TechnicalDetails must render through Collapse')
   const expandedPanel = allNodes(tree, n => n.props?.className === 'bt-tech-panel')[0]
   assert.ok(expandedPanel?.props?.id, 'expanded panel must have an id')
   assert.equal(expandedToggle.props['aria-controls'], expandedPanel.props.id, 'expanded controlled TechnicalDetails must point aria-controls to mounted panel')
@@ -790,12 +799,44 @@ test('UpdateButton auto-closes and reports error when popover loading fails, the
     useRef: val => ({ current: val }),
   }
   const m = { exports: {} }
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const addListener = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set())
+    map.get(type).add(fn)
+  }
+  const removeListener = (map, type, fn) => {
+    map.get(type)?.delete(fn)
+  }
+  const dispatch = (map, type, event) => {
+    for (const fn of [...(map.get(type) ?? [])]) fn(event)
+  }
+  class FakeElement {
+    constructor(containsFn = () => false) { this.contains = containsFn }
+  }
+  const btnFocusCalls = []
+  const fakeButtonEl = new FakeElement(node => node === fakeButtonEl)
+  fakeButtonEl.focus = () => { btnFocusCalls.push(1) }
+  let refCount = 0
+  reactObj.useRef = (val) => {
+    const idx = hookIdx++
+    if (!(idx in states)) states[idx] = { current: refCount++ === 0 ? fakeButtonEl : val }
+    return states[idx]
+  }
   runInNewContext(sidebarBundle[0].text, {
     module: m,
     exports: m.exports,
     require: name => (name === 'react' ? reactObj : name === 'react-dom' ? { createPortal: tree => tree } : {}),
-    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
-    document: { addEventListener() {}, removeEventListener() {} },
+    Element: FakeElement,
+    window: {
+      innerWidth: 1280,
+      addEventListener: (type, fn) => addListener(winListeners, type, fn),
+      removeEventListener: (type, fn) => removeListener(winListeners, type, fn),
+    },
+    document: {
+      addEventListener: (type, fn) => addListener(docListeners, type, fn),
+      removeEventListener: (type, fn) => removeListener(docListeners, type, fn),
+    },
     setTimeout,
     clearTimeout,
     console,
@@ -805,9 +846,11 @@ test('UpdateButton auto-closes and reports error when popover loading fails, the
   const reported = []
   const StubPopover = props => ({ type: 'div', props: { className: 'stub-update-popover', open: props.open } })
   let attempts = 0
+  let resolvePending = null
   const loadPopover = () => {
     attempts += 1
     if (attempts === 1) return Promise.reject(new Error('chunk load failed'))
+    if (attempts === 2) return new Promise((resolve) => { resolvePending = resolve })
     return Promise.resolve(StubPopover)
   }
   const update = { available: true, latest: '2.0.0', current: '1.0.0', phase: 'idle' }
@@ -827,29 +870,79 @@ test('UpdateButton auto-closes and reports error when popover loading fails, the
   let tree = render()
   let btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
   assert.equal(btn.props['aria-expanded'], false)
+  assert.equal(btn.props['aria-busy'], undefined)
 
-  // First click opens and triggers loadPopover (which rejects)
+  // First click opens and triggers loadPopover (which rejects): while loading, aria-expanded stays false and aria-busy is true
   btn.props.onClick()
   tree = render()
   btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
-  assert.equal(btn.props['aria-expanded'], true)
+  assert.equal(btn.props['aria-expanded'], false, 'aria-expanded must stay false while UpdatePopover chunk is still loading')
+  assert.equal(btn.props['aria-busy'], true, 'aria-busy must be true while UpdatePopover chunk is loading')
   await new Promise(resolve => setImmediate(resolve))
 
-  // Rejection auto-closes aria-expanded and reports error via actions.reportError
+  // Rejection auto-closes and reports error via actions.reportError
   tree = render()
   btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
   assert.equal(btn.props['aria-expanded'], false)
+  assert.equal(btn.props['aria-busy'], undefined)
   assert.deepEqual(reported, [['chunk load failed', 'update']])
 
-  // Single next click retries immediately and renders the loaded popover
+  // Second click starts pending load; pressing Escape while loading cancels open and restores focus
   btn.props.onClick()
   tree = render()
+  btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-expanded'], false)
+  assert.equal(btn.props['aria-busy'], true)
+  dispatch(winListeners, 'keydown', { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopImmediatePropagation() {} })
+  tree = render()
+  btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-busy'], undefined, 'Escape must cancel pending UpdatePopover load')
+  assert.equal(btnFocusCalls.length, 1, 'Escape during loading must return focus to update button')
+
+  // Clicking again while still unloaded, then clicking outside cancels open before chunk resolves
+  btn.props.onClick()
+  tree = render()
+  assert.equal(allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0].props['aria-busy'], true)
+  dispatch(winListeners, 'mousedown', { target: new FakeElement() })
+  tree = render()
+  assert.equal(allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0].props['aria-busy'], undefined, 'outside mousedown must cancel pending UpdatePopover load')
+
+  // Clicking once more resolves the chunk and marks aria-expanded true with PopoverView mounted
+  btn.props.onClick()
+  tree = render()
+  resolvePending(StubPopover)
   await new Promise(resolve => setImmediate(resolve))
   tree = render()
   btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
   assert.equal(btn.props['aria-expanded'], true)
-  assert.equal(attempts, 2)
+  assert.equal(btn.props['aria-busy'], undefined)
   assert.equal(allNodes(tree, n => n.type === StubPopover).length, 1)
+})
+
+test('usage-page ownerFace maps host default DSH Agent name to agentDisplayName() in standalone desktop mode', () => {
+  const roster = { byId: {}, roomsById: {} }
+  const prevApp = vmWindow.dsBotApp
+  const prevDsh = vmWindow.dshDesktop
+  try {
+    // Standalone desktop: host-returned 'DSH Agent' and empty name both render as 'Classic Agent'
+    vmWindow.dsBotApp = {}
+    delete vmWindow.dshDesktop
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: 'DSH Agent' }, roster).name, 'Classic Agent')
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: '' }, roster).name, 'Classic Agent')
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: 'Research Agent' }, roster).name, 'Research Agent')
+
+    // DSH plugin mode: 'DSH Agent' and empty name both render as 'DSH Agent'
+    delete vmWindow.dsBotApp
+    vmWindow.dshDesktop = {}
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: 'DSH Agent' }, roster).name, 'DSH Agent')
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: '' }, roster).name, 'DSH Agent')
+    assert.equal(ownerFace({ kind: 'agent', id: 'a1', name: 'Research Agent' }, roster).name, 'Research Agent')
+  } finally {
+    if (prevApp === undefined) delete vmWindow.dsBotApp
+    else vmWindow.dsBotApp = prevApp
+    if (prevDsh === undefined) delete vmWindow.dshDesktop
+    else vmWindow.dshDesktop = prevDsh
+  }
 })
 
 test('Settings Secrets 1Password TechnicalDetails rows use bt-tech-label and bt-tech-code classes', () => {
