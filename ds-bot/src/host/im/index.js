@@ -1061,7 +1061,7 @@ export function install(rt) {
     // and persist — the cleared state, so a failed reset leaves the disk
     // carrying the old account's cursor exactly as it was.
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor' && key !== 'wecomCardRegistry'))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
@@ -4507,15 +4507,15 @@ export function install(rt) {
         if (held !== undefined && held.cardKey.startsWith('q:')) {
           const questionId = held.cardKey.slice(2)
           let found = questionById(questionId)
-          if (found === undefined) {
+          while (found === undefined) {
             // The first answer might be mid-flush (question temporarily removed,
             // restored on failure): wait for its gate, then re-read the card/question.
+            // Loop because several concurrent answers can wake in sequence.
             const gate = rt.questionAnswerGateFor?.(questionId)
-            if (gate !== undefined) {
-              await gate
-              assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-              if (openCard(conn, msg.chat.key, held.cardKey, { requireDelivered: true }) !== undefined) found = questionById(questionId)
-            }
+            if (gate === undefined) break
+            await gate
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+            if (openCard(conn, msg.chat.key, held.cardKey, { requireDelivered: true }) !== undefined) found = questionById(questionId)
           }
           if (found !== undefined) {
             const options = found.question.options ?? []
@@ -4760,16 +4760,17 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey))
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
       let accepted = false
       try {
         accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
-        // Only a completed handling earns the durable dedupe mark; a failure
-        // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey, accepted)
+        // Cache only an accepted action: a rejected attempt (unpaired, invalid or
+        // stale) must be re-evaluated on replay, matching adapters' releaseSeenEvent
+        // retry contract.
+        if (accepted === true) markActionSeen(actionKey, true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
@@ -4795,13 +4796,13 @@ export function install(rt) {
       let found = questionById(cardKey.slice(2))
       // A prior answer may be mid-flush (question temporarily removed and then
       // restored on failure): wait for its gate then re-read the open question.
-      if (found === undefined) {
+      // Loop because several concurrent answers can wake in sequence.
+      while (found === undefined) {
         const gate = rt.questionAnswerGateFor?.(cardKey.slice(2))
-        if (gate !== undefined) {
-          await gate
-          assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
-          found = questionById(cardKey.slice(2))
-        }
+        if (gate === undefined) break
+        await gate
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+        found = questionById(cardKey.slice(2))
       }
       // choice is one option index, or comma-separated indices for a
       // multi-select vote pick (the WeCom checkbox card composes them). Every
@@ -4828,7 +4829,7 @@ export function install(rt) {
           const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
           assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
           if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-          return false
+          return consumed === 'answered'
         }
         // The question is still open: this is an invalid selection (out-of-range,
         // malformed or a multi-index pick on a single-select question), not a
@@ -5285,6 +5286,17 @@ export function install(rt) {
         const recentCode = entries.some(entry => entry.code !== undefined && Number(entry.code.slice(1)) > data.viewCodeSeq - RECENT_VIEW_CODES_KEEP)
         if (droppable && !recentCode) {
           delete data.cards[cardKey]
+          // Drop persisted WeCom card-registry entries for this settled card too:
+          // their summaries and pending-grey state must not outlive the card.
+          const registry = data.runtime?.wecomCardRegistry
+          if (registry !== null && typeof registry === 'object' && !Array.isArray(registry)) {
+            for (const [taskId, reg] of Object.entries(registry)) {
+              if (reg === null || typeof reg !== 'object') continue
+              if (reg.cardKey === cardKey || (reg.cardKey === undefined && entries.some(entry => entry.chatKey === reg.chatKey))) {
+                delete registry[taskId]
+              }
+            }
+          }
           pruned = true
         }
       }
@@ -5446,6 +5458,9 @@ export function install(rt) {
       }
       delete held.data.runtime.offset
       delete held.data.runtime.cursor
+      // The account-swapped connection must not inherit the old account's WeCom
+      // card registry (card titles/approval summaries/pending greys).
+      delete held.data.runtime.wecomCardRegistry
       return true
     }
   }

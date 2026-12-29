@@ -341,6 +341,8 @@ export default {
           desc: String(entry.desc ?? ''),
           mode: entry.mode === 1 ? 1 : 0,
           optionList,
+          ...(typeof entry.chatKey === 'string' && entry.chatKey !== '' ? { chatKey: entry.chatKey } : {}),
+          ...(typeof entry.cardKey === 'string' && entry.cardKey !== '' ? { cardKey: entry.cardKey } : {}),
           ...(Array.isArray(entry.pendingGrey) && entry.pendingGrey.length > 0 ? { pendingGrey: entry.pendingGrey.filter(id => typeof id === 'string').slice(0, 20) } : {}),
         })
         if (Array.isArray(entry.pendingGrey) && entry.pendingGrey.length > 0) {
@@ -712,11 +714,16 @@ export default {
           // copy arriving during the 15s wait is dropped instead of racing a
           // second grey-out frame/markdown receipt.
           if (pendingGreyInFlight.has(taskId)) return
+          // Only the paired sender in the original chat may retry the grey-out;
+          // an unrelated event must not retrieve the card summary or clear the retry.
+          const reg = cardRegistry.get(taskId)
+          const senderId = String(body.from?.userid ?? card.userid ?? '')
+          if (reg === undefined || reg.chatKey === undefined || key !== reg.chatKey) return
+          if (typeof handlers.isPaired !== 'function' || !handlers.isPaired(senderId)) return
           pendingGreyInFlight.add(taskId)
           try {
             if (reqIdUsable()) {
               rememberSeenEvent(eventMsgId)
-              const reg = cardRegistry.get(taskId)
               const greyed = await sendGreyUpdate(headers.req_id, body, taskId, reg, pendingIds)
               if (greyed) return
               releaseSeenEvent(eventMsgId)
@@ -1096,6 +1103,7 @@ export default {
             let cardTitle = ''
             let cardDesc = ''
             let descTruncated = false
+            let headerOnlyDesc = false
             let needDetail = false
             let cardMode = buttons.multiSelect === true ? 1 : 0
             let optionList
@@ -1189,7 +1197,8 @@ export default {
                   descTruncated = true
                 }
               } else {
-                const qLine = (chunk.split('\n').find(line => line.trim() !== '') ?? '').trim()
+                const lines = chunk.split('\n')
+                const qLine = (lines.find(line => line.trim() !== '') ?? '').trim()
                 const qChars = Array.from(qLine)
                 const qAt = qChars.findIndex(ch => ch === ':' || ch === '：')
                 if (qAt > 0) {
@@ -1199,6 +1208,20 @@ export default {
                     descTruncated = true
                   }
                 }
+                // Header-only cards (wecom view/choice cards): use the next non-empty
+                // line as the description so the card shows the body, while the
+                // headerOnlyDesc flag still forces the full detail message.
+                if (cardDesc === '') {
+                  const nextLine = lines.map(line => line.trim()).find(line => line !== '' && line !== qLine) ?? ''
+                  if (nextLine !== '') {
+                    headerOnlyDesc = true
+                    cardDesc = Array.from(nextLine).slice(0, CARD_DESC_MAX).join('')
+                    if (Array.from(nextLine).length > CARD_DESC_MAX) {
+                      cardDesc = Array.from(nextLine).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+                      descTruncated = true
+                    }
+                  }
+                }
               }
               optionList = buttons.slice(0, 20).map(b => ({
                 id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES),
@@ -1206,7 +1229,7 @@ export default {
               }))
               const plainLength = plainChars.length
               needDetail = !isApproval
-                ? (cardDesc === ''
+                ? (cardDesc === '' || headerOnlyDesc
                   || buttons.some(b => Array.from(String(b.label ?? '')).length > CARD_DETAIL_OPTION_CHARS)
                   || Array.from(cardDesc).length > CARD_DETAIL_DESC_CHARS
                   || buttons.length > 20
@@ -1225,9 +1248,12 @@ export default {
             const cardMessage = message !== null && typeof message === 'object' ? message : undefined
             let taskId = cardMessage !== undefined ? cardTaskIds.get(cardMessage) : undefined
             if (taskId === undefined) {
-              taskId = `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+              taskId = `dsbot_q_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`
               if (cardMessage !== undefined) cardTaskIds.set(cardMessage, taskId)
             }
+            const firstData = buttons.find(b => /^[qav]:/.test(String(b.data ?? '')))?.data ?? ''
+            const dataCut = String(firstData).lastIndexOf(':')
+            const cardKeyForRegistry = dataCut > 0 ? String(firstData).slice(0, dataCut) : undefined
             body.template_card = {
               card_type: 'vote_interaction',
               task_id: taskId,
@@ -1253,6 +1279,8 @@ export default {
               desc: cardDesc,
               mode: cardMode,
               optionList,
+              chatKey: chat.key,
+              ...(cardKeyForRegistry !== undefined ? { cardKey: cardKeyForRegistry } : {}),
             })
             pendingGreys.delete(taskId)
             persistCardRegistry()

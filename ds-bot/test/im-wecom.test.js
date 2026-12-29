@@ -2074,6 +2074,50 @@ test('a short choice-bearing view card sends its body text as markdown before th
   const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
   assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the full text precedes the card')
   assert.equal(card.body.template_card.checkbox.option_list.length, 2)
+  assert.equal(card.body.template_card.main_title.desc, 'Confirm deploy?', 'the header-only card shows the body line as its description')
+})
+
+test('an unpaired sender or wrong chat cannot trigger a pending-grey retry', async (t) => {
+  const updates = []
+  const fake = await fakeWecom({
+    updateReply: packet => {
+      updates.push(packet)
+      return updates.length === 1 ? { errcode: 40058, errmsg: 'refused' } : { errcode: 0, errmsg: 'ok' }
+    },
+  })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => true,
+    isPaired: senderId => senderId === 'u1',
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  const makeEvent = (msgid, reqId, userId) => ({
+    cmd: 'aibot_event_callback', headers: { req_id: reqId },
+    body: {
+      msgid, chattype: 'single', from: { userid: userId },
+      event: { eventtype: 'template_card_event', task_id: taskId, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } },
+    },
+  })
+  fake.push(ws, makeEvent('m-pg-auth-1', 'req-pg-auth-1', 'u1'))
+  await until(() => updates.length === 1)
+  // An unpaired member in another chat cannot trigger the grey-out retry.
+  fake.push(ws, makeEvent('m-pg-auth-2', 'req-pg-auth-2', 'u2'))
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(updates.length, 1, 'unpaired sender did not trigger a grey-out retry')
+  // The paired sender in the original chat can retry it.
+  fake.push(ws, makeEvent('m-pg-auth-3', 'req-pg-auth-3', 'u1'))
+  const second = await until(() => updates.length >= 2 ? updates[1] : undefined)
+  assert.ok(second, 'the paired sender retried the grey-out')
+  assert.equal(second.headers.req_id, 'req-pg-auth-3')
 })
 
 // The gateway replays card events: the same msgid must run the action once and
@@ -2458,6 +2502,7 @@ test('grey-out waits for the gateway receipt and retries from the kept registry 
   const handle = wecom.connect(FIELDS, env(fake), {
     onMessage: () => {},
     onAction: async () => { actions += 1; return true },
+    isPaired: senderId => senderId === 'u1',
     onStatus: status => statuses.push(status),
   })
   t.after(() => { handle.stop(); fake.close() })
@@ -2903,6 +2948,7 @@ test('a duplicate copy of a pending-grey retried event is dropped while its retr
   const handle = wecom.connect(FIELDS, env(fake), {
     onMessage: () => {},
     onAction: async () => { actions += 1; return true },
+    isPaired: senderId => senderId === 'u1',
     onStatus: status => statuses.push(status),
   })
   t.after(() => { handle.stop(); fake.close() })
