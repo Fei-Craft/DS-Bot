@@ -117169,19 +117169,19 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const mounted2 = (0, import_react119.useRef)(true);
   (0, import_react119.useEffect)(() => {
     mounted2.current = true;
-    let active2 = true;
+    let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
-      if (!active2) return;
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
     if (app !== void 0) void Promise.resolve(app.dataLocation()).then((info) => {
-      if (active2) setData(info);
+      if (active) setData(info);
     }).catch(() => {
     });
     return () => {
-      active2 = false;
+      active = false;
       mounted2.current = false;
     };
   }, []);
@@ -117782,16 +117782,16 @@ function LiveSettings({ hits, env }) {
       clearGiveUp();
     };
   }, [idsKey, live2.moved]);
-  const waiting2 = !live2.moved && found === "" && !late;
+  const waiting = !live2.moved && found === "" && !late;
   const alone = !live2.moved && found !== "";
   return (0, import_react120.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": waiting2 ? "" : void 0, "aria-busy": waiting2 ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": waiting ? "" : void 0, "aria-busy": waiting ? true : void 0 },
     alone ? (0, import_react120.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react120.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
     (0, import_react120.createElement)("div", { ref: box, className: "bt-live-page", "data-alone": alone ? "" : void 0 }, (0, import_react120.createElement)(PageBoundary, null, (0, import_react120.createElement)(LivePage, { live: live2 }))),
-    waiting2 ? (0, import_react120.createElement)("div", { className: "bt-live-wait" }, (0, import_react120.createElement)("span", { className: "bt-shimmer" }, hits.map((hit) => hit.title).join(" · "))) : null
+    waiting ? (0, import_react120.createElement)("div", { className: "bt-live-wait" }, (0, import_react120.createElement)("span", { className: "bt-shimmer" }, hits.map((hit) => hit.title).join(" · "))) : null
   );
 }
 function LiveThing({ hit, env }) {
