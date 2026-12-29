@@ -12,7 +12,7 @@ import { moveAccent, moveBasics, themeCss, themesOf, themeVars } from '../src/cl
 import { remoteState } from '../src/host/phone.js'
 
 const DOM_GLOBALS = new Set(['window', 'document', 'CSS'])
-const GLOBAL_RECEIVERS = new Set(['globalThis', 'self', 'global'])
+const GLOBAL_RECEIVERS = new Set(['globalThis', 'self', 'global', 'parent', 'top', 'opener', 'frames'])
 
 function staticSpecifier(node) {
   if (!node) return null
@@ -36,9 +36,17 @@ function calleeName(callee) {
   return null
 }
 
-function isGlobalReceiver(node) {
+function isGlobalReceiver(node, scopes) {
   const target = unwrapExpr(node)
-  return Boolean(target && target.type === 'Identifier' && GLOBAL_RECEIVERS.has(target.name))
+  if (!target) return false
+  if (target.type === 'Identifier') {
+    return GLOBAL_RECEIVERS.has(target.name) && !isBound(target.name, scopes)
+  }
+  if (target.type === 'MemberExpression') {
+    const prop = staticPropertyName(target)
+    return prop !== null && GLOBAL_RECEIVERS.has(prop) && isGlobalReceiver(target.object, scopes)
+  }
+  return false
 }
 
 function isNonReferenceIdentifier(parent, parentKey) {
@@ -182,8 +190,8 @@ function assertPlatformPure(source, file) {
       assert.fail(`${file}: pure ESM (found require())`)
     }
     if (
-      (node.type === 'VariableDeclarator' && isGlobalReceiver(node.init) && node.id?.type === 'ObjectPattern')
-      || (node.type === 'AssignmentExpression' && isGlobalReceiver(node.right) && node.left?.type === 'ObjectPattern')
+      (node.type === 'VariableDeclarator' && isGlobalReceiver(node.init, nextScopes) && node.id?.type === 'ObjectPattern')
+      || (node.type === 'AssignmentExpression' && isGlobalReceiver(node.right, nextScopes) && node.left?.type === 'ObjectPattern')
     ) {
       const pattern = node.type === 'VariableDeclarator' ? node.id : node.left
       for (const prop of pattern.properties) {
@@ -205,7 +213,7 @@ function assertPlatformPure(source, file) {
     }
     if (node.type === 'MemberExpression') {
       const prop = staticPropertyName(node)
-      if (prop !== null && DOM_GLOBALS.has(prop) && (node.computed || isGlobalReceiver(node.object))) {
+      if (prop !== null && DOM_GLOBALS.has(prop) && isGlobalReceiver(node.object, nextScopes)) {
         assert.fail(`${file}: no DOM globals (found ${prop})`)
       }
     }
@@ -246,10 +254,10 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
     export const tpl = \`open in the computer window (CSS)\`
     export const re = /'window'|document|CSS/g
     export const meta = { window: 60, document: 'readme', CSS: true }
-    export function readMeta(opts) { return opts.window + opts.document + opts.CSS }
-    export function withLocal(window, document) {
+    export function readMeta(opts) { return opts.window + opts.document + opts.CSS + opts['document'] + opts['window'] }
+    export function withLocal(window, document, parent) {
       const CSS = 1
-      return window + document + CSS
+      return window + document + CSS + parent.document + parent['window']
     }
     export class Box {
       window = 1
@@ -292,6 +300,26 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
   )
   assert.throws(
     () => assertPlatformPure(`export const d = self?.document`, 'self-optional-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = parent.document`, 'parent-dot-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = top['window']`, 'top-computed-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const c = opener?.CSS`, 'opener-optional-css.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = frames['document']`, 'frames-computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const { document } = parent; export { document }`, 'destructure-parent-document.js'),
     /no DOM globals/,
   )
   assert.throws(
