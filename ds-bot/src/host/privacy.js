@@ -1383,14 +1383,25 @@ function scanBalancedArithParens(text, openIdx, hasDollar) {
 function extractArithNestedSubstBodies(text) {
   const out = []
   if (typeof text !== 'string' || text.length === 0) return out
+  let outerQuote = null
   let j = 0
   while (j < text.length) {
     const c = text[j]
-    if (c === '\\') { j += 2; continue }
-    if (c === "'") {
-      const q = text.indexOf("'", j + 1)
-      j = q === -1 ? text.length : q + 1
+    if (outerQuote === "'") {
+      if (c === "'") outerQuote = null
+      j += 1
       continue
+    }
+    if (outerQuote === '"') {
+      if (c === '\\') {
+        const nx = text[j + 1]
+        if (nx === '"' || nx === '\\' || nx === '$' || nx === '`') { j += 2; continue }
+      }
+      if (c === '"') { outerQuote = null; j += 1; continue }
+    } else {
+      if (c === '\\') { j += 2; continue }
+      if (c === "'") { outerQuote = "'"; j += 1; continue }
+      if (c === '"') { outerQuote = '"'; j += 1; continue }
     }
     if (c === '`') {
       let k = j + 1
@@ -1405,23 +1416,43 @@ function extractArithNestedSubstBodies(text) {
     }
     if (c === '$' && text[j + 1] === '(') {
       if (text[j + 2] === '(') { j += 1; continue }
-      let depth = 1
-      let quote = null
+      const frames = [{ parenDepth: 0, quote: null }]
       let k = j + 2
-      for (; k < text.length && depth > 0; k += 1) {
+      for (; k < text.length && frames.length > 0; k += 1) {
         const ch = text[k]
-        if (quote === "'") { if (ch === "'") quote = null; continue }
-        if (quote === '"') {
-          if (ch === '\\' || ch === '`') { k += 1; continue }
-          if (ch === '"') quote = null
+        const top = frames[frames.length - 1]
+        if (top.quote === "'") { if (ch === "'") top.quote = null; continue }
+        if (top.quote === '"') {
+          if (ch === '\\') { k += 1; continue }
+          if (ch === '"') { top.quote = null; continue }
+          if (ch === '$' && text[k + 1] === '(') {
+            if (text[k + 2] !== '(') frames.push({ parenDepth: 0, quote: null })
+            k += 1
+          }
           continue
         }
         if (ch === '\\') { k += 1; continue }
-        if (ch === "'" || ch === '"') { quote = ch; continue }
-        if (ch === '(') depth += 1
-        else if (ch === ')') depth -= 1
+        if (ch === "'" || ch === '"') { top.quote = ch; continue }
+        if (ch === '`') {
+          k += 1
+          while (k < text.length && text[k] !== '`') {
+            if (text[k] === '\\') k += 1
+            k += 1
+          }
+          continue
+        }
+        if (ch === '$' && text[k + 1] === '(') {
+          if (text[k + 2] !== '(') frames.push({ parenDepth: 0, quote: null })
+          k += 1
+          continue
+        }
+        if (ch === '(') top.parenDepth += 1
+        else if (ch === ')') {
+          if (top.parenDepth > 0) top.parenDepth -= 1
+          else frames.pop()
+        }
       }
-      const body = text.slice(j + 2, depth === 0 ? k - 1 : text.length)
+      const body = text.slice(j + 2, frames.length === 0 ? k - 1 : text.length)
       if (body.trim() !== '') out.push(body)
       j = k
       continue
@@ -3865,7 +3896,7 @@ export function parseShellFlow(text, options = {}) {
       if (unquoted && value === 'in') {
         if (topCase.headWords.length === 1) {
           const subj = topCase.headWords[0]
-          events.push({ kind: 'case-word', text: subj.value, role: 'subject', tokens: [], nextSep: '', endOffset: text.length })
+          events.push({ kind: 'case-word', text: subj.value, role: 'subject', tokens: [], nextSep: '', endOffset: text.length, ...(subj.nestedCmds && subj.nestedCmds.length > 0 ? { nestedCmds: subj.nestedCmds } : {}) })
           topCase.phase = 'pattern'
           topCase.leadingParenSkipped = false
           topCase.headWords = []
@@ -3904,6 +3935,7 @@ export function parseShellFlow(text, options = {}) {
         tokens: [],
         nextSep: '',
         endOffset: text.length,
+        ...(tok.nestedCmds && tok.nestedCmds.length > 0 ? { nestedCmds: tok.nestedCmds } : {}),
       })
       current.length = 0
       nextRedir = false
@@ -4201,23 +4233,53 @@ export function parseShellFlow(text, options = {}) {
       flushSegment(ch, i)
       atCmdStart = true
       if ((ch === '\n' || ch === '\r') && !powerShell && pendingHeredocs.length > 0) {
-        let pos = i + 1
-        if (ch === '\r' && text[pos] === '\n') pos += 1
-        for (const h of pendingHeredocs.splice(0)) {
+        const queue = pendingHeredocs.splice(0)
+        const origPos = ch === '\r' && text[i + 1] === '\n' ? i + 2 : i + 1
+        let pos = origPos
+        let allClosed = true
+        const segments = []
+        for (const h of queue) {
+          const bodyStart = pos
+          let closed = false
           while (pos < text.length) {
             let le = pos
             while (le < text.length && text[le] !== '\n' && text[le] !== '\r') le += 1
             const rawLine = text.slice(pos, le)
+            const lineStart = pos
             let nextPos = le
             if (text[nextPos] === '\r') nextPos += 1
             if (text[nextPos] === '\n') nextPos += 1
             pos = nextPos
             const check = h.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine
-            if (check === h.delim) break
+            if (check === h.delim) {
+              segments.push({ h, bodyStart, bodyEnd: lineStart })
+              closed = true
+              break
+            }
           }
+          if (!closed) { allClosed = false; break }
         }
-        pendingHeredocs.length = 0
-        i = pos - 1
+        if (allClosed) {
+          const subTexts = []
+          const hDepth = options._heredocDepth || 0
+          for (const seg of segments) {
+            if (!seg.h.quoted && hDepth < 4) {
+              const bodyText = text.slice(seg.bodyStart, seg.bodyEnd)
+              for (const sub of extractArithNestedSubstBodies(bodyText)) subTexts.push(sub)
+            }
+          }
+          i = pos - 1
+          atCmdStart = true
+          for (const subText of subTexts) {
+            events.push({ kind: 'push' })
+            events.push(...parseShellFlow(subText, { ...options, _heredocDepth: hDepth + 1 }))
+            events.push({ kind: 'pop' })
+          }
+        } else {
+          // Unclosed heredoc: fail closed by not skipping any body text.
+          pendingHeredocs.length = 0
+          i = origPos - 1
+        }
       }
       continue
     }
@@ -4229,11 +4291,6 @@ export function parseShellFlow(text, options = {}) {
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
       continue
     }
-    if (powerShell && ch === '<' && text[i + 1] === '#') {
-      const closeIdx = text.indexOf('#>', i + 2)
-      i = closeIdx === -1 ? text.length - 1 : closeIdx + 1
-      continue
-    }
     if (ch === '<' || ch === '>') {
       if (ch === '<' && !powerShell && text[i + 1] === '<' && text[i + 2] !== '<') {
         let p = i + 2
@@ -4241,14 +4298,40 @@ export function parseShellFlow(text, options = {}) {
         if (text[p] === '-') { stripTabs = true; p += 1 }
         while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p += 1
         let delim = ''
-        if (text[p] === "'" || text[p] === '"') {
-          const qc = text[p]
-          p += 1
-          while (p < text.length && text[p] !== qc && text[p] !== '\n') { delim += text[p]; p += 1 }
-        } else {
-          while (p < text.length && !/[\s;|&<>()]/.test(text[p])) { delim += text[p]; p += 1 }
+        let quoted = false
+        let complex = false
+        while (p < text.length && !/[\s;|&<>()]/.test(text[p])) {
+          const dc = text[p]
+          if (dc === "'") {
+            quoted = true
+            p += 1
+            while (p < text.length && text[p] !== "'" && text[p] !== '\n') { delim += text[p]; p += 1 }
+            if (text[p] !== "'") { complex = true; break }
+            p += 1
+          } else if (dc === '"') {
+            quoted = true
+            p += 1
+            while (p < text.length && text[p] !== '"' && text[p] !== '\n') {
+              if (text[p] === '$' || text[p] === '`') complex = true
+              if (text[p] === '\\' && p + 1 < text.length) { delim += text[p + 1]; p += 2 } else { delim += text[p]; p += 1 }
+            }
+            if (text[p] !== '"') { complex = true; break }
+            p += 1
+          } else if (dc === '\\') {
+            quoted = true
+            if (p + 1 >= text.length || text[p + 1] === '\n') { complex = true; p += 1; break }
+            delim += text[p + 1]
+            p += 2
+          } else if (dc === '$' || dc === '`') {
+            complex = true
+            delim += dc
+            p += 1
+          } else {
+            delim += dc
+            p += 1
+          }
         }
-        if (delim !== '') pendingHeredocs.push({ delim, stripTabs })
+        if (delim !== '' && !complex) pendingHeredocs.push({ delim, stripTabs, quoted })
       }
       if (hasToken && /^\d+$/.test(buf)) {
         buf = ''
@@ -4280,8 +4363,8 @@ export function parseShellFlow(text, options = {}) {
 const splitShellCommands = (text, options = {}) => {
   const out = []
   for (const event of parseShellFlow(text, options)) {
-    if (event.kind !== 'cmd') continue
-    out.push(event.tokens)
+    if (event.kind !== 'cmd' && event.kind !== 'case-word') continue
+    if (event.kind === 'cmd') out.push(event.tokens)
     if (Array.isArray(event.nestedCmds)) {
       for (const sub of event.nestedCmds) out.push(...splitShellCommands(sub, options))
     }
@@ -6000,6 +6083,7 @@ export function analyzeShellFlow(rawText, initialBase, vars, {
         const meta = expandShellTokenVariantsWithMeta(event.text, vars, baseDir, localVars, 0, { powerShell })
         if (meta.postVars) mergeExpandSideEffects(localVars, meta.postVars)
       }
+      addNestedCmdCandidates(event.nestedCmds, localVars, caseBases)
       prevSep = ''
       continue
     }
@@ -6680,11 +6764,14 @@ export function install(rt) {
             const meta = expandShellTokenVariantsWithMeta(event.text, activeVars, baseDir, localVars, 0, { powerShell })
             if (meta.postVars) mergeExpandSideEffects(localVars, meta.postVars)
           }
+          if (Array.isArray(event.nestedCmds)) {
+            for (const subText of event.nestedCmds) expandWithVars(activeVars, subText, basesList, localVars)
+          }
           prevSep = ''
           continue
         }
         if (Array.isArray(event.nestedCmds)) {
-          for (const subText of event.nestedCmds) expandWithVars(localVars, subText, basesList, localVars)
+          for (const subText of event.nestedCmds) expandWithVars(activeVars, subText, basesList, localVars)
         }
         const { tokens: rawTokens, nextSep } = event
         const prevLoopDepth = loopDepth
@@ -6718,7 +6805,7 @@ export function install(rt) {
           const expandedLine = []
           for (const tok of tokens) {
             if (Array.isArray(tok.nestedCmds)) {
-              for (const subText of tok.nestedCmds) expandWithVars(cmdVars, subText, basesList, localVars)
+              for (const subText of tok.nestedCmds) expandWithVars(activeVars, subText, basesList, cmdVars)
             }
             if (!tok.value) continue
             const metaTok = expandShellTokenVariantsWithMeta(tok.value, activeVars, baseDir, cmdVars, 0, { powerShell })

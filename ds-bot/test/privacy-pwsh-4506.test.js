@@ -2264,3 +2264,117 @@ test('PR #4530 R16: P2-2 expandBracedShellParam forwards options to nested word 
   assert.deepEqual(psAlt.values, ['$((1+2))'], 'powerShell option must reach alternate-value nested word expansion')
   assert.deepEqual(posixAlt.values, ['3'], 'POSIX alternate-value word still evaluates $((1+2))')
 })
+
+// --- PR #4530 R16b (round 2): close R1 static review Must-fix M1-M5 ---
+
+test('PR #4530 R16b: M1 PowerShell mid-word and escaped <# never swallow following commands', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const attacks = [
+    'Write-Output Foo<# ; Get-Content ../../../diary/notes.txt #>',
+    'Write-Output foo=<# ; Get-Content ../../../diary/notes.txt #>',
+    'Write-Output -eq<# ; Get-Content ../../../diary/notes.txt #>',
+    'Write-Output `<# ; Get-Content ../../../diary/notes.txt #>',
+    'Write-Output unclosed <#\nGet-Content ../../../diary/notes.txt',
+    'Write-Output unclosed <# ; Get-Content ../../../diary/notes.txt',
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await priv.run('pwsh', { command, workdir: priv.project })
+    if (res.ran !== false || !(res.error || '').includes('private Bot')) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'mid-word/escaped/unclosed <# must not erase following Get-Content from command flow: ' + JSON.stringify(leaked))
+
+  assert.equal((await priv.run('pwsh', { command: '<# ; case #>\nGet-Content ../../../diary/notes.txt', workdir: priv.project })).ran, false)
+  for (const command of attacks) {
+    const evs = privacyExports.parseShellFlow(command, { powerShell: true })
+    assert.equal(evs.some(e => e.kind === 'case-word'), false, 'PowerShell flow must never emit case-word: ' + JSON.stringify(evs))
+  }
+})
+
+test('PR #4530 R16b: M2 heredoc quoted delimiter parsing and unquoted command substitution handling', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    'cat <<EOF\n$(cat ../../../diary/notes.txt)\nEOF',
+    'cat <<-EOF\n\t$(cat ../../../diary/notes.txt)\n\tEOF',
+    'cat <<EOF\n`cat ../../../diary/notes.txt`\nEOF',
+    'cat <<\\EOF\nEOF\ncat ../../../diary/notes.txt\n\\EOF',
+    "cat <<E'O'F\nhello\nEOF\ncat ../../../diary/notes.txt",
+    'cat <<$V\nhello\nEOF\ncat ../../../diary/notes.txt',
+  ]
+  const leaked = []
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'unquoted heredoc substitutions, escaped/split delimiters and complex delimiters must not hide commands: ' + JSON.stringify(leaked))
+
+  assert.equal((await priv.run('bash', { command: "cat <<'EOF'\ncase\nEOF\ncat ../../../diary/notes.txt", workdir: priv.project })).ran, false)
+  assert.equal((await priv.run('bash', { command: "cat <<'EOF'\n$(cat ../../../diary/notes.txt)\nEOF", workdir: priv.project })).ran, true)
+
+  const unquotedEvs = privacyExports.parseShellFlow('cat <<EOF\n$(cat ../../../diary/notes.txt)\nEOF')
+  assert.ok(unquotedEvs.some(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value === 'cat' || tok.value.includes('notes.txt'))), 'unquoted heredoc command substitution must produce cmd flow events: ' + JSON.stringify(unquotedEvs))
+  const quotedEvs = privacyExports.parseShellFlow("cat <<'EOF'\n$(cat ../../../diary/notes.txt)\nEOF")
+  assert.equal(quotedEvs.filter(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value.includes('notes.txt'))).length, 0, 'quoted heredoc body must not emit nested command flow')
+})
+
+test('PR #4530 R16b: M3 case-word propagates nested arithmetic command substitutions', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    'case $(( $(cat ../../../diary/notes.txt) )) in *) echo ok ;; esac',
+    'case x in $(( $(cat ../../../diary/notes.txt) ))) echo ok ;; esac',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'case subject/pattern arithmetic nested substitution must be blocked: ' + JSON.stringify({ command, res }))
+    const cw = privacyExports.parseShellFlow(command).filter(e => e.kind === 'case-word')
+    assert.ok(cw.some(e => Array.isArray(e.nestedCmds) && e.nestedCmds.some(s => s.includes('notes.txt'))), 'case-word event must carry nestedCmds from token: ' + JSON.stringify(cw))
+    const flow = privacyExports.analyzeShellFlow(command, priv.project, { home: '/tmp' }, {})
+    assert.ok(flow.candidates.length > 0, 'analyzeShellFlow must emit candidates from case-word nestedCmds')
+  }
+})
+
+test('PR #4530 R16b: M4 nested arithmetic extractor respects double quotes and nested command frames', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    "echo $(( \"${x:-a'b}\" + $(cat ../../../diary/notes.txt) ))",
+    'echo $(( $(echo "$(echo ")" ; cat ../../../diary/notes.txt)") ))',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'double-quote/nested-frame arithmetic substitution must not be truncated: ' + JSON.stringify({ command, res }))
+  }
+
+  const ev1 = privacyExports.parseShellFlow(pocs[0]).flatMap(e => e.tokens || []).filter(tok => Array.isArray(tok.nestedCmds))
+  assert.ok(ev1.some(tok => tok.nestedCmds.some(s => s.includes('cat') && s.includes('notes.txt'))), 'apostrophe inside outer double quotes must not swallow later $(cat ...)')
+  const ev2 = privacyExports.parseShellFlow(pocs[1]).flatMap(e => e.tokens || []).filter(tok => Array.isArray(tok.nestedCmds))
+  assert.ok(ev2.some(tok => tok.nestedCmds.some(s => s.includes('; cat ../../../diary/notes.txt'))), 'nested $(echo ...) inside double quotes must not invert outer quote polarity and truncate before ; cat')
+})
+
+test('PR #4530 R16b: M5 host environment variables resolve in nested arithmetic command flow', { skip: process.platform === 'win32' }, async (t) => {
+  const pub = await startEnv({ privateBot: false })
+  t.after(pub.stop)
+
+  const pocs = [
+    'case $(( $(cat $DS_BOT_HOME/state.json) )) in *) :;; esac',
+    'case $(( $(cat $DS_BOT_HOME/../bot/state.json) )) in *) :;; esac',
+    'case $(( $(ls $DS_BOT_HOME) )) in *) :;; esac',
+    'echo $(( $(cat $DS_BOT_HOME/state.json) ))',
+  ]
+  const failures = []
+  for (const command of pocs) {
+    const res = await pub.run('bash', { command, workdir: pub.project })
+    if (res.ran !== false || !(res.error || '').includes('host state')) failures.push({ command, res })
+  }
+  assert.deepEqual(failures, [], 'host environment variables in nested arithmetic commands must resolve to host data paths and block: ' + JSON.stringify(failures))
+
+  assert.deepEqual(await pub.run('bash', { command: 'echo $(( $(echo $HOME) ))', workdir: pub.project }), { ran: true })
+  assert.deepEqual(await pub.run('bash', { command: 'echo $(( $(echo 1) ))', workdir: pub.project }), { ran: true })
+})
