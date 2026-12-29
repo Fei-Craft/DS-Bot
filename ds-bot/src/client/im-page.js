@@ -303,6 +303,7 @@ function useRun() {
 function ChatItem({ conn, chatKey, chat, roster, actions, run, busy, readOnly, confirm, ask }) {
   const savedPrompt = chat.aiFilterPrompt ?? ''
   const [draft, setDraft] = useState(savedPrompt)
+  const [savingPrompt, setSavingPrompt] = useState(false)
   const focused = useRef(false)
   useEffect(() => {
     if (!focused.current) setDraft(savedPrompt)
@@ -310,8 +311,11 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run, busy, readOnly, c
   const trimmed = draft.trim()
   const dirty = trimmed !== savedPrompt
   const commitPrompt = () => {
-    if (busy || readOnly || !dirty) return
-    void run(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed }))
+    if (savingPrompt || busy || readOnly || !dirty) return
+    setSavingPrompt(true)
+    Promise.resolve(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed }))
+      .catch(() => {})
+      .finally(() => setSavingPrompt(false))
   }
   const filterOn = chat.aiFilter === true
   return h('div', { className: 'bt-im-chat-item' },
@@ -335,7 +339,7 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run, busy, readOnly, c
         h('div', { className: 'bt-im-filter-head' },
           h('span', { className: 'bt-set-hint' }, t('Additional filter instructions (optional)')),
           dirty ? h('button', {
-            type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly,
+            type: 'button', className: 'bt-soft bt-soft-sm', disabled: savingPrompt || busy || readOnly,
             onMouseDown: event => event.preventDefault(),
             onClick: commitPrompt,
           }, t('Save')) : null),
@@ -343,7 +347,7 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run, busy, readOnly, c
           className: 'bt-input bt-input-area bt-im-filter-input',
           rows: 2,
           maxLength: 500,
-          disabled: busy || readOnly,
+          disabled: savingPrompt || busy || readOnly,
           'aria-label': t('Additional filter instructions (optional)'),
           placeholder: t('e.g. Only send final conclusions or errors; skip file paths'),
           value: draft,

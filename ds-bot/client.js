@@ -102275,6 +102275,7 @@ function useRun() {
 function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readOnly, confirm, ask }) {
   const savedPrompt = chat.aiFilterPrompt ?? "";
   const [draft, setDraft] = (0, import_react97.useState)(savedPrompt);
+  const [savingPrompt, setSavingPrompt] = (0, import_react97.useState)(false);
   const focused = (0, import_react97.useRef)(false);
   (0, import_react97.useEffect)(() => {
     if (!focused.current) setDraft(savedPrompt);
@@ -102282,8 +102283,10 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readO
   const trimmed2 = draft.trim();
   const dirty = trimmed2 !== savedPrompt;
   const commitPrompt = () => {
-    if (busy || readOnly || !dirty) return;
-    void run2(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed2 }));
+    if (savingPrompt || busy || readOnly || !dirty) return;
+    setSavingPrompt(true);
+    Promise.resolve(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed2 })).catch(() => {
+    }).finally(() => setSavingPrompt(false));
   };
   const filterOn = chat.aiFilter === true;
   return (0, import_react97.createElement)(
@@ -102333,7 +102336,7 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readO
           dirty ? (0, import_react97.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
-            disabled: busy || readOnly,
+            disabled: savingPrompt || busy || readOnly,
             onMouseDown: (event) => event.preventDefault(),
             onClick: commitPrompt
           }, t("Save")) : null
@@ -102342,7 +102345,7 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readO
           className: "bt-input bt-input-area bt-im-filter-input",
           rows: 2,
           maxLength: 500,
-          disabled: busy || readOnly,
+          disabled: savingPrompt || busy || readOnly,
           "aria-label": t("Additional filter instructions (optional)"),
           placeholder: t("e.g. Only send final conclusions or errors; skip file paths"),
           value: draft,

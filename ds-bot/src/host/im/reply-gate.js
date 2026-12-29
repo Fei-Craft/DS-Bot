@@ -6,6 +6,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { fenceQuotedText, inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { stableCacheKey } from '../cache-key.js'
 import { assembleLlmStream } from '../models.js'
+import { offEffortRefusalOf } from '../overload.js'
 import { splitRef, stripReasoning } from '../text.js'
 
 export const IM_AI_FILTER_PROMPT_MAX = 500
@@ -228,10 +229,20 @@ export async function judgeImOutboundReply(rt, {
       info = await llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
     }
     const efforts = info?.reasoning?.efforts ?? []
-    const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
-    const needsReasoningBudget = effort !== undefined && effort !== 'off'
-    const targetBudget = needsReasoningBudget ? GATE_REASONING_MAX_TOKENS : GATE_MAX_TOKENS
-    const maxTokens = Math.max(64, Math.min(info?.defaultMaxTokens ?? targetBudget, targetBudget))
+    const lowestPositive = efforts.find(entry => entry.id !== 'off')?.id
+    const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
+    const initialEffort = efforts.length === 0
+      ? undefined
+      : !knownOffRefusal && efforts.some(entry => entry.id === 'off')
+        ? 'off'
+        : lowestPositive
+    const budgetFor = (effort) => {
+      const needsReasoningBudget = effort === undefined
+        ? (info === undefined || Boolean(info?.reasoning))
+        : effort !== 'off'
+      const targetBudget = needsReasoningBudget ? GATE_REASONING_MAX_TOKENS : GATE_MAX_TOKENS
+      return Math.max(64, Math.min(info?.defaultMaxTokens ?? targetBudget, targetBudget))
+    }
 
     const messages = [createUserMessage({ content: [{ type: 'text', text: promptText }], source: { kind: 'user' } })]
     if (sessionId !== undefined) {
@@ -239,20 +250,39 @@ export async function judgeImOutboundReply(rt, {
     }
     const gateSessionId = stableCacheKey('im-reply-gate', connId, chatKey)
 
-    const callOptions = {
-      provider: route.provider,
-      model: route.model,
-      ...(gateSessionId === undefined ? {} : { sessionId: gateSessionId }),
-      ...(effort === undefined ? {} : { reasoningEffort: effort }),
-      system: IM_REPLY_GATE_SYSTEM,
-      messages,
-      tools: [],
-      maxTokens,
-      signal: callSignal,
+    const runGate = (effort) => {
+      const callOptions = {
+        provider: route.provider,
+        model: route.model,
+        ...(gateSessionId === undefined ? {} : { sessionId: gateSessionId }),
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+        system: IM_REPLY_GATE_SYSTEM,
+        messages,
+        tools: [],
+        maxTokens: budgetFor(effort),
+        signal: callSignal,
+      }
+      return rt.assembleLlm
+        ? rt.assembleLlm(callOptions)
+        : assembleLlmStream(rt.ctx, callOptions, { backoff: rt.config?.llmRetryBackoff })
     }
-    const assembler = await (rt.assembleLlm
-      ? rt.assembleLlm(callOptions)
-      : assembleLlmStream(rt.ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+    const isOffRefusal = (failure) =>
+      failure?.code === 'UNSUPPORTED_REASONING_EFFORT' || offEffortRefusalOf(failure).refusal === true
+
+    let assembler
+    try {
+      assembler = await runGate(initialEffort)
+    } catch (error) {
+      if (initialEffort === 'off' && lowestPositive !== undefined && !signal?.aborted && isOffRefusal(error)) {
+        assembler = await runGate(lowestPositive)
+      } else {
+        throw error
+      }
+    }
+    if (initialEffort === 'off' && lowestPositive !== undefined && !signal?.aborted
+      && assembler?.finish?.kind !== 'stop' && isOffRefusal(assembler?.finish?.failure)) {
+      assembler = await runGate(lowestPositive)
+    }
     if (signal?.aborted) return { send: false, aborted: true }
     const finish = assembler?.finish
     if (finish?.kind === 'aborted') {
