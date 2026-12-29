@@ -340,7 +340,7 @@ test('a host that turns read-only at commit time keeps the fresh part live and l
 
 test('a compensating save that still fails keeps the fresh part live instead of archiving it', async (t) => {
   const h = openClearingHost(t)
-  const { rt, archived, created } = h
+  const { rt, archived, created, warnings } = h
   await rt.load()
   const origSave = rt.save
   let transactionalDone = false
@@ -350,7 +350,7 @@ test('a compensating save that still fails keeps the fresh part live instead of 
       return origSave({
         ...opts,
         commit() {
-          rt.readOnly = () => 'Another window took over'
+          rt.state.bots.b1.permission = 'never'
           return opts.commit()
         },
       })
@@ -363,6 +363,9 @@ test('a compensating save that still fails keeps the fresh part live instead of 
   assert.equal(reply.error.code, 'bot/stale')
   assert.equal(archived.includes(created[0].sessionId), false, 'the fresh part stays unarchived while disk still points at it')
   assert.equal(rt.state.bots.b1.sessionId, 'dm-2', 'memory keeps the old chat')
+  assert.ok(warnings.some(line => line.includes('could not re-sync state')), warnings.join('\n'))
+  const disk = readJson(join(h.home, 'state.json'))
+  assert.equal(disk.bots.b1.sessionId, created[0].sessionId, 'the failed re-sync leaves the published snapshot on disk')
 })
 
 test('a cleanup failure keeps the old part pending and heldBack finishes its archive', async (t) => {
