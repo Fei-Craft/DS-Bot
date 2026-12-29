@@ -30527,6 +30527,15 @@ var init_live_voice_header = __esm({
   }
 });
 
+// src/shared/worker-source.js
+var WORKER_REF_PREFIX, isWorkerResultSource;
+var init_worker_source = __esm({
+  "src/shared/worker-source.js"() {
+    WORKER_REF_PREFIX = "ws_";
+    isWorkerResultSource = (source) => source?.role === "reply" && typeof source.workRef === "string" && source.workRef.startsWith(WORKER_REF_PREFIX);
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -30936,6 +30945,7 @@ var init_text = __esm({
     init_mentions();
     init_assistant_text();
     init_live_voice_header();
+    init_worker_source();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -31323,7 +31333,7 @@ var init_transcript_compaction = __esm({
     findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
     isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
     isWorkerWaiting = (w) => w?.status === "needs_input" || w?.status === "blocked";
-    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
+    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "stopped"].includes(w.status) || w.status === "partial" && (w.delivery !== "synthesize" && !(w.delivery === "aggregate" && w.batchClosed) || w.report.errors > 0));
     groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
     isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
     isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
@@ -47512,8 +47522,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs };
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true;
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded;
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false;
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded;
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false;
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend;
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false;
@@ -51870,20 +51880,21 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-field>.bt-input{background:var(--bt-main)}
 .bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
-.bt-la-login-body{display:flex;flex-direction:column;gap:12px;padding:16px 16px 4px}
+.bt-la-login-body{display:flex;flex-direction:column;gap:12px;min-height:0;overflow-y:auto;padding:16px 16px 4px}
+.bt-la-login-body>*{flex:none}
 .bt-la-login-body>p{margin:0}
 .bt-la-login-line{font-size:13px;line-height:20px;color:var(--bt-ink)}
 .bt-la-login-line.bt-danger{color:var(--bt-danger)}
 .bt-la-login-note{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-la-login-wait{display:flex;justify-content:space-between;gap:12px;font-size:13px;line-height:20px;color:var(--bt-ink)}
 .bt-la-login-wait>time{color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-la-usercode{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:64px;padding:0 44px;border:0;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink);cursor:pointer}
-.bt-la-usercode:hover{background:var(--bt-active)}
-.bt-la-usercode:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-la-usercode>code{font-family:var(--bt-mono);font-size:22px;line-height:28px;font-weight:500;letter-spacing:.12em;overflow-wrap:anywhere}
-.bt-la-usercode-mark{position:absolute;right:16px;display:inline-flex;color:var(--bt-ink-3)}
-.bt-la-usercode-mark[data-copied]{color:var(--bt-accent)}
-.bt-la-usercode-mark svg{width:16px;height:16px}
+.bt-la-usercode{position:relative;display:flex;align-items:center;justify-content:center;min-height:64px;padding:8px 44px;box-sizing:border-box;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink);cursor:pointer}
+.bt-la-usercode:not([data-failed]):hover{background:var(--bt-active)}
+.bt-la-usercode[data-failed]{cursor:default}
+.bt-la-usercode>code{font-family:var(--bt-mono);font-size:22px;line-height:28px;font-weight:500;letter-spacing:.12em;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
+.bt-la-usercode-copy{position:absolute;right:10px;top:50%;margin-top:-14px}
+.bt-la-usercode-copy[data-copied]{color:var(--bt-accent)}
+.bt-la-usercode-copy svg{width:16px;height:16px}
 .bt-set-card .bt-la-form{padding:4px 16px 16px 60px}
 .bt-set-card>.bt-la-form,.bt-la-group>.bt-la-form:first-child{padding-top:14px}
 .bt-set-form-foot{justify-content:flex-end}
@@ -88685,6 +88696,7 @@ init_live_voice_header();
 init_text();
 init_icons();
 init_i18n();
+init_worker_source();
 init_motion();
 init_transcript_compaction();
 init_scroll_fade_measure();
@@ -90237,7 +90249,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "update") return (0, import_react76.createElement)(ProfileUpdateCell, { node });
-      if (source.role === "note" || source.role === "cancelled" || source.silent === true) return null;
+      if (source.role === "note" || source.role === "cancelled" || source.silent === true || isWorkerResultSource(source)) return null;
       if (source.role === "post") {
         if (source.logged !== void 0) return null;
         if (source.failed !== void 0 || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) return null;
@@ -94266,7 +94278,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         settingId: "feedback-error-log",
         action: (0, import_react83.createElement)(
           "div",
-          { className: "bt-la-sec-actions" },
+          { className: "bt-fb-actions" },
           (0, import_react83.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: downloadLog }, t("Download")),
           (0, import_react83.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: clearLog, disabled: !report || total === 0 }, t("Clear"))
         )
@@ -94287,6 +94299,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   ];
 }
 var FEEDBACK_CSS = `
+.bt-fb-actions{display:inline-flex;align-items:center;gap:6px}
 .bt-fb-what{cursor:default}
 .bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover{background:none}
 .bt-fb-what .bt-input-area{min-height:80px}
@@ -95541,7 +95554,7 @@ function QuotaHoverRow({
       doc?.removeEventListener("focusin", onFocusIn, true);
     };
   }, [open, closeNow]);
-  if (!supportsQuota && !hasPaths) return children;
+  if (!supportsQuota && !hasPaths) return (0, import_react85.createElement)("div", { ref: anchorRef, className: "bt-la-item" }, children);
   const passThrough = pathsOnly && !pinned;
   const popNode = showPopover ? (0, import_react85.createElement)("div", {
     ref: popRef,
@@ -102651,14 +102664,21 @@ var clock4 = (ms) => {
   const total = Math.max(0, Math.ceil(ms / 1e3));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
-function UserCode({ code }) {
-  const copied = (0, import_react99.useSyncExternalStore)(watchCopies, () => codeCopies.get(code) ?? 0, () => 0) > 0;
-  return (0, import_react99.createElement)(
-    "button",
-    { type: "button", className: "bt-la-usercode", "aria-label": `${t("Your code")} ${code}`, title: t("Copy"), onClick: () => void copyCode(code) },
-    (0, import_react99.createElement)("code", null, code),
-    (0, import_react99.createElement)("span", { className: "bt-la-usercode-mark", "data-copied": copied ? "" : void 0 }, (0, import_react99.createElement)(copied ? CheckIcon : CopyIcon))
-  );
+function UserCode({ code, failed, onCopy }) {
+  const copied = (0, import_react99.useSyncExternalStore)(watchCopies, () => copiedNow(code), () => 0) > 0 && !failed;
+  const text = (0, import_react99.useRef)(null);
+  (0, import_react99.useEffect)(() => {
+    if (failed && text.current) globalThis.getSelection?.()?.selectAllChildren(text.current);
+  }, [failed]);
+  return [
+    (0, import_react99.createElement)(
+      "div",
+      { key: "code", className: "bt-la-usercode", "data-failed": failed ? "" : void 0, onClick: failed ? void 0 : onCopy },
+      (0, import_react99.createElement)("code", { ref: text }, code),
+      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn bt-la-usercode-copy", "data-copied": copied ? "" : void 0, "aria-label": `${t("Copy")} ${code}`, title: t("Copy"), onClick: failed ? onCopy : void 0 }, (0, import_react99.createElement)(copied ? CheckIcon : CopyIcon))
+    ),
+    failed ? (0, import_react99.createElement)("p", { key: "failed", className: "bt-la-login-line bt-danger", role: "alert" }, t("Copy failed")) : null
+  ];
 }
 function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [challenge, setChallenge] = (0, import_react99.useState)(null);
@@ -102669,6 +102689,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [submitting, setSubmitting] = (0, import_react99.useState)(false);
   const [now3, setNow] = (0, import_react99.useState)(() => Date.now());
   const [lost, setLost] = (0, import_react99.useState)(false);
+  const [uncopied, setUncopied] = (0, import_react99.useState)("");
   const live2 = (0, import_react99.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0 });
   const route = account.route;
   const stage = stageOf(challenge);
@@ -102798,6 +102819,14 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const detail = typeof challenge?.error === "string" ? challenge.error.slice(0, 200) : "";
   const userCode = challenge?.userCode ? String(challenge.userCode) : "";
   const acceptsCode = challenge?.acceptsCode === true;
+  const handingOver = submitting || shown === "submitting";
+  const copyUserCode = () => {
+    if (userCode === "") return;
+    setUncopied("");
+    void copyCode(userCode).then((ok) => {
+      if (!ok && !live2.current.closed) setUncopied(userCode);
+    });
+  };
   let body;
   if (retry) {
     body = (0, import_react99.createElement)("p", { className: "bt-la-login-line", role: "alert" }, shown === "expired" ? t("Sign-in timed out") : shown === "cancelled" ? t("Sign-in was cancelled") : lost ? t("Could not check sign-in status.") : shown === "idle" ? t("Sign-in is no longer active.") : shown === "unknown" ? t("Sign-in status is unknown.") : error || detail || t("Sign-in failed"));
@@ -102807,7 +102836,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     body = (0, import_react99.createElement)("p", { className: "bt-la-login-line", role: "status" }, t("Starting sign-in…"));
   } else {
     body = [
-      userCode !== "" ? (0, import_react99.createElement)(UserCode, { key: "code", code: userCode }) : null,
+      userCode !== "" ? (0, import_react99.createElement)(UserCode, { key: "code", code: userCode, failed: uncopied === userCode, onCopy: copyUserCode }) : null,
       (0, import_react99.createElement)(
         "div",
         { key: "wait", className: "bt-la-login-wait" },
@@ -102818,7 +102847,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         key: "paste",
         className: "bt-input bt-la-code-input",
         value: code,
-        disabled: submitting,
+        disabled: handingOver,
         placeholder: t("Authorization code"),
         "aria-label": t("Authorization code"),
         spellCheck: false,
@@ -102835,16 +102864,14 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       error !== "" ? (0, import_react99.createElement)("p", { key: "error", className: "bt-la-login-line bt-danger", role: "alert" }, error) : null
     ];
   }
-  const primary = challenge === null || retry || shown === "done" ? null : acceptsCode && (submitting || code.trim() !== "") ? (0, import_react99.createElement)("button", { key: "submit", type: "button", className: "bt-send bt-soft-sm", disabled: submitting, onClick: submit }, t("Submit code")) : url === null ? null : (0, import_react99.createElement)("a", {
+  const primary = challenge === null || retry || shown === "done" ? null : acceptsCode && (handingOver || code.trim() !== "") ? (0, import_react99.createElement)("button", { key: "submit", type: "button", className: "bt-send bt-soft-sm", disabled: handingOver, onClick: submit }, t("Submit code")) : url === null ? null : (0, import_react99.createElement)("a", {
     key: "open",
     className: "bt-send bt-soft-sm",
     href: url,
     title: url,
     target: "_blank",
     rel: "noopener noreferrer",
-    onClick: () => {
-      if (userCode !== "") void copyCode(userCode);
-    }
+    onClick: copyUserCode
   }, t("Open sign-in page"));
   const again = (action) => (0, import_react99.createElement)("button", { key: "again", type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: action }, t("Try again"));
   const close = shown === "done" ? onClose : cancel;
@@ -102947,6 +102974,7 @@ function AccountRow({ account, readOnly = false, nested = false, quota = null, o
   }, [readOnly, open]);
   (0, import_react99.useEffect)(() => {
     if (wasOpen.current && !effectiveOpen && !readOnly) (actionsRef.current?.querySelector?.("button.bt-la-more") ?? actionsRef.current?.querySelector?.("button"))?.focus();
+    if (effectiveOpen || readOnly) followFocus.current = false;
     if (wasOpen.current !== effectiveOpen) onLoginOpenRef.current?.(effectiveOpen);
     wasOpen.current = effectiveOpen;
   }, [effectiveOpen, readOnly]);
@@ -103146,6 +103174,13 @@ function CustomAgentRow({ agent, readOnly, onEdit, onRemove }) {
   return command === "" ? row : (0, import_react100.createElement)(QuotaHoverRow, { supportsQuota: false, paths: [command] }, row);
 }
 function ConfirmDialog({ ask, close }) {
+  const acted = (0, import_react100.useRef)(false);
+  const act = () => {
+    if (acted.current) return;
+    acted.current = true;
+    close();
+    ask.act();
+  };
   return (0, import_react100.createElement)(Dialog, {
     variant: "confirm",
     portal: true,
@@ -103154,10 +103189,7 @@ function ConfirmDialog({ ask, close }) {
     onClose: close,
     footer: [
       (0, import_react100.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: close }, t("Cancel")),
-      (0, import_react100.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-danger", "data-confirm": "", onClick: () => {
-        close();
-        ask.act();
-      } }, ask.action)
+      (0, import_react100.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-danger", "data-confirm": "", onClick: act }, ask.action)
     ]
   }, ask.name || ask.detail ? (0, import_react100.createElement)(
     "div",
@@ -103192,6 +103224,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [accountsError, setAccountsError] = (0, import_react100.useState)(false);
   const [refreshing, setRefreshing] = (0, import_react100.useState)(false);
   const [signInRoute, setSignInRoute] = (0, import_react100.useState)(null);
+  const signInTurn = (0, import_react100.useRef)(0);
   const accountsSeq = (0, import_react100.useRef)(0);
   const accountsLoadRef = (0, import_react100.useRef)(null);
   const loadSeq = (0, import_react100.useRef)(0);
@@ -103243,13 +103276,21 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     latestLoadPromiseRef.current = task;
     return task;
   };
+  const dropSignIn = () => {
+    signInTurn.current += 1;
+    setSignInRoute(null);
+  };
   (0, import_react100.useEffect)(() => {
     void load("local-agents");
+    return () => {
+      signInTurn.current += 1;
+    };
   }, []);
   (0, import_react100.useEffect)(() => {
     if (!readOnly) return;
     setAsk(null);
     setEditing(null);
+    dropSignIn();
   }, [readOnly]);
   const groups = (0, import_react100.useMemo)(() => view && view.available !== false ? accountGroups(view, accounts) : [], [view, accounts]);
   (0, import_react100.useEffect)(() => {
@@ -103317,10 +103358,24 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   }
   if (view.available === false) return (0, import_react100.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot register local agent routes."));
   const edit = (key) => {
-    if (!readOnly) setEditing(key);
+    if (readOnly) return;
+    dropSignIn();
+    setEditing(key);
   };
+  const closeForm = (key) => () => setEditing((now3) => now3 === key ? null : now3);
   const confirm = (next) => {
-    if (!readOnly) setAsk(next);
+    if (readOnly) return;
+    dropSignIn();
+    setAsk(next);
+  };
+  const addAccount = (payload) => {
+    const turn = ++signInTurn.current;
+    return call("local-agent-profile-add", payload).then((added) => load("local-agents").then((next) => {
+      if (!added?.route || !next?.profiles?.some((profile) => profile.route === added.route)) return;
+      void accountsSettled().then(() => {
+        if (turn === signInTurn.current) setSignInRoute(added.route);
+      });
+    }));
   };
   const askLogout = (account) => confirm({
     title: t("Sign out?"),
@@ -103349,7 +103404,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       return (0, import_react100.createElement)(ProfileForm, {
         key,
         initial: profile,
-        close: () => setEditing(null),
+        close: closeForm(key),
         submit: (payload) => call("local-agent-profile-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
@@ -103371,17 +103426,19 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       onChanged: () => {
         void reloadAfterAccountChange(account.route);
       },
-      onLoginOpenChange: (isOpen) => setLoginOpenRoutes((prev) => {
-        const has2 = prev.has(account.route);
-        if (isOpen === has2) return prev;
-        const next = new Set(prev);
-        if (isOpen) next.add(account.route);
-        else next.delete(account.route);
-        return next;
-      })
+      onLoginOpenChange: (isOpen) => {
+        if (isOpen) dropSignIn();
+        setLoginOpenRoutes((prev) => {
+          const has2 = prev.has(account.route);
+          if (isOpen === has2) return prev;
+          const next = new Set(prev);
+          if (isOpen) next.add(account.route);
+          else next.delete(account.route);
+          return next;
+        });
+      }
     });
     const paths = uniquePaths([account.path, account.configDir]);
-    if (!supportsQuota && paths.length === 0) return row;
     return (0, import_react100.createElement)(QuotaHoverRow, {
       key: account.route,
       route: account.route,
@@ -103416,13 +103473,11 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         editing === `add:${group.agent.route}` && group.canAdd && !readOnly ? (0, import_react100.createElement)(ProfileForm, {
           key: "add",
           baseRoute: group.agent.route,
-          close: () => setEditing(null),
-          submit: (payload) => call("local-agent-profile-add", payload).then((added) => load("local-agents").then((next) => {
-            if (next !== null && added?.route) void accountsSettled().then(() => setSignInRoute(added.route));
-          }))
+          close: closeForm(`add:${group.agent.route}`),
+          submit: addAccount
         }) : null
       )),
-      view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react100.createElement)(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react100.createElement)(CustomAgentRow, {
+      view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react100.createElement)(AgentForm, { key: agent.id, initial: agent, close: closeForm(agent.id), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react100.createElement)(CustomAgentRow, {
         key: agent.id,
         agent,
         readOnly,
@@ -103435,7 +103490,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           })
         })
       })),
-      editing === "new" && !readOnly ? (0, import_react100.createElement)(AgentForm, { key: "new", close: () => setEditing(null), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : (0, import_react100.createElement)(
+      editing === "new" && !readOnly ? (0, import_react100.createElement)(AgentForm, { key: "new", close: closeForm("new"), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : (0, import_react100.createElement)(
         "div",
         { key: "foot", className: "bt-set-foot" },
         (0, import_react100.createElement)(AddRow, { label: t("Add agent"), tour: "la-add", disabled: readOnly, onClick: () => edit("new") }),
@@ -116900,7 +116955,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
-  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional compact intent bar settings window default open 传统 完整 展开 设置页 默认 传统模式 新版 新版设置 简洁 输入框" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -117516,7 +117571,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       (0, import_react119.createElement)(
         SettingRow,
         { label: t("Always open full settings"), settingId: "settings-expanded" },
-        (0, import_react119.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+        (0, import_react119.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded !== false, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
       )
     ),
     prefDsh.length > 0 ? (0, import_react119.createElement)(
@@ -119931,7 +119986,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
-  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded !== false }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -121169,7 +121224,7 @@ var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
-  const [opened, setOpened] = (0, import_react124.useState)(() => direct || roster?.prefs?.settingsExpanded === true);
+  const [opened, setOpened] = (0, import_react124.useState)(() => direct || roster?.prefs?.settingsExpanded !== false);
   if (direct && !opened) setOpened(true);
   const [arrival, setArrival] = (0, import_react124.useState)(null);
   const frameRef = (0, import_react124.useRef)(null);
@@ -121230,7 +121285,7 @@ var RELEASE_NOTES = [
     "notes": {
       "zh": {
         "items": [
-          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
+          "设置页顶部支持直接输入想改的设置，默认保持完整设置页，也可切为简洁输入条",
           "代码模式默认开启，复杂多步任务更快更省额度",
           "插件与连接器整合为统一扩展目录，新增多家内置连接器",
           "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
@@ -121311,7 +121366,7 @@ var RELEASE_NOTES = [
       },
       "en": {
         "items": [
-          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
+          "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
           "Code Mode is now on by default for faster, lower-cost multi-step work",
           "Plugins and Connectors share one Extensions hub with new built-in connectors",
           "Alpha preview channel is available in About to try upcoming features early",
@@ -122798,7 +122853,7 @@ init_controls();
 var FEATURE_ACTION_REGISTRY = Object.freeze({
   settingsLayout: {
     kind: "choice",
-    read: (ctx) => ctx?.prefs?.settingsExpanded === true ? "legacy" : "intent",
+    read: (ctx) => ctx?.prefs?.settingsExpanded === false ? "intent" : "legacy",
     source: (ctx) => ctx?.prefs,
     isAvailable: () => true,
     canWrite: (_ctx, actions) => typeof actions?.setPrefs === "function",
