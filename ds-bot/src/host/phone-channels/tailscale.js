@@ -93,6 +93,8 @@ export function createTailscaleProvider({
         }
       }
 
+      let activeStopPromise = null
+
       const resolveEndpointUrl = () => {
         if (config.publicUrl) return config.publicUrl
         const info = lastInfo ?? getProbeSnapshot?.()?.tailscale ?? null
@@ -171,6 +173,7 @@ export function createTailscaleProvider({
 
             if (config.useServe) {
               const previousTargets = serveOwnedStore?.getPreviousTargets?.(config.servePort) ?? []
+              let bridgeRef = null
               createdBridge = new TailscaleServeBridge({
                 cliPath: info.cliPath,
                 servePort: config.servePort,
@@ -178,22 +181,31 @@ export function createTailscaleProvider({
                 ...(execFileFn ? { execFileFn } : {}),
                 previousTargets,
                 onBeforeWrite: (target) => {
+                  if (stopped || signal?.aborted || bridge !== bridgeRef) return
                   serveOwnedStore?.persistForPort?.(config.servePort, [...previousTargets, target])
                 },
                 onWriteSucceeded: (target) => {
+                  if (stopped || signal?.aborted || bridge !== bridgeRef) return
                   serveOwnedStore?.persistForPort?.(config.servePort, [target])
                 },
                 onRouteRemoved: () => {
                   serveOwnedStore?.persistForPort?.(config.servePort, [])
                 },
               })
+              bridgeRef = createdBridge
+              // Publish bridge BEFORE awaiting start() so concurrent stop() awaits
+              // TailscaleServeBridge.stop() (writePromise + teardownOwnedRoute) before resolving.
+              bridge = createdBridge
               await createdBridge.start()
-              if (stopped || signal?.aborted) {
+              if (stopped || signal?.aborted || bridge !== createdBridge) {
                 await createdBridge.stop().catch(() => {})
-                await createdListener.stop().catch(() => {})
+                if (bridge === createdBridge) bridge = null
+                if (listener === createdListener) {
+                  await createdListener.stop().catch(() => {})
+                  listener = null
+                }
                 return
               }
-              bridge = createdBridge
             }
 
             state = 'online'
@@ -214,17 +226,26 @@ export function createTailscaleProvider({
         },
 
         async stop() {
+          if (activeStopPromise !== null) return activeStopPromise
           stopped = true
           retryable = false
           const currentBridge = bridge
           const currentListener = listener
           bridge = null
           listener = null
-          await currentBridge?.stop().catch(() => {})
-          await currentListener?.stop().catch(() => {})
-          state = 'off'
-          error = undefined
-          notify()
+          const promise = (async () => {
+            await currentBridge?.stop().catch(() => {})
+            await currentListener?.stop().catch(() => {})
+            state = 'off'
+            error = undefined
+            notify()
+          })()
+          activeStopPromise = promise
+          try {
+            await promise
+          } finally {
+            if (activeStopPromise === promise) activeStopPromise = null
+          }
         },
 
         status() {

@@ -116,12 +116,23 @@ export function createDirectLanProvider({
         return selectDirectLanAddress(networkInterfacesFn)?.address ?? active[0].address
       }
 
+      let listenerStopPromise = null
+      let activeStopPromise = null
+
       const stopListener = async () => {
         const current = listener
         listener = null
         boundIp = null
         if (current !== null) {
-          await current.stop().catch(() => {})
+          const stopping = current.stop().catch(() => {})
+          listenerStopPromise = stopping
+          try {
+            await stopping
+          } finally {
+            if (listenerStopPromise === stopping) listenerStopPromise = null
+          }
+        } else if (listenerStopPromise !== null) {
+          await listenerStopPromise
         }
       }
 
@@ -216,6 +227,7 @@ export function createDirectLanProvider({
         },
 
         async stop() {
+          if (activeStopPromise !== null) return activeStopPromise
           stopped = true
           if (abortSignal && onAbortHandler && typeof abortSignal.removeEventListener === 'function') {
             abortSignal.removeEventListener('abort', onAbortHandler)
@@ -226,11 +238,19 @@ export function createDirectLanProvider({
             clearInterval(refreshTimer)
             refreshTimer = null
           }
-          await rebindTail.catch(() => {})
-          await stopListener()
-          state = 'off'
-          error = undefined
-          notify()
+          const promise = (async () => {
+            await rebindTail.catch(() => {})
+            await stopListener()
+            state = 'off'
+            error = undefined
+            notify()
+          })()
+          activeStopPromise = promise
+          try {
+            await promise
+          } finally {
+            if (activeStopPromise === promise) activeStopPromise = null
+          }
         },
 
         status() {

@@ -90,9 +90,14 @@ export class HostChannelRegistry {
     if (!isValidProvider(provider)) {
       throw new TypeError(`Invalid HostChannelProvider: ${String(provider?.type ?? 'unknown')}`)
     }
-    const usesBuiltinNamespace = provider.type.toLowerCase().startsWith('builtin:')
+    const lowerType = provider.type.toLowerCase()
+    const usesBuiltinNamespace = lowerType.startsWith('builtin:')
+    const usesPluginNamespace = lowerType.startsWith('plugin:')
     if (builtin !== true && usesBuiltinNamespace) {
       throw new Error(`Channel provider type "${provider.type}" uses reserved "builtin:" namespace`)
+    }
+    if (builtin !== true && !usesPluginNamespace) {
+      throw new Error(`Channel provider type "${provider.type}" must start with "plugin:"`)
     }
     if (builtin === true && !usesBuiltinNamespace) {
       throw new Error(`Built-in channel provider type "${provider.type}" must start with "builtin:"`)

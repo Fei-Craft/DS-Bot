@@ -71,6 +71,7 @@ import {
   normalizeStrictIssuer,
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
+import { ACCENT_INKS, legacyAccent } from '../shared/inks.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
@@ -283,11 +284,14 @@ const REMOTE_LOCAL_FIELDS = [
   'api',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'userQuestions',
   'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
   'cloudAuth',
+  'resolvedViews',
+  'resolvedViewsRev',
 ]
 const REMOTE_PHONE_LOCAL_FIELDS = [
   'pairing',
@@ -300,7 +304,7 @@ const REMOTE_PHONE_LOCAL_FIELDS = [
   'channels',
   'availableProviders',
 ]
-const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'closedCards', 'closedCardSeqs']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
   'pin-order',
@@ -463,6 +467,10 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
   let next = state
   const ensureCopy = () => {
     if (next === state) next = { ...state }
+  }
+  if (!browser && ACCENT_INKS.includes(next.prefs?.accent)) {
+    ensureCopy()
+    next.prefs = { ...next.prefs, accent: legacyAccent(next.prefs.accent) }
   }
   for (const field of REMOTE_LOCAL_FIELDS) {
     if (Object.hasOwn(next, field)) {
@@ -661,6 +669,142 @@ function remoteFolders(value) {
   const copy = { ...value }
   delete copy.data
   return copy
+}
+
+export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agentsExcluded = false } = {}) {
+  if (!isPlainObject(view) || !Array.isArray(view.owners) || !Array.isArray(view.rows)) return view
+  const ownerMap = new Map()
+  const owners = []
+  const keptOwnerKeys = new Set()
+  for (let i = 0; i < view.owners.length; i += 1) {
+    const entry = view.owners[i]
+    if (entry?.kind === 'agent' || (typeof entry?.key === 'string' && entry.key.startsWith('agent:'))) continue
+    ownerMap.set(i, owners.length)
+    owners.push(entry)
+    if (typeof entry?.key === 'string' && entry.key !== '') keptOwnerKeys.add(entry.key)
+  }
+  const strippedAgents = owners.length !== view.owners.length
+  const initialModelKeys = new Set(
+    Array.isArray(view.models)
+      ? view.models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const focusInvalid = typeof view.metaFocus === 'string' && (
+    view.metaFocus.startsWith('owner:agent:')
+    || (!agentsExcluded && (
+      (view.metaFocus.startsWith('owner:') && !keptOwnerKeys.has(view.metaFocus.slice('owner:'.length)))
+      || (view.metaFocus.startsWith('model:')
+        && Array.isArray(view.models)
+        && !initialModelKeys.has(view.metaFocus.slice('model:'.length))
+        && !(isPlainObject(view.modelTotals) && Object.hasOwn(view.modelTotals, view.metaFocus.slice('model:'.length))))
+    ))
+  )
+  if (!strippedAgents && !focusInvalid && !forceRecomputeMeta) return view
+  const rows = []
+  const usedModels = new Set()
+  const usedKinds = new Set()
+  for (const row of view.rows) {
+    if (!Array.isArray(row)) continue
+    const nextOwner = ownerMap.get(row[1])
+    if (nextOwner === undefined) continue
+    const nextRow = row.slice()
+    nextRow[1] = nextOwner
+    rows.push(nextRow)
+    if (Number.isInteger(nextRow[2])) usedModels.add(nextRow[2])
+    if (Number.isInteger(nextRow[3])) usedKinds.add(nextRow[3])
+  }
+  let models = view.models
+  if (Array.isArray(view.models)) {
+    const modelMap = new Map()
+    const nextModels = []
+    for (let i = 0; i < view.models.length; i += 1) {
+      if (!usedModels.has(i)) continue
+      modelMap.set(i, nextModels.length)
+      nextModels.push(view.models[i])
+    }
+    models = nextModels
+    for (const row of rows) {
+      if (modelMap.has(row[2])) row[2] = modelMap.get(row[2])
+    }
+  }
+  let kinds = view.kinds
+  if (Array.isArray(view.kinds)) {
+    const kindMap = new Map()
+    const nextKinds = []
+    for (let i = 0; i < view.kinds.length; i += 1) {
+      if (!usedKinds.has(i)) continue
+      kindMap.set(i, nextKinds.length)
+      nextKinds.push(view.kinds[i])
+    }
+    kinds = nextKinds
+    for (const row of rows) {
+      if (kindMap.has(row[3])) row[3] = kindMap.get(row[3])
+    }
+  }
+  const keptModelKeys = new Set(
+    Array.isArray(models)
+      ? models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const sanitized = {
+    ...view,
+    owners,
+    models,
+    kinds,
+    rows,
+  }
+  // Defense-in-depth when sanitizing an unfiltered view that still included agent rows or
+  // an agent/stripped focus: recomputation here is intentionally fail-closed and scoped to
+  // the queried `rows` window (clearing metaFocus whenever it points at a stripped owner
+  // or model). Normal browser callers pass `excludeAgents: true` into `usageView` whenever
+  // `!allowBrowserAgents()` so full 52-week non-agent metadata is filtered at the source.
+  const recomputeMeta = strippedAgents || focusInvalid || forceRecomputeMeta
+  if (recomputeMeta && ('dailyTotals' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
+    let nextMetaFocus = view.metaFocus ?? null
+    if (typeof nextMetaFocus === 'string') {
+      if (nextMetaFocus.startsWith('owner:')) {
+        const key = nextMetaFocus.slice('owner:'.length)
+        if (key.startsWith('agent:') || !keptOwnerKeys.has(key)) nextMetaFocus = null
+      } else if (nextMetaFocus.startsWith('model:')) {
+        const key = nextMetaFocus.slice('model:'.length)
+        if (!keptModelKeys.has(key)) nextMetaFocus = null
+      }
+    }
+    const focusOwnerIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('owner:')
+      ? owners.findIndex(entry => entry?.key === nextMetaFocus.slice('owner:'.length))
+      : -1
+    const focusModelIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('model:') && Array.isArray(models)
+      ? models.findIndex(entry => entry?.key === nextMetaFocus.slice('model:'.length))
+      : -1
+    const dailyTotals = Object.create(null)
+    const activeDays = new Set()
+    const modelTotals = Object.create(null)
+    let firstHour = null
+    for (const row of rows) {
+      const hour = typeof row[0] === 'string' ? row[0] : ''
+      const total = (Number(row[4]) || 0) + (Number(row[5]) || 0) + (Number(row[6]) || 0) + (Number(row[7]) || 0)
+      if (hour !== '' && (firstHour === null || hour < firstHour)) firstHour = hour
+      if (Array.isArray(models) && Number.isInteger(row[2])) {
+        const modelKey = models[row[2]]?.key
+        if (typeof modelKey === 'string' && modelKey !== '') {
+          modelTotals[modelKey] = (modelTotals[modelKey] ?? 0) + total
+        }
+      }
+      if (focusOwnerIdx >= 0 && row[1] !== focusOwnerIdx) continue
+      if (focusModelIdx >= 0 && row[2] !== focusModelIdx) continue
+      if (total > 0 && hour.length >= 10) {
+        const day = hour.slice(0, 10)
+        activeDays.add(day)
+        dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+      }
+    }
+    if ('dailyTotals' in view) sanitized.dailyTotals = dailyTotals
+    if ('activeDays' in view) sanitized.activeDays = [...activeDays].sort()
+    if ('modelTotals' in view) sanitized.modelTotals = modelTotals
+    if ('firstHour' in view) sanitized.firstHour = firstHour
+    if ('metaFocus' in view) sanitized.metaFocus = nextMetaFocus
+  }
+  return sanitized
 }
 
 export function phoneRoutes(rt) {
@@ -1288,7 +1432,7 @@ export function install(rt, {
     const running = hub
     const active = running !== null && data?.on === true && blocked === undefined
     const wantFeed = active && (readyCount > 0 || hasPushDevices())
-    if (wantFeed && feedUntap === null) {
+    if (wantFeed && feedUntap === null && typeof rt.feedTap === 'function') {
       feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(running, event, payload))
     } else if (!wantFeed && feedUntap !== null) {
       clearStreamBuffers()
@@ -1703,27 +1847,51 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
-    const answer = await serve(endpoint, params?.payload ?? null, signal, {
+    const browserAgentsAllowed = allowBrowserAgents()
+    let answer = await serve(endpoint, params?.payload ?? null, signal, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
-      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
+      ...(browser ? { browser: true, allowBrowserAgents: browserAgentsAllowed } : {}),
     })
+    // Re-evaluate browser agent access AFTER awaiting `serve(...)`: if access was revoked
+    // mid-flight during a `usage` RPC, re-query with `allowBrowserAgents: false` so `usageView`
+    // filters out agent sessions at the source (including 52-week `includeMeta` summaries even
+    // when the queried rows window has zero agent rows); if re-query fails, force fail-closed
+    // metadata recomputation in `sanitizeUsageForBrowser`.
+    const browserAgentsStillAllowed = browser ? allowBrowserAgents() : false
+    let forceUsageMetaRecompute = false
+    if (browser && browserAgentsAllowed && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)) {
+      const requery = await serve(endpoint, params?.payload ?? null, signal, {
+        deviceId: device.deviceId,
+        ...(binary !== undefined ? { binary } : {}),
+        supportsBinary,
+        browser: true,
+        allowBrowserAgents: false,
+      })
+      if (requery?.ok === true && isPlainObject(requery.value)) {
+        answer = requery
+      } else {
+        forceUsageMetaRecompute = true
+      }
+    }
     const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
           ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
-          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
-            ? {
-                ...answer,
-                value: {
-                  ...answer.value,
-                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
-                },
-              }
-            : answer
+          : browser && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)
+            ? { ...answer, value: sanitizeUsageForBrowser(answer.value, { forceRecomputeMeta: forceUsageMetaRecompute, agentsExcluded: !forceUsageMetaRecompute }) }
+            : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+              ? {
+                  ...answer,
+                  value: {
+                    ...answer.value,
+                    notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                  },
+                }
+              : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined
@@ -2234,7 +2402,7 @@ export function install(rt, {
   channelRegistry.registerProvider(createCustomRelayProvider(relayProviderDeps), { builtin: true })
   channelRegistry.registerProvider(createOfficialRelayProvider(relayProviderDeps), { builtin: true })
 
-  const buildLinkChannelsSnapshot = () => {
+  const buildLinkChannelsSnapshot = ({ persistVersion = false } = {}) => {
     read()
     const channels = channelRegistry.projectAll(sortedChannels(), (id) => {
       const runtime = channelRuntimes.get(id)
@@ -2244,8 +2412,13 @@ export function install(rt, {
         status: runtime.status,
       }
     })
+    const version = Math.max(data.channelSyncVersion || 1, liveSyncVersion)
+    if (persistVersion && version > (data.channelSyncVersion || 0)) {
+      data.channelSyncVersion = version
+      try { write() } catch {}
+    }
     return {
-      version: Math.max(data.channelSyncVersion || 1, liveSyncVersion),
+      version,
       channels,
     }
   }
@@ -2265,6 +2438,10 @@ export function install(rt, {
     lastBroadcastChannelsKey = key
     liveSyncVersion = Math.max(liveSyncVersion + 1, data.channelSyncVersion || 1)
     if (hub === null || readyCount <= 0) return
+    if (liveSyncVersion > (data.channelSyncVersion || 0)) {
+      data.channelSyncVersion = liveSyncVersion
+      try { write() } catch {}
+    }
     const snapshot = { version: liveSyncVersion, channels }
     hub.emit('link-channels', undefined, (deviceId) => (
       lookupDevice(deviceId)?.kind === 'phone' ? snapshot : undefined
@@ -2565,20 +2742,34 @@ export function install(rt, {
       runtime.error = undefined
       const secretJob = runtime.stopTail.then(async () => {
         if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
-        await rt.loadSecrets?.()
-        if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
-        // Refresh configKey with the loaded secret digest so the next reconcile()/phoneView()
-        // does not observe a pre-load -> post-load mismatch and restart a healthy channel.
-        runtime.configKey = channelConfigKey(entry, provider)
-        if (rt.secretStoreStatus?.()?.locked === true) {
-          runtime.status = 'vault-locked'
-          runtime.error = 'Unlock Secrets vault to start this channel'
+        try {
+          await rt.loadSecrets?.()
+          if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+          // Refresh configKey with the loaded secret digest so the next reconcile()/phoneView()
+          // does not observe a pre-load -> post-load mismatch and restart a healthy channel.
+          runtime.configKey = channelConfigKey(entry, provider)
+          if (rt.secretStoreStatus?.()?.locked === true) {
+            runtime.status = 'vault-locked'
+            runtime.error = 'Unlock Secrets vault to start this channel'
+            runtime.rawEndpoints = []
+            rt.notifyLive?.('phone')
+            broadcastLinkChannelsIfChanged()
+            return
+          }
+          launchInstance()
+        } catch (error) {
+          if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+          runtime.status = 'error'
+          runtime.error = redactSecretText(error?.message ?? String(error))
+          runtime.errorCode = undefined
+          runtime.authError = undefined
+          runtime.diagnostic = undefined
+          runtime.listening = undefined
           runtime.rawEndpoints = []
+          scheduleChannelRetry(runtime, myGen)
           rt.notifyLive?.('phone')
           broadcastLinkChannelsIfChanged()
-          return
         }
-        launchInstance()
       })
       runtime.stopTail = secretJob.then(() => undefined, () => undefined)
       return
@@ -2972,12 +3163,20 @@ export function install(rt, {
     return { cleanConfig, secretFields, secretUpdates }
   }
 
-  const applyChannelSecretUpdates = async (channelId, label, secretUpdates) => {
+  let channelMutationTail = Promise.resolve()
+  const serializeChannelMutation = (fn) => {
+    const run = channelMutationTail.then(fn, fn)
+    channelMutationTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  const applyChannelSecretUpdates = async (channelId, label, secretUpdates, writtenFields = null) => {
     for (const [fieldKey, rawVal] of secretUpdates.entries()) {
       if (rawVal === null || rawVal === '') {
         await deleteChannelSecrets(secretStore, channelId, [fieldKey])
       } else if (typeof rawVal === 'string') {
         await writeChannelSecret(secretStore, channelId, fieldKey, rawVal, { label })
+        writtenFields?.push(fieldKey)
       }
     }
   }
@@ -2997,246 +3196,180 @@ export function install(rt, {
     switch (endpoint) {
       case 'link-channels': {
         reconcile()
-        return buildLinkChannelsSnapshot()
+        return buildLinkChannelsSnapshot({ persistVersion: true })
       }
       case 'phone-set': {
-        const beforeUrl = serverUrl()
-        const beforeMode = effectiveMode()
-        let targetMode
-        let channelsChanged = false
+        await serializeChannelMutation(async () => {
+          read()
+          const beforeUrl = serverUrl()
+          const beforeMode = effectiveMode()
+          let targetMode
+          let channelsChanged = false
 
-        if (body.mode !== undefined) {
-          const nextMode = String(body.mode)
-          if (!PHONE_MODES.has(nextMode)) throw invalid('Unknown phone connection mode')
-          targetMode = nextMode
-        }
-        if (body.server !== undefined) {
-          let normalized
-          try { normalized = normalizeWsServerUrl(body.server) } catch (error) { throw invalid(error.message) }
-          upsertLegacyChannel('builtin:custom-relay', { server: normalized === DEFAULT_SERVER ? '' : normalized })
-          channelsChanged = true
-          if (body.mode === undefined) {
-            targetMode = normalized === '' || normalized === DEFAULT_SERVER ? 'official' : 'custom-relay'
+          if (body.mode !== undefined) {
+            const nextMode = String(body.mode)
+            if (!PHONE_MODES.has(nextMode)) throw invalid('Unknown phone connection mode')
+            targetMode = nextMode
           }
-        }
-        if (body.tailscale !== undefined && body.tailscale !== null && typeof body.tailscale === 'object') {
-          const prev = tailscaleConfig()
-          const patch = body.tailscale
-          const nextUseServe = patch.useServe !== undefined ? patch.useServe === true : prev.useServe
-          let publicUrl = prev.publicUrl
-          if (patch.publicUrl !== undefined) {
-            try { publicUrl = normalizeWsServerUrl(patch.publicUrl) } catch (error) { throw invalid(error.message) }
-          }
-          let servePort = prev.servePort
-          let localPort = prev.localPort
-          if (patch.localPort === undefined && prev.useServe === true && nextUseServe === false && localPort === 0) {
-            localPort = DEFAULT_DIRECT_PORT
-          }
-          try {
-            if (patch.servePort !== undefined) servePort = normalizePort(patch.servePort, DEFAULT_TAILSCALE_SERVE_PORT, { min: 1, max: 65535 })
-            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextUseServe ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
-          } catch (error) { throw invalid(error.message) }
-          upsertLegacyChannel('builtin:tailscale', {
-            useServe: nextUseServe,
-            servePort,
-            localPort,
-            publicUrl,
-          })
-          channelsChanged = true
-        }
-        if (body.ssh !== undefined && body.ssh !== null && typeof body.ssh === 'object') {
-          const prev = sshConfig()
-          const patch = body.ssh
-          const nextManaged = patch.managed !== undefined ? patch.managed === true : prev.managed
-          let target = prev.target
-          let identityFile = prev.identityFile
-          let publicUrl = prev.publicUrl
-          let sshPort = prev.sshPort
-          let remotePort = prev.remotePort
-          let localPort = prev.localPort
-          if (patch.localPort === undefined && prev.managed === true && nextManaged === false && localPort === 0) {
-            localPort = DEFAULT_DIRECT_PORT
-          }
-          try {
-            if (patch.target !== undefined) target = validateSshTarget(patch.target)
-            if (patch.identityFile !== undefined) identityFile = validateIdentityFile(patch.identityFile)
-            if (patch.publicUrl !== undefined) publicUrl = normalizeWsServerUrl(patch.publicUrl)
-            if (patch.sshPort !== undefined) sshPort = normalizePort(patch.sshPort, DEFAULT_SSH_PORT, { min: 1, max: 65535 })
-            if (patch.remotePort !== undefined) remotePort = normalizePort(patch.remotePort, DEFAULT_SSH_REMOTE_PORT, { min: 1024, max: 65535 })
-            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextManaged ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
-          } catch (error) { throw invalid(error.message) }
-          upsertLegacyChannel('builtin:ssh', {
-            managed: nextManaged,
-            target,
-            sshPort,
-            identityFile,
-            remoteBind: patch.remoteBind !== undefined ? (patch.remoteBind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1') : prev.remoteBind,
-            remotePort,
-            localPort,
-            publicUrl,
-          })
-          channelsChanged = true
-        }
-        if (targetMode !== undefined) {
-          const targetType = LEGACY_MODE_TO_TYPE[targetMode]
-          const targetEntry = upsertLegacyChannel(targetType)
-          for (const entry of data.channels) {
-            if (LEGACY_MODE_TYPES.has(entry.type)) {
-              entry.enabled = entry.id === targetEntry.id
+          if (body.server !== undefined) {
+            let normalized
+            try { normalized = normalizeWsServerUrl(body.server) } catch (error) { throw invalid(error.message) }
+            upsertLegacyChannel('builtin:custom-relay', { server: normalized === DEFAULT_SERVER ? '' : normalized })
+            channelsChanged = true
+            if (body.mode === undefined) {
+              targetMode = normalized === '' || normalized === DEFAULT_SERVER ? 'official' : 'custom-relay'
             }
           }
-          channelsChanged = true
-        }
-        if (body.on !== undefined) data.on = body.on === true
-        if (channelsChanged) {
-          data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
-        }
-        if (beforeUrl !== serverUrl() || beforeMode !== effectiveMode()) {
-          pairing = null
-          registry?.closePairing()
-        }
-        identity()
-        write()
+          if (body.tailscale !== undefined && body.tailscale !== null && typeof body.tailscale === 'object') {
+            const prev = tailscaleConfig()
+            const patch = body.tailscale
+            const nextUseServe = patch.useServe !== undefined ? patch.useServe === true : prev.useServe
+            let publicUrl = prev.publicUrl
+            if (patch.publicUrl !== undefined) {
+              try { publicUrl = normalizeWsServerUrl(patch.publicUrl) } catch (error) { throw invalid(error.message) }
+            }
+            let servePort = prev.servePort
+            let localPort = prev.localPort
+            if (patch.localPort === undefined && prev.useServe === true && nextUseServe === false && localPort === 0) {
+              localPort = DEFAULT_DIRECT_PORT
+            }
+            try {
+              if (patch.servePort !== undefined) servePort = normalizePort(patch.servePort, DEFAULT_TAILSCALE_SERVE_PORT, { min: 1, max: 65535 })
+              if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextUseServe ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
+            } catch (error) { throw invalid(error.message) }
+            upsertLegacyChannel('builtin:tailscale', {
+              useServe: nextUseServe,
+              servePort,
+              localPort,
+              publicUrl,
+            })
+            channelsChanged = true
+          }
+          if (body.ssh !== undefined && body.ssh !== null && typeof body.ssh === 'object') {
+            const prev = sshConfig()
+            const patch = body.ssh
+            const nextManaged = patch.managed !== undefined ? patch.managed === true : prev.managed
+            let target = prev.target
+            let identityFile = prev.identityFile
+            let publicUrl = prev.publicUrl
+            let sshPort = prev.sshPort
+            let remotePort = prev.remotePort
+            let localPort = prev.localPort
+            if (patch.localPort === undefined && prev.managed === true && nextManaged === false && localPort === 0) {
+              localPort = DEFAULT_DIRECT_PORT
+            }
+            try {
+              if (patch.target !== undefined) target = validateSshTarget(patch.target)
+              if (patch.identityFile !== undefined) identityFile = validateIdentityFile(patch.identityFile)
+              if (patch.publicUrl !== undefined) publicUrl = normalizeWsServerUrl(patch.publicUrl)
+              if (patch.sshPort !== undefined) sshPort = normalizePort(patch.sshPort, DEFAULT_SSH_PORT, { min: 1, max: 65535 })
+              if (patch.remotePort !== undefined) remotePort = normalizePort(patch.remotePort, DEFAULT_SSH_REMOTE_PORT, { min: 1024, max: 65535 })
+              if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextManaged ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
+            } catch (error) { throw invalid(error.message) }
+            upsertLegacyChannel('builtin:ssh', {
+              managed: nextManaged,
+              target,
+              sshPort,
+              identityFile,
+              remoteBind: patch.remoteBind !== undefined ? (patch.remoteBind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1') : prev.remoteBind,
+              remotePort,
+              localPort,
+              publicUrl,
+            })
+            channelsChanged = true
+          }
+          if (targetMode !== undefined) {
+            const targetType = LEGACY_MODE_TO_TYPE[targetMode]
+            const targetEntry = upsertLegacyChannel(targetType)
+            for (const entry of data.channels) {
+              if (LEGACY_MODE_TYPES.has(entry.type)) {
+                entry.enabled = entry.id === targetEntry.id
+              }
+            }
+            channelsChanged = true
+          }
+          if (body.on !== undefined) data.on = body.on === true
+          if (channelsChanged) {
+            data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+          }
+          if (beforeUrl !== serverUrl() || beforeMode !== effectiveMode()) {
+            pairing = null
+            registry?.closePairing()
+          }
+          identity()
+          write()
+        })
         break
       }
       case 'phone-channel-add': {
-        const type = typeof body.type === 'string' ? body.type.trim() : ''
-        const provider = channelRegistry.getProvider(type)
-        if (provider === undefined) throw invalid('Unknown channel provider type')
-        if (provider.multiInstance !== true && data.channels.some(entry => entry.type === type)) {
-          throw invalid(`A ${provider.name} channel is already configured`)
+        const requestedAddId = body.id !== undefined ? String(body.id).trim() : ''
+        if (requestedAddId !== '' && removingChannelIds.has(requestedAddId)) {
+          throw invalid('Channel removal is already in progress')
         }
-        if (data.channels.length >= MAX_HOST_CHANNELS) {
-          throw invalid(`At most ${MAX_HOST_CHANNELS} channels can be configured`)
-        }
-        const id = body.id !== undefined ? String(body.id).trim() : generateChannelId(type)
-        if (!CHANNEL_ID_RE.test(id)) throw invalid('Invalid channel id')
-        if (findChannelById(id) !== undefined) throw invalid(`Channel "${id}" already exists`)
-        const rawLabel = body.label !== undefined ? String(body.label).trim() : provider.name
-        if (rawLabel === '' || rawLabel.length > CHANNEL_LABEL_MAX || hasControlChar(rawLabel)) {
-          throw invalid('Invalid channel label')
-        }
-        const { cleanConfig, secretFields, secretUpdates } = extractAndValidateChannelPayload(
-          provider,
-          body.config,
-          body.secrets,
-          {},
-        )
-        const maxPriority = data.channels.reduce((acc, item) => Math.max(acc, item.priority ?? 0), 0)
-        const priority = Number.isInteger(body.priority)
-          ? body.priority
-          : (Number.isInteger(provider.defaultPriority) ? provider.defaultPriority : maxPriority + 10)
-        const entry = {
-          id,
-          type,
-          ...(typeof body.pluginId === 'string' && body.pluginId.trim() !== '' ? { pluginId: body.pluginId.trim() } : {}),
-          label: rawLabel,
-          enabled: body.enabled !== false,
-          priority,
-          config: cleanConfig,
-          ...(secretFields.length > 0 ? { secretFields } : {}),
-        }
-        if (secretUpdates.size > 0) {
-          suppressSecretReconcile += 1
-          try {
-            await applyChannelSecretUpdates(id, rawLabel, secretUpdates)
-          } finally {
-            suppressSecretReconcile -= 1
+        await serializeChannelMutation(async () => {
+          read()
+          const type = typeof body.type === 'string' ? body.type.trim() : ''
+          const provider = channelRegistry.getProvider(type)
+          if (provider === undefined) throw invalid('Unknown channel provider type')
+          if (provider.multiInstance !== true && data.channels.some(entry => entry.type === type)) {
+            throw invalid(`A ${provider.name} channel is already configured`)
           }
-        }
-        const prevChannels = data.channels.map(item => ({
-          ...item,
-          config: { ...item.config },
-          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
-        }))
-        const prevSyncVersion = data.channelSyncVersion
-        data.channels.push(entry)
-        data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
-        try {
-          identity()
-          write()
-        } catch (error) {
-          data.channels = prevChannels
-          data.channelSyncVersion = prevSyncVersion
+          if (data.channels.length >= MAX_HOST_CHANNELS) {
+            throw invalid(`At most ${MAX_HOST_CHANNELS} channels can be configured`)
+          }
+          const id = body.id !== undefined ? String(body.id).trim() : generateChannelId(type)
+          if (!CHANNEL_ID_RE.test(id)) throw invalid('Invalid channel id')
+          if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
+          if (findChannelById(id) !== undefined) throw invalid(`Channel "${id}" already exists`)
+          const rawLabel = body.label !== undefined ? String(body.label).trim() : provider.name
+          if (rawLabel === '' || rawLabel.length > CHANNEL_LABEL_MAX || hasControlChar(rawLabel)) {
+            throw invalid('Invalid channel label')
+          }
+          const { cleanConfig, secretFields, secretUpdates } = extractAndValidateChannelPayload(
+            provider,
+            body.config,
+            body.secrets,
+            {},
+          )
+          const maxPriority = data.channels.reduce((acc, item) => Math.max(acc, item.priority ?? 0), 0)
+          const priority = Number.isInteger(body.priority)
+            ? body.priority
+            : (Number.isInteger(provider.defaultPriority) ? provider.defaultPriority : maxPriority + 10)
+          const entry = {
+            id,
+            type,
+            ...(typeof body.pluginId === 'string' && body.pluginId.trim() !== '' ? { pluginId: body.pluginId.trim() } : {}),
+            label: rawLabel,
+            enabled: body.enabled !== false,
+            priority,
+            config: cleanConfig,
+            ...(secretFields.length > 0 ? { secretFields } : {}),
+          }
+          const writtenSecretFields = []
           if (secretUpdates.size > 0) {
+            await rt.loadSecrets?.()
+            if (rt.secretStoreStatus?.()?.locked === true) {
+              throw invalid('Unlock Secrets vault before adding a channel with secrets')
+            }
+            if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
+            if (findChannelById(id) !== undefined) throw invalid(`Channel "${id}" already exists`)
+            if (provider.multiInstance !== true && data.channels.some(item => item.type === type)) {
+              throw invalid(`A ${provider.name} channel is already configured`)
+            }
+            if (data.channels.length >= MAX_HOST_CHANNELS) {
+              throw invalid(`At most ${MAX_HOST_CHANNELS} channels can be configured`)
+            }
             suppressSecretReconcile += 1
             try {
-              await deleteChannelSecrets(secretStore, id, [...secretUpdates.keys()]).catch(() => {})
+              await applyChannelSecretUpdates(id, rawLabel, secretUpdates, writtenSecretFields)
+            } catch (error) {
+              if (writtenSecretFields.length > 0) {
+                await deleteChannelSecrets(secretStore, id, writtenSecretFields).catch(() => {})
+              }
+              throw error
             } finally {
               suppressSecretReconcile -= 1
             }
-          }
-          throw error
-        }
-        break
-      }
-      case 'phone-channel-update': {
-        const id = typeof body.id === 'string' ? body.id.trim() : ''
-        if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
-        const entry = findChannelById(id)
-        if (entry === undefined) throw invalid('Unknown channel')
-        const provider = channelRegistry.getProvider(entry.type)
-        const beforeUrl = serverUrl()
-        let nextLabel = entry.label
-        if (body.label !== undefined) {
-          nextLabel = String(body.label).trim()
-          if (nextLabel === '' || nextLabel.length > CHANNEL_LABEL_MAX || hasControlChar(nextLabel)) {
-            throw invalid('Invalid channel label')
-          }
-        }
-        const nextEnabled = body.enabled !== undefined ? body.enabled === true : entry.enabled
-        const nextPriority = Number.isInteger(body.priority) ? body.priority : entry.priority
-        let validatedPayload = null
-        if (body.config !== undefined || body.secrets !== undefined) {
-          if (provider === undefined) throw invalid('Channel provider is unavailable')
-          let configPatch = body.config
-          if (isPlainObject(configPatch) && configPatch.localPort === undefined && entry.config?.localPort === 0) {
-            if (entry.type === 'builtin:tailscale' && entry.config?.useServe !== false && configPatch.useServe === false) {
-              configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
-            } else if (entry.type === 'builtin:ssh' && entry.config?.managed === true && configPatch.managed === false) {
-              configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
-            }
-          }
-          validatedPayload = extractAndValidateChannelPayload(
-            provider,
-            configPatch,
-            body.secrets,
-            entry.config,
-          )
-        }
-        const hasSecretUpdates = validatedPayload !== null && validatedPayload.secretUpdates.size > 0
-        const prevSecretValues = new Map()
-        const prevSecretLabel = entry.label
-        if (hasSecretUpdates) {
-          await rt.loadSecrets?.()
-          if (rt.secretStoreStatus?.()?.locked === true) {
-            throw invalid('Unlock Secrets vault before updating channel secrets')
-          }
-          if (removingChannelIds.has(id) || findChannelById(id) === undefined) {
-            throw invalid('Channel was removed during update')
-          }
-          for (const fieldKey of validatedPayload.secretUpdates.keys()) {
-            const vaultKey = channelSecretKey(id, fieldKey)
-            prevSecretValues.set(fieldKey, secretStore.secretValue(vaultKey))
-          }
-        }
-        suppressSecretReconcile += 1
-        try {
-          if (hasSecretUpdates) {
-            try {
-              await applyChannelSecretUpdates(id, nextLabel, validatedPayload.secretUpdates)
-            } catch (error) {
-              await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
-              throw error
-            }
-          }
-          const liveEntry = removingChannelIds.has(id) ? undefined : findChannelById(id)
-          if (liveEntry === undefined) {
-            if (hasSecretUpdates && !removingChannelIds.has(id) && findChannelById(id) === undefined) {
-              await deleteChannelSecrets(secretStore, id, [...validatedPayload.secretUpdates.keys()]).catch(() => {})
-            }
-            throw invalid('Channel was removed during update')
           }
           const prevChannels = data.channels.map(item => ({
             ...item,
@@ -3244,14 +3377,7 @@ export function install(rt, {
             ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
           }))
           const prevSyncVersion = data.channelSyncVersion
-          liveEntry.label = nextLabel
-          liveEntry.enabled = nextEnabled
-          liveEntry.priority = nextPriority
-          if (validatedPayload !== null) {
-            liveEntry.config = validatedPayload.cleanConfig
-            const mergedSecretFields = [...new Set([...(liveEntry.secretFields ?? []), ...validatedPayload.secretFields])]
-            if (mergedSecretFields.length > 0) liveEntry.secretFields = mergedSecretFields
-          }
+          data.channels.push(entry)
           data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
           data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
           try {
@@ -3260,114 +3386,248 @@ export function install(rt, {
           } catch (error) {
             data.channels = prevChannels
             data.channelSyncVersion = prevSyncVersion
-            if (hasSecretUpdates) {
-              await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+            if (writtenSecretFields.length > 0) {
+              suppressSecretReconcile += 1
+              try {
+                await deleteChannelSecrets(secretStore, id, writtenSecretFields).catch(() => {})
+              } finally {
+                suppressSecretReconcile -= 1
+              }
             }
             throw error
           }
-        } finally {
-          suppressSecretReconcile -= 1
+        })
+        break
+      }
+      case 'phone-channel-update': {
+        const requestedUpdateId = typeof body.id === 'string' ? body.id.trim() : ''
+        if (removingChannelIds.has(requestedUpdateId)) {
+          throw invalid('Channel removal is already in progress')
         }
-        if (beforeUrl !== serverUrl()) {
-          pairing = null
-          registry?.closePairing()
-        }
+        await serializeChannelMutation(async () => {
+          read()
+          const id = requestedUpdateId
+          if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
+          const entry = findChannelById(id)
+          if (entry === undefined) throw invalid('Unknown channel')
+          const provider = channelRegistry.getProvider(entry.type)
+          const beforeUrl = serverUrl()
+          let nextLabel = entry.label
+          if (body.label !== undefined) {
+            nextLabel = String(body.label).trim()
+            if (nextLabel === '' || nextLabel.length > CHANNEL_LABEL_MAX || hasControlChar(nextLabel)) {
+              throw invalid('Invalid channel label')
+            }
+          }
+          const nextEnabled = body.enabled !== undefined ? body.enabled === true : entry.enabled
+          const nextPriority = Number.isInteger(body.priority) ? body.priority : entry.priority
+          let validatedPayload = null
+          if (body.config !== undefined || body.secrets !== undefined) {
+            if (provider === undefined) throw invalid('Channel provider is unavailable')
+            let configPatch = body.config
+            if (isPlainObject(configPatch) && configPatch.localPort === undefined && entry.config?.localPort === 0) {
+              if (entry.type === 'builtin:tailscale' && entry.config?.useServe !== false && configPatch.useServe === false) {
+                configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
+              } else if (entry.type === 'builtin:ssh' && entry.config?.managed === true && configPatch.managed === false) {
+                configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
+              }
+            }
+            validatedPayload = extractAndValidateChannelPayload(
+              provider,
+              configPatch,
+              body.secrets,
+              entry.config,
+            )
+          }
+          const hasSecretUpdates = validatedPayload !== null && validatedPayload.secretUpdates.size > 0
+          const prevSecretValues = new Map()
+          const prevSecretLabel = entry.label
+          if (hasSecretUpdates) {
+            await rt.loadSecrets?.()
+            if (rt.secretStoreStatus?.()?.locked === true) {
+              throw invalid('Unlock Secrets vault before updating channel secrets')
+            }
+            if (removingChannelIds.has(id) || findChannelById(id) === undefined) {
+              throw invalid('Channel was removed during update')
+            }
+            for (const fieldKey of validatedPayload.secretUpdates.keys()) {
+              const vaultKey = channelSecretKey(id, fieldKey)
+              prevSecretValues.set(fieldKey, secretStore.secretValue(vaultKey))
+            }
+          }
+          suppressSecretReconcile += 1
+          try {
+            if (hasSecretUpdates) {
+              try {
+                await applyChannelSecretUpdates(id, nextLabel, validatedPayload.secretUpdates)
+              } catch (error) {
+                await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+                throw error
+              }
+            }
+            const liveEntry = removingChannelIds.has(id) ? undefined : findChannelById(id)
+            if (liveEntry === undefined) {
+              if (hasSecretUpdates && !removingChannelIds.has(id) && findChannelById(id) === undefined) {
+                await deleteChannelSecrets(secretStore, id, [...validatedPayload.secretUpdates.keys()]).catch(() => {})
+              }
+              throw invalid('Channel was removed during update')
+            }
+            const prevChannels = data.channels.map(item => ({
+              ...item,
+              config: { ...item.config },
+              ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+            }))
+            const prevSyncVersion = data.channelSyncVersion
+            liveEntry.label = nextLabel
+            liveEntry.enabled = nextEnabled
+            liveEntry.priority = nextPriority
+            if (validatedPayload !== null) {
+              liveEntry.config = validatedPayload.cleanConfig
+              const mergedSecretFields = [...new Set([...(liveEntry.secretFields ?? []), ...validatedPayload.secretFields])]
+              if (mergedSecretFields.length > 0) liveEntry.secretFields = mergedSecretFields
+            }
+            data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+            try {
+              identity()
+              write()
+            } catch (error) {
+              data.channels = prevChannels
+              data.channelSyncVersion = prevSyncVersion
+              if (hasSecretUpdates) {
+                await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+              }
+              throw error
+            }
+          } finally {
+            suppressSecretReconcile -= 1
+          }
+          if (beforeUrl !== serverUrl()) {
+            pairing = null
+            registry?.closePairing()
+          }
+        })
         break
       }
       case 'phone-channel-remove': {
-        const id = typeof body.id === 'string' ? body.id.trim() : ''
-        if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
-        const entry = findChannelById(id)
-        if (entry === undefined) throw invalid('Unknown channel')
-        const provider = channelRegistry.getProvider(entry.type)
-        const exactSecretFields = [...new Set([
-          ...declaredSecretFieldKeys(provider),
-          ...(Array.isArray(entry.secretFields) ? entry.secretFields : []),
-        ])]
-        if (exactSecretFields.length > 0) {
-          await rt.loadSecrets?.()
-          if (rt.secretStoreStatus?.()?.locked === true) {
-            throw invalid('Unlock Secrets vault before removing a channel with stored secrets')
-          }
+        const requestedRemoveId = typeof body.id === 'string' ? body.id.trim() : ''
+        if (removingChannelIds.has(requestedRemoveId)) {
+          throw invalid('Channel removal is already in progress')
         }
-        removingChannelIds.add(id)
-        suppressSecretReconcile += 1
-        let rollbackNeedsReconcile = false
-        try {
-          await stopChannelRuntime(id)
-          const idx = data.channels.findIndex(item => item.id === id)
-          if (idx < 0) throw invalid('Unknown channel')
+        await serializeChannelMutation(async () => {
+          read()
+          const id = requestedRemoveId
+          if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
+          const entry = findChannelById(id)
+          if (entry === undefined) throw invalid('Unknown channel')
+          const provider = channelRegistry.getProvider(entry.type)
+          const exactSecretFields = [...new Set([
+            ...declaredSecretFieldKeys(provider),
+            ...(Array.isArray(entry.secretFields) ? entry.secretFields : []),
+          ])]
+          const prevSecretValues = new Map()
+          const prevSecretLabel = entry.label
+          if (exactSecretFields.length > 0) {
+            await rt.loadSecrets?.()
+            if (rt.secretStoreStatus?.()?.locked === true) {
+              throw invalid('Unlock Secrets vault before removing a channel with stored secrets')
+            }
+            for (const fieldKey of exactSecretFields) {
+              const vaultKey = channelSecretKey(id, fieldKey)
+              prevSecretValues.set(fieldKey, secretStore.secretValue(vaultKey))
+            }
+          }
+          removingChannelIds.add(id)
+          suppressSecretReconcile += 1
+          let rollbackNeedsReconcile = false
+          try {
+            await stopChannelRuntime(id)
+            const idx = data.channels.findIndex(item => item.id === id)
+            if (idx < 0) throw invalid('Unknown channel')
+            const prevChannels = data.channels.map(item => ({
+              ...item,
+              config: { ...item.config },
+              ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+            }))
+            const prevSyncVersion = data.channelSyncVersion
+            data.channels.splice(idx, 1)
+            data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+            // Persist phone.json BEFORE deleting Vault secrets so a disk write failure (ENOSPC/EACCES)
+            // never destroys stored secrets for a channel that remains configured on disk.
+            try {
+              write()
+            } catch (error) {
+              data.channels = prevChannels
+              data.channelSyncVersion = prevSyncVersion
+              rollbackNeedsReconcile = true
+              throw error
+            }
+            channelRuntimes.delete(id)
+            if (exactSecretFields.length > 0) {
+              try {
+                await deleteChannelSecrets(secretStore, id, exactSecretFields)
+              } catch (error) {
+                // Restore any secrets that were deleted before the failure, then roll back phone.json.
+                await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+                data.channels = prevChannels
+                data.channelSyncVersion = prevSyncVersion
+                rollbackNeedsReconcile = true
+                try {
+                  write()
+                } catch (rollbackWriteErr) {
+                  throw Object.assign(
+                    new Error(`Failed to remove channel secrets (${error?.message ?? String(error)}); rollback write also failed (${rollbackWriteErr?.message ?? String(rollbackWriteErr)})`),
+                    { cause: error },
+                  )
+                }
+                throw error
+              }
+            }
+            pairing = null
+            registry?.closePairing()
+          } finally {
+            suppressSecretReconcile -= 1
+            removingChannelIds.delete(id)
+            if (rollbackNeedsReconcile) reconcile()
+          }
+        })
+        break
+      }
+      case 'phone-channel-reorder': {
+        await serializeChannelMutation(async () => {
+          read()
+          const ids = body.ids
+          if (!Array.isArray(ids) || ids.length === 0) throw invalid('Channel order must be a non-empty list of ids')
+          const seen = new Set()
+          const reordered = []
+          for (const rawId of ids) {
+            const id = typeof rawId === 'string' ? rawId.trim() : ''
+            if (id === '' || seen.has(id)) throw invalid('Duplicate or invalid channel id in reorder list')
+            const entry = findChannelById(id)
+            if (entry === undefined) throw invalid(`Unknown channel "${id}"`)
+            seen.add(id)
+            reordered.push(entry)
+          }
+          for (const entry of sortedChannels()) {
+            if (!seen.has(entry.id)) reordered.push(entry)
+          }
           const prevChannels = data.channels.map(item => ({
             ...item,
             config: { ...item.config },
             ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
           }))
           const prevSyncVersion = data.channelSyncVersion
-          data.channels.splice(idx, 1)
+          reordered.forEach((entry, idx) => { entry.priority = (idx + 1) * 10 })
+          data.channels = reordered
           data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
-          // Persist phone.json BEFORE deleting Vault secrets so a disk write failure (ENOSPC/EACCES)
-          // never destroys stored secrets for a channel that remains configured on disk.
           try {
             write()
           } catch (error) {
             data.channels = prevChannels
             data.channelSyncVersion = prevSyncVersion
-            rollbackNeedsReconcile = true
             throw error
           }
-          channelRuntimes.delete(id)
-          if (exactSecretFields.length > 0) {
-            try {
-              await deleteChannelSecrets(secretStore, id, exactSecretFields)
-            } catch (error) {
-              data.channels = prevChannels
-              data.channelSyncVersion = prevSyncVersion
-              try { write() } catch {}
-              rollbackNeedsReconcile = true
-              throw error
-            }
-          }
-          pairing = null
-          registry?.closePairing()
-        } finally {
-          suppressSecretReconcile -= 1
-          removingChannelIds.delete(id)
-          if (rollbackNeedsReconcile) reconcile()
-        }
-        break
-      }
-      case 'phone-channel-reorder': {
-        const ids = body.ids
-        if (!Array.isArray(ids) || ids.length === 0) throw invalid('Channel order must be a non-empty list of ids')
-        const seen = new Set()
-        const reordered = []
-        for (const rawId of ids) {
-          const id = typeof rawId === 'string' ? rawId.trim() : ''
-          if (id === '' || seen.has(id)) throw invalid('Duplicate or invalid channel id in reorder list')
-          const entry = findChannelById(id)
-          if (entry === undefined) throw invalid(`Unknown channel "${id}"`)
-          seen.add(id)
-          reordered.push(entry)
-        }
-        for (const entry of sortedChannels()) {
-          if (!seen.has(entry.id)) reordered.push(entry)
-        }
-        const prevChannels = data.channels.map(item => ({
-          ...item,
-          config: { ...item.config },
-          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
-        }))
-        const prevSyncVersion = data.channelSyncVersion
-        reordered.forEach((entry, idx) => { entry.priority = (idx + 1) * 10 })
-        data.channels = reordered
-        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
-        try {
-          write()
-        } catch (error) {
-          data.channels = prevChannels
-          data.channelSyncVersion = prevSyncVersion
-          throw error
-        }
+        })
         break
       }
       case 'phone-channel-test': {
@@ -3478,10 +3738,14 @@ export function install(rt, {
           throw invalid('No remote address is ready yet')
         }
 
-        // Choose the most broadly reachable online `ws-link` (preferring WAN so legacy clients
-        // ignoring `alt` still pair cleanly) as `server`, and pass all remaining candidate URLs
-        // so `pairingUri()` packs up to 2 compact `alt` URLs within its 420-char QR budget.
-        const primaryPhoneCh = onlineWs.find(ch => ch.scope === 'wan') ?? onlineWs[0]
+        // Choose the most broadly reachable online `ws-link` as `server` — preferring
+        // `builtin:official-relay` and other public WAN relays over Tailnet-only `*.ts.net`
+        // Serve URLs so off-Tailnet phones and legacy clients ignoring `alt` always pair
+        // cleanly without losing `official-relay` to the 2-alt / 420-char QR budget.
+        const primaryPhoneCh = onlineWs.find(ch => ch.type === 'builtin:official-relay')
+          ?? onlineWs.find(ch => ch.scope === 'wan' && ch.type !== 'builtin:tailscale')
+          ?? onlineWs.find(ch => ch.scope === 'wan')
+          ?? onlineWs[0]
         const altUrls = []
         for (const ch of onlineWs) {
           if (ch.dial.url === primaryPhoneCh.dial.url || altUrls.includes(ch.dial.url)) continue
