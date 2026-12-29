@@ -92,7 +92,7 @@ test('build-client --check accepts CRLF-serialized outputs and fails when actual
   }
 })
 
-test('bundleTargets rethrows a single error and throws AggregateError when multiple targets fail', async () => {
+test('bundleTargets rethrows a single error and throws AggregateError when multiple async or sync targets fail', async () => {
   const singleErr = new Error('only client failed')
   await assert.rejects(
     () => bundleTargets([
@@ -102,6 +102,21 @@ test('bundleTargets rethrows a single error and throws AggregateError when multi
     ]),
     (err) => err === singleErr,
   )
+
+  const syncSingleErr = new Error('sync client failed')
+  let siblingSettled = false
+  await assert.rejects(
+    () => bundleTargets([
+      async () => {
+        await Promise.resolve()
+        siblingSettled = true
+        return 'ok'
+      },
+      () => { throw syncSingleErr },
+    ]),
+    (err) => err === syncSingleErr,
+  )
+  assert.equal(siblingSettled, true, 'sibling async builder must settle when another builder throws synchronously')
 
   const errA = new Error('client failed')
   const errB = new Error('office failed')
@@ -113,6 +128,39 @@ test('bundleTargets rethrows a single error and throws AggregateError when multi
     ]),
     (err) => err instanceof AggregateError && err.errors.length === 2 && err.errors[0] === errA && err.errors[1] === errB,
   )
+
+  const syncA = new Error('sync A failed')
+  const syncB = new Error('sync B failed')
+  let secondRan = false
+  await assert.rejects(
+    () => bundleTargets([
+      () => { throw syncA },
+      () => 'sync-ok',
+      () => {
+        secondRan = true
+        throw syncB
+      },
+    ]),
+    (err) => err instanceof AggregateError && err.errors.length === 2 && err.errors[0] === syncA && err.errors[1] === syncB,
+  )
+  assert.equal(secondRan, true, 'subsequent builders must still execute after an earlier synchronous throw')
+
+  const asyncErr = new Error('async failed')
+  const mixedSyncErr = new Error('mixed sync failed')
+  let asyncOkSettled = false
+  await assert.rejects(
+    () => bundleTargets([
+      () => Promise.reject(asyncErr),
+      async () => {
+        await Promise.resolve()
+        asyncOkSettled = true
+        return 'ok'
+      },
+      () => { throw mixedSyncErr },
+    ]),
+    (err) => err instanceof AggregateError && err.errors.length === 2 && err.errors[0] === asyncErr && err.errors[1] === mixedSyncErr,
+  )
+  assert.equal(asyncOkSettled, true, 'mixed async/sync failures must settle all sibling builders before rejecting')
 })
 
 test('isMainEntry resolves symlinks and win32 case differences so symlinked CLI calls run --check', () => {

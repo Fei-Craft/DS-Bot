@@ -1957,6 +1957,31 @@ describe('Windows test shard runner', () => {
     }
   })
 
+  it('executes main when invoked via a symlinked script path', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-script-link-'))
+    try {
+      const linkPath = join(dir, 'run-tests-shard-link.mjs')
+      let linked = false
+      try {
+        symlinkSync(SHARD_SCRIPT, linkPath)
+        linked = true
+      } catch (err) {
+        if (process.platform !== 'win32' || err?.code !== 'EPERM') throw err
+      }
+      if (linked) {
+        const run = spawnSync(process.execPath, [linkPath, '--shard', '1/3', '--list'], {
+          cwd: PLUGIN_ROOT,
+          encoding: 'utf8',
+        })
+        assert.equal(run.status, 0, run.stderr)
+        const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
+        assert.ok(files.length > 0, 'symlinked run-tests-shard.mjs --list must output shard files')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-retry-'))
     try {

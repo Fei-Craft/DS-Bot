@@ -144,7 +144,7 @@ export function isMainEntry(argv1, moduleUrl = import.meta.url, platform = proce
 }
 
 export async function bundleTargets(builders = [bundleClient, bundleDeepViewRich, bundleOffice]) {
-  const results = await Promise.allSettled(builders.map(fn => fn()))
+  const results = await Promise.allSettled(builders.map(fn => Promise.resolve().then(() => fn())))
   const rejected = results.filter(result => result.status === 'rejected')
   if (rejected.length === 1) throw rejected[0].reason
   if (rejected.length > 1) {

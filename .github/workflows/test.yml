@@ -157,7 +157,7 @@ jobs:
           fi
           if [ "$full" = "false" ] && [ "$main_push" = "false" ]; then
             if [ "$EVENT" = "pull_request" ]; then
-              if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+              if GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^1^{commit}' 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^2^{commit}' 2>/dev/null; then
                 if ! changed="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)"; then
                   full=true
                 fi
@@ -635,13 +635,13 @@ jobs:
               git fetch --no-tags --filter=blob:none --unshallow origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
             fi
           fi
-          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+          if GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^1^{commit}' 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^2^{commit}' 2>/dev/null; then
             node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
           elif [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ] && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
             node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" "${args[@]}"
-          elif git rev-parse --verify -q refs/remotes/origin/pr-merge^2 >/dev/null 2>&1; then
+          elif GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-merge^1^{commit}' 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-merge^2^{commit}' 2>/dev/null; then
             node scripts/check-pr-hygiene.mjs --base refs/remotes/origin/pr-merge^1 --head refs/remotes/origin/pr-merge^2 "${args[@]}"
-          elif git rev-parse --verify -q "refs/remotes/origin/${PR_BASE_REF}" >/dev/null 2>&1 && git rev-parse --verify -q refs/remotes/origin/pr-head >/dev/null 2>&1; then
+          elif GIT_NO_LAZY_FETCH=1 git cat-file -e "refs/remotes/origin/${PR_BASE_REF}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-head^{commit}' 2>/dev/null; then
             node scripts/check-pr-hygiene.mjs --base "refs/remotes/origin/${PR_BASE_REF}" --head refs/remotes/origin/pr-head "${args[@]}"
           else
             if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then

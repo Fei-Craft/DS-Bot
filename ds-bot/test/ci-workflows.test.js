@@ -509,6 +509,16 @@ describe('CI workflow separation and path classification', () => {
     )
     assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\+\$\{pr_merge_ref\}:refs\/remotes\/origin\/pr-merge"/u)
     assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\+refs\/heads\/\$\{PR_BASE_REF\}:refs\/remotes\/origin\/\$\{PR_BASE_REF\}" "\+\$\{pr_head_ref\}:refs\/remotes\/origin\/pr-head"/u)
+    assert.doesNotMatch(
+      String(scanHygieneStep?.run || ''),
+      /\bgit\s+rev-parse\s+--verify\s+-q\s+HEAD\^2\b/u,
+      'test.yml scan hygiene must verify HEAD^1/HEAD^2 commit objects exist locally via GIT_NO_LAZY_FETCH=1 git cat-file -e instead of bare rev-parse',
+    )
+    assert.match(
+      String(scanHygieneStep?.run || ''),
+      /GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD\^1\^\{commit\}' 2>\/dev\/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD\^2\^\{commit\}' 2>\/dev\/null/u,
+      'test.yml scan hygiene must check local existence of both HEAD^1 and HEAD^2 commits before skipping fallback branches',
+    )
     assert.doesNotMatch(String(scanHygieneStep?.run || ''), /--no-lazy-fetch/u, 'must use GIT_NO_LAZY_FETCH=1 instead of git --no-lazy-fetch (unsupported on Git 2.43)')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const wfText = readFileSync(join(WORKFLOWS_DIR, name), 'utf8')
@@ -1678,6 +1688,92 @@ describe('CI workflow separation and path classification', () => {
       const aiDeleted = runScanHygiene('scan-ai-deleted', 2, 'fix/hidden-ai', aiHeadSha, { mode: 'delete' })
       assert.notEqual(aiDeleted.status, 0, 'scan hygiene must catch buried AI trailer even after PR merge ref deletion without allowAnySHA1InWant')
       assert.match(aiDeleted.stderr, /AI tool found in Co-authored-by/u)
+
+      // Force-push race before Check PR hygiene: PR branch is rewritten from H1 to H2,
+      // refs/pull/<n>/merge moves to M2 (or is deleted), and old M1 + H1 are pruned on remote.
+      // Because HEAD^2 (H1) is missing locally after --unshallow, the guard must fall through
+      // to refs/remotes/origin/pr-merge (or origin/pr-head) instead of failing on missing HEAD^2.
+      const runForcePushRace = (name, prNumber, headRef, { withAiTrailer = false, deleteMergeRef = false } = {}) => {
+        const prMergeRef = `refs/pull/${String(prNumber)}/merge`
+        const prHeadRef = `refs/pull/${String(prNumber)}/head`
+        const currentDevTip = gitIn(seed, ['rev-parse', 'dev'])
+
+        // Initial PR head H1 + synthetic merge M1.
+        gitIn(seed, ['checkout', '--detach', baseSha])
+        writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), `export const v = '${name}-h1'\n`)
+        gitIn(seed, ['add', '.'])
+        gitIn(seed, ['commit', '-m', `fix: initial ${name}`])
+        const oldHeadSha = gitIn(seed, ['rev-parse', 'HEAD'])
+        gitIn(seed, ['checkout', '--detach', currentDevTip])
+        gitIn(seed, ['merge', '--no-ff', oldHeadSha, '-m', `Initial merge pull request #${String(prNumber)}`])
+        gitIn(seed, ['push', '-q', '-f', 'origin', `HEAD:${prMergeRef}`, `${oldHeadSha}:${prHeadRef}`])
+
+        // Depth=1 clone of M1 (parents currentDevTip and oldHeadSha).
+        const work = join(dir, name)
+        gitIn(dir, ['init', work])
+        gitIn(work, ['remote', 'add', 'origin', remoteUrl])
+        gitIn(work, ['fetch', '--no-tags', '--depth=1', 'origin', `+${prMergeRef}:refs/remotes/pr`])
+        gitIn(work, ['checkout', '--force', 'refs/remotes/pr'])
+        assert.equal(gitIn(work, ['rev-parse', '--is-shallow-repository']), 'true')
+
+        // Force-push PR to rewritten history H2 (2 commits), update refs, and prune M1 + H1.
+        gitIn(seed, ['checkout', '--detach', baseSha])
+        writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), `export const v = '${name}-h2-1'\n`)
+        gitIn(seed, ['add', '.'])
+        const firstMsg = withAiTrailer
+          ? `fix: rewritten step 1 ${name}\n\nCo-authored-by: Claude Opus <noreply@anthropic.com>`
+          : `fix: rewritten step 1 ${name}`
+        gitIn(seed, ['commit', '-m', firstMsg])
+        writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), `export const v = '${name}-h2-2'\n`)
+        gitIn(seed, ['add', '.'])
+        gitIn(seed, ['commit', '-m', `fix: rewritten step 2 ${name}`])
+        const newHeadSha = gitIn(seed, ['rev-parse', 'HEAD'])
+        if (deleteMergeRef) {
+          gitIn(seed, ['push', '-q', '-f', 'origin', `${newHeadSha}:${prHeadRef}`])
+          gitIn(remote, ['update-ref', '-d', prMergeRef])
+        } else {
+          gitIn(seed, ['checkout', '--detach', currentDevTip])
+          gitIn(seed, ['merge', '--no-ff', newHeadSha, '-m', `Force-pushed merge pull request #${String(prNumber)}`])
+          gitIn(seed, ['push', '-q', '-f', 'origin', `HEAD:${prMergeRef}`, `${newHeadSha}:${prHeadRef}`])
+        }
+        gitIn(remote, ['gc', '--prune=now'])
+
+        const res = spawnSync(BASH_EXE, ['-c', scanHygieneRun], {
+          cwd: work,
+          encoding: 'utf8',
+          env: {
+            ...gitEnv,
+            GITHUB_REF: prMergeRef,
+            PR_NUMBER: String(prNumber),
+            PR_HEAD_REF: headRef,
+            PR_BASE_REF: 'dev',
+            PR_BASE_SHA: currentDevTip,
+            PR_HEAD_SHA: oldHeadSha,
+            RELEASE_PR: 'false',
+          },
+        })
+
+        // Prove the test genuinely exercised a missing local HEAD^2 commit object.
+        const head2Local = spawnSync('git', ['cat-file', '-e', 'HEAD^2^{commit}'], {
+          cwd: work,
+          encoding: 'utf8',
+          env: { ...gitEnv, GIT_NO_LAZY_FETCH: '1' },
+        })
+        assert.notEqual(head2Local.status, 0, `${name}: orphaned HEAD^2 commit must be absent locally after force-push`)
+        return res
+      }
+
+      const forcePushClean = runForcePushRace('scan-force-push-clean', 3, 'fix/force-push-clean')
+      assert.equal(forcePushClean.status, 0, `${forcePushClean.stdout}\n${forcePushClean.stderr}`)
+      assert.match(forcePushClean.stdout, /2 commit\(s\)/u)
+
+      const forcePushAi = runForcePushRace('scan-force-push-ai', 4, 'fix/force-push-ai', { withAiTrailer: true })
+      assert.notEqual(forcePushAi.status, 0, 'force-push race fallback must still catch buried AI trailer')
+      assert.match(forcePushAi.stderr, /AI tool found in Co-authored-by/u)
+
+      const forcePushDeleted = runForcePushRace('scan-force-push-deleted', 5, 'fix/force-push-deleted', { deleteMergeRef: true })
+      assert.equal(forcePushDeleted.status, 0, `${forcePushDeleted.stdout}\n${forcePushDeleted.stderr}`)
+      assert.match(forcePushDeleted.stdout, /2 commit\(s\)/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

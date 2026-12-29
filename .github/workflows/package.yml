@@ -116,7 +116,7 @@ jobs:
           base_commit="origin/$BASE_REF"
           if [ "$full" = "false" ] && [ "$main_push" = "false" ]; then
             if [ "$EVENT" = "pull_request" ]; then
-              if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+              if GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^1^{commit}' 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'HEAD^2^{commit}' 2>/dev/null; then
                 base_commit="HEAD^1"
                 if ! changed="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)"; then
                   full=true

@@ -374,6 +374,9 @@ function main(argv) {
   process.exit(outcome.status)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1]
+  && normalizePathKey(process.argv[1], process.cwd()) === normalizePathKey(fileURLToPath(import.meta.url), process.cwd())
+) {
   main(process.argv.slice(2))
 }
