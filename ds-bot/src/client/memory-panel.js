@@ -264,12 +264,14 @@ export function History({ owner, actions, undo, now }) {
     try {
       const page = await actions.memoryHistory(owner.id, before)
       if (!alive.current || ticket !== latest.current) return ticket
-      failedBefore.current = undefined
+      if (before === undefined || failedBefore.current === before) {
+        failedBefore.current = undefined
+        setLoadError('')
+      }
       if (before === undefined && !reloadQueued.current) undoneIds.current.clear()
       const nextRows = undoneIds.current.size > 0
         ? page.rows.map(item => (undoneIds.current.has(item.id) ? { ...item, restored: true } : item))
         : page.rows
-      setLoadError('')
       setRows(prev => (before === undefined ? nextRows : [...(prev ?? []), ...nextRows]))
       setMore(page.more)
     } catch (failure) {
@@ -398,6 +400,7 @@ function Reply({ answer, dismiss }) {
 function useMemoryView(id, actions) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
   const timer = useRef(0)
   const latest = useRef(0)
   const alive = useRef(true)
@@ -413,6 +416,7 @@ function useMemoryView(id, actions) {
     clearTimeout(timer.current)
     const ticket = ++latest.current
     inFlight.current = true
+    if (alive.current && failedFlags.current !== null) setRetrying(true)
     try {
       const next = await actions.memoryView(id, flags)
       if (!alive.current || ticket !== latest.current) return
@@ -424,7 +428,10 @@ function useMemoryView(id, actions) {
         setError(failure?.message ?? String(failure))
       }
     } finally {
-      if (ticket === latest.current) inFlight.current = false
+      if (ticket === latest.current) {
+        inFlight.current = false
+        if (alive.current) setRetrying(false)
+      }
     }
   }, [id, applyView])
   // Commit a host-returned view from a mutation (pin, delete, move, etc.): invalidate any
@@ -435,6 +442,7 @@ function useMemoryView(id, actions) {
     clearTimeout(timer.current)
     latest.current += 1
     inFlight.current = false
+    setRetrying(false)
     applyView(next)
     if (next?.summarizing) timer.current = setTimeout(() => void load({ summarize: true }), POLL_MS)
   }, [applyView, load])
@@ -444,6 +452,7 @@ function useMemoryView(id, actions) {
   }, [load])
   useEffect(() => {
     alive.current = true
+    setRetrying(false)
     void load({ summarize: true })
     return () => {
       alive.current = false
@@ -453,7 +462,7 @@ function useMemoryView(id, actions) {
       clearTimeout(timer.current)
     }
   }, [id])
-  return { view, error, load, retry, show }
+  return { view, error, retrying, load, retry, show }
 }
 
 function useNow(every) {
@@ -466,7 +475,7 @@ function useNow(every) {
 }
 
 export function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, retry, show } = useMemoryView(owner.id, actions)
+  const { view, error, retrying, load, retry, show } = useMemoryView(owner.id, actions)
   const [page, setPage] = useState('summary')
   const [menu, setMenu] = useState(false)
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS)
@@ -609,6 +618,7 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
         error ? h(RecoverableError, {
           message: hostText(error),
           onRetry: () => retry({ summarize: page === 'summary' }),
+          retrying,
           compact: view !== null,
         }) : null,
         view === null ? (error ? null : h(Skeleton))

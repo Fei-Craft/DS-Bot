@@ -739,6 +739,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     let timer
     let inFlight = null
     let hasError = failedQueryRef.current
+    setRetrying(false)
     const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
     setVisible(!isHidden())
     const schedule = (ms) => {
@@ -922,7 +923,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   if (!view) {
     return error
       ? h(RecoverableError, {
-          key: errorEpoch,
+          key: `${errorEpoch}:${queryKey}`,
           title: t('Could not load usage'),
           message: hostText(error),
           hint: visible ? t('Retrying automatically every 10 seconds.') : '',
@@ -1038,7 +1039,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
       picking ? h(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null),
     error ? (queryFailed ? h(RecoverableError, {
-      key: errorEpoch,
+      key: `${errorEpoch}:${queryKey}`,
       compact: true,
       message: hostText(error),
       retrying,

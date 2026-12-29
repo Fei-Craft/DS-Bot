@@ -79698,10 +79698,12 @@ function History({ owner, actions, undo, now: now3 }) {
     try {
       const page = await actions.memoryHistory(owner.id, before);
       if (!alive.current || ticket !== latest.current) return ticket;
-      failedBefore.current = void 0;
+      if (before === void 0 || failedBefore.current === before) {
+        failedBefore.current = void 0;
+        setLoadError("");
+      }
       if (before === void 0 && !reloadQueued.current) undoneIds.current.clear();
       const nextRows = undoneIds.current.size > 0 ? page.rows.map((item) => undoneIds.current.has(item.id) ? { ...item, restored: true } : item) : page.rows;
-      setLoadError("");
       setRows((prev) => before === void 0 ? nextRows : [...prev ?? [], ...nextRows]);
       setMore(page.more);
     } catch (failure) {
@@ -79836,6 +79838,7 @@ function Reply({ answer, dismiss }) {
 function useMemoryView(id, actions) {
   const [view, setView] = (0, import_react60.useState)(null);
   const [error, setError] = (0, import_react60.useState)("");
+  const [retrying, setRetrying] = (0, import_react60.useState)(false);
   const timer3 = (0, import_react60.useRef)(0);
   const latest = (0, import_react60.useRef)(0);
   const alive = (0, import_react60.useRef)(true);
@@ -79851,6 +79854,7 @@ function useMemoryView(id, actions) {
     clearTimeout(timer3.current);
     const ticket = ++latest.current;
     inFlight.current = true;
+    if (alive.current && failedFlags.current !== null) setRetrying(true);
     try {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
@@ -79862,7 +79866,10 @@ function useMemoryView(id, actions) {
         setError(failure?.message ?? String(failure));
       }
     } finally {
-      if (ticket === latest.current) inFlight.current = false;
+      if (ticket === latest.current) {
+        inFlight.current = false;
+        if (alive.current) setRetrying(false);
+      }
     }
   }, [id, applyView]);
   const show2 = (0, import_react60.useCallback)((next) => {
@@ -79870,6 +79877,7 @@ function useMemoryView(id, actions) {
     clearTimeout(timer3.current);
     latest.current += 1;
     inFlight.current = false;
+    setRetrying(false);
     applyView(next);
     if (next?.summarizing) timer3.current = setTimeout(() => void load({ summarize: true }), POLL_MS2);
   }, [applyView, load]);
@@ -79879,6 +79887,7 @@ function useMemoryView(id, actions) {
   }, [load]);
   (0, import_react60.useEffect)(() => {
     alive.current = true;
+    setRetrying(false);
     void load({ summarize: true });
     return () => {
       alive.current = false;
@@ -79888,7 +79897,7 @@ function useMemoryView(id, actions) {
       clearTimeout(timer3.current);
     };
   }, [id]);
-  return { view, error, load, retry, show: show2 };
+  return { view, error, retrying, load, retry, show: show2 };
 }
 function useNow(every) {
   const [now3, setNow] = (0, import_react60.useState)(Date.now());
@@ -79899,7 +79908,7 @@ function useNow(every) {
   return now3;
 }
 function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, retry, show: show2 } = useMemoryView(owner.id, actions);
+  const { view, error, retrying, load, retry, show: show2 } = useMemoryView(owner.id, actions);
   const [page, setPage] = (0, import_react60.useState)("summary");
   const [menu, setMenu] = (0, import_react60.useState)(false);
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS3);
@@ -80075,6 +80084,7 @@ function MemoryDialog({ owner, actions, leaving = false }) {
         error ? (0, import_react60.createElement)(RecoverableError, {
           message: hostText(error),
           onRetry: () => retry({ summarize: page === "summary" }),
+          retrying,
           compact: view !== null
         }) : null,
         view === null ? error ? null : (0, import_react60.createElement)(Skeleton) : page === "entries" ? (0, import_react60.createElement)(Entries, { owner, view, remove, pin, layer, openMove, undoTidy }) : page === "history" ? (0, import_react60.createElement)(History, { owner, actions, undo, now: now3 }) : (0, import_react60.createElement)(Summary, { owner, view, regenerate })
@@ -110678,16 +110688,19 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
     if (inFlight.current) return void 0;
     inFlight.current = true;
     const ticket = ++loads.current;
-    return translated(actions.providers()).then((next) => {
-      if (live2.current && ticket === loads.current) {
-        setError("");
-        setView(next);
+    return (async () => {
+      try {
+        const next = await translated(actions.providers());
+        if (live2.current && ticket === loads.current) {
+          setError("");
+          setView(next);
+        }
+      } catch (failure) {
+        if (live2.current && ticket === loads.current) setError(hostText(failure?.message ?? String(failure)));
+      } finally {
+        if (ticket === loads.current) inFlight.current = false;
       }
-    }, (failure) => {
-      if (live2.current && ticket === loads.current) setError(failure.message);
-    }).finally(() => {
-      if (ticket === loads.current) inFlight.current = false;
-    });
+    })();
   };
   (0, import_react111.useEffect)(() => {
     live2.current = true;
@@ -110770,16 +110783,19 @@ function AddChooser({ actions }) {
     if (inFlight.current) return void 0;
     inFlight.current = true;
     const ticket = ++loads.current;
-    return translated(actions.providers()).then((next) => {
-      if (live2.current && ticket === loads.current) {
-        setError("");
-        setView(next);
+    return (async () => {
+      try {
+        const next = await translated(actions.providers());
+        if (live2.current && ticket === loads.current) {
+          setError("");
+          setView(next);
+        }
+      } catch (failure) {
+        if (live2.current && ticket === loads.current) setError(hostText(failure?.message ?? String(failure)));
+      } finally {
+        if (ticket === loads.current) inFlight.current = false;
       }
-    }, (failure) => {
-      if (live2.current && ticket === loads.current) setError(failure.message);
-    }).finally(() => {
-      if (ticket === loads.current) inFlight.current = false;
-    });
+    })();
   };
   (0, import_react111.useEffect)(() => {
     live2.current = true;
@@ -110957,6 +110973,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const memoryKey = `${kind}:${id}`;
   const [detail, setDetail] = (0, import_react111.useState)(null);
   const [loadError, setLoadError] = (0, import_react111.useState)("");
+  const [retrying, setRetrying] = (0, import_react111.useState)(false);
   const [base, setBase] = (0, import_react111.useState)(null);
   const [draft, setDraftState] = (0, import_react111.useState)(null);
   const [saving, setSaving] = (0, import_react111.useState)(false);
@@ -110971,6 +110988,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const busy = (0, import_react111.useRef)(false);
   const loads = (0, import_react111.useRef)(0);
   const loadingDetail = (0, import_react111.useRef)(false);
+  const hasLoadError = (0, import_react111.useRef)(false);
   const page = (0, import_react111.useRef)(null);
   const endpointInput = (0, import_react111.useRef)(null);
   const testEpoch = (0, import_react111.useRef)(0);
@@ -110997,6 +111015,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
+    hasLoadError.current = false;
     setLoadError("");
     setDetail(next);
     setBase(start);
@@ -111009,24 +111028,36 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const load = (keepDraft2 = true) => {
     const ticket = ++loads.current;
     loadingDetail.current = true;
+    if (hasLoadError.current && live2.current) setRetrying(true);
     const current2 = () => live2.current && ticket === loads.current;
-    return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
-      if (!current2()) return;
-      if (kind === "new" && next && !next.isNew) {
-        actions.openSettings("models", `provider:${id}`);
-        return;
+    return (async () => {
+      try {
+        const next = await translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0));
+        if (!current2()) return;
+        if (kind === "new" && next && !next.isNew) {
+          actions.openSettings("models", `provider:${id}`);
+          return;
+        }
+        hasLoadError.current = false;
+        setLoadError("");
+        adopt2(next, keepDraft2);
+      } catch (failure) {
+        if (current2()) {
+          hasLoadError.current = true;
+          setLoadError(hostText(failure?.message ?? String(failure)));
+        }
+      } finally {
+        if (ticket === loads.current) {
+          loadingDetail.current = false;
+          if (live2.current) setRetrying(false);
+        }
       }
-      setLoadError("");
-      adopt2(next, keepDraft2);
-    }, (failure) => {
-      if (current2()) setLoadError(failure.message);
-    }).finally(() => {
-      if (ticket === loads.current) loadingDetail.current = false;
-    });
+    })();
   };
   const cancelPendingLoad = () => {
     loads.current += 1;
     loadingDetail.current = false;
+    if (live2.current) setRetrying(false);
   };
   const retryLoad = () => {
     if (loadingDetail.current) return void 0;
@@ -111061,7 +111092,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return (0, import_react111.createElement)("div", { className: "bt-pv-page" }, (0, import_react111.createElement)(RecoverableError, {
         title: t("Could not load provider"),
         message: loadError,
-        onRetry: retryLoad
+        onRetry: retryLoad,
+        retrying
       }));
     }
     return (0, import_react111.createElement)("div", { className: "bt-pv-page" }, (0, import_react111.createElement)(Skeleton2, { rows: 4 }));
@@ -111169,6 +111201,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey);
     setDraftState(base);
     setEpoch((value) => value + 1);
+    hasLoadError.current = false;
     setLoadError("");
     setSaveError("");
     setConfirmImpact(false);
@@ -111321,6 +111354,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       title: t("Could not load provider"),
       message: loadError,
       onRetry: retryLoad,
+      retrying,
       compact: true
     }) : null,
     (0, import_react111.createElement)(Hero, { detail, draft, kind, roster }),
@@ -114420,6 +114454,7 @@ ${normalizedFocusId ?? ""}`;
     let timer3;
     let inFlight = null;
     let hasError = failedQueryRef.current;
+    setRetrying(false);
     const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
     setVisible(!isHidden());
     const schedule = (ms) => {
@@ -114578,7 +114613,7 @@ ${normalizedFocusId ?? ""}`;
   }, [focusId]);
   if (!view) {
     return error ? (0, import_react115.createElement)(RecoverableError, {
-      key: errorEpoch,
+      key: `${errorEpoch}:${queryKey}`,
       title: t("Could not load usage"),
       message: hostText(error),
       hint: visible ? t("Retrying automatically every 10 seconds.") : "",
@@ -114731,7 +114766,7 @@ ${normalizedFocusId ?? ""}`;
       picking ? (0, import_react115.createElement)(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null
     ),
     error ? queryFailed ? (0, import_react115.createElement)(RecoverableError, {
-      key: errorEpoch,
+      key: `${errorEpoch}:${queryKey}`,
       compact: true,
       message: hostText(error),
       retrying,
@@ -117788,12 +117823,12 @@ function GroupsPage({ roster, actions, run: run2 }) {
   ];
 }
 var PageBoundary = class extends import_react119.Component {
-  state = { failed: false, reset: this.props.reset, retryCount: 0 };
+  state = { failed: false, reset: this.props.reset, retryCount: 0, reloadNotice: null };
   static getDerivedStateFromError() {
-    return { failed: true };
+    return { failed: true, reloadNotice: null };
   }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 };
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0, reloadNotice: null };
   }
   componentDidCatch(error) {
     console.error("ds-bot: a settings page failed", error);
@@ -117802,16 +117837,25 @@ var PageBoundary = class extends import_react119.Component {
   retry = () => {
     this.setState((prev) => ({
       failed: false,
-      retryCount: (prev?.retryCount ?? 0) + 1
+      retryCount: (prev?.retryCount ?? 0) + 1,
+      reloadNotice: null
     }));
+  };
+  reload = () => {
+    requestWindowReload({
+      onBlocked: (reason) => {
+        this.setState({ reloadNotice: reason });
+      }
+    });
   };
   render() {
     if (this.state.failed) {
       return (0, import_react119.createElement)(RecoverableError, {
         title: t("This page could not be shown."),
+        message: this.state.reloadNotice || void 0,
         onRetry: this.retry,
         secondaryLabel: t("Reload window"),
-        onSecondary: () => requestWindowReload()
+        onSecondary: this.reload
       });
     }
     return this.state.retryCount > 0 ? (0, import_react119.createElement)(import_react119.Fragment, { key: this.state.retryCount }, this.props.children) : this.props.children;

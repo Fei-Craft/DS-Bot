@@ -291,16 +291,19 @@ export function ProvidersPage({ actions, roster, Section }) {
     if (inFlight.current) return undefined
     inFlight.current = true
     const ticket = ++loads.current
-    return translated(actions.providers()).then((next) => {
-      if (live.current && ticket === loads.current) {
-        setError('')
-        setView(next)
+    return (async () => {
+      try {
+        const next = await translated(actions.providers())
+        if (live.current && ticket === loads.current) {
+          setError('')
+          setView(next)
+        }
+      } catch (failure) {
+        if (live.current && ticket === loads.current) setError(hostText(failure?.message ?? String(failure)))
+      } finally {
+        if (ticket === loads.current) inFlight.current = false
       }
-    }, (failure) => {
-      if (live.current && ticket === loads.current) setError(failure.message)
-    }).finally(() => {
-      if (ticket === loads.current) inFlight.current = false
-    })
+    })()
   }
   useEffect(() => {
     live.current = true
@@ -375,16 +378,19 @@ function AddChooser({ actions }) {
     if (inFlight.current) return undefined
     inFlight.current = true
     const ticket = ++loads.current
-    return translated(actions.providers()).then((next) => {
-      if (live.current && ticket === loads.current) {
-        setError('')
-        setView(next)
+    return (async () => {
+      try {
+        const next = await translated(actions.providers())
+        if (live.current && ticket === loads.current) {
+          setError('')
+          setView(next)
+        }
+      } catch (failure) {
+        if (live.current && ticket === loads.current) setError(hostText(failure?.message ?? String(failure)))
+      } finally {
+        if (ticket === loads.current) inFlight.current = false
       }
-    }, (failure) => {
-      if (live.current && ticket === loads.current) setError(failure.message)
-    }).finally(() => {
-      if (ticket === loads.current) inFlight.current = false
-    })
+    })()
   }
   useEffect(() => {
     live.current = true
@@ -532,6 +538,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const memoryKey = `${kind}:${id}`
   const [detail, setDetail] = useState(null)
   const [loadError, setLoadError] = useState('')
+  const [retrying, setRetrying] = useState(false)
   const [base, setBase] = useState(null)
   const [draft, setDraftState] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -546,6 +553,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const busy = useRef(false)
   const loads = useRef(0)
   const loadingDetail = useRef(false)
+  const hasLoadError = useRef(false)
   const page = useRef(null)
   const endpointInput = useRef(null)
   const testEpoch = useRef(0)
@@ -569,6 +577,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
+    hasLoadError.current = false
     setLoadError('')
     setDetail(next)
     setBase(start)
@@ -579,24 +588,36 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const load = (keepDraft = true) => {
     const ticket = ++loads.current
     loadingDetail.current = true
+    if (hasLoadError.current && live.current) setRetrying(true)
     const current = () => live.current && ticket === loads.current
-    return translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
-      .then((next) => {
+    return (async () => {
+      try {
+        const next = await translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
         if (!current()) return
         if (kind === 'new' && next && !next.isNew) {
           actions.openSettings('models', `provider:${id}`)
           return
         }
+        hasLoadError.current = false
         setLoadError('')
         adopt(next, keepDraft)
-      }, (failure) => { if (current()) setLoadError(failure.message) })
-      .finally(() => {
-        if (ticket === loads.current) loadingDetail.current = false
-      })
+      } catch (failure) {
+        if (current()) {
+          hasLoadError.current = true
+          setLoadError(hostText(failure?.message ?? String(failure)))
+        }
+      } finally {
+        if (ticket === loads.current) {
+          loadingDetail.current = false
+          if (live.current) setRetrying(false)
+        }
+      }
+    })()
   }
   const cancelPendingLoad = () => {
     loads.current += 1
     loadingDetail.current = false
+    if (live.current) setRetrying(false)
   }
   const retryLoad = () => {
     if (loadingDetail.current) return undefined
@@ -632,6 +653,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         title: t('Could not load provider'),
         message: loadError,
         onRetry: retryLoad,
+        retrying,
       }))
     }
     return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
@@ -729,6 +751,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey)
     setDraftState(base)
     setEpoch(value => value + 1)
+    hasLoadError.current = false
     setLoadError('')
     setSaveError('')
     setConfirmImpact(false)
@@ -889,6 +912,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       title: t('Could not load provider'),
       message: loadError,
       onRetry: retryLoad,
+      retrying,
       compact: true,
     }) : null,
     h(Hero, { detail, draft, kind, roster }),

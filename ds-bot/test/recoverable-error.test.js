@@ -202,6 +202,7 @@ async function loadModules(react) {
       contents: `
         export { RecoverableError } from './src/client/ui/controls.js'
         export { PageBoundary } from './src/client/settings-part.js'
+        export { registerReloadGuard } from './src/client/reload-action.js'
         export { ProvidersPage, ProviderPage } from './src/client/providers-page.js'
         export { History, MemoryDialog } from './src/client/memory-panel.js'
         export { UsagePage } from './src/client/usage-page.js'
@@ -1196,4 +1197,277 @@ test('UsagePage resets RecoverableError across tab switches, hides retry hint wh
   assert.equal(findAlerts(tree).length, 0)
   rt.cleanup()
 })
+
+test('MemoryDialog passes retrying to RecoverableError while an external regenerate reload is in flight', async () => {
+  const rt = createRuntime()
+  const { MemoryDialog } = await loadModules(rt.react)
+  let calls = 0
+  let resolveRegen
+  const baseView = {
+    entries: [{ id: 'e1', text: 'Prefers concise answers', pinned: false, always: false, group: 'prefs' }],
+    summary: { text: 'Initial summary', at: Date.now() },
+    fresh: true,
+    summarizing: false,
+  }
+  const actions = {
+    memoryView: () => {
+      calls += 1
+      if (calls === 1) return Promise.resolve(baseView)
+      if (calls === 2) return Promise.reject(new Error('Regenerate failed'))
+      return new Promise(resolve => { resolveRegen = resolve })
+    },
+    closeMemory() {},
+  }
+  const el = () => rt.react.createElement(MemoryDialog, {
+    owner: { id: 'bot-mem-retrying', name: 'Helper' },
+    actions,
+  })
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+  assert.equal(calls, 1)
+
+  // Open menu and click Regenerate summary -> fails (#2) -> compact RecoverableError appears.
+  const menuBtn = findButtons(tree).find(b => b.props['aria-label'] === 'Memory options')
+  menuBtn.props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Regenerate summary')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(calls, 2)
+  assert.equal(findButtons(tree, 'Retry')[0]?.props.disabled, false)
+
+  // Trigger external reload via Regenerate summary (#3 pending) -> Retry button immediately shows disabled Retrying….
+  const menuBtn2 = findButtons(tree).find(b => b.props['aria-label'] === 'Memory options')
+  menuBtn2.props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Regenerate summary')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(calls, 3)
+  assert.equal(findButtons(tree, 'Retrying…')[0]?.props.disabled, true, 'RecoverableError must reflect external load retrying state')
+
+  resolveRegen(baseView)
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0)
+  rt.cleanup()
+})
+
+test('History preserves unresolved first-page reload error when Load more succeeds', async () => {
+  const rt = createRuntime()
+  const { History } = await loadModules(rt.react)
+  const calls = []
+  let firstPageFail = true
+  const actions = {
+    memoryHistory: (_id, before) => {
+      calls.push(before)
+      if (calls.length === 1) {
+        return Promise.resolve({
+          rows: [{ id: 'r1', time: '2026-12-25T23:59:00Z', by: 'user', kind: 'add', text: 'Fact 1', restored: false }],
+          more: 'c2',
+        })
+      }
+      if (before === undefined && firstPageFail) {
+        firstPageFail = false
+        return Promise.reject(new Error('First-page refresh failed'))
+      }
+      if (before === 'c2') {
+        return Promise.resolve({
+          rows: [{ id: 'r2', time: '2026-12-25T23:58:00Z', by: 'user', kind: 'add', text: 'Fact 2', restored: false }],
+          more: null,
+        })
+      }
+      return Promise.resolve({
+        rows: [
+          { id: 'r3', time: '2026-12-25T23:59:30Z', by: 'user', kind: 'undo', text: 'Undo record', restored: false },
+          { id: 'r1', time: '2026-12-25T23:59:00Z', by: 'user', kind: 'add', text: 'Fact 1', restored: true },
+        ],
+        more: 'c2',
+      })
+    },
+  }
+  const el = () => rt.react.createElement(History, {
+    owner: { id: 'bot-hist-keep-err' },
+    actions,
+    undo: () => Promise.resolve(true),
+    now: Date.now(),
+  })
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+
+  // Undo row -> reload fails (failedBefore = undefined).
+  findButtons(tree, 'Undo')[0].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 1)
+  assert.ok(collectText(tree).includes('First-page refresh failed'))
+
+  // Click Load more -> succeeds and appends Fact 2, but MUST NOT clear the unresolved first-page refresh error.
+  findButtons(tree, 'Load more')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.ok(collectText(tree).includes('Fact 2'))
+  assert.equal(findAlerts(tree).length, 1, 'successful Load more must not clear unresolved first-page reload error')
+  assert.ok(collectText(tree).includes('First-page refresh failed'))
+
+  // Clicking Retry still replays first-page reload (before === undefined) and clears the error.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.deepEqual(calls, [undefined, undefined, 'c2', undefined])
+  assert.equal(findAlerts(tree).length, 0)
+  assert.ok(collectText(tree).includes('Undo record'))
+  rt.cleanup()
+})
+
+test('ProvidersPage and ProviderEditor release in-flight lock after synchronous action throw', async () => {
+  const rt = createRuntime()
+  const { ProvidersPage } = await loadModules(rt.react)
+  let listCalls = 0
+  const listActions = {
+    providers: () => {
+      listCalls += 1
+      if (listCalls === 1) throw new Error('Sync providers bridge failure')
+      return Promise.resolve({ available: true, providers: [], addable: [], protocols: [] })
+    },
+    openSettings() {},
+  }
+  const listEl = () => rt.react.createElement(ProvidersPage, {
+    actions: listActions,
+    roster: { bots: [], rooms: [], byId: {} },
+    Section: ({ children }) => rt.react.createElement('section', null, children),
+  })
+  rt.render(listEl())
+  await tick()
+  let tree = rt.render(listEl())
+  assert.equal(listCalls, 1)
+  assert.ok(collectText(tree).includes('Sync providers bridge failure'))
+
+  // Retry must not be blocked by a leaked inFlight lock.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  await tick()
+  tree = rt.render(listEl())
+  assert.equal(listCalls, 2)
+  assert.equal(findAlerts(tree).length, 0)
+  rt.cleanup()
+
+  // Same check for ProviderEditor when actions.providerDetail throws synchronously.
+  const rt2 = createRuntime()
+  const mod2 = await loadModules(rt2.react)
+  let detailCalls = 0
+  const detailActions = {
+    providerDetail: () => {
+      detailCalls += 1
+      if (detailCalls === 1) throw new Error('Sync detail bridge failure')
+      return Promise.resolve({
+        id: 'openai',
+        name: 'OpenAI',
+        isNew: false,
+        writable: true,
+        fields: ['displayName'],
+        displayName: { value: 'OpenAI' },
+        key: { configured: true, writable: true, masked: 'sk-***' },
+        models: { served: [] },
+      })
+    },
+    openSettings() {},
+  }
+  const editorEl = () => rt2.react.createElement(mod2.ProviderPage, {
+    route: 'provider:openai',
+    actions: detailActions,
+    roster: { bots: [], rooms: [], byId: {} },
+  })
+  rt2.render(editorEl())
+  await tick()
+  let editorTree = rt2.render(editorEl())
+  assert.equal(detailCalls, 1)
+  assert.ok(collectText(editorTree).includes('Sync detail bridge failure'))
+  findButtons(editorTree, 'Retry')[0].props.onClick()
+  await tick()
+  editorTree = rt2.render(editorEl())
+  assert.equal(detailCalls, 2)
+  assert.equal(findAlerts(editorTree).length, 0)
+  rt2.cleanup()
+})
+
+test('PageBoundary surfaces unsent-content warning when Reload window is blocked without a confirm host', async () => {
+  const rt = createRuntime()
+  const { PageBoundary, registerReloadGuard } = await loadModules(rt.react)
+  const unregister = registerReloadGuard(() => 'attachments')
+  try {
+    function Broken() { throw new Error('boom') }
+    const el = () => rt.react.createElement(PageBoundary, { reset: 'models' }, rt.react.createElement(Broken))
+    let tree = rt.render(el())
+    assert.ok(collectText(tree).includes('This page could not be shown.'))
+    findButtons(tree, 'Reload window')[0].props.onClick()
+    tree = rt.render(el())
+    assert.ok(
+      collectText(tree).includes('Unsent attachments will be removed.'),
+      'blocked reload without confirm host must surface warning message in RecoverableError',
+    )
+  } finally {
+    unregister()
+    rt.cleanup()
+  }
+})
+
+test('UsagePage resets retrying state when switching queryKey mid-retry while tab becomes hidden', async () => {
+  const rt = createRuntime()
+  const { UsagePage, setVisibilityState } = await loadModules(rt.react)
+  let calls = 0
+  let resolveRetry
+  const actions = {
+    usage: () => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error('7d failed'))
+      if (calls === 2) return new Promise(resolve => { resolveRetry = resolve })
+      return Promise.reject(new Error('30d failed'))
+    },
+    openSettings() {},
+  }
+  const renderUsage = (focusId = '') => rt.render(rt.react.createElement(UsagePage, {
+    actions,
+    roster: { bots: [], rooms: [], byId: {} },
+    focusId,
+    active: true,
+  }))
+  renderUsage('')
+  await tick()
+  let tree = renderUsage('')
+  assert.equal(calls, 1)
+
+  // Start retry (#2 pending) -> retrying=true.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = renderUsage('')
+  assert.equal(calls, 2)
+  assert.equal(findButtons(tree, 'Retrying…')[0]?.props.disabled, true)
+
+  // Hide tab and switch focusId (queryKey) before #2 settles -> new effect does not fetch while hidden,
+  // and retrying must be reset to false rather than lingering true.
+  setVisibilityState('hidden')
+  renderUsage('bot-b')
+  tree = renderUsage('bot-b')
+  assert.equal(calls, 2, 'hidden tab must not start load immediately')
+  // When tab becomes visible again and new query fails (#3), Retry button must be enabled.
+  setVisibilityState('visible')
+  await tick()
+  tree = renderUsage('bot-b')
+  assert.equal(calls, 3)
+  assert.equal(findButtons(tree, 'Retry')[0]?.props.disabled, false)
+  resolveRetry({
+    now: '2026-12-19 10',
+    firstHour: '2026-12-19 09',
+    rows: [],
+    owners: [],
+    models: [],
+    kinds: [],
+    scanning: false,
+  })
+  await tick()
+  rt.cleanup()
+})
+
 

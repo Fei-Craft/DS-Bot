@@ -459,25 +459,32 @@ function GroupsPage({ roster, actions, run }) {
 // the window reloads. The page's key resets it; Usage stays mounted, so its
 // boundary resets when the shown page changes.
 export class PageBoundary extends Component {
-  state = { failed: false, reset: this.props.reset, retryCount: 0 }
-  static getDerivedStateFromError() { return { failed: true } }
+  state = { failed: false, reset: this.props.reset, retryCount: 0, reloadNotice: null }
+  static getDerivedStateFromError() { return { failed: true, reloadNotice: null } }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 }
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0, reloadNotice: null }
   }
   componentDidCatch(error) { console.error('ds-bot: a settings page failed', error); noteClientError('settings-page', error) }
   retry = () => {
     this.setState(prev => ({
       failed: false,
       retryCount: (prev?.retryCount ?? 0) + 1,
+      reloadNotice: null,
     }))
+  }
+  reload = () => {
+    requestWindowReload({
+      onBlocked: (reason) => { this.setState({ reloadNotice: reason }) },
+    })
   }
   render() {
     if (this.state.failed) {
       return h(RecoverableError, {
         title: t('This page could not be shown.'),
+        message: this.state.reloadNotice || undefined,
         onRetry: this.retry,
         secondaryLabel: t('Reload window'),
-        onSecondary: () => requestWindowReload(),
+        onSecondary: this.reload,
       })
     }
     return this.state.retryCount > 0
