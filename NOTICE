@@ -157,6 +157,12 @@ MIT License, Copyright (c) 2026 DSH Remote contributors
   - link/src/host.ts follows the flow of HostServerConnection in
     packages/plugin/src/server-connection.ts (reconnect, connect.incoming,
     the responder handshake, Relay sends), written again for DS Bot.
+  - link/src/dsh-api.ts, link/src/dsh-frames.ts, link/src/dsh-client-transport.ts,
+    and link/src/dsh-host.ts implement client/host interoperability with the
+    DSH Remote relay protocol (gateway routing, OAuth QR login, device token
+    refresh, Control WS, and independent Relay Data WS `relay.attach`/`relay.ready`),
+    following the MIT-licensed wire schemas in packages/protocol, packages/plugin,
+    and packages/webrtc of DSH Remote.
   - mobile/src/polyfills.ts copies apps/android/src/polyfills.ts.
 
   Full license text: the same MIT terms as printed under DeepSeek Harness
