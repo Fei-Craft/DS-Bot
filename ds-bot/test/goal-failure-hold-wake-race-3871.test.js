@@ -143,10 +143,12 @@ function makeHarness({ failureHold, saveImpl } = {}) {
 
 test('#3871 M1-A: onRefresh during in-flight timer wake save does not duplicate Goal check or prematurely park', async t => {
   const clock = withManualTimers(t, 100_000_000)
+  let staged
   let saveCalls = 0
   let gate = deferred()
   const host = makeHarness({
-    saveImpl: () => {
+    saveImpl: snapshot => {
+      staged = snapshot
       saveCalls += 1
       // Pause only the goalDrive save (after noteGoalTurnFailure's save).
       return saveCalls >= 2 ? gate.promise : Promise.resolve()
@@ -162,7 +164,8 @@ test('#3871 M1-A: onRefresh during in-flight timer wake save does not duplicate 
   clock.advance(60_000)
   clock.fire(timer)
   await flush(6)
-  assert.equal(host.room.goal.nudges, 1, 'timer wake incremented nudges once')
+  assert.equal(staged.nudges, 1, 'timer wake stages one check')
+  assert.equal(host.room.goal.nudges, 0, 'the uncommitted check stays private')
 
   // Hydration fires while goalDrive is still awaiting rt.save().
   host.trigger('refresh')
@@ -306,14 +309,16 @@ test('#3871 R2: an ordinary expiry drive excludes refresh and concurrent settlem
   const clock = withManualTimers(t, 800_000_000)
   const gate = deferred()
   let pendingWrite
-  const host = makeHarness({ saveImpl: () => pendingWrite })
+  let staged
+  const host = makeHarness({ saveImpl: snapshot => { staged = snapshot; return pendingWrite } })
   t.after(host.cleanup)
   const { rt, room } = host
   rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'ex-c' })
   clock.advance(60_000)
   pendingWrite = gate.promise
   const drive = rt.goalDrive(room, { slots: [{ id: 'writer', status: 'passed' }] })
-  assert.equal(room.goal.nudges, 1)
+  assert.equal(staged.nudges, 1)
+  assert.equal(room.goal.nudges, 0)
   host.trigger('refresh')
   await flush()
   const concurrent = rt.goalSettled(room)
@@ -479,5 +484,141 @@ test('#3871 R3: a quiet round closing after a busy expiry releases only the pend
   assert.equal(host.goalChecks().length, 1)
   await host.rt.goalDrive(host.room, { slots: [] })
   await flush()
+  assert.equal(host.goalChecks().length, 1)
+})
+
+async function expiredAdminFailure(t) {
+  const clock = withManualTimers(t, 970_000_000)
+  const host = makeHarness()
+  t.after(host.cleanup)
+  const { rt, room } = host
+  await rt.goalDrive(room, { slots: [{ id: 'chief', status: 'failed', exchangeId: 'ex' }] })
+  assert.equal(host.goalChecks().length, 0, 'a failed admin turn must wait before retrying')
+  const [timer] = clock.live()
+  clock.advance(60_000)
+  return { ...host, clock, timer }
+}
+
+for (const when of ['before stage', 'before commit']) {
+  test(`#3871 R5: a successful save after adoption ${when} re-arms the replacement without another refresh`, async t => {
+    const { rt, room, clock, timer, trigger, goalChecks } = await expiredAdminFailure(t)
+    const saved = structuredClone(room.goal)
+    const save = rt.save
+    rt.save = async ({ stage, commit }) => {
+      rt.save = save
+      if (when === 'before commit') stage()()
+      room.goal = saved
+      trigger('adopted')
+      if (when === 'before stage') stage()?.()
+      commit()
+    }
+    clock.fire(timer)
+    await flush()
+    assert.equal(goalChecks().length, 0, 'the old driver cannot dispatch')
+    assert.deepEqual(clock.live().map(handle => handle.ms), [0])
+    clock.fire(clock.live()[0])
+    await flush()
+    assert.equal(goalChecks().length, 1)
+    assert.equal(room.goal.nudges, 1)
+    assert.equal(room.goal.failureHold.woke, true)
+    assert.equal(clock.live().length, 0)
+  })
+
+  test(`#3871 R5: admin output ${when} preserves the last idle check and revision`, async t => {
+    const { rt, room, clock, timer, goalChecks } = await expiredAdminFailure(t)
+    const { goal } = room
+    goal.nudges = 1
+    const budget = () => [goal.nudges, goal.revision, goal.updatedAt]
+    const before = budget()
+    let visible
+    const save = rt.save
+    rt.save = async ({ stage, commit }) => {
+      rt.save = save
+      if (when === 'before commit') stage()()
+      visible = budget()
+      rt.clearGoalTurnFailures(room.id, { by: 'chief', sessionId: 'gc' })
+      if (when === 'before stage') stage()?.()
+      commit()
+    }
+    clock.fire(timer)
+    await flush()
+    assert.deepEqual(visible, before, 'another queued write must see the original budget')
+    assert.deepEqual(budget(), before)
+    assert.equal(goal.failureHold, undefined)
+    assert.equal(goalChecks().length, 0)
+    await rt.goalSettled(room)
+    assert.equal(goalChecks().length, 1)
+    assert.equal(goal.nudges, 2)
+    assert.equal(goal.idle, undefined)
+  })
+}
+
+for (const failure of ['save', 'relay']) {
+  test(`#3871 R5: a failed wake ${failure} reports the saved park once to the Main Bot`, async t => {
+    const { rt, room, clock, timer } = await expiredAdminFailure(t)
+    rt.state.mainBotIds = ['writer']
+    const delivered = t.mock.method(rt, 'deliver')
+    const save = rt.save
+    const parked = deferred()
+    rt.save = async options => {
+      if (options?.stage && failure === 'save') throw new Error('write failed')
+      if (room.goal.idle) await parked.promise
+      await save(options)
+    }
+    if (failure === 'relay') rt.resolveAgent = async () => { throw new Error('relay failed') }
+    clock.fire(timer)
+    await flush()
+    assert.equal(room.goal.idle, true)
+    assert.equal(delivered.mock.callCount(), 0)
+    parked.resolve()
+    await flush()
+    assert.equal(delivered.mock.callCount(), 1)
+    const [report] = delivered.mock.calls[0].arguments
+    assert.equal(report.toId, 'writer')
+    assert.equal(report.note, 'goal parked')
+    assert.equal(report.roomId, room.id)
+  })
+}
+
+test('#3871 R5: a delayed failed slot belongs to the session that started its exchange', async t => {
+  const clock = withManualTimers(t, 980_000_000)
+  const host = makeHarness()
+  t.after(host.cleanup)
+  const { rt, room } = host
+  const started = [{ botId: 'chief', sessionId: 'gc', exchangeId: 'old' }]
+  const slots = [{ id: 'chief', status: 'failed', exchangeId: 'old' }]
+  clock.advance(6_000)
+  room.sessions.chief = 'next'
+  await rt.goalDrive(room, { started, slots })
+  assert.equal(host.goalChecks().length, 0)
+  assert.equal(room.goal.failureHold, undefined)
+  assert.equal(clock.live().length, 0)
+})
+
+test('#3871 R5: two signals for the same exchange still count once after the merge window', async t => {
+  const clock = withManualTimers(t, 990_000_000)
+  const host = makeHarness()
+  t.after(host.cleanup)
+  const { rt, room } = host
+  const started = [{ botId: 'chief', sessionId: 'gc', exchangeId: 'same' }]
+  const slots = [{ id: 'chief', status: 'failed', exchangeId: 'same' }]
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'same' })
+  clock.advance(6_000)
+  await rt.goalDrive(room, { started, slots })
+  assert.equal(room.goal.failureHold.count, 1)
+  assert.equal(room.goal.failureHold.failureId, 'same')
+})
+
+test('#3871 R5: a normal idle check saves its single attempt before dispatch', async t => {
+  const saved = []
+  const host = makeHarness({ saveImpl: snapshot => saved.push(snapshot) })
+  t.after(host.cleanup)
+  const { rt, room } = host
+  const revision = room.goal.revision
+  await rt.goalSettled(room)
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].nudges, 1)
+  assert.equal(saved[0].revision, revision + 1)
+  assert.equal(saved[0].failureHold, undefined)
   assert.equal(host.goalChecks().length, 1)
 })

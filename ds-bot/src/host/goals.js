@@ -1065,7 +1065,12 @@ export function install(rt) {
     const memberWorked = round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
     if (round.userMessage === true || memberWorked) goal.nudges = 0
     if (failedSlot !== undefined) {
-      noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
+      // A different member may keep this round open past the admin's part switch.
+      // Session creation failures have neither a started turn nor an exchange.
+      const failureId = failedSlot.exchangeId
+      const turn = failureId === undefined ? undefined
+        : round.started?.find(item => item.botId === admin.id && item.exchangeId === failureId)
+      noteGoalTurnFailure(room.id, { by: admin.id, sessionId: turn?.sessionId, failureId })
       return
     }
     if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
@@ -1103,16 +1108,25 @@ export function install(rt) {
     try {
       await sendGoalCheck(room, goal, wake)
     } finally {
-      if (wake !== undefined) wake.wakePending = false
+      if (wake !== undefined) {
+        wake.wakePending = false
+        // Adoption can skip this same hold while the old room owns the wake.
+        // A superseded save may resolve or reject. Release it before re-arming.
+        const current = rt.roomOf(room.id)
+        if (goalFailures.get(room.id) === wake && current?.goal !== goal
+          && isCurrentFailureHold(current, current?.goal, wake)) armGoalFailureTimer(current, wake)
+      }
     }
   }
 
   async function sendGoalCheck(room, goal, activeEntry) {
     const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
     const goalId = goal.id
-    goal.nudges += 1
-    goal.revision += 1
-    goal.updatedAt = Date.now()
+    const countCheck = at => {
+      goal.nudges += 1
+      goal.revision += 1
+      goal.updatedAt = at
+    }
     let saved = false
     try {
       if (activeEntry !== undefined) {
@@ -1123,21 +1137,24 @@ export function install(rt) {
           required: true,
           stage: () => {
             if (!ownsWake()) return
-            const previous = goal.failureHold
-            reserved = serializeFailureHold({ ...activeEntry, woke: true })
-            goal.failureHold = reserved
-            return () => { goal.failureHold = previous }
+            const { failureHold, nudges, revision, updatedAt } = goal
+            reserved = { hold: serializeFailureHold({ ...activeEntry, woke: true }), at: Date.now() }
+            goal.failureHold = reserved.hold
+            countCheck(reserved.at)
+            return () => { Object.assign(goal, { failureHold, nudges, revision, updatedAt }) }
           },
           // A queued save can snapshot memory before this await resumes.
           // Publish the claim with the write, never during the preceding I/O.
           commit: () => {
             if (!reserved || !ownsWake()) return
             activeEntry.woke = true
-            goal.failureHold = reserved
+            goal.failureHold = reserved.hold
+            countCheck(reserved.at)
           },
         })
         if (!ownsWake() || !activeEntry.woke) return
       } else {
+        countCheck(Date.now())
         await rt.save()
       }
       saved = true
@@ -1147,21 +1164,17 @@ export function install(rt) {
       rt.warn('ds-bot: goal check in %s failed: %s', room.name, error)
       if (activeEntry !== undefined && goalFailures.get(room.id) !== activeEntry) return
       const current = rt.roomOf(room.id)
-      if (!saved) {
-        goal.nudges = Math.max(0, goal.nudges - 1)
-        // Adoption may already have tried to wake the same hold while the
-        // failed save owned wakePending. Re-arm it on the replacement room.
-        if (current?.goal !== goal && isCurrentFailureHold(current, current?.goal, activeEntry)) {
-          activeEntry.wakePending = false
-          armGoalFailureTimer(current, activeEntry)
-        }
-      }
       if (current?.goal !== goal || goalsDisposed || rt.readOnly?.() !== undefined) return
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
       clearGoalTurnFailures(room.id)
-      await rt.save().catch(() => {})
+      try {
+        await rt.save({ required: true })
+        notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      } catch (saveError) {
+        rt.warn('ds-bot: saving parked goal in %s failed: %s', room.name, saveError)
+      }
       void rt.settleRoomReports?.(room.id).catch(() => {})
     }
   }

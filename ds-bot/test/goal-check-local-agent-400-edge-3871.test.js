@@ -1325,3 +1325,29 @@ test('#3871 R4: replaying a stopped post without askedBy can close an active goa
   assert.notEqual(room.goal.idle, true)
   assert.equal(host.goalChecks().length, 0)
 })
+
+test('#3871 R5: a queued write cannot persist a check cancelled before its wake is claimed', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 180_000_000 })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-cancel-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
+  const host = await openPersistedHost(t, home)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  room.goal.nudges = 1
+  rt.noteGoalTurnFailure(room.id, { by: 'a', sessionId: 'ga', failureId: 'expired' })
+  await rt.save()
+  t.mock.timers.setTime(room.goal.failureHold.dueAt)
+  const snapshots = []
+  const off = rt.onSaved(() => snapshots.push(readSavedRoom(home).goal.nudges))
+  const earlier = rt.save()
+  const wake = rt.goalSettled(room)
+  rt.clearGoalTurnFailures(room.id, { by: 'a', sessionId: 'ga' })
+  await Promise.all([earlier, wake, rt.save()])
+  off()
+  assert.equal(host.goalChecks().length, 0)
+  assert.ok(snapshots.length >= 2)
+  assert.deepEqual([...new Set(snapshots)], [1])
+  assert.equal(readSavedRoom(home).goal.failureHold, undefined)
+})
