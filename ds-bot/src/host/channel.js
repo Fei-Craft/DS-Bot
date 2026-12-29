@@ -1253,6 +1253,11 @@ export function install(rt) {
         else state.prefs.defaultBotPreset = defaultBotPreset
       }
     }
+    if (body.defaultWorkMode !== undefined) {
+      if (body.defaultWorkMode === 'router') state.prefs.defaultWorkMode = 'router'
+      else if (body.defaultWorkMode === 'direct' || body.defaultWorkMode === null) delete state.prefs.defaultWorkMode
+      else throw invalid('Unknown Bot work mode')
+    }
     if (body.thinking !== undefined) {
       // A value this version does not know is ignored, not refused: the toggle
       // may grow more states later.
