@@ -2039,6 +2039,95 @@ test('dutyOn ref is restored when SwitchRow off-toggle fails with unlock/cancele
     assert.ok(!textContents(tree).includes('Same error'), 'keepError must be false after dutyOn is restored to true')
     harness.unmount()
   }
+
+  // 3. Optimistic setTeam (on: false) + re-render + failure rollback (on: true) + re-render.
+  {
+    const writes: Record<string, unknown>[] = []
+    const toggleGate = deferred<unknown>()
+    const nav = createNavigation()
+    const initialTeam = botTeam({ duty: { on: true, text: 'Old' } })
+    let harness!: ReturnType<typeof createHarness>
+    harness = createHarness(initialTeam, (_name, body) => {
+      writes.push(body)
+      const duty = body.duty as { on?: boolean; text?: string } | undefined
+      if (duty && duty.on === false && duty.text === undefined) {
+        harness.setTeam(botTeam({ duty: { on: false, text: 'Old' } }))
+        return toggleGate.promise.catch(err => {
+          harness.setTeam(botTeam({ duty: { on: true, text: 'Old' } }))
+          throw err
+        })
+      }
+      return Promise.resolve({})
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+    assert.ok(dutySwitch)
+    dutySwitch.props.onPress()
+    // Optimistic re-render unmounts the duty text Field (on: false).
+    tree = harness.render('BotEdit', props)
+    assert.equal(collectNodes(tree).find(n => n.type === 'TextInput' && n.props.placeholder === 'What should it take care of? Leave this empty and it asks you.'), undefined)
+
+    // Host rejects -> rollback re-renders BotEdit with duty.on = true and re-mounts Field.
+    toggleGate.reject(new Error('Toggle rejected'))
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.ok(textContents(tree).includes('Toggle rejected'))
+
+    const remountedInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    assert.ok(remountedInput)
+    remountedInput.props.onChangeText('AfterRollback')
+    remountedInput.props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[writes.length - 1])), { id: 'b1', duty: { text: 'AfterRollback', on: true } })
+    assert.ok(!textContents(tree).includes('Toggle rejected'), 'subsequent duty text save after rollback clears error')
+    harness.unmount()
+  }
+})
+
+test('turning duty off clears a superseded duty-text field error when unmount save succeeds', async () => {
+  const writes: Record<string, unknown>[] = []
+  const firstTextGate = deferred<unknown>()
+  const nav = createNavigation()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(botTeam({ duty: { on: true, text: 'Old' } }), (_name, body) => {
+    writes.push(body)
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty?.text === 'BadText') return firstTextGate.promise
+    if (duty && duty.on === false && duty.text === undefined) {
+      harness.setTeam(botTeam({ duty: { on: false, text: 'Old' } }))
+      return Promise.resolve({})
+    }
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Start an in-flight duty text save that will fail.
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('BadText')
+  dutyInput.props.onBlur()
+
+  // 2. Edit duty text to 'GoodText' (unblurred), then turn 'Finds its own work' off.
+  dutyInput.props.onChangeText('GoodText')
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+
+  // 3. First write fails before the unmount save resolves.
+  firstTextGate.reject(new Error('Old duty text error'))
+  await flushMicrotasks()
+  // Optimistic re-render unmounts the duty text Field, triggering unmount save { text: 'GoodText', on: false }.
+  tree = harness.render('BotEdit', props)
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+
+  assert.deepEqual(JSON.parse(JSON.stringify(writes[writes.length - 1])), { id: 'b1', duty: { text: 'GoodText', on: false } })
+  assert.ok(!textContents(tree).includes('Old duty text error'), 'unmount save clears superseded duty-text field error')
+  harness.unmount()
 })
 
 test('fixing or reverting the second failed Field switches ErrorNote to the remaining failed Field error', async () => {

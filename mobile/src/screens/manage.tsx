@@ -240,7 +240,8 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
     try {
       const value = await call(name, body)
       const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
-      if (!keepError && (failGen.current === startFailGen || supersededSameWrite)) {
+      const preserveError = keepError && lastFail.current?.fromField === false
+      if (!preserveError && (failGen.current === startFailGen || supersededSameWrite)) {
         if (!hasFailedFields?.()) setError(null)
         else if (fromField && lastFail.current?.fromField) {
           const remaining = failedFieldError?.()
