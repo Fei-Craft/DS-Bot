@@ -1,19 +1,22 @@
 // Keep group message rendering and transcript disclosures out of the eager desktop bundle.
-import { useEffect, useState } from 'react'
+import { createElement as h, useEffect, useState } from 'react'
 import { createChunkLoader } from '../retryable-lazy.js'
 import { createCompactLazy } from './compact-lazy.js'
 
 const loadGrouping = () => import('../../../../ds-bot/src/client/transcript-grouping.js')
 const GROUPING_RE = /\/transcript-grouping(?:-[^/?#]+)?\.js(?:$|[?#])/i
 
-export const GroupMessage = createCompactLazy({
+const GroupMessageView = createCompactLazy({
   name: 'group-message',
-  load: () => import('../../../../ds-bot/src/client/group-message.js'),
-  chunkPattern: 'group-message',
-  pick: m => m.GroupMessage,
+  load: loadGrouping,
+  chunkPattern: GROUPING_RE,
+  pick: m => m.GroupMessageView,
 })
+export const createGroupMessage = Bubbles => function GroupMessage(props) {
+  return h(GroupMessageView, { ...props, Bubbles })
+}
 
-const loadProgress = createChunkLoader(() => import('../../../../ds-bot/src/client/progress-folding.js'), 'progress-folding')
+const loadProgress = createChunkLoader(loadGrouping, GROUPING_RE)
 let progressFolding
 export function useProgressFolding(enabled) {
   const [mod, setMod] = useState(() => progressFolding)

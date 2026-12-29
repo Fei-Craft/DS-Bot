@@ -16,6 +16,8 @@ import { GroupFailureEvent } from './turn-error.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
+export { GroupMessageView } from './group-message.js'
+export { foldBotProgress, foldRoomProgress, mountedProgressAnchor, progressAnchorIndex, progressContainsJump } from './progress-folding.js'
 export {
   compactChatRows,
   compactGroupReplies,

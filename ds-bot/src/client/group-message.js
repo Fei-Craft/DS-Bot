@@ -1,7 +1,6 @@
 import { createElement as h, Fragment, useLayoutEffect, useMemo, useRef } from 'react'
 import { inkText } from '../shared/inks.js'
 import { presentedFiles } from '../shared/presented-files.js'
-import { Bubbles } from './cells.js'
 import { claimLines, syncGroupChains } from './group-message-layout.js'
 import { ChangesCard } from './changes-card.js'
 import { syncHostAncestors } from './chat-room.js'
@@ -22,7 +21,15 @@ function scheduleGroupChains(flow) {
   })
 }
 
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+export const createGroupMessage = Bubbles => function GroupMessage(props) {
+  return useGroupMessage(props, Bubbles)
+}
+
+export function GroupMessageView({ Bubbles, ...props }) {
+  return useGroupMessage(props, Bubbles)
+}
+
+function useGroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }, Bubbles) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
   useLayoutEffect(() => {

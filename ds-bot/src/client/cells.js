@@ -34,7 +34,7 @@ import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
 import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
-import { GroupMessage } from './group-message.js'
+import { createGroupMessage } from './group-message.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
 import { useProgressFolding } from './progress-folding.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
@@ -50,7 +50,6 @@ import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
 
 export { clockLabel }
-export { GroupMessage }
 export { claimLines, syncGroupChains } from './group-message-layout.js'
 
 // -------------------------------------------------------------------------
@@ -1215,6 +1214,7 @@ const sameGroupMessageProps = (a, b) => a.bot === b.bot
   && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
+export const GroupMessage = createGroupMessage(Bubbles)
 const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
 const MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId

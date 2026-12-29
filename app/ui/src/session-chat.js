@@ -35,7 +35,7 @@ import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } fro
 import { AssistantImages, UserImageThumb } from './delivered-image.js'
 import { WorkerTurnTail } from './lazy-client/worker-lazy.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
-import { useProgressFolding } from '../../../ds-bot/src/client/progress-folding.js'
+import { useProgressFolding } from './lazy-client/transcript-grouping-lazy.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
 import { ClassicGroupedRows, CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventGroupRow, SessionEventRow, TurnErrorRow, TurnProcessBar, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'

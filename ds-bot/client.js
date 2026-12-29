@@ -86919,7 +86919,13 @@ function scheduleGroupChains(flow) {
     if (flow.isConnected !== false) syncGroupChains(flow);
   });
 }
-function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+var createGroupMessage = (Bubbles3) => function GroupMessage2(props) {
+  return useGroupMessage(props, Bubbles3);
+};
+function GroupMessageView({ Bubbles: Bubbles3, ...props }) {
+  return useGroupMessage(props, Bubbles3);
+}
+function useGroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }, Bubbles3) {
   const safeBot = bot && typeof bot === "object" ? bot : { id: "", name: t("a Bot"), color: "gray" };
   const ref = (0, import_react73.useRef)(null);
   (0, import_react73.useLayoutEffect)(() => {
@@ -86961,7 +86967,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     filesOnly ? flat ? fileCards : (0, import_react73.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react73.createElement)(
       import_react73.Fragment,
       null,
-      (0, import_react73.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, tooltipTime: Number.isFinite(time) ? time : void 0, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react73.createElement)(Bubbles3, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, tooltipTime: Number.isFinite(time) ? time : void 0, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react73.createElement)(ChangesCard, { changes, actions }),
@@ -87733,6 +87739,111 @@ function stackReplies(replies) {
   });
   return items;
 }
+
+// src/client/progress-folding.js
+init_transcript_compaction();
+function foldProgress(rows2, progressKey, rowKey, firstUnreadKey) {
+  const groups = /* @__PURE__ */ new Map();
+  let output = null;
+  for (let i = 0; i < rows2.length; i += 1) {
+    const row = rows2[i];
+    if (row.kind === "user" || row.kind === "divider" || row.kind === "part-start") groups.clear();
+    const key = progressKey(row);
+    if (key === null) {
+      output?.push(row);
+      continue;
+    }
+    output ??= rows2.slice(0, i);
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        kind: "progress-group",
+        key: `progress:${rowKey(row)}`,
+        items: [],
+        time: row.time,
+        sessionId: row.sessionId,
+        botId: row.botId,
+        name: row.name,
+        color: row.color
+      };
+      groups.set(key, group);
+      output.push(group);
+    }
+    group.items.push(row);
+    if (firstUnreadKey != null && row.key === firstUnreadKey) group.unreadHere = true;
+  }
+  return output ?? rows2;
+}
+var isAnswer = (row) => row.kind === "assistant" && (row.texts?.length > 0 || row.images?.length > 0);
+var hasLink = (text) => /\]\(\s*\S/.test(text);
+var isWorkTool = (name) => typeof name === "string" && name !== "" && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && name !== "present" && name !== "present_file";
+function foldBotProgress(rows2, events, firstUnreadKey) {
+  const completed = /* @__PURE__ */ new Set();
+  const eligibleText = /* @__PURE__ */ new Set();
+  const toolsByStep = /* @__PURE__ */ new Map();
+  const recordTool = (turn, step, name) => {
+    if (!Number.isInteger(turn) || !Number.isInteger(step)) return;
+    const key = `${turn}:${step}`;
+    toolsByStep.set(key, toolsByStep.get(key) !== false && isWorkTool(name));
+  };
+  for (const event of events) {
+    const { turn, step, message, reason, name } = event.data ?? {};
+    if (event.type === "turn/start") completed.delete(turn);
+    else if (event.type === "turn/end") {
+      if (reason?.kind === "completed") completed.add(turn);
+      else completed.delete(turn);
+    } else if (event.type === "tool/call") recordTool(turn, step, name);
+    else if (event.type === "assistant/message" && Array.isArray(message?.content)) {
+      if (message.content.every((block) => ["text", "reasoning", "tool-call"].includes(block?.type))) {
+        eligibleText.add(event.seq);
+      }
+      for (const block of message.content) {
+        if (block?.type === "tool-call") recordTool(turn, step, block.name);
+      }
+    }
+  }
+  const lastReply = /* @__PURE__ */ new Map();
+  for (const row of rows2) {
+    if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row);
+  }
+  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, firstUnreadKey);
+}
+function roomProgressKey(row) {
+  const id = row.transcriptProgress?.id;
+  const botId = row.botId ?? row.reply?.botId;
+  return typeof id === "string" && id !== "" && typeof botId === "string" ? JSON.stringify([row.sessionId, botId, id]) : null;
+}
+function foldRoomProgress(rows2, rowKey) {
+  const complete = /* @__PURE__ */ new Set();
+  const eligible = /* @__PURE__ */ new WeakMap();
+  for (let i = rows2.length - 1; i >= 0; i -= 1) {
+    const row = rows2[i];
+    const key = roomProgressKey(row);
+    if (key === null) continue;
+    if (row.transcriptProgress.phase === "complete") complete.add(key);
+    if (row.kind === "post" && row.transcriptProgress.phase === "step" && complete.has(key) && typeof row.text === "string" && row.text.trim() && !row.presented?.length && !hasLink(row.text) && !row.files?.length && !row.images?.length && !row.file && !row.changes && !row.claims) {
+      eligible.set(row, key);
+    }
+  }
+  return foldProgress(rows2, (row) => eligible.get(row) ?? null, rowKey);
+}
+function progressContainsJump(items, jump, sessionId) {
+  if (!jump || jump.role === "prompt") return false;
+  return items.some((row) => {
+    const part = row.sessionId ?? sessionId;
+    if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false;
+    return jump.messageId ? (row.kind === "assistant" ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId : Number.isInteger(jump.turn) && row.turn === jump.turn;
+  });
+}
+function progressAnchorIndex(rows2, key) {
+  return rows2.findIndex((row) => row.kind === "progress-group" && row.items.some((item) => item.key === key || sessionEventMessageId(item.seq) === key));
+}
+function mountedProgressAnchor(flow, key) {
+  const el = Array.from(flow.children ?? []).find((child) => child.getAttribute?.("data-bt-vrow") === key);
+  return el?.getBoundingClientRect().height > 0 ? { found: true, el, offset: 0 } : null;
+}
+var progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, mountedProgressAnchor };
+var useProgressFolding = () => progressFolding;
 
 // src/client/transcript-grouping.js
 var import_react75 = require("react");
@@ -88652,111 +88763,6 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     })
   );
 }
-
-// src/client/progress-folding.js
-init_transcript_compaction();
-function foldProgress(rows2, progressKey, rowKey, firstUnreadKey) {
-  const groups = /* @__PURE__ */ new Map();
-  let output = null;
-  for (let i = 0; i < rows2.length; i += 1) {
-    const row = rows2[i];
-    if (row.kind === "user" || row.kind === "divider" || row.kind === "part-start") groups.clear();
-    const key = progressKey(row);
-    if (key === null) {
-      output?.push(row);
-      continue;
-    }
-    output ??= rows2.slice(0, i);
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        kind: "progress-group",
-        key: `progress:${rowKey(row)}`,
-        items: [],
-        time: row.time,
-        sessionId: row.sessionId,
-        botId: row.botId,
-        name: row.name,
-        color: row.color
-      };
-      groups.set(key, group);
-      output.push(group);
-    }
-    group.items.push(row);
-    if (firstUnreadKey != null && row.key === firstUnreadKey) group.unreadHere = true;
-  }
-  return output ?? rows2;
-}
-var isAnswer = (row) => row.kind === "assistant" && (row.texts?.length > 0 || row.images?.length > 0);
-var hasLink = (text) => /\]\(\s*\S/.test(text);
-var isWorkTool = (name) => typeof name === "string" && name !== "" && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && name !== "present" && name !== "present_file";
-function foldBotProgress(rows2, events, firstUnreadKey) {
-  const completed = /* @__PURE__ */ new Set();
-  const eligibleText = /* @__PURE__ */ new Set();
-  const toolsByStep = /* @__PURE__ */ new Map();
-  const recordTool = (turn, step, name) => {
-    if (!Number.isInteger(turn) || !Number.isInteger(step)) return;
-    const key = `${turn}:${step}`;
-    toolsByStep.set(key, toolsByStep.get(key) !== false && isWorkTool(name));
-  };
-  for (const event of events) {
-    const { turn, step, message, reason, name } = event.data ?? {};
-    if (event.type === "turn/start") completed.delete(turn);
-    else if (event.type === "turn/end") {
-      if (reason?.kind === "completed") completed.add(turn);
-      else completed.delete(turn);
-    } else if (event.type === "tool/call") recordTool(turn, step, name);
-    else if (event.type === "assistant/message" && Array.isArray(message?.content)) {
-      if (message.content.every((block) => ["text", "reasoning", "tool-call"].includes(block?.type))) {
-        eligibleText.add(event.seq);
-      }
-      for (const block of message.content) {
-        if (block?.type === "tool-call") recordTool(turn, step, block.name);
-      }
-    }
-  }
-  const lastReply = /* @__PURE__ */ new Map();
-  for (const row of rows2) {
-    if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row);
-  }
-  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, firstUnreadKey);
-}
-function roomProgressKey(row) {
-  const id = row.transcriptProgress?.id;
-  const botId = row.botId ?? row.reply?.botId;
-  return typeof id === "string" && id !== "" && typeof botId === "string" ? JSON.stringify([row.sessionId, botId, id]) : null;
-}
-function foldRoomProgress(rows2, rowKey) {
-  const complete = /* @__PURE__ */ new Set();
-  const eligible = /* @__PURE__ */ new WeakMap();
-  for (let i = rows2.length - 1; i >= 0; i -= 1) {
-    const row = rows2[i];
-    const key = roomProgressKey(row);
-    if (key === null) continue;
-    if (row.transcriptProgress.phase === "complete") complete.add(key);
-    if (row.kind === "post" && row.transcriptProgress.phase === "step" && complete.has(key) && typeof row.text === "string" && row.text.trim() && !row.presented?.length && !hasLink(row.text) && !row.files?.length && !row.images?.length && !row.file && !row.changes && !row.claims) {
-      eligible.set(row, key);
-    }
-  }
-  return foldProgress(rows2, (row) => eligible.get(row) ?? null, rowKey);
-}
-function progressContainsJump(items, jump, sessionId) {
-  if (!jump || jump.role === "prompt") return false;
-  return items.some((row) => {
-    const part = row.sessionId ?? sessionId;
-    if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false;
-    return jump.messageId ? (row.kind === "assistant" ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId : Number.isInteger(jump.turn) && row.turn === jump.turn;
-  });
-}
-function progressAnchorIndex(rows2, key) {
-  return rows2.findIndex((row) => row.kind === "progress-group" && row.items.some((item) => item.key === key || sessionEventMessageId(item.seq) === key));
-}
-function mountedProgressAnchor(flow, key) {
-  const el = Array.from(flow.children ?? []).find((child) => child.getAttribute?.("data-bt-vrow") === key);
-  return el?.getBoundingClientRect().height > 0 ? { found: true, el, offset: 0 } : null;
-}
-var progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, mountedProgressAnchor };
-var useProgressFolding = () => progressFolding;
 
 // src/client/btw.js
 var import_react76 = require("react");
@@ -89973,6 +89979,7 @@ var sameLegacyKeyList = (a, b2) => {
 };
 var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && sameMentionBots(a.roster?.bots, b2.roster?.bots);
 var MemoEarlierUser = memo(EarlierUser, void 0, "EarlierUser");
+var GroupMessage = createGroupMessage(Bubbles);
 var MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, "GroupMessage");
 var MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId;
