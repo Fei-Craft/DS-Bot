@@ -212,10 +212,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // read now and at most one more after it.
   const reading = useRef(false)
   const again = useRef(false)
+  const refreshWaiters = useRef<Array<() => void>>([])
   const checkOutboxHistory = useMemo(createOutboxHistory, [chatKey])
   const refresh = useCallback(async (gen: number): Promise<void> => {
     if (id === '' || generation.current !== gen) return
-    if (reading.current) { again.current = true; return }
+    if (reading.current) {
+      again.current = true
+      await new Promise<void>(resolve => { refreshWaiters.current.push(resolve) })
+      return
+    }
     reading.current = true
     try {
       const early = reads.get(chatKey)
@@ -293,8 +298,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       else if (code !== 'link/offline') setLoadError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       reading.current = false
+      const waiters = refreshWaiters.current
+      if (waiters.length > 0) refreshWaiters.current = []
       // The latest refresh, not this closure's: the chat may have changed meanwhile.
-      if (again.current) { again.current = false; void latest.current(generation.current) }
+      if (again.current) {
+        again.current = false
+        void latest.current(generation.current).finally(() => {
+          for (const done of waiters) done()
+        })
+      } else if (waiters.length > 0) {
+        for (const done of waiters) done()
+      }
     }
   }, [call, id, kind, chatKey, checkOutboxHistory])
   const latest = useRef(refresh)

@@ -1271,6 +1271,29 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
   }
   const forBrowserLive = remoteState(unchangedLive, { browser: true, isAgentSession: sid => sid === 'classic-1' })
   assert.deepEqual(Object.keys(forBrowserLive.sessionQueues), ['m1'])
+
+  // Full state snapshots (e.g. STATE_VIEW_ENDPOINTS) with bots/rooms must strip
+  // non-foreground team sessions (past parts, tasks, group member sessions) from
+  // sessionQueues for both phones and browsers.
+  const fullView = {
+    revision: 4,
+    bots: [{ id: 'm1', sessionId: 'm1-p2', parts: ['m1-p1'], tasks: [{ sessionId: 'task-1' }] }],
+    rooms: [{ id: 'r1', sessionId: 'r1-p2', ownParts: ['r1-p1'], parts: ['g-m1', 'r1-p1'], memberSessions: { m1: 'g-m1' } }],
+    agents: [{ id: 'a1', sessions: ['classic-1'] }],
+    sessionQueues: {
+      'm1-p2': [{ id: 'q-fg-bot', content: [{ type: 'text', text: 'fg bot' }], source: { kind: 'user' } }],
+      'm1-p1': [{ id: 'q-past-bot', content: [{ type: 'text', text: 'past bot' }], source: { kind: 'user' } }],
+      'task-1': [{ id: 'q-task', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+      'r1-p2': [{ id: 'q-fg-room', content: [{ type: 'text', text: 'fg room' }], source: { kind: 'user' } }],
+      'r1-p1': [{ id: 'q-past-room', content: [{ type: 'text', text: 'past room' }], source: { kind: 'user' } }],
+      'g-m1': [{ id: 'q-member', content: [{ type: 'text', text: 'member' }], source: { kind: 'user' } }],
+      'classic-1': [{ id: 'q-classic', content: [{ type: 'text', text: 'classic' }], source: { kind: 'user' } }],
+    },
+  }
+  const phoneFull = remoteState(fullView, { browser: false })
+  assert.deepEqual(Object.keys(phoneFull.sessionQueues).sort(), ['classic-1', 'm1-p2', 'r1-p2'])
+  const browserFull = remoteState(fullView, { browser: true })
+  assert.deepEqual(Object.keys(browserFull.sessionQueues).sort(), ['m1-p2', 'r1-p2'])
 })
 
 test('paired phone and browser enforce bot-queue-update remote boundary and Classic Agent browser guard', async (t) => {
@@ -1291,6 +1314,11 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
     readOnly: () => undefined,
     feedTap: () => () => {},
     botOf: id => (id === 'm1' ? { id: 'm1' } : undefined),
+    chatOwners: new Map([['m1', 'm1'], ['task-1', 'm1']]),
+    chatOf: id => (id === 'm1' ? 'm1' : undefined),
+    taskOwners: new Map([['task-1', 'm1']]),
+    pastOwners: new Map([['m1-old', { botId: 'm1' }]]),
+    groupOwners: new Map([['g-m1', { roomId: 'r1', botId: 'm1' }]]),
     roomOf: () => undefined,
     agentOf: id => (id === 'classic-1' ? { id: 'a1' } : undefined),
   }
@@ -1298,6 +1326,21 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
   const calls = []
   rt.phoneServe(async (endpoint, payload) => {
     calls.push({ endpoint, payload })
+    if (endpoint === 'pin-order' || endpoint === 'state') {
+      return {
+        ok: true,
+        value: {
+          revision: 1,
+          sessionQueues: {
+            m1: [{ id: 'q1', content: [{ type: 'text', text: 'fg' }], source: { kind: 'user' } }],
+            'task-1': [{ id: 'qt', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+            'm1-old': [{ id: 'qp', content: [{ type: 'text', text: 'past' }], source: { kind: 'user' } }],
+            'g-m1': [{ id: 'qg', content: [{ type: 'text', text: 'group' }], source: { kind: 'user' } }],
+            'classic-1': [{ id: 'qc', content: [{ type: 'text', text: 'classic' }], source: { kind: 'user' } }],
+          },
+        },
+      }
+    }
     return { ok: true, value: { accepted: true } }
   })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
@@ -1371,6 +1414,15 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
     payload: { sessionId: 'classic-1', itemId: 'c1', action: { kind: 'remove' } },
   })
   assert.equal(phoneAgentQueue.ok, true)
+
+  // STATE_VIEW_ENDPOINTS (e.g. pin-order for phone, state for browser) must strip non-foreground
+  // team session queues via remoteStateOpts(browser).isQueueSession.
+  const phonePinOrder = await phonePeer.client.rpc('bot', { endpoint: 'pin-order', payload: {} })
+  assert.equal(phonePinOrder.ok, true)
+  assert.deepEqual(Object.keys(phonePinOrder.value.sessionQueues).sort(), ['classic-1', 'm1'])
+  const browserState = await browserPeer.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(Object.keys(browserState.value.sessionQueues), ['m1'])
 
   await browserPeer.client.close()
   await phonePeer.client.close()

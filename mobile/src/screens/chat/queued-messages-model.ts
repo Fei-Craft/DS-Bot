@@ -266,7 +266,13 @@ export function markObservedQueuedOutbox(pending: Outgoing[], queueRows: readonl
  * have since disappeared from `sessionQueues` while the session is idle
  * (`activeTurn === false`), preventing ghost local bubbles on cross-device
  * deletion or cancellation while avoiding premature drops on:
- * - active turns / steered `next-step` items (`activeTurn === true`),
+ * - active turns / steered `next-step` items (`activeTurn === true`):
+ *   `sessionQueues` only projects `next-turn` (not `next-step`), so while a turn
+ *   is active we intentionally retain `observedInQueue` entries rather than risk
+ *   hiding a steered `next-step` message mid-turn; if an item was instead deleted
+ *   from another device during an active turn, its local bubble stays visible
+ *   until the turn ends (`activeTurn === false`) and a subsequent `readChat`
+ *   confirms no transcript echo,
  * - part rollovers where `page` still points to the previous session (`pageAligned === false`),
  * - claimed/sent items whose `live` queue removal arrived before a subsequent `readChat`
  *   could echo the committed `user/message` (`pageRead <= droppedFromQueueAtRead`).
