@@ -420,6 +420,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call('set-all-work-mode', { workMode, changeWorkMode })),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
       const worker = await after(call('worker-start', { botId, ...order }))
