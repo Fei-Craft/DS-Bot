@@ -2204,7 +2204,7 @@ export const RETURN_CSS = `
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 /* Agent mode drops the shell styles, so a custom icon needs its fit here too. */
-.bt-return .bt-mark{overflow:hidden;border-radius:50%;corner-shape:round}
+.bt-return .bt-mark[data-shape=image]{overflow:hidden;border-radius:50%;corner-shape:round}
 .bt-return .bt-mark-img{width:100%;height:100%;border-radius:50%;corner-shape:round;object-fit:cover;display:block}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
