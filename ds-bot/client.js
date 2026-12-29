@@ -2803,6 +2803,37 @@ var init_zh = __esm({
       "Official": "官方",
       "Show more ({count})": "显示更多（剩余 {count} 个）",
       "Official registry": "官方收录仓库",
+      "Preview local plugin": "预览本地插件",
+      "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+      "Updating a changed plugin clears its existing grants.": "更新已变更的插件会清除其现有授权。",
+      "Confirm installation": "确认安装",
+      "Managed plugins": "受管插件",
+      "Access to this plugin has been terminated.": "此插件的访问权限已终止。",
+      "Plugin saved. Cleanup is still pending.": "插件已保存，清理尚未完成。",
+      "A plugin change is pending.": "插件变更正在等待处理。",
+      "Name conflict. Another component already uses this name.": "名称冲突。其他组件已使用此名称。",
+      "Local plugin previews are unavailable in read-only mode.": "只读模式下无法预览本地插件。",
+      "Not authorized": "未授权",
+      "Access granted": "已授权",
+      "Disable package": "停用插件包",
+      "Secret reference ID (optional)": "密钥引用 ID（可选）",
+      "Secret field": "密钥字段",
+      "Secret purpose": "密钥用途",
+      "Extra operations (one per line)": "附加操作（每行一项）",
+      "Allow connection and tool discovery": "允许连接并发现工具",
+      "Confirm grant": "确认授权",
+      "Review access": "核对权限",
+      "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
+      "Schema version": "架构版本",
+      "Fingerprint": "指纹",
+      "Skipped unsupported hooks.json": "已跳过暂不支持的 hooks.json",
+      "No usable components": "没有可用组件",
+      "Missing plugin.json": "缺少 plugin.json",
+      "Missing or invalid plugin.json": "plugin.json 缺失或无效",
+      "Unsupported plugin.json schema": "不支持此 plugin.json 架构",
+      "Skipped invalid mcp.json": "已跳过无效的 mcp.json",
+      "Skipped mismatched mcp.json schema": "已跳过架构不匹配的 mcp.json",
+      "Invalid skills directory": "技能目录无效",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
       "Copied command": "已复制命令",
@@ -3662,6 +3693,10 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^Could not connect$/, "连接失败"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "连不上 $1，请检查网络后重试。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 没有接受这次连接，请检查密钥后重试。"],
@@ -4469,6 +4504,11 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Access to this plugin has been terminated.": "此外掛程式的存取權已終止。",
+      "Plugin saved. Cleanup is still pending.": "外掛程式已儲存，清理尚未完成。",
+      "A plugin change is pending.": "外掛程式變更正在等候處理。",
+      "Name conflict. Another component already uses this name.": "名稱衝突。其他元件已使用此名稱。",
+      "Local plugin previews are unavailable in read-only mode.": "唯讀模式下無法預覽本機外掛程式。",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -7445,6 +7485,37 @@ var init_ja = __esm({
       "Official": "公式",
       "Show more ({count})": "さらに表示（残り {count} 件）",
       "Official registry": "公式レジストリ",
+      "Preview local plugin": "ローカルプラグインをプレビュー",
+      "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+      "Updating a changed plugin clears its existing grants.": "変更されたプラグインを更新すると、既存の権限が取り消されます。",
+      "Confirm installation": "インストールを確定",
+      "Managed plugins": "管理対象のプラグイン",
+      "Access to this plugin has been terminated.": "このプラグインへのアクセスは終了しました。",
+      "Plugin saved. Cleanup is still pending.": "プラグインを保存しました。クリーンアップは未完了です。",
+      "A plugin change is pending.": "プラグインの変更は保留中です。",
+      "Name conflict. Another component already uses this name.": "名前が競合しています。別のコンポーネントがこの名前を使用しています。",
+      "Local plugin previews are unavailable in read-only mode.": "読み取り専用モードではローカルプラグインをプレビューできません。",
+      "Not authorized": "未承認",
+      "Access granted": "許可済み",
+      "Disable package": "パッケージを無効化",
+      "Secret reference ID (optional)": "シークレット参照 ID（任意）",
+      "Secret field": "シークレットのフィールド",
+      "Secret purpose": "シークレットの用途",
+      "Extra operations (one per line)": "追加の操作（1 行に 1 件）",
+      "Allow connection and tool discovery": "接続とツールの検出を許可",
+      "Confirm grant": "許可を確定",
+      "Review access": "権限を確認",
+      "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
+      "Schema version": "スキーマのバージョン",
+      "Fingerprint": "フィンガープリント",
+      "Skipped unsupported hooks.json": "未対応の hooks.json をスキップしました",
+      "No usable components": "使用可能なコンポーネントがありません",
+      "Missing plugin.json": "plugin.json がありません",
+      "Missing or invalid plugin.json": "plugin.json がないか無効です",
+      "Unsupported plugin.json schema": "未対応の plugin.json スキーマです",
+      "Skipped invalid mcp.json": "無効な mcp.json をスキップしました",
+      "Skipped mismatched mcp.json schema": "スキーマが一致しない mcp.json をスキップしました",
+      "Invalid skills directory": "スキルディレクトリが無効です",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
       "Copied command": "コマンドをコピーしました",
@@ -8613,6 +8684,10 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^Could not connect$/, "接続できませんでした"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 に接続できません。ネットワークを確認して、もう一度お試しください。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。"],
@@ -12365,6 +12440,37 @@ var init_ko = __esm({
       "Official": "공식",
       "Show more ({count})": "더 보기 ({count}개 남음)",
       "Official registry": "공식 레지스트리",
+      "Preview local plugin": "로컬 플러그인 미리보기",
+      "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+      "Updating a changed plugin clears its existing grants.": "변경된 플러그인을 업데이트하면 기존 권한이 취소됩니다.",
+      "Confirm installation": "설치 확인",
+      "Managed plugins": "관리형 플러그인",
+      "Access to this plugin has been terminated.": "이 플러그인에 대한 접근 권한이 종료되었습니다.",
+      "Plugin saved. Cleanup is still pending.": "플러그인이 저장되었습니다. 정리가 아직 완료되지 않았습니다.",
+      "A plugin change is pending.": "플러그인 변경 사항이 처리 대기 중입니다.",
+      "Name conflict. Another component already uses this name.": "이름이 충돌합니다. 다른 구성 요소가 이미 이 이름을 사용하고 있습니다.",
+      "Local plugin previews are unavailable in read-only mode.": "읽기 전용 모드에서는 로컬 플러그인을 미리 볼 수 없습니다.",
+      "Not authorized": "권한 미부여",
+      "Access granted": "승인됨",
+      "Disable package": "패키지 비활성화",
+      "Secret reference ID (optional)": "비밀 참조 ID(선택 사항)",
+      "Secret field": "비밀 필드",
+      "Secret purpose": "비밀 사용 목적",
+      "Extra operations (one per line)": "추가 작업(한 줄에 하나씩)",
+      "Allow connection and tool discovery": "연결 및 도구 검색 허용",
+      "Confirm grant": "승인 확인",
+      "Review access": "권한 검토",
+      "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
+      "Schema version": "스키마 버전",
+      "Fingerprint": "지문",
+      "Skipped unsupported hooks.json": "지원하지 않는 hooks.json을 건너뛰었습니다",
+      "No usable components": "사용 가능한 구성 요소가 없습니다",
+      "Missing plugin.json": "plugin.json이 없습니다",
+      "Missing or invalid plugin.json": "plugin.json이 없거나 잘못되었습니다",
+      "Unsupported plugin.json schema": "지원하지 않는 plugin.json 스키마입니다",
+      "Skipped invalid mcp.json": "잘못된 mcp.json을 건너뛰었습니다",
+      "Skipped mismatched mcp.json schema": "스키마가 일치하지 않는 mcp.json을 건너뛰었습니다",
+      "Invalid skills directory": "스킬 디렉터리가 잘못되었습니다",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
       "Copied command": "명령이 복사되었습니다",
@@ -13533,6 +13639,10 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^Could not connect$/, "연결할 수 없습니다"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요."],
@@ -17286,6 +17396,37 @@ var init_es = __esm({
       "Official": "Oficial",
       "Show more ({count})": "Mostrar más ({count})",
       "Official registry": "Registro oficial",
+      "Preview local plugin": "Vista previa del plugin local",
+      "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
+      "Updating a changed plugin clears its existing grants.": "Al actualizar un complemento modificado, se revocan sus permisos existentes.",
+      "Confirm installation": "Confirmar instalación",
+      "Managed plugins": "Plugins administrados",
+      "Access to this plugin has been terminated.": "Se ha cancelado el acceso a este complemento.",
+      "Plugin saved. Cleanup is still pending.": "Complemento guardado. La limpieza sigue pendiente.",
+      "A plugin change is pending.": "Hay un cambio pendiente en el complemento.",
+      "Name conflict. Another component already uses this name.": "Conflicto de nombres. Otro componente ya usa este nombre.",
+      "Local plugin previews are unavailable in read-only mode.": "La vista previa de complementos locales no está disponible en modo de solo lectura.",
+      "Not authorized": "Sin autorización",
+      "Access granted": "Acceso concedido",
+      "Disable package": "Desactivar paquete",
+      "Secret reference ID (optional)": "ID de referencia del secreto (opcional)",
+      "Secret field": "Campo del secreto",
+      "Secret purpose": "Uso del secreto",
+      "Extra operations (one per line)": "Operaciones adicionales (una por línea)",
+      "Allow connection and tool discovery": "Permitir conexión y detección de herramientas",
+      "Confirm grant": "Confirmar acceso",
+      "Review access": "Revisar acceso",
+      "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
+      "Schema version": "Versión del esquema",
+      "Fingerprint": "Huella digital",
+      "Skipped unsupported hooks.json": "Se omitió hooks.json porque no es compatible",
+      "No usable components": "No hay componentes utilizables",
+      "Missing plugin.json": "Falta plugin.json",
+      "Missing or invalid plugin.json": "Falta plugin.json o no es válido",
+      "Unsupported plugin.json schema": "Esquema de plugin.json no compatible",
+      "Skipped invalid mcp.json": "Se omitió el archivo mcp.json no válido",
+      "Skipped mismatched mcp.json schema": "Se omitió mcp.json por discrepancia de esquema",
+      "Invalid skills directory": "Directorio de habilidades no válido",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
       "Copied command": "Comando copiado",
@@ -18454,6 +18595,10 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^Could not connect$/, "No se pudo conectar"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "No se pudo conectar con $1. Revisa la red e inténtalo de nuevo."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 no aceptó la conexión. Revisa la clave e inténtalo de nuevo."],
@@ -22163,6 +22308,37 @@ var init_fr = __esm({
       "Official": "Officiel",
       "Show more ({count})": "Afficher plus ({count})",
       "Official registry": "Registre officiel",
+      "Preview local plugin": "Aperçu du plugin local",
+      "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+      "Updating a changed plugin clears its existing grants.": "La mise à jour d’un plugin modifié révoque ses autorisations existantes.",
+      "Confirm installation": "Confirmer l’installation",
+      "Managed plugins": "Plugins gérés",
+      "Access to this plugin has been terminated.": "L’accès à cette extension a été révoqué.",
+      "Plugin saved. Cleanup is still pending.": "Extension enregistrée. Le nettoyage reste à terminer.",
+      "A plugin change is pending.": "Une modification de l’extension est en attente.",
+      "Name conflict. Another component already uses this name.": "Conflit de noms. Un autre composant utilise déjà ce nom.",
+      "Local plugin previews are unavailable in read-only mode.": "L’aperçu des extensions locales est indisponible en mode lecture seule.",
+      "Not authorized": "Non autorisé",
+      "Access granted": "Accès accordé",
+      "Disable package": "Désactiver le paquet",
+      "Secret reference ID (optional)": "ID de référence du secret (facultatif)",
+      "Secret field": "Champ du secret",
+      "Secret purpose": "Usage du secret",
+      "Extra operations (one per line)": "Opérations supplémentaires (une par ligne)",
+      "Allow connection and tool discovery": "Autoriser la connexion et la découverte des outils",
+      "Confirm grant": "Confirmer l’accès",
+      "Review access": "Vérifier les accès",
+      "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
+      "Schema version": "Version du schéma",
+      "Fingerprint": "Empreinte",
+      "Skipped unsupported hooks.json": "Fichier hooks.json ignoré car non pris en charge",
+      "No usable components": "Aucun composant utilisable",
+      "Missing plugin.json": "Fichier plugin.json manquant",
+      "Missing or invalid plugin.json": "Fichier plugin.json manquant ou invalide",
+      "Unsupported plugin.json schema": "Schéma de plugin.json non pris en charge",
+      "Skipped invalid mcp.json": "Fichier mcp.json invalide ignoré",
+      "Skipped mismatched mcp.json schema": "Fichier mcp.json ignoré car le schéma ne correspond pas",
+      "Invalid skills directory": "Dossier de compétences invalide",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
       "Copied command": "Commande copiée",
@@ -23331,6 +23507,10 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^Could not connect$/, "Connexion impossible"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "Impossible de joindre $1. Vérifiez le réseau et réessayez."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez."],
@@ -27083,6 +27263,37 @@ var init_de = __esm({
       "Official": "Offiziell",
       "Show more ({count})": "Mehr anzeigen ({count})",
       "Official registry": "Offizielles Register",
+      "Preview local plugin": "Lokales Plugin anzeigen",
+      "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+      "Updating a changed plugin clears its existing grants.": "Beim Aktualisieren eines geänderten Plugins werden seine bisherigen Berechtigungen aufgehoben.",
+      "Confirm installation": "Installation bestätigen",
+      "Managed plugins": "Verwaltete Plugins",
+      "Access to this plugin has been terminated.": "Der Zugriff auf dieses Plugin wurde beendet.",
+      "Plugin saved. Cleanup is still pending.": "Plugin gespeichert. Die Bereinigung steht noch aus.",
+      "A plugin change is pending.": "Eine Plugin-Änderung steht noch aus.",
+      "Name conflict. Another component already uses this name.": "Namenskonflikt. Eine andere Komponente verwendet diesen Namen bereits.",
+      "Local plugin previews are unavailable in read-only mode.": "Im schreibgeschützten Modus ist die Vorschau lokaler Plugins nicht verfügbar.",
+      "Not authorized": "Nicht autorisiert",
+      "Access granted": "Zugriff gewährt",
+      "Disable package": "Paket deaktivieren",
+      "Secret reference ID (optional)": "Secret-Referenz-ID (optional)",
+      "Secret field": "Secret-Feld",
+      "Secret purpose": "Verwendungszweck des Secrets",
+      "Extra operations (one per line)": "Weitere Aktionen (eine pro Zeile)",
+      "Allow connection and tool discovery": "Verbindung und Tool-Erkennung erlauben",
+      "Confirm grant": "Zugriff bestätigen",
+      "Review access": "Zugriff prüfen",
+      "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
+      "Schema version": "Schemaversion",
+      "Fingerprint": "Fingerabdruck",
+      "Skipped unsupported hooks.json": "Nicht unterstützte hooks.json übersprungen",
+      "No usable components": "Keine nutzbaren Komponenten",
+      "Missing plugin.json": "plugin.json fehlt",
+      "Missing or invalid plugin.json": "plugin.json fehlt oder ist ungültig",
+      "Unsupported plugin.json schema": "Nicht unterstütztes plugin.json-Schema",
+      "Skipped invalid mcp.json": "Ungültige mcp.json übersprungen",
+      "Skipped mismatched mcp.json schema": "mcp.json wegen abweichendem Schema übersprungen",
+      "Invalid skills directory": "Ungültiges Skills-Verzeichnis",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
       "Copied command": "Befehl kopiert",
@@ -28251,6 +28462,10 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^Could not connect$/, "Verbindung fehlgeschlagen"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut."],
@@ -47144,6 +47359,13 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     if (full2) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`);
     return tab;
   };
+  const post = (ep) => (body) => call2(ep, body);
+  const postAfter = (ep) => (body) => after(call2(ep, body));
+  const byId = (ep) => (id) => after(call2(ep, { id }));
+  const byKey = (ep, key) => (val) => after(call2(ep, { [key]: val }));
+  const callEmpty = (ep) => () => call2(ep, {});
+  const callNone = (ep) => () => call2(ep);
+  const afterNone = (ep) => () => after(call2(ep));
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => {
@@ -47638,21 +47860,21 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openApproval: (roomId) => ui.set((state) => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
     closeApproval: () => ui.set((state) => state.approvalOpen ? { ...state, approvalOpen: null } : state),
     // Values go out in these requests and never come back in a response.
-    secretSet: (payload) => after(call2("secret-set", payload)),
-    secretAllow: (requestId) => after(call2("secret-allow", { requestId })),
-    secretCancel: (requestId) => after(call2("secret-cancel", { requestId })),
+    secretSet: postAfter("secret-set"),
+    secretAllow: byKey("secret-allow", "requestId"),
+    secretCancel: byKey("secret-cancel", "requestId"),
     secretUpdate: (name, { scope, purpose } = {}) => after(call2("secret-update", { name, scope, purpose })),
-    secretDelete: (name) => after(call2("secret-delete", { name })),
-    secretUnlock: (passphrase) => after(call2("secret-unlock", { passphrase })),
-    secretEncrypt: (passphrase) => after(call2("secret-encrypt", { passphrase })),
-    secretDecrypt: (passphrase) => after(call2("secret-decrypt", { passphrase })),
+    secretDelete: byKey("secret-delete", "name"),
+    secretUnlock: byKey("secret-unlock", "passphrase"),
+    secretEncrypt: byKey("secret-encrypt", "passphrase"),
+    secretDecrypt: byKey("secret-decrypt", "passphrase"),
     secretRefreshExternal: (providerId, resolve2 = false) => after(call2("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} })),
     connectorConnect: (id, payload = {}) => call2("connector-connect", { id, ...payload }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
       throw error;
     }),
-    connectorDisconnect: (id) => after(call2("connector-disconnect", { id })),
+    connectorDisconnect: byId("connector-disconnect"),
     connectorRetry: (id) => call2("connector-retry", { id }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
@@ -47662,36 +47884,36 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     connectorCancel: (id, which = {}) => after(call2("connector-cancel", { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
-    connectorAdd: (spec) => after(call2("connector-add", spec)),
-    connectorRemove: (id) => after(call2("connector-remove", { id })),
-    connectorImportScan: () => call2("connector-import-scan", {}),
-    connectorImport: (items) => after(call2("connector-import", { items })),
-    connectorRequestCancel: (requestId) => after(call2("connector-request-cancel", { requestId })),
-    mailAccountAdd: (payload) => after(call2("mail-account-add", payload)),
-    mailAccountRemove: (id) => after(call2("mail-account-remove", { id })),
-    mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
+    connectorAdd: postAfter("connector-add"),
+    connectorRemove: byId("connector-remove"),
+    connectorImportScan: callEmpty("connector-import-scan"),
+    connectorImport: byKey("connector-import", "items"),
+    connectorRequestCancel: byKey("connector-request-cancel", "requestId"),
+    mailAccountAdd: postAfter("mail-account-add"),
+    mailAccountRemove: byId("mail-account-remove"),
+    mailRuleSet: postAfter("mail-rule-set"),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
-    mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
+    mailSignInCode: postAfter("mail-sign-in-code"),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
-    deepseekServices: () => call2("deepseek-services"),
+    deepseekServices: callNone("deepseek-services"),
     // absent keeps a field, null resets it; the full status comes back with the roster.
-    setDeepseekServices: (patch) => after(call2("deepseek-services-config", patch)),
+    setDeepseekServices: postAfter("deepseek-services-config"),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call2("deepseek-synthesize", body, signal),
     // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
-    voiceStatus: () => call2("voice-status", {}),
-    setVoiceConfig: (patch) => after(call2("voice-config", patch)),
+    voiceStatus: callEmpty("voice-status"),
+    setVoiceConfig: postAfter("voice-config"),
     synthesizeVoice: (body, signal) => call2("voice-synthesize", body, signal),
     transcribeVoice: (body, signal) => call2("voice-transcribe", body, signal),
     // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
-    liveRealtimeStatus: () => call2("live-realtime-status", {}),
+    liveRealtimeStatus: callEmpty("live-realtime-status"),
     createRealtimeSession: (body, signal) => call2("live-realtime-session", body ?? {}, signal),
-    phoneSet: (settings) => after(call2("phone-set", settings)),
-    phonePair: () => after(call2("phone-pair")),
-    phonePairCancel: () => after(call2("phone-pair-cancel")),
-    phoneRemove: (id) => after(call2("phone-remove", { id })),
-    phoneProbe: () => after(call2("phone-probe")),
+    phoneSet: postAfter("phone-set"),
+    phonePair: afterNone("phone-pair"),
+    phonePairCancel: afterNone("phone-pair-cancel"),
+    phoneRemove: byId("phone-remove"),
+    phoneProbe: afterNone("phone-probe"),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
     cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
@@ -47699,48 +47921,54 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ...opts?.remote ? { remote: true } : {},
       ...opts?.mode ? { mode: opts.mode } : {}
     })),
-    cloudAuthComplete: (callbackUrl) => after(call2("cloud-auth-complete", { callbackUrl })),
-    cloudAuthCancel: () => after(call2("cloud-auth-cancel")),
-    cloudAuthSignOut: () => after(call2("cloud-auth-signout")),
-    apiSet: (settings) => after(call2("api-set", settings)),
-    apiTokenCreate: (payload) => after(call2("api-token-create", payload)),
+    cloudAuthComplete: byKey("cloud-auth-complete", "callbackUrl"),
+    cloudAuthCancel: afterNone("cloud-auth-cancel"),
+    cloudAuthSignOut: afterNone("cloud-auth-signout"),
+    apiSet: postAfter("api-set"),
+    apiTokenCreate: postAfter("api-token-create"),
     apiTokenUpdate: (keyId, patch) => after(call2("api-token-update", { keyId, ...patch })),
-    apiTokenRevoke: (keyId) => after(call2("api-token-revoke", { keyId })),
+    apiTokenRevoke: byKey("api-token-revoke", "keyId"),
     apiAudit: (options = {}) => after(call2("api-audit", options)),
-    apiAuditClear: () => call2("api-audit-clear", {}),
-    imAdd: (payload) => after(call2("im-add", payload)),
+    apiAuditClear: callEmpty("api-audit-clear"),
+    imAdd: postAfter("im-add"),
     imUpdate: (id, patch) => after(call2("im-update", { id, ...patch })),
-    imRemove: (id) => after(call2("im-remove", { id })),
+    imRemove: byId("im-remove"),
     imPair: (id, senderId, allow) => after(call2("im-pair", { id, senderId, allow })),
     imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
     imChat: (id, body) => after(call2("im-chat", { id, ...body })),
-    imRetry: (id) => after(call2("im-retry", { id })),
-    imLoginStart: (payload) => call2("im-login-start", payload),
-    imLoginWait: (payload) => call2("im-login-wait", payload),
-    saveCapability: (capability) => after(call2("capability-save", capability)),
-    deleteCapability: (name) => after(call2("capability-delete", { name })),
-    approveCapability: (name) => after(call2("capability-approve", { name })),
+    imRetry: byId("im-retry"),
+    imLoginStart: post("im-login-start"),
+    imLoginWait: post("im-login-wait"),
+    saveCapability: postAfter("capability-save"),
+    deleteCapability: byKey("capability-delete", "name"),
+    approveCapability: byKey("capability-approve", "name"),
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
-    pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
-    pluginsInstall: (body) => after(call2("plugins-install", body)),
+    pluginsCatalogRefresh: callEmpty("plugins-catalog-refresh"),
+    pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
+    pluginsInstallManaged: postAfter("plugins-install-managed"),
+    pluginsDescribeManaged: post("plugins-describe-managed"),
+    pluginsGrantManaged: postAfter("plugins-grant-managed"),
+    pluginsRevokeManaged: postAfter("plugins-revoke-managed"),
+    pluginsDisableManaged: postAfter("plugins-disable-managed"),
+    pluginsInstall: postAfter("plugins-install"),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
-    pluginsRemove: (id) => after(call2("plugins-remove", { id })),
+    pluginsRemove: byId("plugins-remove"),
     pluginsUpdate: (id, version2) => after(call2("plugins-update", { id, ...version2 ? { version: version2 } : {} })),
-    pluginsConsent: (id) => after(call2("plugins-consent", { id })),
+    pluginsConsent: byId("plugins-consent"),
     pluginsSlotSet: (slot, id) => after(call2("plugins-slot-set", { slot, id })),
     pluginsBotToggle: (id, botId, enabled) => after(call2("plugins-bot-toggle", { id, botId, enabled })),
-    pluginsCustomSave: (body) => after(call2("plugins-custom-save", body)),
-    pluginsSourceSave: (body) => after(call2("plugins-source-save", body)),
-    pluginsSourceRemove: (id) => after(call2("plugins-source-remove", { id })),
+    pluginsCustomSave: postAfter("plugins-custom-save"),
+    pluginsSourceSave: postAfter("plugins-source-save"),
+    pluginsSourceRemove: byId("plugins-source-remove"),
     pluginsRetry: () => after(call2("plugins-retry", {})),
-    schedules: () => call2("schedules"),
-    scheduleEnable: () => call2("schedule-enable"),
-    scheduleCreate: (task) => call2("schedule-create", task),
+    schedules: callNone("schedules"),
+    scheduleEnable: callNone("schedule-enable"),
+    scheduleCreate: post("schedule-create"),
     scheduleDelete: (sessionId, id) => call2("schedule-delete", { sessionId, id }),
     schedulePause: (sessionId, id, active2) => call2("schedule-pause", { sessionId, id, active: active2 }),
     scheduleRun: (id, dryRun = false) => call2("schedule-run", { id, dryRun }),
-    scheduleTest: (draft) => call2("schedule-test", draft),
+    scheduleTest: post("schedule-test"),
     exchange: (a, b2) => call2("exchange", { a, b: b2 }).catch(() => []),
     exchangeText: (id, a, b2) => call2("exchange-text", { id, ...a !== void 0 && b2 !== void 0 ? { a, b: b2 } : {} }).catch(() => void 0),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
@@ -47772,11 +48000,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     memoryForget: (id, entry) => call2("memory-forget", { ...memoryOf(id), scope: entry.scope, topic: entry.topic, text: entry.text }),
     memoryHistory: (id, before) => call2("memory-history", { ...memoryOf(id), ...before === void 0 ? {} : { before } }),
     memoryRestore: (id, rowId) => call2("memory-restore", { ...memoryOf(id), id: rowId }),
-    diagnostics: (payload) => call2("diagnostics", payload),
-    diagnosticsLog: () => call2("diagnostics-log"),
-    diagnosticsClear: () => call2("diagnostics-clear"),
-    telemetryStatus: () => call2("telemetry-status"),
-    telemetryUpdate: (patch) => after(call2("telemetry-update", patch)),
+    diagnostics: post("diagnostics"),
+    diagnosticsLog: callNone("diagnostics-log"),
+    diagnosticsClear: callNone("diagnostics-clear"),
+    telemetryStatus: callNone("telemetry-status"),
+    telemetryUpdate: postAfter("telemetry-update"),
     telemetryResetId: () => call2("telemetry-reset-id"),
     telemetryClearLog: () => call2("telemetry-clear-log"),
     telemetryClientError: (payload) => call2("telemetry-client-error", payload).catch(() => {
@@ -58277,16 +58505,6 @@ function isEditableElement(node) {
   }
   return false;
 }
-function isInteractiveElement(node) {
-  if (!node || typeof node !== "object") return false;
-  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
-  if (tag === "BUTTON" || tag === "SUMMARY") return true;
-  if (tag === "A" && typeof node.getAttribute === "function" && node.getAttribute("href") !== null) return true;
-  if (typeof node.closest === "function") {
-    return Boolean(node.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]'));
-  }
-  return false;
-}
 function hasOpenModalInDom(doc) {
   if (!doc || typeof doc.querySelector !== "function") return false;
   return Boolean(doc.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
@@ -58308,7 +58526,7 @@ function matchApprovalShortcut(event, {
   if (isEditableElement(event.target) || isEditableElement(active2)) return null;
   if (event.key === "Escape") return "reject";
   if (event.key === "Enter") {
-    if (isInteractiveElement(event.target) || isInteractiveElement(active2)) return null;
+    if (active2 !== container || event.target !== container) return null;
     return "allow";
   }
   return null;
@@ -58418,7 +58636,7 @@ function ToolApprovalCard({
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
-    code ? (0, import_react31.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
+    code ? (0, import_react31.createElement)(DeepViewCode, { label: approval.tool === "plugin_manager" ? "JSON" : null, text: code, copyable: false }) : null,
     reason ? (0, import_react31.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react31.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
     scopeText ? (0, import_react31.createElement)("p", { className: "bt-approval-scope" }, scopeText) : null
@@ -77980,6 +78198,7 @@ function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = "",
   team = false,
   multiple = false,
   actions,
@@ -78077,7 +78296,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -78598,7 +78817,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": pickerLabel || (team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName })),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -78613,7 +78832,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom10.createPortal)((0, import_react56.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": pickerLabel || (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react56.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), portalRef?.current ?? document.body) : null
@@ -79598,7 +79817,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
       setError(failure?.message ?? String(failure));
     }
   };
-  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind));
+  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind) && (!item.managed?.unavailable || draft.items.includes(item.name)));
   return (0, import_react58.createElement)(
     "form",
     { className: "bt-set-card bt-task-form", onSubmit: submit },
@@ -79668,7 +79887,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
 function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled = false }) {
   const detail = item.kind === "pack" ? `${t("Pack")}: ${(item.items ?? []).join(", ") || t("No items")}` : item.kind === "mcp" ? item.transport === "stdio" ? t("Local command") : t("HTTP server") : t("Skill");
   const badge = item.kind === "mcp" ? "MCP" : item.kind === "skill" ? t("Skill") : t("Pack");
-  const secondary = item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
+  const secondary = item.managed?.unavailable ? t("Unavailable") : item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
   return (0, import_react58.createElement)(
     "div",
     { className: "bt-connector" },
@@ -79690,8 +79909,8 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
         "span",
         { className: "bt-connector-actions" },
         item.kind === "mcp" && item.transport === "stdio" && !item.approved ? (0, import_react58.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onApprove }, t("Allow")) : null,
-        item.builtin ? null : (0, import_react58.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
-        item.builtin ? null : (0, import_react58.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
+        item.builtin || item.managed ? null : (0, import_react58.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
+        item.builtin || item.managed ? null : (0, import_react58.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
       )
     )
   );
@@ -79802,9 +80021,11 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     items.map((item) => {
       const saved = savedMode(item.name);
       const mode = modeOf2(item.name);
+      const unavailable = item.catalogUnavailable === true || item.managed?.unavailable === true;
+      if (unavailable && saved === "off") return null;
       const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
-      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
+      const hint = unavailable ? t("Unavailable") : mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);
@@ -79828,7 +80049,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
           key: value,
           type: "button",
           "aria-pressed": mode === value,
-          disabled,
+          disabled: disabled || unavailable && value !== "off",
           onClick: () => choose(item.name, saved, value)
         }, t(label))))
       );
@@ -104319,6 +104540,16 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   );
 }
 
+// src/shared/managed-operation.js
+function isManagedToolName(name) {
+  return typeof name === "string" && /^[a-zA-Z0-9_-]+$/.test(name);
+}
+function isManagedMcpOperation(op) {
+  if (typeof op !== "string") return false;
+  if (op.startsWith("tools/call:")) return isManagedToolName(op.slice("tools/call:".length));
+  return op === "resources/list" || /^resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+$/u.test(op);
+}
+
 // src/client/plugin-marks.js
 var import_react102 = require("react");
 var svg2 = (...kids) => (0, import_react102.createElement)("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -104662,6 +104893,8 @@ function DelayedLoading({ children }) {
 
 // src/client/plugins-page.js
 var import_react104 = require("react");
+init_deep_view_blocks();
+init_controls();
 init_icons();
 init_motion();
 init_i18n();
@@ -105210,7 +105443,159 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
     ) : null
   );
 }
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section: Section2, Row: Row4 }) {
+  const { preview, error } = result;
+  const field = (label, value) => (0, import_react104.createElement)(Row4, { label }, (0, import_react104.createElement)("code", { className: "bt-plg-code" }, value));
+  return (0, import_react104.createElement)(
+    Subview3,
+    {
+      title: t("Preview local plugin"),
+      onBack,
+      end: (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+    },
+    error ? (0, import_react104.createElement)(StatusAlert, { error }) : !preview ? (0, import_react104.createElement)("p", { role: "status" }, t("Loading…")) : [
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
+        field(t("Source"), preview.sourceCandidate),
+        field(t("Plugin name"), preview.name),
+        field(t("Schema version"), preview.schemaVersion),
+        field(t("Fingerprint"), preview.fingerprint)
+      ),
+      ...preview.components.map((component) => (0, import_react104.createElement)(
+        Section2,
+        {
+          key: component.type + ":" + component.id,
+          title: component.type === "skill" ? t("Skill") : t("MCP server")
+        },
+        field(t("Name"), component.id),
+        component.transport ? field(t("Transport"), component.transport) : null,
+        component.program ? field(t("Command"), component.program) : null,
+        component.target ? field(t("URL"), component.target) : null,
+        field(t("Dependencies"), component.dependencies.join(", ") || t("None"))
+      )),
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "diagnostics", title: t("Diagnostics") },
+        (0, import_react104.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
+      ),
+      onInstall && preview.components.length > 0 && (0, import_react104.createElement)(DeepViewActions, {
+        key: "install",
+        start: updating ? t("Updating a changed plugin clears its existing grants.") : t("Installation grants no permissions and runs no code."),
+        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : updating ? t("Update") : t("Confirm installation") }]
+      })
+    ]
+  );
+}
+function managedComponentReason({ reason, conflict }) {
+  if (reason === "terminated") return t("Access to this plugin has been terminated.");
+  if (reason === "pending") return t("A plugin change is pending.");
+  if (reason === "conflict" || conflict) return t("Name conflict. Another component already uses this name.");
+  return reason && pluginErrorText(reason);
+}
+function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update, onUpdate }) {
+  const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
+  const granted = pkg.components.some((component) => component.grants?.length);
+  const status = granted ? t("Access granted") : t("Not authorized");
+  return (0, import_react104.createElement)(
+    Row4,
+    { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(" · "), hint: pkg.sourceId },
+    pkg.components.map((component) => (0, import_react104.createElement)(
+      "div",
+      { key: component.key ?? component.type + ":" + component.id },
+      [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
+      (component.reason || component.conflict) && (0, import_react104.createElement)(StatusAlert, { error: managedComponentReason(component) }),
+      component.key && bots.map((bot) => (0, import_react104.createElement)(ManagedAccess, {
+        key: bot.id,
+        bot,
+        component,
+        source,
+        actions,
+        busy,
+        update,
+        readOnly,
+        disabled: Boolean(component.reason || component.conflict)
+      }))
+    )),
+    !readOnly && (0, import_react104.createElement)(DeepViewActions, { actions: [
+      onUpdate && { label: t("Update"), disabled: busy, onClick: onUpdate },
+      granted && actions.pluginsDisableManaged && { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
+    ] })
+  );
+}
+function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
+  const [draft, setDraft] = (0, import_react104.useState)(null);
+  const [review, setReview] = (0, import_react104.useState)(null);
+  const [error, setError] = (0, import_react104.useState)("");
+  const grant = component.grants?.find((item) => item.botId === bot.id);
+  const scope = { ...source, component: component.key, botId: bot.id };
+  const mcp = component.type === "mcp";
+  const start = [bot.name || bot.id, grant ? grant.operations.join(", ") : t("Not authorized")].join(" · ");
+  if (readOnly) return (0, import_react104.createElement)("div", null, start);
+  if (!draft || disabled || grant) return (0, import_react104.createElement)(DeepViewActions, { start, actions: [
+    grant && { label: t("Revoke"), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
+    !disabled && !grant && actions.pluginsDescribeManaged && { label: t("Grant"), disabled: busy, onClick: () => setDraft({}) }
+  ] });
+  const field = (key, label, extra) => ({ id: key, key, label, value: draft[key] ?? "", onChange: (value) => setDraft({ ...draft, [key]: value }), ...extra });
+  const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim();
+  const binding = id || name || purpose ? { kind: "secret", id, field: name, purpose } : null;
+  const operations = (draft.operations ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const invalid = Boolean(binding && !(id && name && purpose)) || !operations.every(isManagedMcpOperation);
+  const describe = async () => {
+    const body = { ...scope, ...binding && { binding }, ...operations.length && { operations } };
+    setError("");
+    setReview({ pending: true });
+    try {
+      const description = await actions.pluginsDescribeManaged(body);
+      setReview({ body: { ...body, target: description.target }, purpose: description.purpose });
+    } catch (failure) {
+      setError(pluginErrorText(failure.message));
+      setReview(null);
+    }
+  };
+  const close = () => {
+    setReview(null);
+    setDraft(null);
+    setError("");
+  };
+  return (0, import_react104.createElement)(
+    "div",
+    null,
+    (0, import_react104.createElement)("strong", null, bot.name, " · ", bot.id),
+    mcp && !review && (0, import_react104.createElement)(DeepViewFields, { dense: true, busy, fields: [
+      field("id", t("Secret reference ID (optional)")),
+      field("field", t("Secret field")),
+      field("purpose", t("Secret purpose")),
+      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:lookup\nresources/list\nresources/read:notes://one" })
+    ] }),
+    error && (0, import_react104.createElement)(StatusAlert, { error }),
+    review?.body && (0, import_react104.createElement)(
+      "div",
+      null,
+      (0, import_react104.createElement)("div", null, review.body.target, " · ", review.purpose),
+      (0, import_react104.createElement)(
+        "div",
+        null,
+        mcp ? t("Allow connection and tool discovery") : t("Skill"),
+        " · ",
+        (mcp ? ["connect", "tools/list", ...operations] : ["skill.read"]).join(", ")
+      )
+    ),
+    (0, import_react104.createElement)(DeepViewActions, { actions: [
+      { label: t("Cancel"), disabled: busy || review?.pending, onClick: close },
+      review?.body ? {
+        label: t("Confirm grant"),
+        variant: "primary",
+        disabled: busy || !review.body.target,
+        onClick: () => {
+          close();
+          return update(actions.pluginsGrantManaged(review.body));
+        }
+      } : { label: t("Review access"), disabled: busy || invalid || review?.pending, onClick: describe }
+    ] })
+  );
+}
+function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react104.useState)("dsh");
   const [showAdvanced, setShowAdvanced] = (0, import_react104.useState)(false);
   const [name, setName] = (0, import_react104.useState)("");
@@ -105236,6 +105621,43 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
     };
   }, []);
   const disabled = readOnly || busy || !view;
+  const previewDisabled = managedSource && readOnly || busy || !view;
+  const pickerActions = (0, import_react104.useMemo)(() => ({
+    folders: actions.folders,
+    folderList: actions.folderList,
+    folderPick: actions.folderPick
+  }), [actions.folders, actions.folderList, actions.folderPick]);
+  const [result, setResult] = (0, import_react104.useState)(null);
+  const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const previewFolder = async (path2) => {
+    if (previewDisabled) return;
+    const pending = { path: path2 };
+    setResult(pending);
+    try {
+      const response = await actions.pluginsPreview(path2);
+      setResult((current2) => current2 === pending ? response : current2);
+    } catch (error) {
+      setResult((current2) => current2 === pending ? showError(error) : current2);
+    }
+  };
+  if (result) return (0, import_react104.createElement)(LocalPluginPreview, {
+    result,
+    busy,
+    Section: Section2,
+    Row: Row4,
+    updating: Boolean(managedSource || result.update),
+    onBack: () => setResult(null),
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled) return;
+      const { sourceCandidate, fingerprint } = result.preview;
+      try {
+        const update = managedSource ? { ...managedSource, confirmMigration: true } : result.update;
+        await onInstallManaged({ path: sourceCandidate, fingerprint, ...update });
+      } catch (error) {
+        setResult((current2) => current2 === result ? showError(error) : current2);
+      }
+    } : null
+  });
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError("");
   };
@@ -105269,7 +105691,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          const result = await onInstallDirect({
+          const result2 = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -105279,7 +105701,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
               }
             } : {}
           }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
-          if (result?.pendingApproval) return;
+          if (result2?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -105319,6 +105741,15 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
     }
   };
   const customSources = view?.sources ?? [];
+  if (managedSource) return (0, import_react104.createElement)(
+    Subview3,
+    { title: t("Update"), onBack },
+    (0, import_react104.createElement)(Section2, { title: t("Preview local plugin") }, (0, import_react104.createElement)(
+      Row4,
+      { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+      (0, import_react104.createElement)(FolderMenu, { actions: pickerActions, disabled, team: true, pickerLabel: t("Choose a folder…"), onPick: previewFolder })
+    ))
+  );
   return (0, import_react104.createElement)(
     Subview3,
     { title: t("Custom plugin"), onBack },
@@ -105327,6 +105758,22 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react104.createElement)("span", null, pluginErrorText(localError))
     ) : null,
+    actions.pluginsPreview && (0, import_react104.createElement)(
+      Section2,
+      { title: t("Preview local plugin") },
+      (0, import_react104.createElement)(
+        Row4,
+        { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+        (0, import_react104.createElement)(FolderMenu, {
+          actions: pickerActions,
+          disabled: previewDisabled,
+          team: true,
+          pickerLabel: t("Choose a folder…"),
+          onPick: previewFolder,
+          run: (task) => task.catch((error) => setResult(showError(error)))
+        })
+      )
+    ),
     (0, import_react104.createElement)(
       Section2,
       { title: t("Package or repository") },
@@ -105888,19 +106335,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       })
     );
   }
-  if (subview === "add") {
+  if (subview === "add" || subview?.managedSource) {
     return (0, import_react104.createElement)(
       "div",
       { className: "bt-plugins-page" },
       banners,
       (0, import_react104.createElement)(AddCustomSection, {
-        key: "add-custom",
+        key: subview?.managedSource?.sourceId ?? "add-custom",
+        actions,
         view,
         busy: busyId !== null,
         readOnly,
-        onBack: () => setSubview(null),
+        managedSource: subview?.managedSource,
+        onBack: () => setSubview(subview?.managedSource ? "installed" : null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
+        onInstallManaged: async (body) => {
+          const receipt = await exec("managed", actions.pluginsInstallManaged(body).then(({ managed, cleanupPending }) => ({ ...view, managed, cleanupPending })), {
+            onError: () => true
+          });
+          if (receipt?.cleanupPending) setError(t("Plugin saved. Cleanup is still pending."));
+          setSubview("installed");
+        },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -105919,6 +106375,24 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react104.createElement)(
         Subview3,
         { title: t("Installed"), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? (0, import_react104.createElement)(
+          Section2,
+          { title: t("Managed plugins") },
+          view.managed.map((pkg) => (0, import_react104.createElement)(ManagedPackage, {
+            key: JSON.stringify([pkg.sourceId, pkg.generation]),
+            pkg,
+            bots,
+            Row: Row4,
+            actions,
+            readOnly,
+            busy: busyId !== null,
+            onUpdate: actions.pluginsInstallManaged && actions.pluginsPreview ? () => setSubview({
+              managedSource: { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
+            }) : null,
+            update: (promise) => exec("managed", promise.then((result) => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {
+            })
+          }))
+        ) : null,
         installedBrowser.length > 0 ? (0, import_react104.createElement)(
           "section",
           { className: "bt-plg-section" },
@@ -106030,15 +106504,15 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         { className: "bt-plg-bar-end" },
         (0, import_react104.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview("installed")
         }),
         (0, import_react104.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
-          disabled: readOnly,
+          disabled: readOnly && !actions.pluginsPreview,
           onClick: () => {
-            if (!readOnly) setSubview("add");
+            if (!readOnly || actions.pluginsPreview) setSubview("add");
           }
         }, (0, import_react104.createElement)(PlusIcon), t("Custom"))
       )
@@ -106227,7 +106701,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }, t("Show more ({count})", { count: remainingCommunity }))
         ) : null
       ) : null,
-      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react104.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 && !(category === "all" && view?.managed?.length) ? (0, import_react104.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
     openEnginePlugins || actions.pluginsList ? (0, import_react104.createElement)(
       "div",

@@ -41,7 +41,7 @@ for (const refreshing of [false, true]) {
   })
 }
 
-for (const limited of [false, true]) {
+for (const limited of [false, true, undefined]) {
   test(`a 401 that refresh cannot fix answers the call with a sign-in reason${limited ? ' (read-only list)' : ''}`, async (t) => {
     let hits = 0
     const upstream = createServer((req, res) => {
@@ -55,7 +55,7 @@ for (const limited of [false, true]) {
     const gw = createGateway({
       credential: () => ({ url: `http://127.0.0.1:${upstream.address().port}/mcp`, headers: {} }),
       readOnly: () => limited,
-      onUnauthorized: async () => { refreshes += 1; return false },
+      ...(limited !== undefined && { onUnauthorized: async () => { refreshes += 1; return false } }),
     })
     await gw.listen()
     t.after(() => gw.close())
@@ -69,8 +69,34 @@ for (const limited of [false, true]) {
     const answer = await response.json()
     assert.equal(answer.id, 7)
     assert.match(answer.error.message, /notion connector needs sign-in again.*request_connector/)
-    assert.equal(refreshes, 1)
+    assert.equal(refreshes, limited === undefined ? 0 : 1)
     assert.equal(hits, 1)
+  })
+}
+
+for (const [limited, method] of [[false, 'tools/call'], [true, 'tools/list']]) {
+  test(`rewriteUnauthorized:false forwards upstream 401 instead of connector sign-in text (${method}, readOnly=${limited})`, async (t) => {
+    const upstream = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"expired"}') })
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    t.after(() => upstream.close())
+    const gw = createGateway({
+      credential: () => ({ url: `http://127.0.0.1:${upstream.address().port}/mcp`, headers: {} }),
+      readOnly: () => limited,
+      rewriteUnauthorized: false,
+    })
+    await gw.listen()
+    t.after(() => gw.close())
+    const response = await fetch(gw.urlFor('managed'), {
+      method: 'POST',
+      headers: { ...gw.headers(), accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method, params: { name: 'ping' } }),
+    })
+    assert.equal(response.status, 401)
+    const text = await response.text()
+    assert.doesNotMatch(text, /request_connector|sign-in/)
   })
 }
 

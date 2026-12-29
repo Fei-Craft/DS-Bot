@@ -14,6 +14,12 @@ async function loadBundle(contents) {
     platform: 'browser',
     write: false,
     logLevel: 'silent',
+    plugins: [{
+      name: 'mock-folder-picker',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/folder-menu\.js$/ }, args => ({ path: args.path, external: true }))
+      },
+    }],
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   return outputFiles[0].text
@@ -101,6 +107,13 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (id === './folder-menu.js') return {
+      FolderMenu: ({ actions: pickerActions, pickerLabel, disabled, onPick }) => React.createElement('button', {
+        disabled,
+        pickerActions,
+        onClick: () => onPick('/selected'),
+      }, pickerLabel),
+    }
     return React
   })
   const { PluginsPage } = mod.exports
@@ -168,6 +181,118 @@ function textOf(node) {
 }
 
 const flush = () => new Promise(r => setTimeout(r, 0))
+
+test('managed installation confirms the preview, discards stale previews and shows persisted conflicts', async () => {
+  const installs = []
+  let fingerprint = 'before'
+  const managed = [{
+    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after', generation: 1,
+    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: 'other-toolkit.skill.notes', reason: 'conflict' }],
+  }]
+  const { draw, calls } = mountPluginsPage({ actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/canonical', fingerprint, name: 'toolkit', schemaVersion: 1,
+      components: fingerprint === 'empty' ? [] : [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => {
+      installs.push(body)
+      if (body.fingerprint === 'before') throw new Error('Preview again')
+      return { managed, cleanupPending: body.fingerprint === 'updated' }
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  button('Cancel').props.onClick()
+  fingerprint = 'empty'
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  assert.deepEqual(installs, [])
+  fingerprint = 'before'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.match(textOf(draw()), /Preview again/)
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  fingerprint = 'after'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
+  assert.deepEqual(calls, [])
+  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*Name conflict/)
+  assert.doesNotMatch(textOf(draw()), /other-toolkit/)
+  assert.equal(textOf(draw()).match(/Name conflict/g).length, 1)
+  fingerprint = 'updated'
+  button('Update').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.match(textOf(draw()), /clears its existing grants/)
+  await button('Update').props.onClick()
+  assert.match(textOf(draw()), /Plugin saved. Cleanup is still pending/)
+  assert.deepEqual(installs.at(-1), { path: '/canonical', fingerprint: 'updated', sourceId: 'local-tools',
+    expectedGeneration: 1, confirmMigration: true })
+
+  const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
+  reopened.draw()
+  await flush()
+  assert.doesNotMatch(textOf(reopened.draw()), /No matching plugins/)
+  findAll(reopened.draw(), n => n.type === 'button' && textOf(n) === '1 installed')[0].props.onClick()
+  assert.match(textOf(reopened.draw()), /toolkit.*Not authorized/)
+  assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
+})
+
+test('managed grants require review and bind exact operations to one Bot and target', async () => {
+  const requests = []
+  const source = { sourceId: 'local', expectedGeneration: 1 }
+  const scope = { ...source, component: 'local.notes', botId: 'writer' }
+  const managed = [{ sourceId: 'local', packageId: 'Notes', generation: 1, components: [
+    { type: 'mcp', id: 'notes', key: 'local.notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
+    { type: 'skill', id: 'old', key: 'local.old', grants: [], reason: 'terminated' },
+    { type: 'skill', id: 'waiting', key: 'local.waiting', grants: [], reason: 'pending' },
+  ] }]
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
+    pluginsDescribeManaged: async body => { requests.push(['describe', body]); return { target: 'https://notes.example', purpose: 'lookup' } },
+    pluginsGrantManaged: async body => { requests.push(['grant', body]); return { managed } },
+    pluginsRevokeManaged: async body => { requests.push(['revoke', body]); return { managed } },
+    pluginsDisableManaged: async body => { requests.push(['disable', body]); return { managed } },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  const fill = (label, value) => findAll(draw(), n => n.props?.['aria-label'] === label)[0].props.onChange({ target: { value } })
+  draw()
+  await flush()
+  button('1 installed').props.onClick()
+  assert.match(textOf(draw()), /Chief.*tools\/list.*Writer.*Access to this plugin has been terminated.*A plugin change is pending/)
+  assert.equal(findAll(draw(), n => n.type === 'button' && textOf(n) === 'Grant').length, 1)
+  button('Grant').props.onClick()
+  await button('Review access').props.onClick()
+  assert.match(textOf(draw()), /notes\.example.*Allow connection and tool discovery.*connect, tools\/list/)
+  button('Cancel').props.onClick()
+  assert.deepEqual(requests, [['describe', scope]])
+  button('Grant').props.onClick()
+  fill('Secret reference ID (optional)', 'ref')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Secret field', 'token')
+  fill('Secret purpose', 'lookup')
+  const label = 'Extra operations (one per line)'
+  for (const op of ['tools/call:*', 'tools/call:git.status', 'tools/call:a/b', 'tools/call:a:b', 'resources/read:uri', 'resources/read:1bad:x', 'resources/read:notes://*']) {
+    fill(label, op)
+    assert.equal(button('Review access').props.disabled, true, op)
+  }
+  fill(label, findAll(draw(), n => n.props?.['aria-label'] === label)[0].props.placeholder)
+  assert.ok(!button('Review access').props.disabled)
+  await button('Review access').props.onClick()
+  await button('Confirm grant').props.onClick()
+  const body = { ...scope, binding: { kind: 'secret', id: 'ref', field: 'token', purpose: 'lookup' },
+    operations: ['tools/call:lookup', 'resources/list', 'resources/read:notes://one'] }
+  await button('Revoke').props.onClick()
+  await button('Disable package').props.onClick()
+  assert.deepEqual(requests.slice(1), [
+    ['describe', body], ['grant', { ...body, target: 'https://notes.example' }],
+    ['revoke', { ...scope, botId: 'chief' }], ['disable', source],
+  ])
+})
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
@@ -401,6 +526,61 @@ test('PluginsPage preserves AddCustomSection form on error and handles !managerA
   assert.equal(calls.filter(c => c[0] === 'install').length, 0)
   tree = draw()
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, '')
+})
+
+test('read-only mode allows local previews via folder browsing while keeping installation and mutations disabled', async () => {
+  const roster = { ...DEFAULT_ROSTER }
+  const previews = []
+  const folderCalls = []
+  const { draw } = mountPluginsPage({
+    roster,
+    actions: {
+      folders: async () => {
+        folderCalls.push('folders')
+        return { team: '/team', picker: 'browse', folders: [] }
+      },
+      folderList: async path => {
+        folderCalls.push(['folder-list', path])
+        return { path: '/team', entries: [{ name: 'ro-kit', path: '/team/ro-kit' }] }
+      },
+      folderPick: async () => {
+        folderCalls.push('folder-pick')
+        return '/team/ro-kit'
+      },
+      folderMkdir: async () => { throw new Error('must not expose folder creation in preview picker') },
+      pluginsPreview: async path => {
+        previews.push(path)
+        return {
+          preview: {
+            sourceCandidate: path, fingerprint: 'ro-fp', name: 'ro-kit', schemaVersion: '1.1.0',
+            components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+          },
+        }
+      },
+      pluginsInstallManaged: async () => { throw new Error('must not install in read-only mode') },
+    },
+  })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  roster.readOnly = 'Open in another dsh window.'
+  assert.equal(button('Custom').props.disabled, false)
+  button('Custom').props.onClick()
+  const pickerBtn = button('Choose a folder…')
+  assert.equal(pickerBtn.props.disabled, false)
+  assert.equal(typeof pickerBtn.props.pickerActions.folders, 'function')
+  assert.equal(typeof pickerBtn.props.pickerActions.folderList, 'function')
+  assert.equal(typeof pickerBtn.props.pickerActions.folderPick, 'function')
+  assert.equal(pickerBtn.props.pickerActions.folderMkdir, undefined)
+  assert.equal(findAll(draw(), n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.disabled, true)
+  const meta = await pickerBtn.props.pickerActions.folders()
+  const listing = await pickerBtn.props.pickerActions.folderList(meta.team)
+  assert.equal(listing.entries[0].path, '/team/ro-kit')
+  await pickerBtn.props.onClick()
+  assert.deepEqual(folderCalls, ['folders', ['folder-list', '/team']])
+  assert.equal(previews.length, 1)
+  assert.match(textOf(draw()), /ro-kit/)
+  assert.equal(button('Confirm installation'), undefined)
 })
 
 test('PluginsPage enforces readOnly mode, displays restart/unavailable/catalog-error banners, and filters by initialFilter', async () => {

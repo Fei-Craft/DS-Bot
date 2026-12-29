@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect as connectTcp } from 'node:net'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -60,6 +60,156 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   return { ctx, rt, call, stop, home }
 }
+
+test('local Agent Plugins preview returns a summary without accessing execution services', async t => {
+  const network = t.mock.fn(() => { throw new Error('unexpected network') })
+  const { rt, call, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const { ChildProcess } = await import('node:child_process')
+  const path = join(realpathSync(home), 'example')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.1.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'example' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      local: { type: 'stdio', command: 'example-cli', env: { VALUE: '$DSH_SECRET_EXAMPLE' } },
+      remote: { type: 'streamable-http', url: 'https://example.org/mcp' },
+    },
+  }))
+  writeFileSync(join(path, 'hooks.json'), 'ignored')
+  network.mock.resetCalls()
+  const forbidden = () => { throw new Error('unexpected side effect') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden),
+    t.mock.method(rt, 'noteFailure', forbidden)]
+  const before = JSON.stringify(rt.state.plugins)
+  const result = await call('plugins-preview', { path })
+  assert.equal(result.ok, true, result.error?.message)
+  const { preview } = result.value
+  assert.deepEqual(preview.components.map(c => c.id), ['local', 'remote'])
+  assert.doesNotMatch(JSON.stringify(preview), /DSH_SECRET/)
+  assert.equal(JSON.stringify(rt.state.plugins), before)
+  const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  const invalid = await call('plugins-preview', { path: join(path, 'missing') })
+  assert.equal(invalid.error.code, 'bot/invalid')
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+})
+
+test('managed install is local, lease-bound and separate from native consent and manual capabilities', async t => {
+  const { rt, call, stop, home } = startRuntime()
+  t.after(stop)
+  await rt.load()
+  const path = join(realpathSync(home), 'candidate')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.0.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: { existing: { type: 'stdio', command: 'never-start' }, fresh: { type: 'stdio', command: 'never-start' } },
+  }))
+  rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
+  const before = structuredClone(rt.state.capabilities)
+  const { preview } = (await call('plugins-preview', { path })).value
+  const payload = { path, fingerprint: preview.fingerprint, grants: ['all'] }
+  const endpoint = 'plugins-install-managed'
+  const forged = { ...payload, sourceId: 'forged', expectedGeneration: 1 }
+  assert.equal((await rt.channelCall(endpoint, forged, undefined, true)).error.code, 'bot/refused')
+  const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
+  assert.equal((await call(endpoint, payload)).ok, false)
+  lease.mock.restore()
+  assert.equal((await call(endpoint, forged)).ok, false)
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [])
+  const { ChildProcess } = await import('node:child_process')
+  const forbidden = () => { throw new Error('Unexpected execution during install') }
+  const guards = [t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden)]
+  const result = await call(endpoint, payload)
+  assert.equal(result.ok, true, result.error?.message)
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+  const [record] = result.value.managed
+  assert.notEqual(record.sourceId, 'forged')
+  assert.equal(record.packageId, 'sample')
+  assert.ok(record.components.find(c => c.id === 'existing').conflict)
+  assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
+  assert.equal(JSON.stringify(record).includes('never-start'), false)
+  assert.equal(Object.hasOwn(record, 'grants'), false)
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [record])
+  assert.deepEqual(rt.state.capabilities, before)
+  assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample', version: '2' }))
+  const next = (await call('plugins-preview', { path })).value
+  assert.deepEqual(next.update, { sourceId: record.sourceId, expectedGeneration: record.generation })
+  const replacement = { path, fingerprint: next.preview.fingerprint, ...next.update }
+  const updated = await call(endpoint, replacement)
+  assert.equal(updated.ok, true, updated.error?.message)
+  assert.equal(updated.value.managed[0].generation, record.generation + 1)
+  assert.equal((await call(endpoint, replacement)).ok, false)
+  const index = join(home, 'managed-plugins', 'index.json')
+  writeFileSync(index, '{broken')
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.value.managed, [])
+  assert.equal((await call(endpoint, payload)).ok, false)
+  assert.equal(readFileSync(index, 'utf8'), '{broken')
+})
+
+test('read-only local window can browse and pick folders to preview plugins while mutations and remote previews stay blocked', async (t) => {
+  const parent = mkdtempSync(join(tmpdir(), 'dsb-ro-preview-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const pluginDir = join(parent, 'ro-kit')
+  mkdirSync(join(pluginDir, 'skills', 'notes'), { recursive: true })
+  writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+    name: 'ro-kit',
+    version: '1.0.0',
+  }))
+  writeFileSync(join(pluginDir, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Read-only preview test\n---\n')
+
+  const directoryPicker = {
+    capability: () => ({ kind: 'native', pick: async () => pluginDir }),
+  }
+  const { ctx, rt, call, stop } = startRuntime({ services: { directoryPicker } })
+  ctx.workspaceRegistry = { list: () => [], get: () => undefined }
+  t.after(stop)
+  await rt.load()
+  const roMock = t.mock.method(rt, 'readOnly', () => 'Another window owns this team')
+  t.after(() => roMock.mock.restore())
+
+  // 1. Folder metadata, directory browsing, native picking, and plugin preview all work locally in read-only mode.
+  const meta = await call('folders', {})
+  assert.equal(meta.ok, true, meta.error?.message)
+  assert.equal(meta.value.picker, 'native')
+
+  const listed = await call('folder-list', { path: parent })
+  assert.equal(listed.ok, true, listed.error?.message)
+  const entry = listed.value.entries.find(e => e.name === 'ro-kit')
+  assert.ok(entry, 'folder-list should discover the local plugin folder')
+
+  const picked = await call('folder-pick', {})
+  assert.equal(picked.ok, true, picked.error?.message)
+  assert.equal(picked.value, pluginDir)
+
+  const previewRes = await call('plugins-preview', { path: entry.path })
+  assert.equal(previewRes.ok, true, previewRes.error?.message)
+  assert.equal(previewRes.value.preview.name, 'ro-kit')
+
+  // 2. Folder creation, team workspace changes, and managed install stay blocked in read-only mode.
+  assert.equal((await call('folder-mkdir', { path: parent, name: 'blocked' })).error?.code, 'bot/read-only')
+  assert.equal((await call('team-workspace', { path: parent })).error?.code, 'bot/read-only')
+  assert.equal((await call('plugins-install-managed', {
+    path: entry.path,
+    fingerprint: previewRes.value.preview.fingerprint,
+  })).error?.code, 'bot/read-only')
+
+  // 3. Remote requests remain blocked for native picking and local plugin preview.
+  assert.equal((await rt.channelCall('folder-pick', {}, undefined, true)).error?.code, 'bot/refused')
+  assert.equal((await rt.channelCall('plugins-preview', { path: entry.path }, undefined, true)).error?.code, 'bot/refused')
+})
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }

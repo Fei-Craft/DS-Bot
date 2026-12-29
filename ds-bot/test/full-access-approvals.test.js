@@ -284,6 +284,8 @@ test('real DSH ApprovalService + PermissionPresetService: Full access layered ap
   const mandatoryCases = [
     { req: { agent: fullAgent, toolName: 'message_bot', privacy: true, reason: 'Share private info' }, ev: { kind: 'privacy' }, expectPrivacy: true },
     { req: { agent: fullAgent, toolName: 'plugin_manager', reason: 'Install bundle' }, ev: { kind: 'plugin', persistent: true }, expectPrivacy: false },
+    { req: { agent: fullAgent, toolName: 'plugin_manager', callId: 'managed-call', reason: 'Call tool' },
+      ev: { kind: 'plugin', managedArguments: JSON.stringify({ path: 'report.md', message: 'x'.repeat(9000) + 'middle' + 'y'.repeat(9000) }) }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'custom_plugin_op', reason: 'Plugin op' }, ev: { kind: 'plugin-manager' }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'browser_click', reason: 'Post on site' }, ev: { kind: 'browser', action: { kind: 'post' } }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'schedule_script', reason: 'Create script' }, ev: { kind: 'script-schedule' }, expectPrivacy: false },
@@ -303,6 +305,10 @@ test('real DSH ApprovalService + PermissionPresetService: Full access layered ap
     assert.equal(allowed.result, 'allowed-once', `local card allow should resolve for ${item.req.toolName}`)
     assert.ok(allowed.card, `local card must open for ${item.req.toolName}`)
     assert.equal(allowed.card.answerable, true)
+    if (item.ev.managedArguments) {
+      assert.equal(allowed.card.detail.code, item.ev.managedArguments)
+      assert.equal(allowed.card.callId, item.req.callId)
+    }
     assert.equal(allowed.isPrivacy, item.expectPrivacy)
     assert.equal(allowed.pendingSnapshot.some(p => p.id === allowed.card.id), true)
     assert.equal(rt.approvalsView().length, 0)
@@ -500,6 +506,20 @@ test('isFullAccessSession fails closed on broken presets and handles no-preset d
     },
   })
   assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }), false)
+  idleEnv.rt.chatOwners.set('s-idle', 's-idle')
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), true,
+    'Standing Full-access policy holds outside an open turn')
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }), false,
+    'Default isFullAccessSession still requires an open turn')
+  idleEnv.rt.state.bots['s-idle'].permission = 'workspace-write'
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), false,
+    'Standing Full-access policy fails closed immediately on live Bot downgrade')
+  idleEnv.rt.state.bots['s-idle'].permission = 'danger-full-access'
+  const previousScheduledCheck = idleEnv.rt.inScheduledCheck
+  idleEnv.rt.inScheduledCheck = () => true
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), false,
+    'Standing Full-access policy never applies inside a scheduled check')
+  idleEnv.rt.inScheduledCheck = previousScheduledCheck
 
   // Mid-turn fork inheriting an unclosed parent turn/start must NOT be treated
   // as having an open turn of its own.
@@ -2922,4 +2942,59 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.equal(executor.activeCallApprovalHooks.size, 0)
   assert.equal(executor.activeSignalApprovalHooks.size, 0)
   if (danglingCard) rt.answerApproval(danglingCard.id, 'reject')
+})
+
+test('idle Full-access Bot mandatory plugin approval opens local card instead of DSH approval:never auto-reject', async (t) => {
+  const stack = await createRealPermissionStack(t)
+  const idleSession = await stack.makeSession('b-idle-mcp', 'danger-full-access', undefined, { openTurn: false })
+  const agent = { id: 'b-idle-mcp', session: idleSession, options: { subagentDepth: 0 } }
+  const agentsMap = new Map([['b-idle-mcp', agent]])
+  const { rt } = makeRuntime(t, {
+    team: {
+      version: 1,
+      mainBotIds: ['b-idle-mcp'],
+      revision: 1,
+      bots: {
+        'b-idle-mcp': { id: 'b-idle-mcp', sessionId: 'b-idle-mcp', name: 'IdleMcp', role: 'Ops', permission: 'danger-full-access', instructions: '', createdAt: 1 },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    },
+    services: {
+      approval: stack.approval,
+      permissionPresets: stack.permissionPresets,
+      sandboxPolicy: stack.sandboxPolicy,
+      agents: stack.agentsOf(agentsMap),
+    },
+  })
+  rt.resolveAgent = async id => agentsMap.get(id)
+  await rt.load()
+
+  assert.equal(rt.isFullAccessSession(agent), false, 'idle session has no open turn')
+  assert.equal(rt.isFullAccessSession(agent, { requireTurn: false }), true, 'standing Full access holds while idle')
+
+  // Mandatory plugin approval with requireTurn:false opens a direct local card instead of DSH auto-rejecting.
+  const { result, card } = await withLocalApproval(
+    rt,
+    () => rt.requestActionApproval(
+      { agent, toolName: 'plugin_manager', reason: 'Allow demo / connect for b-idle-mcp?' },
+      { kind: 'plugin', action: 'connect', target: 'https://example.org/mcp' },
+      { requireTurn: false },
+    ),
+    entry => rt.answerApproval(entry.id, 'allow'),
+  )
+  assert.equal(result, 'allowed-once')
+  assert.equal(card.tool, 'plugin_manager')
+
+  // Without requireTurn:false, or for non-mandatory actions, idle Full-access never auto-allows.
+  await assert.rejects(
+    rt.requestActionApproval(
+      { agent, toolName: 'custom_local_tool', reason: 'Non-mandatory idle check' },
+      { kind: 'tool', tool: 'custom_local_tool' },
+      { allowFullAccess: true, requireTurn: false },
+    ),
+    /outside an open turn/,
+  )
 })
