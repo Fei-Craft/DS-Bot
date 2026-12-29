@@ -1777,17 +1777,22 @@ test('useFieldFlush does not loop PreventRemoveContext effect when context objec
   const props = { route: { key: routeKey, params: { botId: 'b1' } }, navigation: nav.navigation }
   let tree = harness.render('BotEdit', props)
   const afterMount = harness.preventRemoveNotifyCount()
-  assert.equal(afterMount, 1, 'initial mount notifies PreventRemoveContext once')
+  assert.equal(afterMount, 0, 'clean initial mount does not notify PreventRemoveContext')
 
-  // Re-rendering after notifyPreventRemove published a new context object must NOT re-run effect cleanup/setup.
+  // Unmounting a clean screen also does not notify PreventRemoveContext.
+  harness.unmount()
+  assert.equal(harness.preventRemoveNotifyCount(), 0, 'clean unmount does not notify PreventRemoveContext')
+
+  // Re-mount cleanly and verify re-renders remain silent until a field becomes dirty.
   tree = harness.render('BotEdit', props)
-  assert.equal(harness.preventRemoveNotifyCount(), afterMount, 're-render with new context object identity does not re-trigger effect')
+  tree = harness.render('BotEdit', props)
+  assert.equal(harness.preventRemoveNotifyCount(), 0, 'clean re-renders do not notify PreventRemoveContext')
 
   // Typing a draft calls notifyPreventRemove once (publishing a new context object); subsequent re-renders stay stable.
   findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
   assert.equal(harness.isRemovePrevented(routeKey), true)
   const afterDirty = harness.preventRemoveNotifyCount()
-  assert.equal(afterDirty, afterMount + 1)
+  assert.equal(afterDirty, 1)
 
   tree = harness.render('BotEdit', props)
   tree = harness.render('BotEdit', props)
@@ -1796,6 +1801,7 @@ test('useFieldFlush does not loop PreventRemoveContext effect when context objec
 
   harness.unmount()
   assert.equal(harness.isRemovePrevented(routeKey), false)
+  assert.equal(harness.preventRemoveNotifyCount(), afterDirty + 1, 'unmounting a dirty screen clears PreventRemoveContext once')
 })
 
 test('stale required-field pending callback does not clear draft or bypass isDirty while a newer save is in flight', async () => {
@@ -2202,6 +2208,172 @@ test('clearing a required Field while unlock is pending and canceling unlock on 
 
   assert.equal(nav.isRemoved(), true, 'leaves cleanly instead of silently trapping on a clean form with no ErrorNote')
   assert.equal(findInputByPlaceholder(tree, 'Bob').props.value, 'Chief')
+  harness.unmount()
+})
+
+test('editing a blur-refused Field away and back after an intervening non-field save retries cleanly on Back', async () => {
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (name, body) => {
+    calls.push({ name, body })
+    if (body.name === 'Taken') throw new Error('Name Taken is not available')
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Edit Name='Taken' and blur -> fails and shows ErrorNote.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Name Taken is not available'))
+
+  // 2. Edit Name='Taken2' without blurring -> clears stale refused state.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken2')
+  tree = harness.render('BotEdit', props)
+
+  // 3. Tap a non-field control (Private switch) -> succeeds and clears ErrorNote.
+  const privateSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Private'))
+  assert.ok(privateSwitch)
+  privateSwitch.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(!textContents(tree).includes('Name Taken is not available'), 'intervening non-field save clears ErrorNote')
+
+  // 4. Edit Name back to 'Taken' without blurring and tap Back -> retries cleanly and re-surfaces ErrorNote.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  const back1 = nav.navigation.goBack()
+  assert.equal(back1.prevented, true, 'first Back attempts to save instead of silently blocking')
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.equal(calls.filter(c => c.body.name === 'Taken').length, 2, 're-sent the write cleanly on flush')
+  assert.ok(textContents(tree).includes('Name Taken is not available'), 'ErrorNote is re-surfaced')
+  assert.equal(nav.isRemoved(), false)
+
+  // Second Back leaves cleanly.
+  const back2 = nav.navigation.goBack()
+  assert.equal(back2.prevented, false)
+  assert.equal(nav.isRemoved(), true)
+  harness.unmount()
+
+  // Also verify editing Taken -> Taken2 -> Chief (saved value) and blurring still clears ErrorNote via onRevert.
+  const nav2 = createNavigation()
+  const harness2 = createHarness(botTeam(), async (_name, body) => {
+    if (body.name === 'Taken') throw new Error('Name Taken is not available')
+    return {}
+  })
+  const props2 = { route: { params: { botId: 'b1' } }, navigation: nav2.navigation }
+  let tree2 = harness2.render('BotEdit', props2)
+  findInputByPlaceholder(tree2, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree2, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree2 = harness2.render('BotEdit', props2)
+  assert.ok(textContents(tree2).includes('Name Taken is not available'))
+
+  findInputByPlaceholder(tree2, 'Bob').props.onChangeText('Taken2')
+  findInputByPlaceholder(tree2, 'Bob').props.onChangeText('Chief')
+  findInputByPlaceholder(tree2, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree2 = harness2.render('BotEdit', props2)
+  assert.ok(!textContents(tree2).includes('Name Taken is not available'), 'reverting to saved value after intermediate edits still clears ErrorNote')
+  harness2.unmount()
+})
+
+test('out-of-order rejection of an older same-field write after a newer write succeeds does not set ErrorNote or alert', async () => {
+  const write1 = deferred<unknown>()
+  const write2 = deferred<unknown>()
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), (_name, body) => {
+    if (body.name === 'Bad1') return write1.promise
+    if (body.name === 'Bob') return write2.promise
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // Start write1 ('Bad1'), then supersede with write2 ('Bob').
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Bad1')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Bob')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+
+  // write2 resolves BEFORE write1 rejects (out-of-order settlement).
+  write2.resolve({})
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(!textContents(tree).includes('Stale failure'))
+
+  // Now write1 rejects -> must be ignored without polluting ErrorNote or alerting.
+  write1.reject(new Error('Stale failure'))
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(!textContents(tree).includes('Stale failure'), 'stale rejection does not pollute ErrorNote')
+  assert.equal(harness.alerts.length, 0, 'stale rejection does not trigger Alert')
+
+  // Also verify no spurious Alert if user already navigated away after write2 succeeded.
+  const write3 = deferred<unknown>()
+  const write4 = deferred<unknown>()
+  const nav2 = createNavigation()
+  const harness2 = createHarness(botTeam(), (_name, body) => {
+    if (body.name === 'Bad3') return write3.promise
+    if (body.name === 'Bob2') return write4.promise
+    return Promise.resolve({})
+  })
+  const props2 = { route: { params: { botId: 'b1' } }, navigation: nav2.navigation }
+  let tree2 = harness2.render('BotEdit', props2)
+  findInputByPlaceholder(tree2, 'Bob').props.onChangeText('Bad3')
+  findInputByPlaceholder(tree2, 'Bob').props.onBlur()
+  findInputByPlaceholder(tree2, 'Bob').props.onChangeText('Bob2')
+  findInputByPlaceholder(tree2, 'Bob').props.onBlur()
+  write4.resolve({})
+  await flushMicrotasks()
+  harness2.unmount()
+  write3.reject(new Error('Stale after leave'))
+  await flushMicrotasks()
+  assert.equal(harness2.alerts.length, 0, 'stale rejection after unmount does not trigger Alert')
+  harness.unmount()
+})
+
+test('optimistic duty-off toggle waits before unmount duty text save so a failed toggle does not send on:false', async () => {
+  const toggleGate = deferred<unknown>()
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  const initial = botTeam({ duty: { on: true, text: 'old' } })
+  const harness = createHarness(initial, (name, body) => {
+    calls.push({ name, body })
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty && duty.on === false && duty.text === undefined) return toggleGate.promise
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Type unsaved draft 'new' in duty text field.
+  findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.').props.onChangeText('new')
+
+  // 2. Tap 'Finds its own work' switch off -> starts toggle write and optimistically unmounts Field.
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+  harness.setTeam(botTeam({ duty: { on: false, text: 'old' } }))
+  tree = harness.render('BotEdit', props)
+  await flushMicrotasks()
+
+  // Unmount commit must NOT dispatch duty text save while toggle is still pending.
+  assert.equal(calls.length, 1, 'only the toggle write is in flight before toggle settles')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].body)), { id: 'b1', duty: { on: false } })
+
+  // 3. Toggle write fails (before rollback re-render even commits).
+  toggleGate.reject(new Error('Toggle failed'))
+  await flushMicrotasks()
+  harness.setTeam(initial)
+  tree = harness.render('BotEdit', props)
+
+  // Unmount save must now run with on:true (preserving duty on host) and keep the toggle failure ErrorNote.
+  assert.equal(calls.length, 2, 'unmount duty text save runs after toggle settles')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1].body)), { id: 'b1', duty: { text: 'new', on: true } })
+  assert.ok(textContents(tree).includes('Toggle failed'), 'toggle failure ErrorNote is preserved')
   harness.unmount()
 })
 

@@ -79,6 +79,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   const preventCtxRef = useRef({ setPreventRemove, notifyPreventRemove, routeKey })
   preventCtxRef.current = { setPreventRemove, notifyPreventRemove, routeKey }
   const preventedRef = useRef(false)
+  const preventActiveRef = useRef(false)
   const entriesRef = useRef<Set<FieldEntry> | null>(null)
   if (entriesRef.current === null) entriesRef.current = new Set()
   const flushingRef = useRef<{
@@ -96,6 +97,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   }
 
   const syncPreventRemove = () => {
+    if (!preventActiveRef.current) return
     const { setPreventRemove: setPrevent, notifyPreventRemove: notifyPrevent, routeKey: key } = preventCtxRef.current
     if (setPrevent === undefined || notifyPrevent === undefined || key === undefined) return
     const next = shouldPreventRemove()
@@ -148,12 +150,17 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
 
   useEffect(() => {
     if (setPreventRemove === undefined || notifyPreventRemove === undefined || routeKey === undefined) return
+    preventActiveRef.current = true
     const id = preventIdRef.current!
     const next = shouldPreventRemove()
     preventedRef.current = next
-    setPreventRemove(id, routeKey, next)
-    notifyPreventRemove()
+    if (next) {
+      setPreventRemove(id, routeKey, true)
+      notifyPreventRemove()
+    }
     return () => {
+      preventActiveRef.current = false
+      if (!preventedRef.current) return
       preventedRef.current = false
       setPreventRemove(id, routeKey, false)
       notifyPreventRemove()
@@ -221,6 +228,7 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
   const failGen = useRef(0)
   const writeGen = useRef(0)
   const lastFail = useRef<{ gen: number; keys: string; fromField: boolean } | null>(null)
+  const lastSuccessGen = useRef(new Map<string, number>())
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
   const reportError = (reason: string) => {
@@ -237,8 +245,10 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
     const startFailGen = failGen.current
     const myGen = ++writeGen.current
     const keys = `${name}:${Object.keys(body).sort().join(',')}`
+    const slot = `${fromField ? 'f' : 'c'}:${keys}`
     try {
       const value = await call(name, body)
+      if (myGen > (lastSuccessGen.current.get(slot) ?? 0)) lastSuccessGen.current.set(slot, myGen)
       const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
       const preserveError = keepError && lastFail.current?.fromField === false
       if (!preserveError && (failGen.current === startFailGen || supersededSameWrite)) {
@@ -254,6 +264,7 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return 'canceled'
       const reason = t((failure as Error)?.message ?? String(failure))
+      if (myGen < (lastSuccessGen.current.get(slot) ?? 0)) return { error: reason }
       failGen.current += 1
       lastFail.current = { gen: myGen, keys, fromField }
       reportError(reason)
@@ -531,8 +542,8 @@ export function BotEdit({ route, navigation }: any) {
   const deleting = useRef(false)
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
-  const latestDutyOn = useRef(false)
   const dutyToggleGen = useRef(0)
+  const dutyTogglePending = useRef<Promise<boolean> | null>(null)
   // Deleted elsewhere, or the phone turned to another computer: the fields leave with it
   // and have nothing left to save to.
   const gone = useRef(false)
@@ -542,8 +553,7 @@ export function BotEdit({ route, navigation }: any) {
   readOnlyNow.current = readOnly
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
-  latestDutyOn.current = bot.duty?.on === true
-  dutyOn.current = latestDutyOn.current
+  if (dutyTogglePending.current === null) dutyOn.current = bot.duty?.on === true
   const save = async (patch: Record<string, unknown>) => {
     if (deleting.current || gone.current) return false
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
@@ -605,12 +615,25 @@ export function BotEdit({ route, navigation }: any) {
         <Section>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => {
             const gen = ++dutyToggleGen.current
+            const before = dutyOn.current
             dutyOn.current = on
-            void save({ duty: { on } }).then(ok => {
-              if (!ok && dutyToggleGen.current === gen) dutyOn.current = latestDutyOn.current
+            const pending = save({ duty: { on } }).then(ok => {
+              if (dutyToggleGen.current === gen) {
+                dutyTogglePending.current = null
+                dutyOn.current = ok ? on : before
+              }
+              return ok
             })
+            dutyTogglePending.current = pending
           }} />
-          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={text => saveField({ duty: { text, on: dutyOn.current } }, !dutyOn.current)} /> : null}
+          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={async text => {
+            let toggleOk = true
+            while (dutyTogglePending.current !== null) {
+              const pending = dutyTogglePending.current
+              if (!(await pending)) toggleOk = false
+            }
+            return await saveField({ duty: { text, on: dutyOn.current } }, !toggleOk || !dutyOn.current)
+          }} /> : null}
         </Section>
         <Section>
           <SwitchRow label={t('Private')} hint={t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')}

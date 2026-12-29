@@ -227,6 +227,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
   const refusedSeq = useRef(0)
   const refusedOnFlush = useRef<string | null>(null)
   const canceledOnFlush = useRef<string | null>(null)
+  const hadRefused = useRef(false)
   const updateDraft = (next: string | null | ((now: string | null) => string | null)) => {
     refusedOnFlush.current = null
     canceledOnFlush.current = null
@@ -237,14 +238,20 @@ export function Field({ label, value, placeholder, multiline, disabled, required
       latest.current.draft = next
       setDraft(next)
     }
+    const trimmed = latest.current.draft === null ? null : latest.current.draft.trim()
+    if (refused.current !== null && trimmed !== refused.current) {
+      refused.current = null
+      refusedError.current = null
+    }
     latest.current.registry?.onChange()
   }
   const clearDraft = () => {
-    const wasRefused = refused.current !== null
+    const wasRefused = refused.current !== null || hadRefused.current
     refused.current = null
     refusedError.current = null
     refusedOnFlush.current = null
     canceledOnFlush.current = null
+    hadRefused.current = false
     updateDraft(null)
     if (wasRefused) latest.current.onRevert?.()
   }
@@ -269,6 +276,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
           refusedError.current = null
           refusedOnFlush.current = null
           canceledOnFlush.current = null
+          hadRefused.current = false
           updateDraft(null)
         }
         return ok
@@ -312,6 +320,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
         refused.current = next
         refusedError.current = failedError
         refusedSeq.current = ++nextRefusedSeq
+        hadRefused.current = true
         if (write.fromFlush) refusedOnFlush.current = next
         latest.current.registry?.onChange()
         return false
@@ -326,6 +335,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
     refusedError.current = null
     refusedOnFlush.current = null
     canceledOnFlush.current = null
+    hadRefused.current = false
     latest.current.registry?.onChange()
     return promise
   }, [])
