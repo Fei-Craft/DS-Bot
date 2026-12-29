@@ -1534,3 +1534,107 @@ test('DSH plugin mode with native ui-settings-general active never crashes compa
   assert.equal(rig4.entries.has('shell.overlay:host-release-change'), false, 'released once DSH seat collision is detected')
   installed4.dispose()
 })
+
+test('onboarding step appearing mid-save defers auto-dismiss and onboarding slot until save settles', () => {
+  const slots = []
+  let slotIndex = 0
+  let pendingEffects = []
+  const statefulReact = {
+    ...react,
+    useRef(initial) {
+      const i = slotIndex++
+      if (!(i in slots)) slots[i] = { current: initial }
+      return slots[i]
+    },
+    useState(initial) {
+      const i = slotIndex++
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+      const set = (next) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }
+      return [slots[i], set]
+    },
+    useEffect(fn, deps) {
+      const i = slotIndex++
+      const prev = slots[i]
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]))
+      if (changed) {
+        pendingEffects.push({ i, fn, deps, prev })
+      }
+    },
+  }
+  const module = { exports: {} }
+  runInNewContext(shellBundle, {
+    module, exports: module.exports,
+    window: { innerWidth: 1280, matchMedia: () => ({ matches: false }) },
+    document: { body: {} },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {}, setTimeout, clearTimeout, Promise,
+    require: name => (name === 'react' ? statefulReact : name === 'react-dom' ? { createPortal: node => node } : new Proxy({}, { get: (_, key) => key })),
+  })
+  const { SettingsShell } = module.exports
+
+  let uiState = { settings: { page: 'appearance', id: null, session: 1 }, settingsSaving: true, releaseNotes: null, announcements: null }
+  let requested = undefined
+  let closeCalls = 0
+  const renderedSlots = []
+  const pick = getter => selector => selector(getter())
+  const renderOnce = () => {
+    slotIndex = 0
+    pendingEffects = []
+    renderedSlots.length = 0
+    SettingsShell({
+      wide: true,
+      renderSlot: (name, props) => { renderedSlots.push({ name, props }); return null },
+      actions: {
+        closeSettings: () => {
+          closeCalls += 1
+          if (!uiState.settingsSaving) uiState = { ...uiState, settings: null }
+        },
+        openSettings: () => {},
+      },
+      useUi: pick(() => uiState),
+      useRoster: pick(() => roster),
+      useUpdate: pick(() => ({})),
+      useSessions: pick(() => ({})),
+      useSections: pick(() => []),
+      useGeneralItems: pick(() => []),
+      useOnboardingSteps: pick(() => [{ id: 'welcome', order: 1 }]),
+      useOnboardingRequest: pick(() => requested),
+      useConnectionState: pick(() => 'connected'),
+      useDesktopUpdate: pick(() => ({})),
+      useSettingsShortcut: pick(() => undefined),
+      reconnect() {},
+      openDesktopUpdate() {},
+      openOnboarding() {},
+      finishOnboarding() {},
+      holdSeat() {},
+    })
+    for (const eff of pendingEffects) {
+      eff.prev?.cleanup?.()
+      const cleanup = eff.fn()
+      slots[eff.i] = { deps: eff.deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+    }
+  }
+
+  // 1. Initial mount: Settings open and saving, no onboarding step yet.
+  renderOnce()
+  assert.equal(closeCalls, 0)
+  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), false)
+
+  // 2. Onboarding step appears mid-save: must defer closeSettings and hide onboarding slot.
+  requested = 'welcome'
+  renderOnce()
+  assert.equal(closeCalls, 0, 'must not call closeSettings while settingsSaving is true')
+  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), false, 'must not overlap onboarding slot over saving Settings')
+
+  // 3. Save settles: auto-dismisses Settings once and renders onboarding slot.
+  uiState = { ...uiState, settingsSaving: false }
+  renderOnce()
+  assert.equal(closeCalls, 1, 'auto-dismisses Settings once save settles')
+  assert.equal(uiState.settings, null)
+  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), true)
+
+  // 4. Subsequent re-render with Settings reopened does not re-trigger auto-dismiss for the same step.
+  uiState = { ...uiState, settings: { page: 'general', id: null, session: 2 } }
+  renderOnce()
+  assert.equal(closeCalls, 1, 'does not close Settings again after seen.current has advanced')
+})
+

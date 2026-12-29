@@ -226,6 +226,7 @@ export function SettingsShell(props) {
     preferences,
   } = props
   const settings = useUi(state => state.settings)
+  const settingsSaving = useUi(state => state.settingsSaving)
   const releaseNotes = useUi(state => state.releaseNotes)
   const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
@@ -246,13 +247,14 @@ export function SettingsShell(props) {
   const [completed, setCompleted] = useState(() => new Set())
   useEffect(() => { if (!active) setCompleted(new Set()) }, [active])
   const step = pickStep({ steps, requested, active, completed })
-  // A step that appears takes over from an open Settings dialog.
+  // A step that appears takes over from an open Settings dialog once any in-flight save settles.
   const seen = useRef(step)
   useEffect(() => {
     const appeared = seen.current === undefined && step !== undefined
+    if (appeared && settings && settingsSaving) return
     seen.current = step
     if (appeared && settings) actions?.closeSettings?.()
-  }, [step, settings])
+  }, [step, settings, settingsSaving])
   const complete = (id) => {
     finishOnboarding()
     setCompleted(previous => (previous.has(id) ? previous : new Set([...previous, id])))
@@ -330,7 +332,7 @@ export function SettingsShell(props) {
       onRefresh: () => actions.refreshAnnouncements?.(true),
       onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
-    step !== undefined ? renderSlot('settings.onboarding', {
+    step !== undefined && !(settings && settingsSaving) ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
       openSection: (id) => { finishOnboarding(); actions?.openSettings?.(...settingsPlace(id)) },
     }, { only: step.id }) : null)

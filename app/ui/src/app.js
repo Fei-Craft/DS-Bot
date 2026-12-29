@@ -670,6 +670,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'new-chat') {
+      if (isSettingsOpen && uiSnap.settingsSaving) return
       if (isSettingsOpen) actions.closeSettings()
       if (mode === 'agent') {
         void Promise.resolve(actions.createClassicSession?.()).catch(error => actions.reportError?.(error, 'agent-session'))

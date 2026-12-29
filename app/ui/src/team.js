@@ -1415,6 +1415,7 @@ export function createTeam({ onPluginsChange } = {}) {
         return Boolean(snap.settings || snap.memory || isCovered(snap))
       },
       openSession: (id) => {
+        if (actions.isSettingsSaving?.()) return
         actions.closeSettings()
         actions.closeMemory()
         actions.openSession(id)

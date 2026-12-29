@@ -124960,6 +124960,7 @@ function SettingsShell(props) {
     preferences
   } = props;
   const settings = useUi((state) => state.settings);
+  const settingsSaving = useUi((state) => state.settingsSaving);
   const releaseNotes = useUi((state) => state.releaseNotes);
   const announcements = useUi((state) => state.announcements);
   const roster = useRoster((value) => value);
@@ -124981,9 +124982,10 @@ function SettingsShell(props) {
   const seen = (0, import_react131.useRef)(step);
   (0, import_react131.useEffect)(() => {
     const appeared = seen.current === void 0 && step !== void 0;
+    if (appeared && settings && settingsSaving) return;
     seen.current = step;
     if (appeared && settings) actions?.closeSettings?.();
-  }, [step, settings]);
+  }, [step, settings, settingsSaving]);
   const complete = (id) => {
     finishOnboarding();
     setCompleted((previous) => previous.has(id) ? previous : /* @__PURE__ */ new Set([...previous, id]));
@@ -125091,7 +125093,7 @@ function SettingsShell(props) {
       onRefresh: () => actions.refreshAnnouncements?.(true),
       onClose: () => actions.closeAnnouncements?.()
     }), document.body)) : null,
-    step !== void 0 ? renderSlot("settings.onboarding", {
+    step !== void 0 && !(settings && settingsSaving) ? renderSlot("settings.onboarding", {
       stepId: step.id,
       explicit: requested !== void 0,
       complete: () => complete(step.id),
