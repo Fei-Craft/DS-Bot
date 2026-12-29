@@ -1754,7 +1754,7 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
       set scrollTop(value) { if (!conversation().props.hidden) savedTop = value },
       get scrollHeight() { return conversation().props.hidden ? 0 : 2000 },
       get clientHeight() { return conversation().props.hidden ? 0 : 500 },
-      querySelector: () => ({}),
+      querySelector: selector => selector === ':scope > .dsb-column' ? {} : null,
     }
     const resizeCallbacks = new Set()
     const simulateResize = () => { for (const resize of resizeCallbacks) resize() }

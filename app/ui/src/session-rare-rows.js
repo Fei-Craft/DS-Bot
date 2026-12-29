@@ -1,7 +1,7 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
@@ -538,10 +538,40 @@ function findClassicRow(flow, key) {
   return Array.from(flow?.children ?? []).find(el => (el.dataset.btVrow ?? el.dataset.btClassicRow) === key)
 }
 
+// Only committed transitions need a layout read. React takes the snapshot
+// while the old process steps and their neighbours are still mounted.
+class ClassicPageSnapshot extends Component {
+  getSnapshotBeforeUpdate() { return this.props.page?.capture() ?? null }
+  componentDidUpdate(_prev, _state, snapshot) {
+    if (!this.props.page) return
+    this.cancel()
+    this.props.page.setSnapshot(snapshot, callback => {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = null
+        callback()
+      })
+    })
+  }
+  cancel() {
+    if (this.frame != null) cancelAnimationFrame(this.frame)
+    this.frame = null
+  }
+  componentWillUnmount() { this.cancel() }
+  render() { return null }
+}
+
 export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
   const timeline = projectClassicRows(settled, isVisible)
   const rows = timeline.rows
+  const locate = (key, previousRows) => {
+    const index = rows.findIndex(row => row.key === key)
+    if (index >= 0) return index
+    // Prepending part of a turn may join a process group to an earlier group.
+    const before = previousRows.find(row => row.key === key)
+    const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
+    return rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
+  }
   return {
     settled: rows,
     clocks: timeline.clocks,
@@ -557,6 +587,37 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       if (el?.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
       return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
     },
+    planPage(previous, { sessionId, headSeq, showThinking, virtualActive }, anchor, scrollerRef, captureViewportAnchor) {
+      if (previous?.sessionId !== sessionId || !(virtualActive || previous.virtualActive)) return null
+      const prepended = headSeq !== null && headSeq < previous.headSeq
+      if (previous.virtualActive && !prepended && previous.showThinking === showThinking) return null
+      let index = virtualActive && anchor?.rowKey ? locate(anchor.rowKey, previous.rows) : -1
+      let rowViewportTop = anchor?.rowViewportTop ?? anchor?.viewportTop
+      if (virtualActive && index < 0 && anchor?.rowKey) {
+        // A thinking-only row can disappear. Keep its successor in the window
+        // so the pre-commit snapshot can restore its exact screen position.
+        const start = previous.rows.findIndex(row => row.key === anchor.rowKey)
+        const remaining = new Map(rows.map((row, i) => [row.key, i]))
+        for (let i = start + 1; start >= 0 && i < previous.rows.length; i += 1) {
+          index = remaining.get(previous.rows[i].key) ?? -1
+          if (index >= 0) break
+        }
+        rowViewportTop = 0
+      }
+      // On chunk recovery this component mounts for the first time. Its
+      // ungrouped fallback already recorded the last scroll position.
+      let snapshot = !previous.virtualActive && index >= 0 ? this.pageAnchor(rows[index].key, anchor) : null
+      let schedule
+      return {
+        position: index >= 0 ? { index, rowViewportTop } : null,
+        capture: () => this.capturePageAnchor(scrollerRef?.current, null, previous.rows, captureViewportAnchor),
+        setSnapshot(value, requestFrame) {
+          snapshot = value
+          schedule = requestFrame
+        },
+        restore: (...args) => snapshot?.restore(...args, schedule),
+      }
+    },
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
       let processBody
       let anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), body => {
@@ -567,13 +628,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       const rowEl = anchor?.rowEl ?? anchor?.el
       const key = rowEl?.dataset?.btVrow ?? rowEl?.dataset?.btClassicRow
       if (!key) return null
-      let index = rows.findIndex(row => row.key === key)
-      if (index < 0) {
-        // Prepending part of a turn may join a process group to an earlier group.
-        const before = previousRows.find(row => row.key === key)
-        const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
-        index = rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
-      }
+      let index = locate(key, previousRows)
       if (index < 0) {
         // Hiding thinking can remove the entire process. Keep the next visible row at its own offset.
         const viewport = scroller.getBoundingClientRect()
@@ -590,12 +645,12 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         }
         if (index < 0) return null
       }
+      return this.pageAnchor(rows[index].key, anchor, processBody)
+    },
+    pageAnchor(anchorKey, anchor, processBody) {
       const rowViewportTop = anchor.rowViewportTop ?? anchor.viewportTop
-      const anchorKey = rows[index].key
       return {
-        index,
-        rowViewportTop,
-        restore(node, nextFlow, applyScrollDrift) {
+        restore(node, nextFlow, applyScrollDrift, schedule) {
           const row = findClassicRow(nextFlow, anchorKey)
           if (!row) return false
           // The new page can turn a previously fitting process into a separate scroll area.
@@ -616,9 +671,9 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
             }
             // Leaving the virtual window restores content-visibility: auto.
             // Let intrinsic heights settle, but never undo a subsequent scroll.
-            if (remaining > 0 && stableFrames < 3) {
+            if (schedule && remaining > 0 && stableFrames < 3) {
               const top = node.scrollTop
-              requestAnimationFrame(() => {
+              schedule(() => {
                 if (target.isConnected && row.dataset.btClassicRow === anchorKey
                   && row.dataset.btRowSession === session && node.scrollTop === top) align(remaining - 1)
               })
@@ -662,6 +717,8 @@ function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMo
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
+  page,
+  following,
   visibleCommitted,
   committedClocks,
   live,
@@ -678,5 +735,7 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   ), [baseRowProps, visibleCommitted, committedClocks, overrides, virtualActive, renderRows])
   // Keep the same keyed wrapper when a streamed tool becomes a committed row.
   const liveElements = renderClassicGrouped(live, liveClocks, rowProps, renderRows, overrides, 'live')
-  return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)
+  return h(Fragment, null,
+    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}:${following}`, page }),
+    ...committedElements, ...bottomSpacer, ...liveElements)
 })

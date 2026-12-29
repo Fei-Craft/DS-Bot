@@ -2151,7 +2151,7 @@ function pickInnerAnchor(row, scrollerTop, scrollerBottom, canAnchorProcessStep)
 
 function anchorIdentityOf(el) {
   if (!el) return {}
-  const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || undefined
+  const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || el.dataset?.btClassicRow
   const rowSession = rowSessionOf(el)
   const msgEl = el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
   const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
@@ -2791,7 +2791,7 @@ export function SessionTranscript({
   // during `messageJump`/`jumpPinned`, or `<= VIRTUAL_THRESHOLD` before crossing 48 rows) so
   // `virtualActive: false -> true` always holds the reader's exact reading row across DOM remount.
   useEffect(() => {
-    if (canVirtualize || classic) return undefined
+    if (canVirtualize) return undefined
     const scroller = scrollerRef?.current
     if (!scroller) return undefined
     const flow = scroller.querySelector?.(TRANSCRIPT_FLOW)
@@ -2813,7 +2813,6 @@ export function SessionTranscript({
   const wasVirtualActiveRef = useRef(virtualActive)
   const prevTopRef = useRef(emptyPrevTop())
   const previousClassicRef = useRef(null)
-  const classicHeadSeq = classic ? log?.events?.[0]?.seq : undefined
   const canLoadEarlierParts = typeof actions?.earlier === 'function'
   const leadingPartStartIndex = useMemo(
     () => findLeadingPartStartIndex(rowParts.committed, classic),
@@ -2842,16 +2841,14 @@ export function SessionTranscript({
   const visibleTurnTailsRef = useRef(visibleTurnTails)
   visibleTurnTailsRef.current = visibleTurnTails
   const earliestSeq = Number.isFinite(log?.events?.[0]?.seq) ? log.events[0].seq : null
+  const classicView = classic && { sessionId, headSeq: earliestSeq, rows: displayCommitted, showThinking, virtualActive }
   const holdPendingRestoreTop = restorePendingRef.current && activeMetrics.scrollTop > 0
     && (scrollerRef?.current?.scrollTop ?? 0) === 0
-  // Hiding thinking can remove the virtual window itself. Capture from the old
-  // DOM while both the outgoing row and its visible neighbours are still mounted.
-  const previousClassic = previousClassicRef.current
-  const classicAnchor = classicSplit && !following && !holdPendingRestoreTop && !forceEarlierParts && !forceFullMount
-    && previousClassic?.sessionId === sessionId && (virtualActive || wasVirtualActiveRef.current)
-    && (!wasVirtualActiveRef.current || classicHeadSeq < previousClassic.headSeq || previousClassic.showThinking !== showThinking)
-    ? classicSplit.capturePageAnchor(scrollerRef?.current, null, previousClassic.rows, captureViewportAnchor)
+  // Only the row index and offset are needed to choose the next window.
+  const classicPage = !following && !holdPendingRestoreTop && !forceEarlierParts && !forceFullMount
+    ? classicSplit?.planPage(previousClassicRef.current, classicView, anchorRef.current, scrollerRef, captureViewportAnchor)
     : null
+  const classicAnchor = classicPage?.position
   const virtualLayout = useMemo(() => {
     if (!virtualActive) return null
     const rows = displayCommitted
@@ -2944,7 +2941,7 @@ export function SessionTranscript({
       // restoring a cached `initialScrollTop`, so we do not overwrite it with `scroller.scrollTop = 0`
       // on frame 1), read live scrollTop and virtual origin together so `relScroll` and `offsets` share one frame.
       const reenteringVirtual = enteringVirtual && mountedSessionRef.current === sessionId
-      const needsLiveMetrics = wasFollowingRef.current || heightsDirtyRef.current || !activeMetrics.scrollTopSynced || reenteringVirtual
+      const needsLiveMetrics = !classicAnchor && (wasFollowingRef.current || heightsDirtyRef.current || !activeMetrics.scrollTopSynced || reenteringVirtual)
       const scroller = scrollerRef?.current
       const liveFlow = needsLiveMetrics ? scroller?.querySelector?.(TRANSCRIPT_FLOW) : null
       const effectiveTop = needsLiveMetrics && !holdPendingRestoreTop
@@ -3185,7 +3182,7 @@ export function SessionTranscript({
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
-    const classicAnchored = !hidden && classicAnchor?.restore(scroller, flow, applyScrollDrift)
+    const classicAnchored = !hidden && classicPage?.restore(scroller, flow, applyScrollDrift)
     // Run `onTailHydrated` first so cached scroll restore or `dmChat.loadEarlier` (`keep.current`)
     // runs before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
     const hydratedResult = !preparing && !classicDeferring && typeof onTailHydrated === 'function'
@@ -3316,7 +3313,7 @@ export function SessionTranscript({
     } else {
       prevTopRef.current = emptyPrevTop()
       pendingPrependShiftRef.current = emptyShift()
-      if (!classic && !preparing && !hidden && scroller && flow && !isFollowingTail(scroller)) {
+      if (!preparing && !hidden && scroller && flow && !isFollowingTail(scroller)) {
         anchorRef.current = captureViewportAnchor(scroller, flow)
       } else {
         anchorRef.current = null
@@ -3324,9 +3321,9 @@ export function SessionTranscript({
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
     if (classic && (virtualActive || !canVirtualize)) {
-      previousClassicRef.current = { sessionId, headSeq: classicHeadSeq, rows: displayCommitted, showThinking }
+      previousClassicRef.current = classicView
     }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, hasReadableRows, showThinking, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, classicAnchor, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, hasReadableRows, showThinking, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, earliestSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, classicPage, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -3699,6 +3696,8 @@ export function SessionTranscript({
   const historyElements = classic
     ? [h(ClassicGroupedRows, {
       key: '__classic_rows',
+      page: classicPage,
+      following,
       // Keep the loaded transcript readable if the grouping chunk is still loading or fails.
       fallback: () => renderTranscriptRows({
         ...rowProps,
