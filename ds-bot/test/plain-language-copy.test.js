@@ -944,6 +944,7 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
     location: { href: 'http://127.0.0.1:4123/' },
     performance: { now: () => 0, getEntriesByType: type => (type === 'resource' ? resourceEntries : []) },
     URL,
+    URLSearchParams,
     setTimeout,
     clearTimeout,
     console,

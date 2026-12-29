@@ -45918,6 +45918,66 @@ function reorderIdList(ids, dragId, targetId, pos) {
   return next;
 }
 
+// src/client/chunk-retry.js
+function bustImportUrl(url, attempt = 0) {
+  const raw = String(url ?? "");
+  if (!raw || attempt <= 0) return raw;
+  const hashIdx = raw.indexOf("#");
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : "";
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const queryIdx = withoutHash.indexOf("?");
+  if (queryIdx < 0) return `${withoutHash}?retry=${attempt}${hash}`;
+  const base = withoutHash.slice(0, queryIdx);
+  const params = new URLSearchParams(withoutHash.slice(queryIdx + 1));
+  params.set("retry", String(attempt));
+  return `${base}?${params.toString()}${hash}`;
+}
+function toChunkRegExp(chunkPattern) {
+  if (!chunkPattern) return null;
+  if (typeof chunkPattern === "string") {
+    const escaped = chunkPattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, "i");
+  }
+  return chunkPattern;
+}
+function findChunkUrl(error, chunkPattern) {
+  const pattern = toChunkRegExp(chunkPattern);
+  if (!pattern) return null;
+  const msg = String(error?.message ?? error ?? "");
+  const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
+  for (const candidate of urlMatches) {
+    if (pattern.test(candidate)) return candidate;
+  }
+  try {
+    const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
+    for (let i = entries3.length - 1; i >= 0; i -= 1) {
+      const name = String(entries3[i]?.name ?? "");
+      if (pattern.test(name)) return name;
+    }
+  } catch {
+  }
+  return null;
+}
+function createChunkLoader(importFn, chunkPattern, importUrl = (url) => import(
+  /* @vite-ignore */
+  url
+)) {
+  let lastFailedUrl = null;
+  return (attempt = 0) => {
+    const chunkUrl = attempt > 0 && chunkPattern ? lastFailedUrl || findChunkUrl(null, chunkPattern) : null;
+    const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null;
+    const importBusted = (url = bustedUrl) => url ? importUrl(url) : null;
+    const run2 = () => {
+      if (bustedUrl && importFn.length === 0) return importBusted(bustedUrl);
+      return importFn({ attempt, bustedUrl, importBusted });
+    };
+    return Promise.resolve().then(run2).catch((err) => {
+      lastFailedUrl = findChunkUrl(err, chunkPattern) || lastFailedUrl;
+      throw err;
+    });
+  };
+}
+
 // src/client/reload-action.js
 init_i18n();
 var hostListeners = /* @__PURE__ */ new Set();
@@ -94511,55 +94571,22 @@ function TeamSidebar(props) {
     shown === "hidden" ? null : (0, import_react82.createElement)(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content)
   );
 }
-var UPDATE_POPOVER_CHUNK_RE = /\/update-popover(?:-[^/?#]+)?\.js(?:$|[?#])/i;
-function findUpdatePopoverUrl(error) {
-  const msg = String(error?.message ?? error ?? "");
-  for (const candidate of msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []) {
-    if (UPDATE_POPOVER_CHUNK_RE.test(candidate)) return candidate;
-  }
-  try {
-    const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
-    for (let i = entries3.length - 1; i >= 0; i -= 1) {
-      const name = String(entries3[i]?.name ?? "");
-      if (UPDATE_POPOVER_CHUNK_RE.test(name)) return name;
-    }
-  } catch {
-  }
-  return null;
-}
-function bustUpdatePopoverUrl(url, attempt) {
-  if (!url || attempt <= 0) return url;
-  try {
-    const parsed = new URL(url, typeof location !== "undefined" ? location.href : void 0);
-    parsed.searchParams.set("retry", String(attempt));
-    return parsed.href;
-  } catch {
-    const hashIdx = url.indexOf("#");
-    const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
-    const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
-    const sep = base.includes("?") ? "&" : "?";
-    return `${base}${sep}retry=${attempt}${hash}`;
-  }
-}
 function createUpdatePopoverLoader(importChunk = () => Promise.resolve().then(() => (init_update_popover(), update_popover_exports)), importUrl = (url) => import(
   /* @vite-ignore */
   url
 )) {
+  const loadChunk = createChunkLoader(importChunk, "update-popover", importUrl);
   let inflight = null;
   let attempt = 0;
-  let lastFailedUrl = null;
   return () => {
     if (!inflight) {
-      const chunkUrl = attempt > 0 ? lastFailedUrl || findUpdatePopoverUrl(null) : null;
-      const bustedUrl = chunkUrl ? bustUpdatePopoverUrl(chunkUrl, attempt) : null;
-      inflight = Promise.resolve().then(() => bustedUrl ? importUrl(bustedUrl) : importChunk()).then((mod) => {
+      inflight = Promise.resolve().then(() => loadChunk(attempt)).then((mod) => {
         const view = mod?.UpdatePopover ?? null;
         if (!view) {
           throw new Error("UpdatePopover module did not export UpdatePopover");
         }
         return view;
       }).catch((error) => {
-        lastFailedUrl = findUpdatePopoverUrl(error) || lastFailedUrl;
         attempt += 1;
         inflight = null;
         throw error;

@@ -150,7 +150,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
         ? null
         : scheduleIdlePreload(() => {
             arm()
-          })
+          }, 1500)
       document.addEventListener('mouseup', onSelectEvent)
       document.addEventListener('keyup', onSelectEvent)
       return () => {

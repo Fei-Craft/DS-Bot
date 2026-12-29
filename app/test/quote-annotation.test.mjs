@@ -100,6 +100,7 @@ const sandbox = {
   requestAnimationFrame: window.requestAnimationFrame,
   cancelAnimationFrame: window.cancelAnimationFrame,
   URL,
+  URLSearchParams,
   Blob,
   File: globalThis.File,
   localStorage: window.localStorage,
@@ -916,11 +917,19 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
   // 2. Lazy wrapper ignores right-click mouseup and Control/ContextMenu/F10 keyup, and suppresses mount capture if contextmenu fired before idle preload.
   const origRIC = window.requestIdleCallback
   const origCIC = window.cancelIdleCallback
+  const origSandboxSetTimeout = sandbox.setTimeout
+  const origSandboxClearTimeout = sandbox.clearTimeout
   const origPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
   let scheduledIdle = null
+  let scheduledTimer = null
+  let scheduledDelay = null
+  sandbox.setTimeout = (cb, ms) => { scheduledTimer = cb; scheduledDelay = ms; return 41 }
+  sandbox.clearTimeout = () => { scheduledTimer = null }
   window.requestIdleCallback = cb => { scheduledIdle = cb; return 42 }
   window.cancelIdleCallback = () => { scheduledIdle = null }
+  sandbox.requestIdleCallback = window.requestIdleCallback
+  sandbox.cancelIdleCallback = window.cancelIdleCallback
   const lazyView = mountDom(React.createElement(LazyTextSelectionOverlay, {
     sessionId: 's-rc-2',
     containerRef: { current: container },
@@ -930,6 +939,7 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     useRoster: select => select({ byId: { 's-rc-2': { id: 'bot-1' } }, roomsById: {} }),
   }))
   try {
+    assert.equal(scheduledDelay, 1500, 'idle preload should preserve 1500ms cold-start delay')
     // Mac Ctrl+click where Control is released BEFORE mouseup (mouseup.ctrlKey === false)
     // must not arm the lazy wrapper or clear skipMountCaptureRef.
     await React.act(async () => {
@@ -965,6 +975,7 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     // Even if idle preload subsequently mounts the overlay while the native context menu is open,
     // mount capture and a trailing ctrlKey:false mouseup must stay suppressed.
     await React.act(async () => {
+      scheduledTimer?.()
       scheduledIdle?.()
       await new Promise(resolve => setImmediate(resolve))
     })
@@ -983,6 +994,10 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     lazyView.unmount()
     if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
     else delete navigator.platform
+    sandbox.setTimeout = origSandboxSetTimeout
+    sandbox.clearTimeout = origSandboxClearTimeout
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
     window.requestIdleCallback = origRIC
     window.cancelIdleCallback = origCIC
     window.getSelection = previousSelection
@@ -1066,8 +1081,14 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
     const RetryableWrapper = createLazyTextSelectionOverlay(StubOverlay)
 
     let scheduledIdle = null
+    let scheduledTimer = null
+    let scheduledDelay = null
+    const origSandboxSetTimeout = sandbox.setTimeout
+    const origSandboxClearTimeout = sandbox.clearTimeout
     const origSandboxRIC = sandbox.requestIdleCallback
     const origSandboxCIC = sandbox.cancelIdleCallback
+    sandbox.setTimeout = (cb, ms) => { scheduledTimer = cb; scheduledDelay = ms; return 98 }
+    sandbox.clearTimeout = () => { scheduledTimer = null }
     sandbox.requestIdleCallback = cb => { scheduledIdle = cb; return 99 }
     sandbox.cancelIdleCallback = () => { scheduledIdle = null }
     window.requestIdleCallback = sandbox.requestIdleCallback
@@ -1077,6 +1098,9 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       containerRef: { current: container },
     }))
     try {
+      assert.equal(scheduledDelay, 1500, 'idle preload timer should wait 1500ms before arming idle callback')
+      assert.equal(typeof scheduledTimer, 'function', 'idle preload delay timer should be scheduled')
+      scheduledTimer()
       assert.equal(typeof scheduledIdle, 'function', 'idle preload should be scheduled')
       await React.act(async () => {
         scheduledIdle()
@@ -1096,6 +1120,8 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       assert.equal(renderedCount, 1, 'subsequent selection after failed preload must recover and mount overlay')
     } finally {
       failView.unmount()
+      sandbox.setTimeout = origSandboxSetTimeout
+      sandbox.clearTimeout = origSandboxClearTimeout
       sandbox.requestIdleCallback = origSandboxRIC
       sandbox.cancelIdleCallback = origSandboxCIC
     }

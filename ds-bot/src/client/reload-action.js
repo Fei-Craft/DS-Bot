@@ -4,6 +4,7 @@
 // Reload directly when no unsent attachments exist; otherwise ask explicit confirmation first.
 import { flushDrafts, hasKeptDraftFiles, hasUnpersistedDraftTexts } from './draft-keep.js'
 import { t } from './i18n.js'
+export { bustImportUrl, createChunkLoader } from './chunk-retry.js'
 
 const hostListeners = new Set()
 const reloadGuards = new Set()

@@ -2,8 +2,9 @@
 // inside React's lazy payload. Reused by engine-settings-bridge, right-panel terminal,
 // settings-entry-lazy, and settings-pages-lazy.
 import { createElement as h, lazy, Suspense, useRef } from 'react'
-import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
-import { bustImportUrl } from './import-url.js'
+import { createChunkLoader, requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
+
+export { createChunkLoader }
 
 /**
  * Flush any debounced composer drafts into browser storage synchronously before
@@ -12,63 +13,6 @@ import { bustImportUrl } from './import-url.js'
  */
 export function reloadWindowSafely(options) {
   return requestWindowReload(options)
-}
-
-function toChunkRegExp(chunkPattern) {
-  if (!chunkPattern) return null
-  if (typeof chunkPattern === 'string') {
-    const escaped = chunkPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, 'i')
-  }
-  return chunkPattern
-}
-
-function findChunkUrl(error, chunkPattern) {
-  const pattern = toChunkRegExp(chunkPattern)
-  if (!pattern) return null
-  const msg = String(error?.message ?? error ?? '')
-  const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
-  for (const candidate of urlMatches) {
-    if (pattern.test(candidate)) return candidate
-  }
-  try {
-    const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const name = String(entries[i]?.name ?? '')
-      if (pattern.test(name)) return name
-    }
-  } catch {
-    // Ignore restricted performance API environments.
-  }
-  return null
-}
-
-/**
- * Wraps a dynamic `import()` function so retries on attempt > 0 bust the module cache URL
- * when the failed chunk URL is discoverable from the error or performance resource timeline.
- *
- * - For 0-arg thunks (`() => import('./chunk.js')`), automatically imports the busted URL.
- * - For parameterized custom loaders (`(ctx) => ...`), always invokes `importFn` with
- *   `{ attempt, bustedUrl, importBusted }` so sibling chunk imports and style installation
- *   are never bypassed on retry.
- */
-export function createChunkLoader(importFn, chunkPattern) {
-  let lastFailedUrl = null
-  return (attempt = 0) => {
-    const chunkUrl = attempt > 0 && chunkPattern
-      ? (lastFailedUrl || findChunkUrl(null, chunkPattern))
-      : null
-    const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null
-    const importBusted = (url = bustedUrl) => (url ? import(/* @vite-ignore */ url) : null)
-    const run = () => {
-      if (bustedUrl && importFn.length === 0) return importBusted(bustedUrl)
-      return importFn({ attempt, bustedUrl, importBusted })
-    }
-    return Promise.resolve().then(run).catch((err) => {
-      lastFailedUrl = findChunkUrl(err, chunkPattern) || lastFailedUrl
-      throw err
-    })
-  }
 }
 
 /**
