@@ -1286,20 +1286,36 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.ok(overflowPod.querySelector('.bt-goal-bar'), 'goal pod renders inside overflow tray')
   assert.ok(overflowPod.querySelector('.bt-mw-island-bar'), 'member-work pod renders inside overflow tray')
 
-  // Pressing Escape closes the overflow tray.
+  // Pressing Escape while focus is inside an overflow pod closes the tray and returns focus to +N more.
+  const overflowGoalBtn = document.querySelector('.bt-island-pod-item[data-pod-id="goal"] button')
+  assert.ok(overflowGoalBtn, 'overflow goal pod contains a focusable button')
+  overflowGoalBtn.focus()
+  assert.equal(document.activeElement, overflowGoalBtn, 'focus enters overflow pod button')
   await act(async () => {
     document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
   assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'Escape closes overflow tray')
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, true, 'goal pod returns to hidden state')
+  assert.equal(document.activeElement, document.querySelector('button.bt-island-more'), 'Escape returns focus to +N more trigger button')
 
-  // Opening again and clicking outside closes the overflow tray.
+  // Clicking +N more to collapse while focus is inside an overflow pod also returns focus to +N more.
   await act(async () => { document.querySelector('button.bt-island-more').click() })
   assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'))
+  overflowGoalBtn.focus()
+  assert.equal(document.activeElement, overflowGoalBtn)
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'clicking +N more closes overflow tray')
+  assert.equal(document.activeElement, document.querySelector('button.bt-island-more'), 'toggleOverflow returns focus to +N more trigger button')
+
+  // Opening again and clicking outside closes the overflow tray without hijacking focus to +N more.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'))
+  overflowGoalBtn.focus()
   await act(async () => {
     document.body.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
   })
   assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'outside pointerdown closes overflow tray')
+  assert.notEqual(document.activeElement, document.querySelector('button.bt-island-more'), 'outside pointerdown does not steal focus back to +N more')
 
   // ResizeObserver publishes --bt-island-height when collapsed, ignores taller .bt-head siblings,
   // and ignores open expansions.
@@ -1419,6 +1435,46 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   await act(async () => { await Promise.resolve() })
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '74px', 're-measures real height once suspended pod child mounts')
   assert.equal(document.body.hasAttribute('data-bt-island-measured'), true, 'marks measured once pod child renders')
+
+  // While a panel is open, a background podRows change (1 -> 2) must keep the last measured
+  // --bt-island-height instead of clearing to body[data-bt-goal] fallback; once the panel
+  // closes, MutationObserver re-measures the new 2-row collapsed height.
+  const onePodProps = (uiState) => ({
+    ...props(uiState),
+    useConnection: hook({ status: 'connected' }),
+    useWork: hook({ bots: {}, rooms: {}, approvals: [] }),
+    useComputer: hook({ asks: {}, leases: [] }),
+  })
+  await act(async () => { root.render(h(RealHeaderPill, onePodProps({}))) })
+  const onePodIsland = document.querySelector('.bt-island')
+  let bgHeight = 76
+  onePodIsland.getBoundingClientRect = () => ({ height: bgHeight })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 'measures 1-row collapsed height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true)
+  // Open goal panel, then add a second pod (connection) in the background (podRows 1 -> 2).
+  await act(async () => { root.render(h(RealHeaderPill, onePodProps({ goalOpen: 'r1' }))) })
+  bgHeight = 360
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({ goalOpen: 'r1' }),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+  })
+  assert.equal(onePodIsland.hasAttribute('data-open'), true, 'island remains open during background podRows change')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 'preserves last measured height while panel is open even when podRows changes')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true, 'keeps data-bt-island-measured while panel is open')
+  // Close panel -> re-measures 2-row collapsed height without padding jump while open.
+  bgHeight = 108
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({}),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+    await delay(0)
+  })
+  assert.equal(onePodIsland.hasAttribute('data-open'), false)
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 're-measures updated 2-row collapsed height once panel closes')
 
   // Narrow .bt-head width tracking sets data-bt-head-width only while memoryNotice is active.
   let headWidth = 520

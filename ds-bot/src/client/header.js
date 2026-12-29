@@ -739,7 +739,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
   const headRef = useRef(null)
-  const measuredPodRowsRef = useRef(0)
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
   // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
   // padding and top fade track the real island height without jumping when panels open.
@@ -751,7 +750,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     const body = document.body
     if (!head || !body?.style) return undefined
     const clearMeasured = () => {
-      measuredPodRowsRef.current = 0
       body.style.removeProperty('--bt-island-height')
       if (body.dataset) delete body.dataset.btIslandMeasured
     }
@@ -767,23 +765,21 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         return
       }
       if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
-        if (measuredPodRowsRef.current !== podRows) clearMeasured()
         return
       }
       // While a lazy pod chunk is still suspended (<Suspense fallback={null}>),
       // its .bt-island-pod-item wrapper has no rendered child yet; keep the
-      // body[data-bt-goal] fallback instead of stamping a partial/top-only height.
+      // body[data-bt-goal] fallback (or last collapsed measurement) instead of
+      // stamping a partial/top-only height.
       if (podRows > 0 && typeof island.querySelectorAll === 'function') {
         const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
         if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
-          if (measuredPodRowsRef.current !== podRows) clearMeasured()
           return
         }
       }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0
       const height = Math.ceil(targetHeight)
       if (height <= 0) return
-      measuredPodRowsRef.current = podRows
       const next = `${height}px`
       if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
         body.style.setProperty('--bt-island-height', next)
@@ -858,7 +854,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
   }, [memoryNotice])
   useEffect(() => () => {
-    measuredPodRowsRef.current = 0
     if (typeof document === 'undefined') return
     document.body?.style?.removeProperty?.('--bt-island-height')
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured

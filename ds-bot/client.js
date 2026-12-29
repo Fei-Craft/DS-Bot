@@ -35379,10 +35379,10 @@ function IslandPager({ count, index, onStep, onSelect = null, label = "", keyboa
 function IslandDismiss({ island, close }) {
   const closeRef = (0, import_react14.useRef)(close);
   closeRef.current = close;
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND });
+  useEscape(() => closeRef.current?.("escape"), true, { priority: ESCAPE_PRIORITY.ISLAND });
   (0, import_react14.useEffect)(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.();
+      if (!island.current?.contains(event.target)) closeRef.current?.("outside");
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
@@ -35405,6 +35405,7 @@ function DynamicIsland({
   dataAttrs = null
 }) {
   const island = (0, import_react14.useRef)(null);
+  const moreBtnRef = (0, import_react14.useRef)(null);
   const leaveTimer = (0, import_react14.useRef)(null);
   const [hoveredState, setHoveredState] = (0, import_react14.useState)(null);
   const [overflowState, setOverflowState] = (0, import_react14.useState)(null);
@@ -35463,12 +35464,23 @@ function DynamicIsland({
       setHovered(false);
     }, 180);
   } : void 0;
-  const handleClose = () => {
+  const restoreOverflowFocus = () => {
+    const root = island.current;
+    const active2 = typeof document !== "undefined" ? document.activeElement : null;
+    if (!root || !active2 || active2 === moreBtnRef.current) return;
+    const inOverflowPod = typeof active2.closest === "function" ? Boolean(active2.closest(".bt-island-pod-item[data-overflow]")) : false;
+    if (inOverflowPod && root.contains(active2)) {
+      moreBtnRef.current?.focus?.();
+    }
+  };
+  const handleClose = (reason) => {
+    if (reason === "escape" && showOverflowPanel) restoreOverflowFocus();
     setOverflowOpen(false);
     onClose?.();
   };
   const toggleOverflow = () => {
     if (showOverflowPanel) {
+      restoreOverflowFocus();
       setOverflowOpen(false);
       if (overflowPodOpen) onClose?.();
       return;
@@ -35477,6 +35489,7 @@ function DynamicIsland({
     setOverflowOpen(true);
   };
   const overflowChip = hasOverflow ? (0, import_react14.createElement)("button", {
+    ref: moreBtnRef,
     type: "button",
     className: "bt-island-chip bt-island-more",
     "aria-expanded": showOverflowPanel,
@@ -132792,7 +132805,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [podRows]);
   const headRef = (0, import_react139.useRef)(null);
-  const measuredPodRowsRef = (0, import_react139.useRef)(0);
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
   (0, import_react139.useEffect)(() => {
     if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
@@ -132800,7 +132812,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     const body = document.body;
     if (!head || !body?.style) return void 0;
     const clearMeasured = () => {
-      measuredPodRowsRef.current = 0;
       body.style.removeProperty("--bt-island-height");
       if (body.dataset) delete body.dataset.btIslandMeasured;
     };
@@ -132816,20 +132827,17 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         return;
       }
       if (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]")) {
-        if (measuredPodRowsRef.current !== podRows) clearMeasured();
         return;
       }
       if (podRows > 0 && typeof island.querySelectorAll === "function") {
         const visiblePodItems = Array.from(island.querySelectorAll(".bt-island-pod-item:not([hidden])"));
         if (visiblePodItems.length === 0 || visiblePodItems.some((item) => item.childElementCount === 0 && !item.textContent)) {
-          if (measuredPodRowsRef.current !== podRows) clearMeasured();
           return;
         }
       }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0;
       const height = Math.ceil(targetHeight);
       if (height <= 0) return;
-      measuredPodRowsRef.current = podRows;
       const next = `${height}px`;
       if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
         body.style.setProperty("--bt-island-height", next);
@@ -132898,7 +132906,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [memoryNotice]);
   (0, import_react139.useEffect)(() => () => {
-    measuredPodRowsRef.current = 0;
     if (typeof document === "undefined") return;
     document.body?.style?.removeProperty?.("--bt-island-height");
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;

@@ -217,10 +217,10 @@ export function IslandPager({ count, index, onStep, onSelect = null, label = '',
 function IslandDismiss({ island, close }) {
   const closeRef = useRef(close)
   closeRef.current = close
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeRef.current?.('escape'), true, { priority: ESCAPE_PRIORITY.ISLAND })
   useEffect(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.()
+      if (!island.current?.contains(event.target)) closeRef.current?.('outside')
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
@@ -252,6 +252,7 @@ export function DynamicIsland({
   dataAttrs = null,
 }) {
   const island = useRef(null)
+  const moreBtnRef = useRef(null)
   const leaveTimer = useRef(null)
   const [hoveredState, setHoveredState] = useState(null)
   const [overflowState, setOverflowState] = useState(null)
@@ -304,12 +305,25 @@ export function DynamicIsland({
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
 
-  const handleClose = () => {
+  const restoreOverflowFocus = () => {
+    const root = island.current
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (!root || !active || active === moreBtnRef.current) return
+    const inOverflowPod = typeof active.closest === 'function'
+      ? Boolean(active.closest('.bt-island-pod-item[data-overflow]'))
+      : false
+    if (inOverflowPod && root.contains(active)) {
+      moreBtnRef.current?.focus?.()
+    }
+  }
+  const handleClose = (reason) => {
+    if (reason === 'escape' && showOverflowPanel) restoreOverflowFocus()
     setOverflowOpen(false)
     onClose?.()
   }
   const toggleOverflow = () => {
     if (showOverflowPanel) {
+      restoreOverflowFocus()
       setOverflowOpen(false)
       if (overflowPodOpen) onClose?.()
       return
@@ -320,6 +334,7 @@ export function DynamicIsland({
 
   const overflowChip = hasOverflow
     ? h('button', {
+      ref: moreBtnRef,
       type: 'button',
       className: 'bt-island-chip bt-island-more',
       'aria-expanded': showOverflowPanel,
