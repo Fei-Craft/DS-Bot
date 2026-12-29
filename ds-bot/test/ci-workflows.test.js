@@ -2218,6 +2218,214 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(addOverrideIdx >= 0 && watchChecksIdx > addOverrideIdx, 'cut-release.yml auto_publish must apply review/override before watching PR checks')
   })
 
+  it('refreshes review/approved (remove then re-add) on pure base-branch sync so PR merge guard timeline verification stays bound to liveHeadSha', async () => {
+    const { findValidLabelActorFromTimeline } = await import(pathToFileURL(join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs')).href)
+    const triageWf = loadWorkflow('pr-triage-labels.yml')
+    const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
+    assert.ok(triageScript.length > 0)
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+    const runTriageScript = new AsyncFunction('github', 'context', 'core', 'require', triageScript)
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'dsb-triage-pure-sync-'))
+    const emptyGitConfig = join(tmpRoot, 'empty.gitconfig')
+    writeFileSync(emptyGitConfig, '')
+    const originRepo = join(tmpRoot, 'origin')
+    mkdirSync(originRepo, { recursive: true })
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: emptyGitConfig,
+      GIT_TERMINAL_PROMPT: '0',
+    }
+    const g = (args) => {
+      const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+        cwd: originRepo,
+        encoding: 'utf8',
+        env: gitEnv,
+      })
+      assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+
+    try {
+      g(['init', '-b', 'dev'])
+      g(['config', 'user.email', 'test@example.com'])
+      g(['config', 'user.name', 'Test'])
+      writeFileSync(join(originRepo, 'base.txt'), 'v1\n')
+      g(['add', '.'])
+      g(['commit', '-m', 'base 1'])
+
+      // Create PR branch from base 1 and add PR commit (approvedSha)
+      g(['checkout', '-b', 'pr-branch'])
+      writeFileSync(join(originRepo, 'feature.txt'), 'feature\n')
+      g(['add', '.'])
+      g(['commit', '-m', 'feat: add feature'])
+      const approvedSha = g(['rev-parse', 'HEAD'])
+
+      // Advance dev (base 2) without conflicting with feature.txt
+      g(['checkout', 'dev'])
+      writeFileSync(join(originRepo, 'base.txt'), 'v2\n')
+      g(['add', '.'])
+      g(['commit', '-m', 'base 2'])
+
+      // Pure base sync merge on PR branch (liveHeadSha)
+      g(['checkout', 'pr-branch'])
+      g(['merge', '--no-edit', 'dev'])
+      const liveHeadSha = g(['rev-parse', 'HEAD'])
+      g(['update-ref', 'refs/pull/4200/head', liveHeadSha])
+
+      async function runPureScenario({ action, headSha, initialLabels }) {
+        const labels = new Set(initialLabels)
+        const ops = []
+        const github = {
+          rest: {
+            issues: {
+              async listLabelsOnIssue() {
+                return { data: [...labels].map((name) => ({ name })) }
+              },
+              async removeLabel({ name }) {
+                ops.push({ op: 'remove', name })
+                labels.delete(name)
+              },
+              async addLabels({ labels: toAdd }) {
+                ops.push({ op: 'add', labels: [...toAdd] })
+                for (const name of toAdd) labels.add(name)
+              },
+              listComments() {},
+              listEventsForTimeline() {},
+            },
+            pulls: {
+              async get() {
+                return {
+                  data: {
+                    number: 4200,
+                    state: 'open',
+                    base: { ref: 'dev' },
+                    head: { sha: headSha },
+                  },
+                }
+              },
+              listReviews() {},
+            },
+          },
+          async paginate(fn) {
+            if (fn === github.rest.issues.listComments) {
+              return [
+                {
+                  id: 101,
+                  user: { type: 'User', login: 'reviewer-user' },
+                  author_association: 'COLLABORATOR',
+                  created_at: '2026-12-20T10:00:00Z',
+                  body: `Review: approved\nReviewer: Codex @ ${approvedSha.slice(0, 12)}`,
+                },
+              ]
+            }
+            return []
+          },
+        }
+        const context = {
+          repo: { owner: 'Fei-Craft', repo: 'DS-Bot' },
+          eventName: 'pull_request_target',
+          payload: {
+            action,
+            pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+          },
+        }
+        const core = { info() {}, warning() {}, error() {} }
+        const nodeRequire = createRequire(import.meta.url)
+        const realPath = nodeRequire('node:path')
+        const realCp = nodeRequire('node:child_process')
+        const req = (id) => {
+          if (id === 'node:path') {
+            return {
+              ...realPath,
+              resolve: (...parts) =>
+                parts.length === 1 && parts[0] === 'scripts/check-pure-base-sync.mjs'
+                  ? join(REPO_ROOT, 'scripts', 'check-pure-base-sync.mjs')
+                  : realPath.resolve(...parts),
+            }
+          }
+          if (id === 'node:child_process') {
+            return {
+              ...realCp,
+              spawnSync: (cmd, args, opts) => {
+                const patchedArgs = args
+                  .filter((a) => a !== '--filter=blob:none')
+                  .map((a) => {
+                    if (a === 'protocol.file.allow=never') return 'protocol.file.allow=always'
+                    if (a === 'https://github.com/Fei-Craft/DS-Bot.git') return originRepo
+                    return a
+                  })
+                const patchedOpts = opts?.env
+                  ? { ...opts, env: { ...opts.env, GIT_CONFIG_GLOBAL: emptyGitConfig } }
+                  : opts
+                return realCp.spawnSync(cmd, patchedArgs, patchedOpts)
+              },
+            }
+          }
+          return nodeRequire(id)
+        }
+        await runTriageScript(github, context, core, req)
+        return { remaining: [...labels].sort(), ops }
+      }
+
+      // 1. Pure base sync on synchronize strips review/override and removes + re-adds review/approved
+      const pureSync = await runPureScenario({
+        action: 'synchronize',
+        headSha: liveHeadSha,
+        initialLabels: ['agent/codex', 'review/approved', 'review/override', 'reviewed-by/codex'],
+      })
+      assert.deepEqual(pureSync.remaining, ['agent/codex', 'review/approved', 'reviewed-by/codex'])
+      const removeApprovedIdx = pureSync.ops.findIndex((o) => o.op === 'remove' && o.name === 'review/approved')
+      const addApprovedIdx = pureSync.ops.findIndex((o) => o.op === 'add' && o.labels.includes('review/approved'))
+      assert.ok(removeApprovedIdx >= 0, 'pure base sync must remove stale review/approved before re-applying')
+      assert.ok(addApprovedIdx > removeApprovedIdx, 'pure base sync must re-add review/approved after removing it')
+      assert.ok(
+        pureSync.ops.some((o) => o.op === 'remove' && o.name === 'review/override'),
+        'pure base sync must still strip review/override',
+      )
+
+      // Resulting timeline passes PR merge guard's head-SHA timeline check (requireAfterHeadCommit: true)
+      const timelineAfterPureSync = [
+        { event: 'committed', sha: approvedSha },
+        { event: 'labeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:00:05Z' },
+        { event: 'committed', sha: liveHeadSha },
+        { event: 'unlabeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:05:00Z' },
+        { event: 'labeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:05:01Z' },
+      ]
+      const timelineVerdict = findValidLabelActorFromTimeline({
+        events: timelineAfterPureSync,
+        targetLabel: 'review/approved',
+        headSha: liveHeadSha,
+        requireAfterHeadCommit: true,
+      })
+      assert.equal(timelineVerdict.ok, true, 'refreshed review/approved after pure base sync must satisfy requireAfterHeadCommit')
+
+      // 2. approvedSha === liveHeadSha on synchronize also refreshes review/approved, while reopened preserves without churning
+      g(['update-ref', 'refs/pull/4200/head', approvedSha])
+      const syncSameHead = await runPureScenario({
+        action: 'synchronize',
+        headSha: approvedSha,
+        initialLabels: ['agent/codex', 'review/approved', 'reviewed-by/codex'],
+      })
+      assert.deepEqual(syncSameHead.remaining, ['agent/codex', 'review/approved', 'reviewed-by/codex'])
+      assert.deepEqual(syncSameHead.ops, [
+        { op: 'remove', name: 'review/approved' },
+        { op: 'add', labels: ['review/approved'] },
+      ])
+
+      const reopenedSameHead = await runPureScenario({
+        action: 'reopened',
+        headSha: approvedSha,
+        initialLabels: ['agent/codex', 'review/approved', 'reviewed-by/codex'],
+      })
+      assert.deepEqual(reopenedSameHead.remaining, ['agent/codex', 'review/approved', 'reviewed-by/codex'])
+      assert.deepEqual(reopenedSameHead.ops, [])
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
   it('enforces top-level read-only permissions across all workflows and isolates write jobs in release.yml, cut-release.yml, and pr-triage-labels.yml', () => {
     const workflowFiles = readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f)).sort()
     assert.ok(workflowFiles.length >= 10, `expected at least 10 workflow files, found ${workflowFiles.length}`)
