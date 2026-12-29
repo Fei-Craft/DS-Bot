@@ -2498,6 +2498,10 @@ export function install(rt) {
         }
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         const failed = await saveForDelete(writeLease)
+        // A transient save failure leaves the deletion in memory for a later save to persist.
+        // Register the id for its after-hooks before any further await: a concurrent save can
+        // finish while the Session archives below run, and its onSaved flush must include it.
+        if (failed !== undefined) pendingAfterDelete.add(id)
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,
@@ -2507,10 +2511,7 @@ export function install(rt) {
             .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
-        if (failed !== undefined) {
-          pendingAfterDelete.add(id)
-          throw failed
-        }
+        if (failed !== undefined) throw failed
         for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
