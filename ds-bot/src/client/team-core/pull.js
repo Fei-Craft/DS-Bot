@@ -7,7 +7,7 @@ import { batchSources, deepEqual, shareMap, shareScopedMap } from '../sources.js
 import { indexRoster } from './roster.js'
 import { persistPrefs } from './store.js'
 
-const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
+const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'workers', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
 const COMPUTER_MAP_KEYS = new Set(['bots', 'asks', 'holds'])
 
 function hasNonTailRosterDiff(changed, prevTails) {
