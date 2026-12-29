@@ -2667,7 +2667,7 @@ describe('finding the team', () => {
     const realRename = disk.promises.rename
     t.mock.method(disk.promises, 'rename', async (src, dst) => {
       if (typeof src === 'string' && src.includes('.import-') && dst === join(to2, 'bot')) {
-        throw new Error('simulated swap failure')
+        throw Object.assign(new Error('simulated swap failure'), { code: 'EBUSY' })
       }
       if (typeof src === 'string' && src.includes('bot-backup-') && dst === join(to2, 'bot')) {
         throw new Error('simulated restore failure')
@@ -2686,10 +2686,67 @@ describe('finding the team', () => {
       }
     }, /simulated restore failure/)
     assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught?.code, 'EBUSY', 'combined rollbackFailed error preserves cause error.code')
     assert.ok(typeof caught?.journalPath === 'string' && existsSync(caught.journalPath), 'journal persisted on rollback failure')
     const journal = readJson(caught.journalPath)
     assert.equal(journal.status, 'rollback-failed')
     assert.ok(Array.isArray(journal.restoreErrors) && journal.restoreErrors.length > 0)
     assert.ok(Array.isArray(journal.backupPaths) && journal.backupPaths.length > 0)
+  })
+
+  test('replace: true commitKeys persists journal immediately on backup and marks restoreOnly when inner restore fails', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-commit-keys-restore-only-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'bot', '.keep'), 'ok')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old' } }, rooms: {} }))
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant:\n    value: host-only\n')
+
+    const targetCreds = join(to, '.credentials.yaml')
+    const realRename = disk.promises.rename
+    let journalBeforeStagedRename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof src === 'string' && src.includes('.import-') && dst === targetCreds) {
+        // Journal must already record keysBackupDir right after rename(target, saved).
+        const journalFile = readdirSync(to).find(name => name.startsWith('.import-journal-'))
+        if (journalFile !== undefined) journalBeforeStagedRename = readJson(join(to, journalFile))
+        // Simulate a concurrent file appearing at target before staged rename fails.
+        writeFileSync(targetCreds, 'concurrent-external-credentials')
+        throw Object.assign(new Error('simulated key rename EBUSY'), { code: 'EBUSY' })
+      }
+      if (typeof src === 'string' && src.includes('-keys') && dst === targetCreds) {
+        throw Object.assign(new Error('simulated key restore EPERM'), { code: 'EPERM' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithKeyRestoreFail } = await import('../src/import.mjs?commit-keys-restore-only')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithKeyRestoreFail({ from, to, workspace, replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /simulated key restore EPERM/)
+
+    assert.ok(journalBeforeStagedRename?.keysBackupDir, 'journal persisted keysBackupDir immediately after rename(target, saved)')
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught?.code, 'EBUSY')
+    assert.equal(readFileSync(targetCreds, 'utf8'), 'concurrent-external-credentials', 'outer rollback must not delete target when marked restoreOnly')
+    const journal = readJson(caught.journalPath)
+    assert.equal(journal.status, 'rollback-failed')
+    assert.equal(journal.keys.some(entry => entry.target === targetCreds && entry.restoreOnly === true), true)
+    assert.ok(existsSync(join(journal.keysBackupDir, '.credentials.yaml')), 'original key backup preserved in keysBackupDir')
   })
 })

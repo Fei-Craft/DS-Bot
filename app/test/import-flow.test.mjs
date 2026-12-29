@@ -375,3 +375,28 @@ test('aborted copy preserves rollbackError when rollback fails', async () => {
   assert.equal(result.outcome, 'gone')
   assert.equal(result.rollbackError, rollbackErr)
 })
+
+test('non-aborted copy with rollbackFailed returns gone + rollbackError without showing importFailed', async () => {
+  let tries = 0
+  const rollbackErr = Object.assign(new Error('EBUSY (failed to restore backup)'), {
+    code: 'EBUSY',
+    rollbackFailed: true,
+    restoreErrors: ['failed to restore backup from /tmp/bot-backup-1: EPERM'],
+    backupPaths: ['/tmp/bot-backup-1'],
+    journalPath: '/tmp/.import-journal-1.json',
+  })
+  const { io, cards, answer } = harness({
+    copy: async () => {
+      tries += 1
+      throw rollbackErr
+    },
+  })
+  const run = new ImportFlow({ ...io, replace: true }).run()
+  await tick()
+  answer('copy')
+  const result = await run
+  assert.equal(result.outcome, 'gone')
+  assert.equal(result.rollbackError, rollbackErr)
+  assert.equal(tries, 1, 'must not retry when rollbackFailed is set')
+  assert.equal(cards.some(card => card.kind === 'importFailed'), false, 'must not show importFailed card claiming team is unchanged')
+})

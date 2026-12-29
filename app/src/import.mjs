@@ -487,7 +487,7 @@ async function prepareKeys(from, to, stage) {
   return { keys, keptKeys, planned }
 }
 
-async function commitKeys(stage, planned, rollback) {
+async function commitKeys(stage, planned, rollback, onJournal) {
   const kept = []
   for (const { name, staged, target, replaceExisting } of planned) {
     let saved
@@ -501,6 +501,7 @@ async function commitKeys(stage, planned, rollback) {
         await mkdir(dirname(saved), { recursive: true })
         await rename(target, saved)
         rollback.keysBackedUp = true
+        await onJournal?.()
       }
       try {
         await rename(staged, target)
@@ -509,12 +510,15 @@ async function commitKeys(stage, planned, rollback) {
           try {
             await rename(saved, target)
           } catch {
-            rollback.keys.push({ target, saved })
+            // Keep track of the un-restored backup without deleting `target` during rollback.
+            rollback.keys.push({ target, saved, restoreOnly: true })
+            await onJournal?.()
           }
         }
         throw error
       }
       rollback.keys.push({ target, saved })
+      await onJournal?.()
     } else {
       if (replaceExisting && existsSync(target) && (name !== '.credentials.yaml' || !(await onlyHostRecords(target)))) {
         kept.push(name)
@@ -1030,6 +1034,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
           const message = error instanceof Error ? error.message : String(error)
           const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
           const combined = new Error(`${message} (failed to restore model settings at ${modelPatch.target}: ${restoreMessage})`, { cause: error })
+          if (typeof error?.code === 'string') combined.code = error.code
           combined.rollbackFailed = true
           combined.restoreErrors = [`failed to restore model settings at ${modelPatch.target}: ${restoreMessage}`]
           throw combined
@@ -1075,7 +1080,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       ...(rollback.sessionsBackedUp ? { sessionsBackupDir: rollback.sessionsBackupDir } : {}),
       sessions: rollback.sessions.map(({ target, saved, restoreOnly }) => ({ target, saved, ...(restoreOnly ? { restoreOnly } : {}) })),
       ...(rollback.keysBackedUp ? { keysBackupDir: rollback.keysBackupDir } : {}),
-      keys: rollback.keys.map(({ target, saved }) => ({ target, saved })),
+      keys: rollback.keys.map(({ target, saved, restoreOnly }) => ({ target, saved, ...(restoreOnly ? { restoreOnly } : {}) })),
       ...extra,
     })
   }
@@ -1096,8 +1101,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       rollback.botBackedUp = true
       await persistJournal('in-progress')
     }
-    const newlyKept = await commitKeys(stage, plannedKeys, rollback)
-    if (rollback.keysBackedUp) await persistJournal('in-progress')
+    const newlyKept = await commitKeys(stage, plannedKeys, rollback, () => persistJournal('in-progress'))
     await recordNewlyKeptKeys(summary, stage, newlyKept)
     await moveSessionDirs(stage, to, sessions, signal, rollback, () => persistJournal('in-progress'))
     signal?.throwIfAborted()
@@ -1165,8 +1169,10 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     }
     let keysRestoreFailed = false
     for (let i = rollback.keys.length - 1; i >= 0; i -= 1) {
-      const { target, saved } = rollback.keys[i]
-      await rm(target, { force: true }).catch(() => {})
+      const { target, saved, restoreOnly } = rollback.keys[i]
+      if (!restoreOnly) {
+        await rm(target, { force: true }).catch(() => {})
+      }
       if (saved !== undefined) {
         try {
           await rename(saved, target)
@@ -1194,6 +1200,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       await persistJournal('rollback-failed', { restoreErrors, backupPaths })
       const message = error instanceof Error ? error.message : String(error)
       const combined = new Error(`${message} (${restoreErrors.join('; ')})`, { cause: error })
+      if (typeof error?.code === 'string') combined.code = error.code
       combined.rollbackFailed = true
       combined.restoreErrors = restoreErrors
       combined.backupPaths = backupPaths

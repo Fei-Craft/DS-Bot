@@ -1336,6 +1336,10 @@ async function importStep(mine) {
     if (result.outcome !== 'pick') break
     if (await importElsewhere(signal)) return undefined
   }
+  if (result?.rollbackError !== undefined) {
+    await showImportRollbackError(result.rollbackError)
+    return undefined
+  }
   if (result.outcome === 'gone' || signal.aborted || mine !== attempt) return undefined
   importOffer = undefined
   saveLocations(where)
@@ -2209,6 +2213,28 @@ async function importTeamFromSettings() {
   return true
 }
 
+async function showImportRollbackError(rollbackError) {
+  console.error('DS Bot: import rollback failed:', rollbackError)
+  if (shell.isSessionEnding()) return
+  const parts = [rollbackError instanceof Error ? rollbackError.message : String(rollbackError)]
+  if (Array.isArray(rollbackError?.restoreErrors) && rollbackError.restoreErrors.length > 0 && !parts[0].includes(rollbackError.restoreErrors[0])) {
+    parts.push(...rollbackError.restoreErrors)
+  }
+  if (Array.isArray(rollbackError?.backupPaths) && rollbackError.backupPaths.length > 0) {
+    parts.push(`Backup: ${rollbackError.backupPaths.join(', ')}`)
+  }
+  if (typeof rollbackError?.journalPath === 'string' && rollbackError.journalPath !== '') {
+    parts.push(`Journal: ${rollbackError.journalPath}`)
+  }
+  const ownerWin = owner()
+  const box = { type: 'error', title: 'DS Bot', message: 'DS Bot', detail: parts.join('\n'), buttons: [tx('btn.ok')] }
+  if (ownerWin !== undefined && !ownerWin.isDestroyed()) {
+    await dialog.showMessageBox(ownerWin, box).catch(() => {})
+  } else {
+    await dialog.showMessageBox(box).catch(() => {})
+  }
+}
+
 async function runImportFromSettings(offer, workspace) {
   const signal = copyAbort.signal
   const where = { dataDir: places.dataDir, workspace }
@@ -2260,12 +2286,10 @@ async function runImportFromSettings(offer, workspace) {
       importFlow = undefined
     }
     if (result?.rollbackError !== undefined) {
-      console.error('DS Bot: settings import rollback failed:', result.rollbackError)
-      const ownerWin = owner()
-      if (!shell.isSessionEnding() && ownerWin !== undefined && !ownerWin.isDestroyed()) {
-        const detail = result.rollbackError instanceof Error ? result.rollbackError.message : String(result.rollbackError)
-        await dialog.showMessageBox(ownerWin, { type: 'error', title: 'DS Bot', message: 'DS Bot', detail, buttons: [tx('btn.ok')] }).catch(() => {})
-      }
+      await showImportRollbackError(result.rollbackError)
+      // Do not silently relaunch into a partially replaced or missing bot directory;
+      // leave backups and the transaction journal intact for manual recovery.
+      return
     }
     if (result?.outcome === 'copied') {
       startWindow.done('import')

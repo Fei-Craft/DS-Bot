@@ -261,11 +261,11 @@ export class ImportFlow {
         this.#setCopy({ step: 3, steps: [checkedStep, { ...this.#copyCard.steps[1], a: of === '…' ? this.#copyCard.steps[1].a : of }, {}], fraction: 0, eta: null }, true)
         return { outcome: 'copied', summary }
       } catch (error) {
-        // A quit or another start: the copy stopped at a safe point and nothing of it stays,
-        // unless rollback itself failed, in which case surface the failure to the caller.
-        if (io.signal.aborted) {
-          return error?.rollbackFailed ? { outcome: 'gone', rollbackError: error } : { outcome: 'gone' }
-        }
+        // When rollback itself failed, never show the importFailed card (which claims the
+        // original team is unchanged) or allow retry; surface the failure to the caller.
+        if (error?.rollbackFailed) return { outcome: 'gone', rollbackError: error }
+        // A quit or another start: the copy stopped at a safe point and nothing of it stays.
+        if (io.signal.aborted) return { outcome: 'gone' }
         const message = error instanceof Error ? error.message : String(error)
         const next = await io.ask({ kind: 'importFailed', reason: io.reasonOf(error), log: message.split('\n'), ...(io.replace ? { replace: true } : {}) })
         if (next !== 'retry') return { outcome: next === 'startWithout' ? 'skipped' : 'gone' }
