@@ -84,6 +84,8 @@ export interface HelloAckPayload {
   authMode?: 'off' | 'optional' | 'required'
   authIssuer?: string
   accountId?: string
+  /** Optional desktop host device ID emitted by DirectHostLink for collision-safe upgrade probes. */
+  hostDeviceId?: string
 }
 
 export interface ConnectRequestPayload {
@@ -162,10 +164,14 @@ export interface EventPayload<TData = unknown> {
 }
 
 export interface TransportStats {
-  mode: 'Relay' | 'Disconnected'
+  mode: 'Relay' | 'Direct' | 'Plugin' | 'Disconnected' | (string & {})
   connected: boolean
   bytesSent: number
   bytesReceived: number
+  channelId?: string
+  channelType?: string
+  driver?: string
+  rttMs?: number
 }
 
 /** Keeps only the capabilities both sides offered, in the order this side offered them. */

@@ -1,4 +1,5 @@
-import { clearRelayCapacityProbeCache, extractHttpCapacityCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
+import type { ProbeReachableResult } from './channels.ts'
+import { clearRelayCapacityProbeCache, extractHttpCapacityCode, isAccountAuthError, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
 import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -23,6 +24,7 @@ import {
   type TransportStats,
 } from './frames.ts'
 import { fromBase64Url, toBase64Url } from './keys.ts'
+import { closeSocketWithHardDeadline } from './socket-close.ts'
 import { BaseTransport, type SecureHandshakeTransport, waitForRelayCapacity } from './transport.ts'
 
 export interface RelayTransportOptions {
@@ -46,6 +48,38 @@ export interface RelayTransportOptions {
   fetch?: typeof fetch
   /** Whether to run a throttled `/v1/auth-info` capacity probe after pre-open upgrade failures (default true). */
   probeCapacity?: boolean
+  /** Optional channel metadata reflected in `getStats()`. */
+  statsMeta?: {
+    mode?: TransportStats['mode']
+    channelId?: string
+    channelType?: string
+    driver?: string
+  }
+}
+
+export interface ProbeRelayEndpointOptions {
+  deviceId: string
+  identityKey: string
+  accessToken: string
+  expectedHostDeviceId?: string
+  accountToken?: string
+  getAccountToken?: () => string | undefined | Promise<string | undefined>
+  capabilities?: string[]
+  timeoutMs?: number
+  signal?: AbortSignal
+  createSocket?: (url: string) => WebSocket
+  now?: () => number
+}
+
+// Bounded grace window matching HostLink's Node 24 undici fix so an empty ErrorEvent
+// emitted immediately before CloseEvent never discards server close reason codes.
+const EMPTY_ERROR_CLOSE_GRACE_MS = 50
+
+function relayAbortedError(reason?: unknown): Error & { code: 'LINK_ABORTED' } {
+  return Object.assign(
+    new Error('Relay connection aborted', reason === undefined ? undefined : { cause: reason }),
+    { code: 'LINK_ABORTED' as const },
+  )
 }
 
 /** Client side of the Server's Relay: the Server only forwards ciphertext. */
@@ -87,7 +121,8 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
     this.options = options
   }
 
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw relayAbortedError(signal.reason)
     if (this.socket !== undefined || this.connecting) return
     const gen = ++this.connectGen
     let prefetchedToken: string | undefined = this.options.accountToken
@@ -99,17 +134,21 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           const finish = (err?: Error, value?: string) => {
             if (settled) return
             settled = true
-            if (this.abortPreConnect === onAbort) this.abortPreConnect = undefined
+            signal?.removeEventListener('abort', onSignalAbort)
+            if (this.abortPreConnect === onCloseAbort) this.abortPreConnect = undefined
             if (err !== undefined) reject(err)
             else resolve(value)
           }
-          const onAbort = () => finish(Object.assign(new Error('Relay connection closed'), { code: 'SERVER_UNREACHABLE' }))
-          this.abortPreConnect = onAbort
+          const onCloseAbort = () => finish(Object.assign(new Error('Relay connection closed'), { code: 'SERVER_UNREACHABLE' }))
+          const onSignalAbort = () => finish(relayAbortedError(signal?.reason))
+          this.abortPreConnect = onCloseAbort
+          signal?.addEventListener('abort', onSignalAbort, { once: true })
           void Promise.resolve()
             .then(() => this.options.getAccountToken!())
             .then(token => finish(undefined, token || this.options.accountToken))
             .catch(() => finish(undefined, this.options.accountToken))
         })
+        if (signal?.aborted) throw relayAbortedError(signal.reason)
         if (this.connectGen !== gen) {
           throw Object.assign(new Error('Relay connection closed'), { code: 'SERVER_UNREACHABLE' })
         }
@@ -118,6 +157,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         if (this.connectGen === gen) this.connecting = false
       }
     }
+    if (signal?.aborted) throw relayAbortedError(signal.reason)
     this.socket = this.options.createSocket?.(this.url) ?? new WebSocket(this.url)
     this.controlFrameLimits = {}
     this.relayCounter = 0
@@ -130,6 +170,11 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
     this.socket.binaryType = 'arraybuffer'
     let opened = false
     let upgradeError = false
+    let abortedBySignal = false
+    const onConnectSignalAbort = () => {
+      abortedBySignal = true
+      this.failConnection(relayAbortedError(signal?.reason))
+    }
     try {
       await new Promise<void>((resolve, reject) => {
         this.readyResolve = resolve
@@ -149,6 +194,13 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         let ended = false
         let suspendGraceUsed = false
         let watchdog: ReturnType<typeof setInterval> | undefined
+        let emptyErrorTimer: ReturnType<typeof setTimeout> | undefined
+        const clearEmptyErrorTimer = () => {
+          if (emptyErrorTimer !== undefined) {
+            clearTimeout(emptyErrorTimer)
+            emptyErrorTimer = undefined
+          }
+        }
         const detachHandlers = () => {
           socket.onopen = null
           socket.onmessage = null
@@ -158,6 +210,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         const endSocket = (reason?: Error, emit = true) => {
           if (ended) return
           ended = true
+          clearEmptyErrorTimer()
           detachHandlers()
           if (reason !== undefined) this.closeReason = reason
           socket.close()
@@ -174,10 +227,16 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           if (emit) this.emitClose()
         }
         this.endCurrent = endSocket
+        signal?.addEventListener('abort', onConnectSignalAbort, { once: true })
+        if (signal?.aborted) {
+          onConnectSignalAbort()
+          return
+        }
         this.lastHeard = Date.now()
         this.clearProbe()
         socket.onmessage = event => {
           if (!stale()) {
+            clearEmptyErrorTimer()
             this.lastHeard = Date.now()
             suspendGraceUsed = false
             this.clearProbe()
@@ -205,11 +264,18 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           if (stale()) return
           const httpCode = extractHttpCapacityCode(event)
           if (httpCode !== undefined) {
+            clearEmptyErrorTimer()
             this.failConnection(Object.assign(new Error(relayErrorMessage(httpCode)), { code: httpCode }))
             return
           }
           if (!opened) upgradeError = true
-          this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: 'SERVER_UNREACHABLE' }))
+          if (emptyErrorTimer !== undefined) return
+          emptyErrorTimer = setTimeout(() => {
+            emptyErrorTimer = undefined
+            if (stale() || ended) return
+            this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: 'SERVER_UNREACHABLE' }))
+          }, EMPTY_ERROR_CLOSE_GRACE_MS)
+          ;(emptyErrorTimer as { unref?: () => void }).unref?.()
         }
         socket.onclose = event => {
           if (ended) return
@@ -217,6 +283,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           // failConnection or close() cleared still has to report the close.
           if (this.socket !== undefined && stale()) return
           ended = true
+          clearEmptyErrorTimer()
           detachHandlers()
           if (watchdog !== undefined) clearInterval(watchdog)
           this.clearProbe()
@@ -278,6 +345,9 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         ;(watchdog as { unref?: () => void }).unref?.()
       })
     } catch (error) {
+      if (abortedBySignal || signal?.aborted) {
+        throw relayAbortedError(signal?.reason)
+      }
       if (upgradeError
         && this.connectGen === gen
         && (error as { code?: unknown })?.code === 'SERVER_UNREACHABLE'
@@ -286,21 +356,27 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         const onAbort = () => probeController.abort()
         this.connecting = true
         this.abortPreConnect = onAbort
+        signal?.addEventListener('abort', onAbort, { once: true })
         try {
           const probed = await probeRelayCapacity(this.url, {
             fetchFn: this.options.fetch,
             signal: probeController.signal,
             timeoutMs: Math.min(1_500, this.options.handshakeTimeoutMs ?? 10_000),
           })
+          if (signal?.aborted) throw relayAbortedError(signal.reason)
           if (probed !== undefined && this.connectGen === gen) {
             throw Object.assign(new Error(relayErrorMessage(probed)), { code: probed })
           }
         } finally {
+          signal?.removeEventListener('abort', onAbort)
           if (this.abortPreConnect === onAbort) this.abortPreConnect = undefined
           if (this.connectGen === gen) this.connecting = false
         }
       }
       throw error
+    } finally {
+      // Detach dial AbortSignal once connect() settles so a post-connect abort never drops a live socket.
+      signal?.removeEventListener('abort', onConnectSignalAbort)
     }
   }
 
@@ -419,7 +495,16 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
 
   getStats(): TransportStats {
     const connected = this.socket?.readyState === 1
-    return { mode: connected ? 'Relay' : 'Disconnected', connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived }
+    const meta = this.options.statsMeta
+    return {
+      mode: connected ? (meta?.mode ?? 'Relay') : 'Disconnected',
+      connected,
+      bytesSent: this.bytesSent,
+      bytesReceived: this.bytesReceived,
+      ...(meta?.channelId !== undefined ? { channelId: meta.channelId } : {}),
+      ...(meta?.channelType !== undefined ? { channelType: meta.channelType } : {}),
+      ...(meta?.driver !== undefined ? { driver: meta.driver } : {}),
+    }
   }
 
   private offeredCapabilities(): string[] {
@@ -542,7 +627,8 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
     // A socket that never became ready is ended quietly — its late close
     // event must not be reported as a dropped connection.
     const end = this.endCurrent
-    if (end !== undefined) { end(undefined, false); return }
+    const abortReason = (error as { code?: unknown })?.code === 'LINK_ABORTED' ? error : undefined
+    if (end !== undefined) { end(abortReason, false); return }
     this.socket?.close()
     this.socket = undefined
     this.connectionId = undefined
@@ -559,4 +645,213 @@ function toUint8Array(raw: unknown): Uint8Array | undefined {
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
   if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
   return undefined
+}
+
+/**
+ * Non-invasive read-only reachability probe (`hello -> hello.ack`, never `connect.request`).
+ * Safely distinguishes a live desktop `DirectHostLink` (`ds-bot-direct/*`) from a generic
+ * Relay Server without evicting or disturbing any active tunnel.
+ */
+export async function probeRelayEndpoint(
+  url: string,
+  options: ProbeRelayEndpointOptions,
+): Promise<ProbeReachableResult> {
+  const now = options.now ?? Date.now
+  const startedAt = now()
+  const elapsed = () => Math.max(0, now() - startedAt)
+  if (options.signal?.aborted) {
+    return { reachable: false, kind: 'relay-server', code: 'LINK_ABORTED', rttMs: 0 }
+  }
+  const timeoutMs = Math.max(100, options.timeoutMs ?? 3_000)
+  const deadline = startedAt + timeoutMs
+
+  let token = options.accountToken
+  if (options.getAccountToken !== undefined) {
+    const tokenTimeout = Math.max(100, deadline - now())
+    token = await new Promise<string | undefined>(resolve => {
+      let settled = false
+      const done = (value?: string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
+        resolve(value)
+      }
+      const onAbort = () => done(undefined)
+      const timer = setTimeout(() => done(options.accountToken), tokenTimeout)
+      ;(timer as { unref?: () => void }).unref?.()
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      void Promise.resolve()
+        .then(() => options.getAccountToken!())
+        .then(value => done(value || options.accountToken))
+        .catch(() => done(options.accountToken))
+    })
+    if (options.signal?.aborted) {
+      return { reachable: false, kind: 'relay-server', code: 'LINK_ABORTED', rttMs: elapsed() }
+    }
+  }
+
+  const remainingMs = deadline - now()
+  if (remainingMs <= 0) {
+    return { reachable: false, kind: 'relay-server', code: 'CONNECT_TIMEOUT', rttMs: elapsed() }
+  }
+
+  const offered = options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY]
+  return await new Promise<ProbeReachableResult>(resolve => {
+    let settled = false
+    let socket: WebSocket | undefined
+    let emptyErrorTimer: ReturnType<typeof setTimeout> | undefined
+    const finish = (result: ProbeReachableResult) => {
+      if (settled) return
+      settled = true
+      if (emptyErrorTimer !== undefined) {
+        clearTimeout(emptyErrorTimer)
+        emptyErrorTimer = undefined
+      }
+      clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onAbort)
+      if (socket !== undefined) {
+        socket.onopen = null
+        socket.onmessage = null
+        socket.onerror = null
+        socket.onclose = null
+        closeSocketWithHardDeadline(socket, 1000, 'probe', 500)
+      }
+      resolve(result)
+    }
+    const onAbort = () => finish({ reachable: false, kind: 'relay-server', code: 'LINK_ABORTED', rttMs: elapsed() })
+    const timer = setTimeout(
+      () => finish({ reachable: false, kind: 'relay-server', code: 'CONNECT_TIMEOUT', rttMs: elapsed() }),
+      remainingMs,
+    )
+    ;(timer as { unref?: () => void }).unref?.()
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      socket = options.createSocket?.(url) ?? new WebSocket(url)
+      socket.binaryType = 'arraybuffer'
+    } catch {
+      finish({ reachable: false, kind: 'relay-server', code: 'SERVER_UNREACHABLE', rttMs: elapsed() })
+      return
+    }
+
+    socket.onopen = () => {
+      if (settled || socket === undefined || socket.readyState !== 1) return
+      try {
+        socket.send(encodeControlFrame(createControlFrame('hello', {
+          role: 'client',
+          deviceId: options.deviceId,
+          identityKey: options.identityKey,
+          accessToken: options.accessToken,
+          ...(token ? { accountToken: token } : {}),
+          protocols: [PROTOCOL_VERSION],
+          capabilities: offered,
+        } satisfies HelloPayload)))
+      } catch {
+        finish({ reachable: false, kind: 'relay-server', code: 'SERVER_UNREACHABLE', rttMs: elapsed() })
+      }
+    }
+
+    socket.onmessage = event => {
+      if (settled) return
+      if (typeof event.data !== 'string') {
+        finish({ reachable: false, kind: 'relay-server', code: 'INVALID_MESSAGE', rttMs: elapsed() })
+        return
+      }
+      try {
+        const frame = decodeControlFrame(event.data)
+        if (frame.type === 'hello.ack') {
+          const payload = frame.payload as Partial<HelloAckPayload>
+          if (payload.protocol !== PROTOCOL_VERSION) {
+            finish({ reachable: false, kind: 'relay-server', code: 'UNSUPPORTED_PROTOCOL', rttMs: elapsed() })
+            return
+          }
+          const negotiated = acceptNegotiatedCapabilities(offered, payload.capabilities)
+          if (!negotiated.includes(RELAY_CAPABILITY)) {
+            finish({ reachable: false, kind: 'relay-server', code: 'UNSUPPORTED_PROTOCOL', rttMs: elapsed() })
+            return
+          }
+          const serverVersion = typeof payload.serverVersion === 'string' && payload.serverVersion.length > 0
+            ? payload.serverVersion
+            : undefined
+          const ackHostDeviceId = typeof payload.hostDeviceId === 'string' && payload.hostDeviceId.length > 0
+            ? payload.hostDeviceId
+            : undefined
+          const kind = serverVersion?.startsWith('ds-bot-direct/') ? 'direct-host' : 'relay-server'
+          if (options.expectedHostDeviceId !== undefined
+            && ackHostDeviceId !== undefined
+            && ackHostDeviceId !== options.expectedHostDeviceId) {
+            finish({
+              reachable: false,
+              kind,
+              rttMs: elapsed(),
+              ...(serverVersion !== undefined ? { serverVersion } : {}),
+              hostDeviceId: ackHostDeviceId,
+              code: 'PEER_IDENTITY_MISMATCH',
+            })
+            return
+          }
+          finish({
+            reachable: true,
+            kind,
+            rttMs: elapsed(),
+            ...(serverVersion !== undefined ? { serverVersion } : {}),
+            ...(ackHostDeviceId !== undefined ? { hostDeviceId: ackHostDeviceId } : {}),
+            authRequired: false,
+          })
+          return
+        }
+        if (frame.type === 'error' || frame.type === 'connect.rejected') {
+          const payload = frame.payload as { code?: unknown }
+          const code = typeof payload.code === 'string' && payload.code.length > 0 ? payload.code : 'SERVER_UNREACHABLE'
+          if (isAccountAuthError({ code })) {
+            finish({ reachable: true, kind: 'relay-server', rttMs: elapsed(), authRequired: true, code })
+            return
+          }
+          finish({ reachable: false, kind: 'relay-server', rttMs: elapsed(), code })
+        }
+      } catch {
+        finish({ reachable: false, kind: 'relay-server', code: 'INVALID_MESSAGE', rttMs: elapsed() })
+      }
+    }
+
+    socket.onerror = event => {
+      if (settled) return
+      const httpCode = extractHttpCapacityCode(event)
+      if (httpCode !== undefined) {
+        finish({
+          reachable: false,
+          kind: 'relay-server',
+          rttMs: elapsed(),
+          code: httpCode,
+        })
+        return
+      }
+      if (emptyErrorTimer !== undefined) return
+      emptyErrorTimer = setTimeout(() => {
+        emptyErrorTimer = undefined
+        finish({
+          reachable: false,
+          kind: 'relay-server',
+          rttMs: elapsed(),
+          code: 'SERVER_UNREACHABLE',
+        })
+      }, EMPTY_ERROR_CLOSE_GRACE_MS)
+      ;(emptyErrorTimer as { unref?: () => void }).unref?.()
+    }
+
+    socket.onclose = event => {
+      const reasonCode = relayErrorCodeFromText((event as { reason?: unknown } | undefined)?.reason)
+      if (reasonCode !== undefined && isAccountAuthError({ code: reasonCode })) {
+        finish({ reachable: true, kind: 'relay-server', rttMs: elapsed(), authRequired: true, code: reasonCode })
+        return
+      }
+      finish({
+        reachable: false,
+        kind: 'relay-server',
+        rttMs: elapsed(),
+        code: reasonCode ?? 'SERVER_UNREACHABLE',
+      })
+    }
+  })
 }
