@@ -4044,7 +4044,9 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   // (fail-closed) unless the caller explicitly supplies a proven psKind. Only PS strict `+`/`+=`
   // evaluation reads PS_VAR_KIND_STORE, so POSIX variable behavior is completely unchanged.
   const applyWriteTaint = () => {
-    if (!name.startsWith('env:')) setPsVarKind(map, name, psKind ?? 'unknown')
+    // Conditional writes union old and new values (branch may not execute): never certify positive
+    // 'string'/'numeric' taint from RHS; always force 'unknown' so strict `+` fails closed.
+    if (!name.startsWith('env:')) setPsVarKind(map, name, conditional ? 'unknown' : (psKind ?? 'unknown'))
   }
   const existing = getLocalVarEntry(map, name)
   if (existing === undefined && localVarTrackedCount(map) >= 64) {
@@ -4940,7 +4942,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       if (!isEnvStore && powerShell) {
         const afterVals = getLocalVarEntryCI(localVars, psRawName.toLowerCase()) ?? []
         const pureStrings = afterVals.length > 0 && afterVals.every(v => typeof v === 'string')
-        const kind = pureStrings && res.numeric ? 'numeric' : (pureStrings && res.kind === 'string' ? 'string' : 'unknown')
+        const kind = conditional ? 'unknown' : (pureStrings && res.numeric ? 'numeric' : (pureStrings && res.kind === 'string' ? 'string' : 'unknown'))
         setPsVarKind(localVars, psRawName, kind)
       }
     } else {
