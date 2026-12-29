@@ -5027,6 +5027,15 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
   assert.equal(typeof loaded.default, 'function')
   assert.equal(loadCalls, 2, 'Retry must re-invoke chunk loader instead of reusing cached rejection')
 
+  // After DynamicIsland recovers via Retry, IslandNotice (still at its own attempt=0)
+  // must resolve from the shared chunk loader without issuing a fresh attempt-0 import.
+  const noticeElAfterRecovery = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  const noticeRetryable = noticeElAfterRecovery.props.children[0].props.children[0]
+  const noticeLazy = noticeRetryable.type(noticeRetryable.props)
+  const loadedNotice = await noticeLazy.type._factory()
+  assert.equal(typeof loadedNotice.default, 'function')
+  assert.equal(loadCalls, 2, 'IslandNotice must reuse the shared recovered island module instead of requesting attempt-0 again')
+
   // IslandPod and shown IslandNotice also wrap in local compact ChatErrorBoundary with onRetry.
   const podEl = callWithHooks(IslandPod, { label: 'Status' }, [])
   assert.equal(podEl.props.name, 'island-pod')

@@ -56,14 +56,14 @@ function GoalRing({ view }) {
 function GoalBar({ view, open, room, actions }) {
   const hasTitle = Boolean(view.title)
   const detailLabel = open ? view.stateLabel : view.barLabel
+  const primaryLabel = hasTitle ? view.title : detailLabel
   const stageDetail = hasTitle && detailLabel && detailLabel !== view.title ? detailLabel : ''
   const busy = view.faces.filter(face => face.working)
   return h('button', { type: 'button', className: 'bt-goal-bar', 'aria-expanded': open, onClick: () => actions.toggleGoal(room.id) },
     h(GoalRing, { view }),
     h('span', { className: 'bt-goal-label' },
-      hasTitle ? h('span', { className: 'bt-goal-title' }, view.title) : null,
-      stageDetail ? h('span', { className: 'bt-goal-stage' }, stageDetail) : null,
-      !hasTitle ? detailLabel : null),
+      primaryLabel ? h('span', { className: 'bt-goal-title' }, primaryLabel) : null,
+      stageDetail ? h('span', { className: 'bt-goal-stage' }, stageDetail) : null),
     busy.length > 0 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
       busy.slice(0, FACES_MAX).map(face => h('span', { key: face.bot.id, className: 'bt-goal-face' },
         h(BotMark, { bot: face.bot, size: 18, state: 'working' }))),
@@ -248,8 +248,95 @@ function useIslandStretch(id) {
   return ref
 }
 
+// Observe the collapsed .bt-island height and publish --bt-island-height so transcript
+// padding and top fade track the real island height without jumping when panels open.
+// Never stamp plain .bt-pill's 40px into inline CSS so body[data-bt-goal] fallbacks stay
+// active whenever the island first mounts expanded or while its lazy chunk is loading.
+function useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice }) {
+  const measuredSessionRef = useRef(null)
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
+    const head = headRef?.current
+    const body = document.body
+    if (!head || !body?.style) return undefined
+    const clearMeasured = () => {
+      measuredSessionRef.current = null
+      body.style.removeProperty('--bt-island-height')
+      if (body.dataset) delete body.dataset.btIslandMeasured
+    }
+    const targetOf = () => head.querySelector?.('.bt-island') ?? head
+    const measure = () => {
+      const island = head.querySelector?.('.bt-island')
+      if (!island) {
+        clearMeasured()
+        return
+      }
+      if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
+        return
+      }
+      if (podRows > 0 && typeof island.querySelectorAll === 'function') {
+        const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
+        if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredSessionRef.current !== sessionId) clearMeasured()
+          return
+        }
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0
+      const height = Math.ceil(targetHeight)
+      if (height <= 0) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
+        return
+      }
+      measuredSessionRef.current = sessionId
+      const next = `${height}px`
+      if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
+        body.style.setProperty('--bt-island-height', next)
+      }
+      if (body.dataset.btIslandMeasured !== '') {
+        body.dataset.btIslandMeasured = ''
+      }
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(head)
+    let observedTarget = targetOf()
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+    const syncTarget = () => {
+      const nextTarget = targetOf()
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget)
+        observedTarget = nextTarget
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+      }
+    }
+    const mo = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+        syncTarget()
+        measure()
+      })
+      : null
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ['data-open', 'data-morph', 'data-closing'],
+      childList: true,
+      subtree: true,
+    })
+    measure()
+    return () => {
+      ro.disconnect()
+      mo?.disconnect()
+    }
+  }, [headRef, sessionId, podRows, expanded, hasMemoryNotice])
+  useEffect(() => () => {
+    measuredSessionRef.current = null
+    if (typeof document === 'undefined') return
+    document.body?.style?.removeProperty?.('--bt-island-height')
+    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
+  }, [])
+}
+
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
-export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null }) {
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null, headRef = null, sessionId = null, podRows = 0, hasMemoryNotice = false }) {
   const hasApprovals = approvalPod !== null
   const hasTasks = taskPod !== null
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen
@@ -294,6 +381,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     onCloseExtra?.()
   }
   const expanded = goalExpanded || apvExpanded || taskExpanded || extraOpen
+  useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice })
   const inline = Boolean(pill) && pods.length === 1 && pods[0].inline === true
   const mark = useIslandStretch(inline ? pods[0].id : null)
   return h(DynamicIsland, {

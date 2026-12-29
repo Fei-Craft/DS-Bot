@@ -125935,6 +125935,7 @@ function GoalRing({ view }) {
 function GoalBar({ view, open, room: room2, actions }) {
   const hasTitle = Boolean(view.title);
   const detailLabel = open ? view.stateLabel : view.barLabel;
+  const primaryLabel = hasTitle ? view.title : detailLabel;
   const stageDetail = hasTitle && detailLabel && detailLabel !== view.title ? detailLabel : "";
   const busy = view.faces.filter((face2) => face2.working);
   return (0, import_react132.createElement)(
@@ -125944,9 +125945,8 @@ function GoalBar({ view, open, room: room2, actions }) {
     (0, import_react132.createElement)(
       "span",
       { className: "bt-goal-label" },
-      hasTitle ? (0, import_react132.createElement)("span", { className: "bt-goal-title" }, view.title) : null,
-      stageDetail ? (0, import_react132.createElement)("span", { className: "bt-goal-stage" }, stageDetail) : null,
-      !hasTitle ? detailLabel : null
+      primaryLabel ? (0, import_react132.createElement)("span", { className: "bt-goal-title" }, primaryLabel) : null,
+      stageDetail ? (0, import_react132.createElement)("span", { className: "bt-goal-stage" }, stageDetail) : null
     ),
     busy.length > 0 ? (0, import_react132.createElement)(
       "span",
@@ -126191,7 +126191,87 @@ function useIslandStretch(id) {
   }, [id]);
   return ref;
 }
-function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null }) {
+function useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice }) {
+  const measuredSessionRef = (0, import_react132.useRef)(null);
+  (0, import_react132.useEffect)(() => {
+    if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
+    const head = headRef?.current;
+    const body = document.body;
+    if (!head || !body?.style) return void 0;
+    const clearMeasured = () => {
+      measuredSessionRef.current = null;
+      body.style.removeProperty("--bt-island-height");
+      if (body.dataset) delete body.dataset.btIslandMeasured;
+    };
+    const targetOf = () => head.querySelector?.(".bt-island") ?? head;
+    const measure = () => {
+      const island = head.querySelector?.(".bt-island");
+      if (!island) {
+        clearMeasured();
+        return;
+      }
+      if (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]")) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured();
+        return;
+      }
+      if (podRows > 0 && typeof island.querySelectorAll === "function") {
+        const visiblePodItems = Array.from(island.querySelectorAll(".bt-island-pod-item:not([hidden])"));
+        if (visiblePodItems.length === 0 || visiblePodItems.some((item) => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredSessionRef.current !== sessionId) clearMeasured();
+          return;
+        }
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0;
+      const height = Math.ceil(targetHeight);
+      if (height <= 0) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured();
+        return;
+      }
+      measuredSessionRef.current = sessionId;
+      const next = `${height}px`;
+      if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
+        body.style.setProperty("--bt-island-height", next);
+      }
+      if (body.dataset.btIslandMeasured !== "") {
+        body.dataset.btIslandMeasured = "";
+      }
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(head);
+    let observedTarget = targetOf();
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
+    const syncTarget = () => {
+      const nextTarget = targetOf();
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget);
+        observedTarget = nextTarget;
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
+      }
+    };
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(() => {
+      syncTarget();
+      measure();
+    }) : null;
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ["data-open", "data-morph", "data-closing"],
+      childList: true,
+      subtree: true
+    });
+    measure();
+    return () => {
+      ro.disconnect();
+      mo?.disconnect();
+    };
+  }, [headRef, sessionId, podRows, expanded, hasMemoryNotice]);
+  (0, import_react132.useEffect)(() => () => {
+    measuredSessionRef.current = null;
+    if (typeof document === "undefined") return;
+    document.body?.style?.removeProperty?.("--bt-island-height");
+    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;
+  }, []);
+}
+function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null, headRef = null, sessionId = null, podRows = 0, hasMemoryNotice = false }) {
   const hasApprovals = approvalPod !== null;
   const hasTasks = taskPod !== null;
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen;
@@ -126234,6 +126314,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
     onCloseExtra?.();
   };
   const expanded = goalExpanded || apvExpanded || taskExpanded || extraOpen;
+  useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice });
   const inline = Boolean(pill) && pods.length === 1 && pods[0].inline === true;
   const mark2 = useIslandStretch(inline ? pods[0].id : null);
   return (0, import_react132.createElement)(DynamicIsland, {
@@ -127090,6 +127171,7 @@ function MemberWorkIslandPod({
       onToggle?.();
       return;
     }
+    onClose?.();
     if (model.kind === "dm") {
       actions.openSession?.(model.groups[0].room.id);
       return;
@@ -133180,6 +133262,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const pendingWorkers = !away && (room2 ? currentPart(room2) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0;
   const workersExpandable = pendingWorkers > 0;
   const [openExtraPod, setOpenExtraPod] = (0, import_react141.useState)(null);
+  const [islandResetSeq, setIslandResetSeq] = (0, import_react141.useState)(0);
+  const closeExtraPodAndOverflow = () => {
+    setOpenExtraPod(null);
+    setIslandResetSeq((seq) => seq + 1);
+  };
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
   (0, import_react141.useEffect)(() => {
@@ -133225,7 +133312,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       inline: true,
       count: pendingWorkers,
       fit: pendingWorkers,
-      node: ({ inline }) => (0, import_react141.createElement)(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod("workers"), onClose: () => setOpenExtraPod(null) }),
+      node: ({ inline }) => (0, import_react141.createElement)(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod("workers"), onClose: closeExtraPodAndOverflow }),
       announcement: `${t("Workers")} · ${pendingWorkers}`,
       live: "polite"
     } : null,
@@ -133300,7 +133387,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         botAwayWork,
         open: memberWorkOpen,
         onToggle: () => toggleExtraPod("member-work"),
-        onClose: () => setOpenExtraPod(null),
+        onClose: closeExtraPodAndOverflow,
         actions
       }),
       open: memberWorkOpen,
@@ -133326,7 +133413,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const headRef = (0, import_react141.useRef)(null);
   const pillRef = (0, import_react141.useRef)(null);
   const restorePillFocusRef = (0, import_react141.useRef)(false);
-  const measuredSessionRef = (0, import_react141.useRef)(null);
   const setPillNode = (0, import_react141.useCallback)((node) => {
     pillRef.current = node;
     if (!node || !restorePillFocusRef.current) return;
@@ -133343,82 +133429,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       restorePillFocusRef.current = false;
     }
   }, []);
-  const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
-  (0, import_react141.useEffect)(() => {
-    if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
-    const head = headRef.current;
-    const body = document.body;
-    if (!head || !body?.style) return void 0;
-    const clearMeasured = () => {
-      measuredSessionRef.current = null;
-      body.style.removeProperty("--bt-island-height");
-      if (body.dataset) delete body.dataset.btIslandMeasured;
-    };
-    if (!showIsland) {
-      clearMeasured();
-      return void 0;
-    }
-    const targetOf = () => head.querySelector?.(".bt-island") ?? head;
-    const measure = () => {
-      const island = head.querySelector?.(".bt-island");
-      if (!island) {
-        clearMeasured();
-        return;
-      }
-      if (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]")) {
-        if (measuredSessionRef.current !== sessionId) clearMeasured();
-        return;
-      }
-      if (podRows > 0 && typeof island.querySelectorAll === "function") {
-        const visiblePodItems = Array.from(island.querySelectorAll(".bt-island-pod-item:not([hidden])"));
-        if (visiblePodItems.length === 0 || visiblePodItems.some((item) => item.childElementCount === 0 && !item.textContent)) {
-          if (measuredSessionRef.current !== sessionId) clearMeasured();
-          return;
-        }
-      }
-      const targetHeight = island.getBoundingClientRect?.().height ?? 0;
-      const height = Math.ceil(targetHeight);
-      if (height <= 0) {
-        if (measuredSessionRef.current !== sessionId) clearMeasured();
-        return;
-      }
-      measuredSessionRef.current = sessionId;
-      const next = `${height}px`;
-      if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
-        body.style.setProperty("--bt-island-height", next);
-      }
-      if (body.dataset.btIslandMeasured !== "") {
-        body.dataset.btIslandMeasured = "";
-      }
-    };
-    const ro = new ResizeObserver(measure);
-    ro.observe(head);
-    let observedTarget = targetOf();
-    if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
-    const syncTarget = () => {
-      const nextTarget = targetOf();
-      if (nextTarget !== observedTarget) {
-        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget);
-        observedTarget = nextTarget;
-        if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
-      }
-    };
-    const mo = typeof MutationObserver === "function" ? new MutationObserver(() => {
-      syncTarget();
-      measure();
-    }) : null;
-    mo?.observe(head, {
-      attributes: true,
-      attributeFilter: ["data-open", "data-morph", "data-closing"],
-      childList: true,
-      subtree: true
-    });
-    measure();
-    return () => {
-      ro.disconnect();
-      mo?.disconnect();
-    };
-  }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice]);
   const hasMemoryHold = memoryHold.focused || memoryHold.hovered;
   const prevMemoryFocusedRef = (0, import_react141.useRef)(false);
   const prevShowIslandRef = (0, import_react141.useRef)(showIsland);
@@ -133477,12 +133487,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       clearWidth();
     };
   }, [memoryNotice]);
-  (0, import_react141.useEffect)(() => () => {
-    measuredSessionRef.current = null;
-    if (typeof document === "undefined") return;
-    document.body?.style?.removeProperty?.("--bt-island-height");
-    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;
-  }, []);
   const pill = (0, import_react141.createElement)(
     "button",
     {
@@ -133509,7 +133513,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     onMouseLeave: () => setMemoryHold((prev) => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: false }))
   }) : null;
   const approvalPod = showApprovals ? (0, import_react141.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const primaryHeader = showIsland ? (0, import_react141.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId }) : (0, import_react141.createElement)("div", { className: "bt-pill-shell" }, pill, memoryAction);
+  const primaryHeader = showIsland ? (0, import_react141.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: islandResetSeq > 0 ? `${sessionId}:${islandResetSeq}` : sessionId, headRef, sessionId, podRows, hasMemoryNotice: memoryNotice }) : (0, import_react141.createElement)("div", { className: "bt-pill-shell" }, pill, memoryAction);
   return (0, import_react141.createElement)(
     "div",
     { ref: headRef, className: "bt-head", "data-bt-session": sessionId || void 0 },

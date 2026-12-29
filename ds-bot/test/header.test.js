@@ -2142,3 +2142,144 @@ test('HeaderPill restores focus to .bt-pill across lazy GoalIsland Suspense fall
   assert.notEqual(islandPill, fallbackPill, 'resolved island mounted a distinct button element')
   assert.equal(document.activeElement, islandPill, 'focus restores to resolved island .bt-pill instead of dropping to body')
 })
+
+test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-action overflow pod and wraps untitled GoalBar detail in .bt-goal-title', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, PointerEvent: win.MouseEvent, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    Event: win.Event, MouseEvent: win.MouseEvent, KeyboardEvent: win.KeyboardEvent,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const openedWorkers = []
+  const openedActivities = []
+  const room = {
+    id: 'r1',
+    name: 'Product Launch Team',
+    members: ['a', 'b'],
+    admin: 'a',
+    workers: [{ id: 'w1', botId: 'a', roomId: 'r1', title: 'Audit release bundle', status: 'running', startedAt: Date.now() - 1000 }],
+    // Untitled goal verifies GoalBar wraps detailLabel in .bt-goal-title instead of a bare text node.
+    goal: {
+      id: 'g1', status: 'active', title: '', current: 0,
+      stages: [{ title: 'Verify all release artifacts before tagging', status: 'active', tasks: [] }],
+    },
+  }
+  const teamRoster = {
+    byId: { a: { id: 'a', name: 'Atlas', sessionId: 'a' }, b: { id: 'b', name: 'Nova', sessionId: 'b' } },
+    roomsById: { r1: room },
+    bots: [], exchangeTurns: {}, questions: {},
+  }
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails() {},
+    toggleApproval() {},
+    toggleGoal() {},
+    openWorker: (sid, worker) => openedWorkers.push({ sid, workerId: worker.id }),
+    openGroupActivity: (rid, botId) => openedActivities.push({ rid, botId }),
+  }
+  const props = {
+    sessionId: 'r1',
+    useRoster: hook(teamRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({}),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    useConnection: hook({ status: 'reconnecting' }),
+    useWork: hook({
+      bots: {},
+      workers: { w1: { tool: 'bash' } },
+      rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+      approvals: [{ id: 'ap1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 100 }],
+    }),
+    actions,
+  }
+
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, props)) })
+
+  // Open +N more overflow tray (goal, workers, member-work are in overflow behind connection + approvals).
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, '+N more button renders when 5 pods are active')
+  await act(async () => { moreBtn.click() })
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true', 'overflow tray opens on +N more click')
+
+  // Untitled GoalBar must wrap detailLabel inside .bt-goal-title span (no bare text node in .bt-goal-label).
+  const goalLabel = document.querySelector('.bt-goal-label')
+  assert.ok(goalLabel, 'GoalBar renders .bt-goal-label')
+  const bareTextNodes = Array.from(goalLabel.childNodes).filter(n => n.nodeType === win.Node.TEXT_NODE && n.textContent.trim().length > 0)
+  assert.equal(bareTextNodes.length, 0, 'untitled GoalBar must not place bare text nodes directly inside inline-flex .bt-goal-label')
+  const titleSpan = goalLabel.querySelector('.bt-goal-title')
+  assert.ok(titleSpan && titleSpan.textContent.includes('Verify all release artifacts'), 'untitled GoalBar wraps detailLabel in .bt-goal-title for ellipsis truncation')
+
+  // Click single-worker overflow pod -> opens worker and collapses overflow tray.
+  const workerBar = document.querySelector('[data-pod-id="workers"] button[data-worker-island]')
+  assert.ok(workerBar, 'single-worker overflow pod bar renders')
+  await act(async () => { workerBar.click() })
+  assert.deepEqual(openedWorkers, [{ sid: 'r1', workerId: 'w1' }])
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false', 'overflow tray collapses after single-worker pod click')
+
+  // Re-open overflow tray and click single-action MemberWorkIslandPod bar -> opens group activity and collapses overflow tray.
+  await act(async () => { moreBtn.click() })
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true')
+  const memberWorkBar = document.querySelector('[data-pod-id="member-work"] button.bt-mw-island-bar')
+  assert.ok(memberWorkBar, 'single-action member-work overflow pod bar renders')
+  await act(async () => { memberWorkBar.click() })
+  assert.deepEqual(openedActivities, [{ rid: 'r1', botId: 'b' }])
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false', 'overflow tray collapses after single-action member-work pod click')
+})
+

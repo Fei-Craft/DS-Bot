@@ -184,6 +184,7 @@ export function MemberWorkIslandPod({
       onToggle?.()
       return
     }
+    onClose?.()
     if (model.kind === 'dm') {
       actions.openSession?.(model.groups[0].room.id)
       return

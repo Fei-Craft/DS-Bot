@@ -7,6 +7,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 export function createCompactLazy({
   name,
   load,
+  loadMod: sharedLoadMod = null,
   chunkPattern,
   pick,
   silent = false,
@@ -14,7 +15,7 @@ export function createCompactLazy({
   getFallback = null,
 }) {
   let loadFailed = false
-  const baseLoadMod = createChunkLoader(load, chunkPattern)
+  const baseLoadMod = sharedLoadMod ?? createChunkLoader(load, chunkPattern)
   const loadMod = (attempt = 0) => Promise.resolve()
     .then(() => baseLoadMod(attempt))
     .then(

@@ -610,6 +610,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
   const workersExpandable = pendingWorkers > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
+  const [islandResetSeq, setIslandResetSeq] = useState(0)
+  const closeExtraPodAndOverflow = () => {
+    setOpenExtraPod(null)
+    setIslandResetSeq(seq => seq + 1)
+  }
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
   useEffect(() => {
@@ -655,7 +660,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       inline: true,
       count: pendingWorkers,
       fit: pendingWorkers,
-      node: ({ inline }) => h(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod('workers'), onClose: () => setOpenExtraPod(null) }),
+      node: ({ inline }) => h(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod('workers'), onClose: closeExtraPodAndOverflow }),
       announcement: `${t('Workers')} · ${pendingWorkers}`,
       live: 'polite',
     } : null,
@@ -730,7 +735,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         botAwayWork,
         open: memberWorkOpen,
         onToggle: () => toggleExtraPod('member-work'),
-        onClose: () => setOpenExtraPod(null),
+        onClose: closeExtraPodAndOverflow,
         actions,
       }),
       open: memberWorkOpen,
@@ -757,7 +762,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const headRef = useRef(null)
   const pillRef = useRef(null)
   const restorePillFocusRef = useRef(false)
-  const measuredSessionRef = useRef(null)
   const setPillNode = useCallback((node) => {
     pillRef.current = node
     if (!node || !restorePillFocusRef.current) return
@@ -774,94 +778,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       restorePillFocusRef.current = false
     }
   }, [])
-  const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
-  // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
-  // padding and top fade track the real island height without jumping when panels open.
-  // Never stamp plain .bt-pill's 40px into inline CSS so body[data-bt-goal] fallbacks stay
-  // active whenever the island first mounts expanded or while its lazy chunk is loading.
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
-    const head = headRef.current
-    const body = document.body
-    if (!head || !body?.style) return undefined
-    const clearMeasured = () => {
-      measuredSessionRef.current = null
-      body.style.removeProperty('--bt-island-height')
-      if (body.dataset) delete body.dataset.btIslandMeasured
-    }
-    if (!showIsland) {
-      clearMeasured()
-      return undefined
-    }
-    const targetOf = () => head.querySelector?.('.bt-island') ?? head
-    const measure = () => {
-      const island = head.querySelector?.('.bt-island')
-      if (!island) {
-        clearMeasured()
-        return
-      }
-      if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
-        if (measuredSessionRef.current !== sessionId) clearMeasured()
-        return
-      }
-      // While a lazy pod chunk is still suspended (<Suspense fallback={null}>),
-      // its .bt-island-pod-item wrapper has no rendered child yet; keep the
-      // body[data-bt-goal] fallback (or last collapsed measurement) instead of
-      // stamping a partial/top-only height.
-      if (podRows > 0 && typeof island.querySelectorAll === 'function') {
-        const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
-        if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
-          if (measuredSessionRef.current !== sessionId) clearMeasured()
-          return
-        }
-      }
-      const targetHeight = island.getBoundingClientRect?.().height ?? 0
-      const height = Math.ceil(targetHeight)
-      if (height <= 0) {
-        if (measuredSessionRef.current !== sessionId) clearMeasured()
-        return
-      }
-      measuredSessionRef.current = sessionId
-      const next = `${height}px`
-      if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
-        body.style.setProperty('--bt-island-height', next)
-      }
-      if (body.dataset.btIslandMeasured !== '') {
-        body.dataset.btIslandMeasured = ''
-      }
-    }
-    const ro = new ResizeObserver(measure)
-    ro.observe(head)
-    let observedTarget = targetOf()
-    if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
-    const syncTarget = () => {
-      const nextTarget = targetOf()
-      if (nextTarget !== observedTarget) {
-        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget)
-        observedTarget = nextTarget
-        if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
-      }
-    }
-    // Re-measure once data-open, data-morph, or height:0 closing slots clear after
-    // exit animations, since unmounting a 0px closing slot does not trigger ResizeObserver.
-    const mo = typeof MutationObserver === 'function'
-      ? new MutationObserver(() => {
-        syncTarget()
-        measure()
-      })
-      : null
-    mo?.observe(head, {
-      attributes: true,
-      attributeFilter: ['data-open', 'data-morph', 'data-closing'],
-      childList: true,
-      subtree: true,
-    })
-    measure()
-    return () => {
-      ro.disconnect()
-      mo?.disconnect()
-    }
-  }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice])
   // Clear memoryHold whenever the memory chip unmounts or remounts (notice clears,
   // container switches between GoalIsland and .bt-pill-shell, or session changes)
   // because onMouseLeave does not fire on unmount, and restore focus to the primary
@@ -926,12 +842,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       clearWidth()
     }
   }, [memoryNotice])
-  useEffect(() => () => {
-    measuredSessionRef.current = null
-    if (typeof document === 'undefined') return
-    document.body?.style?.removeProperty?.('--bt-island-height')
-    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
-  }, [])
   const pill = h('button', {
     ref: setPillNode,
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen,
@@ -956,7 +866,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     : null
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const primaryHeader = showIsland
-    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId })
+    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: islandResetSeq > 0 ? `${sessionId}:${islandResetSeq}` : sessionId, headRef, sessionId, podRows, hasMemoryNotice: memoryNotice })
     : h('div', { className: 'bt-pill-shell' }, pill, memoryAction)
   return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     primaryHeader,
