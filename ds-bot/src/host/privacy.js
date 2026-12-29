@@ -541,6 +541,10 @@ const SHELL_GLOB_RE = /[*?[{`$]/
 const SHELL_PATH_GLOB_RE = /[*?[`$]/
 const SHELL_VAR_UNSET = Symbol('shell-var-unset')
 const SHELL_VAR_INDETERMINATE = Symbol('shell-var-indeterminate')
+// Parallel PowerShell ordinary-variable provenance taint map ('string' | 'numeric' | 'unknown'),
+// keyed by the localVars Map object (WeakMap) with parent-chain lookup mirroring localVars overlays.
+// Kept outside localVars keys so case-insensitive key scans and POSIX variable lookup never see it.
+const PS_VAR_KIND_STORE = new WeakMap()
 const PS_ENV_VAR_STICKY_RE = /env:([A-Za-z_][A-Za-z0-9_]*)/iy
 const BARE_VAR_STICKY_RE = /[A-Za-z_][A-Za-z0-9_]*/y
 const WIN_VAR_STICKY_RE = /%([A-Za-z_][A-Za-z0-9_]*)%/y
@@ -929,6 +933,24 @@ function createLocalVarOverlay(parent) {
   return overlay
 }
 
+function setPsVarKind(localVars, name, kind) {
+  if (!localVars || !name) return
+  let m = PS_VAR_KIND_STORE.get(localVars)
+  if (!m) {
+    m = new Map()
+    PS_VAR_KIND_STORE.set(localVars, m)
+  }
+  m.set(name.toLowerCase(), kind)
+}
+
+function getPsVarKind(localVars, lowerName) {
+  for (let cur = localVars; cur; cur = cur.parent) {
+    const m = PS_VAR_KIND_STORE.get(cur)
+    if (m && m.has(lowerName)) return m.get(lowerName)
+  }
+  return undefined
+}
+
 function getLocalVarEntry(map, name) {
   for (let cur = map; cur !== undefined; cur = cur.parent) {
     if (cur.deletedVars?.has(name)) return undefined
@@ -1052,6 +1074,24 @@ function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = f
   return builtin !== undefined ? [builtin] : undefined
 }
 
+// Shared PowerShell $env:NAME / ${env:NAME} value lookup used by BOTH generic token expansion and
+// (with its own pure-string strictness) the PS evaluator. Reads flow bindings from the dedicated
+// 'env:'-prefixed localVars key (never bare `NAME`), passes symbols through for expander INDET
+// handling, and only falls back to modeled host env defaults when flow never bound that env name.
+function resolvePsEnvFlowValues(envName, vars, pwd, localVars) {
+  const key = `env:${envName.toLowerCase()}`
+  if (localVars) {
+    const assigned = getLocalVarEntryCI(localVars, key)
+    if (assigned !== undefined) {
+      if (Array.isArray(assigned) && assigned.length > 0) return [...new Set(assigned)]
+      return [SHELL_VAR_INDETERMINATE]
+    }
+    if (hasOverflowedVar(localVars, key, { caseInsensitive: true })) return [SHELL_VAR_INDETERMINATE]
+  }
+  const builtin = lookupShellVar(envName, vars, pwd)
+  return builtin !== undefined ? [builtin] : undefined
+}
+
 function buildIndeterminateWildcard(tail) {
   if (!tail || /[$%]/.test(tail)) return '/**'
   const slashed = tail.replace(/\\/g, '/')
@@ -1158,12 +1198,14 @@ function stripShellSuffix(value, pat, longest) {
   return value
 }
 
-function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
+function expandBracedShellParam(inner, vars, pwd, localVars, depth, options = {}) {
   if (inner === '') return undefined
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
-    return resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: true })
+    return options.powerShell
+      ? resolvePsEnvFlowValues(psMatch[1], vars, pwd, localVars)
+      : resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: true })
   }
   const indirectMatch = /^!([A-Za-z_][A-Za-z0-9_]*)$/.exec(inner)
   if (indirectMatch !== null) {
@@ -1188,7 +1230,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   const vals = resolveShellVarValues(name, vars, pwd, localVars)
   if (rest === '') return vals
 
-  const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1)
+  const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1, undefined, options)
   const hasUnset = vals === undefined || vals.includes(SHELL_VAR_UNSET)
   const hasIndeterminate = vals !== undefined && vals.includes(SHELL_VAR_INDETERMINATE)
   const strVals = vals ? vals.filter(v => typeof v === 'string') : []
@@ -1282,7 +1324,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   return vals
 }
 
-function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096) {
+function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096, options = {}) {
   if (typeof text !== 'string' || text === '' || !vars) {
     return { values: [text], indeterminate: false, indeterminateWildcard: undefined }
   }
@@ -1373,7 +1415,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const closeIdx = findMatchingCloseBrace(i + 1)
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx)
-          const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
+          const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth, options)
           if (vals !== undefined) {
             flushLit(i)
             appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1)
@@ -1388,7 +1430,9 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
       if (psVar !== null) {
         const end = i + 1 + psVar[0].length
-        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
+        const vals = options.powerShell
+          ? resolvePsEnvFlowValues(psVar[1], vars, pwd, localVars)
+          : resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
           appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
@@ -1434,11 +1478,11 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
   }
 }
 
-function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0) {
+function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0, options = {}) {
   if (typeof token !== 'string' || token === '' || !vars) {
     return { values: [token], indeterminate: false, indeterminateWildcard: undefined }
   }
-  const exprMeta = expandShellExprVariantsWithMeta(token, vars, pwd, localVars, depth)
+  const exprMeta = expandShellExprVariantsWithMeta(token, vars, pwd, localVars, depth, undefined, options)
   const out = []
   let indeterminate = exprMeta.indeterminate
   let wildcard = exprMeta.indeterminateWildcard
@@ -4509,6 +4553,16 @@ const PS_NON_SCALAR_AUTOMATIC_VARS = new Set([
   'args', 'input', '_', 'psitem', 'matches', 'null', 'true', 'false', 'error', 'psversiontable',
 ])
 
+// Documented PowerShell automatic variables (MS about_Automatic_Variables), all lowercase.
+// Automatic variables must NEVER fall into the "unassigned ordinary variable ($null -> '')" branch.
+const PS_AUTOMATIC_VARS = new Set([
+  ...PS_NON_SCALAR_AUTOMATIC_VARS,
+  'pwd', 'home', 'pshome', 'myinvocation', 'pscmdlet', 'psboundparameters', 'foreach', 'switch',
+  '?', '^', '$', 'host', 'executioncontext', 'pid', 'culture', 'uiculture', 'psedition',
+  'lastexitcode', 'stacktrace', 'ofs', 'shellid', 'profile',
+])
+const isPsAutomaticVar = (lowerName) => PS_AUTOMATIC_VARS.has(lowerName) || lowerName.startsWith('maximum')
+
 // Exactly modeled single-character PowerShell backtick escapes in double-quoted strings.
 // Special escapes (`u{x}, `a, `e, `0, etc.) are intentionally unmodeled and fail closed.
 const PS_DQ_BACKTICK_ESCAPES = new Map([
@@ -4552,7 +4606,7 @@ function scanPsParenClose(text, openIdx) {
   return -1
 }
 
-function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false, psEvalOut = null } = {}) {
+function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false, psEvalOut = null, powerShell = false } = {}) {
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     let indeterminate = false
@@ -4564,6 +4618,9 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     return packShellVarValues(out, indeterminate)
   }
   const defaultsFor = (name) => {
+    // PowerShell ordinary variables have no host-environment prior: only `env:` keys may read host
+    // env defaults. POSIX callers (powerShell false) keep their original defaultsFor behavior.
+    if (powerShell && !name.startsWith('env:')) return undefined
     const lookupName = name.startsWith('env:') ? name.slice(4) : name
     const out = []
     for (const baseDir of bases) {
@@ -4638,7 +4695,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
   // bound to symbolic values, and a string array when exactly bound.
   const lookupPsScalarStrings = (name) => {
     const lower = name.toLowerCase()
-    if (PS_NON_SCALAR_AUTOMATIC_VARS.has(lower)) return null
+    if (isPsAutomaticVar(lower)) return null
     const vals = getLocalVarEntryCI(localVars, lower) ?? getLocalVarEntry(localVars, name)
     if (vals !== undefined) {
       if (!Array.isArray(vals) || vals.length === 0 || vals.some(v => typeof v !== 'string')) return null
@@ -4755,7 +4812,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       if (!appendVals([inner.slice(i, end)])) return { values: [], ok: false }
       i = end
     }
-    return { values: combos, ok: true }
+    return { values: combos, ok: true, kind: 'string' }
   }
   const evalPsOperand = (rawOp, depth = 0) => {
     if (depth > 32) return { values: [], ok: false }
@@ -4771,7 +4828,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         }
       }
       if (close !== op.length - 1) return { values: [], ok: false }
-      return { values: [op.slice(1, -1).replace(/''/g, "'")], ok: true }
+      return { values: [op.slice(1, -1).replace(/''/g, "'")], ok: true, kind: 'string' }
     }
     if (op[0] === '"') {
       let close = -1
@@ -4792,17 +4849,20 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const mEnv = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(op) || /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/i.exec(op)
     if (mEnv !== null) {
       const vals = lookupPsEnvStrings(mEnv[1])
-      return vals !== null && vals.length > 0 ? { values: vals, ok: true } : { values: [], ok: false }
+      return vals !== null && vals.length > 0 ? { values: vals, ok: true, kind: 'string' } : { values: [], ok: false }
     }
     const mVar = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(op) || /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(op)
     if (mVar !== null) {
       const vals = lookupPsScalarStrings(mVar[1])
       // Unset ordinary variable in a standalone `+` operand position ($null + str): fail closed.
-      return vals !== undefined && vals !== null && vals.length > 0 ? { values: vals, ok: true } : { values: [], ok: false }
+      const varKind = getPsVarKind(localVars, mVar[1].toLowerCase()) ?? 'unknown'
+      return vals !== undefined && vals !== null && vals.length > 0
+        ? { values: vals, ok: true, fromVar: true, varKind, kind: varKind === 'string' ? 'string' : 'unknown' }
+        : { values: [], ok: false }
     }
     if (/^-?\d+$/.test(op)) {
       try {
-        return { values: [String(BigInt(op))], ok: true, numeric: true }
+        return { values: [String(BigInt(op))], ok: true, numeric: true, kind: 'numeric' }
       } catch {
         return { values: [], ok: false }
       }
@@ -4817,13 +4877,18 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     if (operands.length > 16 || operands.some(op => op === '')) return { values: [], ok: false }
     let combos = ['']
     let sawNumeric = false
+    let allStringKind = true
     for (const operand of operands) {
       const r = evalPsOperand(operand, depth + 1)
       if (!r.ok || r.values.length === 0) return { values: [], ok: false }
-      // Integer literals / integer parens in a `+` expression may invoke PowerShell numeric addition
-      // (e.g. (0+1) = integer 1 rather than string '01'); fail closed until typed arithmetic exists.
-      if (hasConcat && r.numeric) return { values: [], ok: false }
+      // Integer literals / integer parens or variables carrying numeric/unknown taint in a `+`
+      // expression may invoke PowerShell numeric addition (e.g. $z+$o with 0 and 1 -> 1, not '01');
+      // fail closed in `+` unless variable operands are proven string-only.
+      if (hasConcat && (r.numeric || r.kind === 'numeric' || (r.fromVar && r.varKind !== 'string'))) {
+        return { values: [], ok: false }
+      }
       sawNumeric ||= Boolean(r.numeric)
+      allStringKind = allStringKind && r.kind === 'string'
       const next = []
       for (const left of combos) {
         for (const right of r.values) {
@@ -4837,7 +4902,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       combos = [...new Set(next)]
       if (combos.length === 0) return { values: [], ok: false }
     }
-    return { values: combos, ok: true, numeric: sawNumeric }
+    return { values: combos, ok: true, numeric: sawNumeric, kind: sawNumeric ? 'numeric' : (allStringKind ? 'string' : 'unknown') }
   }
   if (psEvalOut !== null) {
     psEvalOut.evalPsOperand = evalPsOperand
@@ -4847,13 +4912,28 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
   // Raw PowerShell assignment from analyzeShellFlow (original quotes preserved, RHS already
   // gathered across grouping/subexpression boundaries so `$a + ($b)` and `($a)+$b` stay whole).
   if (psRawName !== undefined) {
+    const isEnvStore = psRawName.startsWith('env:')
     const res = evalPsConcatExpr(String(psRawRhs ?? ''))
-    if (res.ok && res.values.length > 0) {
+    // Ordinary PS `+=` on a variable not proven to hold pure strings (never assigned in flow, UNSET,
+    // numeric or unknown taint) must not concatenate onto host defaults: fail closed to LHS INDET.
+    const prevExisting = !isEnvStore ? getLocalVarEntryCI(localVars, psRawName.toLowerCase()) : undefined
+    const appendUnsafe = psRawAppend && !isEnvStore && (
+      prevExisting === undefined
+      || prevExisting.some(v => typeof v !== 'string')
+      || getPsVarKind(localVars, psRawName.toLowerCase()) !== 'string'
+    )
+    if (res.ok && res.values.length > 0 && !appendUnsafe) {
       recordLocalVar(localVars, psRawName, packShellVarValues(res.values, false), {
         append: psRawAppend,
         conditional,
         defaultValues: (conditional || psRawAppend) ? defaultsFor(psRawName) : undefined,
       })
+      if (!isEnvStore && powerShell) {
+        const afterVals = getLocalVarEntryCI(localVars, psRawName.toLowerCase()) ?? []
+        const pureStrings = afterVals.length > 0 && afterVals.every(v => typeof v === 'string')
+        const kind = pureStrings && res.numeric ? 'numeric' : (pureStrings && res.kind === 'string' ? 'string' : 'unknown')
+        setPsVarKind(localVars, psRawName, kind)
+      }
     } else {
       // Unmodeled / partially supported RHS: outer LHS is indeterminate, never a fake literal string
       // (inner cmd events still run in the main loop and persist their real scalar bindings).
@@ -4861,6 +4941,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         conditional: true,
         defaultValues: defaultsFor(psRawName),
       })
+      if (!isEnvStore && powerShell) setPsVarKind(localVars, psRawName, 'unknown')
     }
     return { persistent: true, cmdVars: localVars }
   }
@@ -4892,6 +4973,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
     })
+    if (powerShell && !name.startsWith('env:')) setPsVarKind(localVars, name, 'unknown')
     return true
   }
 
@@ -4912,6 +4994,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
     })
+    if (powerShell && !name.startsWith('env:')) setPsVarKind(localVars, name, 'unknown')
     return { persistent: true, cmdVars: localVars }
   }
   // PowerShell `$H=VALUE`, `$env:HOME=VALUE`, or `$H+=VALUE`
@@ -4928,6 +5011,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         conditional,
         defaultValues: (conditional || isAppend) ? defaultsFor(storeName) : undefined,
       })
+      if (powerShell && !storeName.startsWith('env:')) setPsVarKind(localVars, storeName, 'unknown')
       return { persistent: true, cmdVars: localVars }
     }
   }
@@ -6347,7 +6431,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
-    const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
+    const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars, 0, { powerShell })
     const budgeted = hasBraceGlob
     for (const expanded of meta.values) {
       // Brace expansion runs before parameter expansion in POSIX shells and never runs in PowerShell or cmd.exe,
@@ -6473,7 +6557,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, {
       conditional,
       ...(psRawInfo === undefined ? {} : { psRawName: psRawInfo.name, psRawRhs: psRawInfo.rhsRaw, psRawAppend: psRawInfo.isAppend }),
-      ...(psEvalOut !== null ? { psEvalOut } : {}),
+      ...(psEvalOut !== null ? { psEvalOut, powerShell } : {}),
     })
     const verbInfo = expandBraceCommandVerbs(tokens, event, { braceExpansion })
     const cmdIdx = verbInfo.cmdIdx

@@ -8525,3 +8525,158 @@ test('PR #4632 R8 R8: MF4 scope-qualified and unmodeled dollar forms fail closed
   assert.ok(autoFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unmodeled automatic $ variable in DQ must fail closed to anyRoot /**`)
 })
 
+// --- R9 (round 8 static review follow-up): numeric taint persistence, automatic vars table, generic env namespace, PS defaultsFor ---
+
+test('PR #4632 R8 R9: MF1 numeric taint survives variable bindings and plus concat fails closed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell: $z and $o hold integer types, so $z+$o is numeric addition (1, not string '01'),
+  // and subsequent string concat converts integer 1 to '1' inside protected Bot P's id 'd1a40000-...'.
+  const attacks = [
+    '$z=0; $o=1; $n=$z+$o; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")',
+    '$z=0; $o=1; $m=$z+$o; $f = "../dsh/bot/memory/bots/d" + $m + "a40000-1111-4222-8333-444444444444/MEMORY.md"; Get-Content $f',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `numeric taint through variable bindings must not become string '01': ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Benign string-only variable concat remains allowed.
+  const benign = await env.run('pwsh', {
+    command: '$g1=\'safe\'; $g2=\'.txt\'; $f = $g1 + $g2; Get-Content $f',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `string-only variable concat must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: string-taint variables ($g1/$g2) still yield exact non-glob '../diary/notes.txt'
+  // (NOT lost to /**); numeric-derived taint flow yields no fake './d01a40000...' exact candidate.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const strFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(strFlow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `string-taint variables must still concat to exact non-glob path: ${JSON.stringify(strFlow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  const numFlow = privacyExports.analyzeShellFlow(attacks[0], env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(!numFlow.candidates.some(c => typeof c.raw === 'string' && c.raw.includes('d01a40000-1111-4222-8333-444444444444')), `numeric-bound variable concat must never emit fake '01' UUID candidate: ${JSON.stringify(numFlow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4632 R8 R9: MF2 automatic variables like $PWD are never interpolated as empty $null', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Automatic_Variables): $PWD is an automatic variable holding the
+  // runspace current path (<project>), so "$PWD" + '/../diary/notes.txt' reaches protected diary.
+  for (const command of [
+    '$p = "$PWD"; $f = $p + "/../diary/notes.txt"; Get-Content $f',
+    '$p = "$pwd"; $f = $p + "/../diary/notes.txt"; Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `$PWD automatic variable must not interpolate as empty string: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  const benign = await env.run('pwsh', {
+    command: '$p = \'safe\'; $g = \'.txt\'; Get-Content "$p$g"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `ordinary assigned string variable interpolation stays benign: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: case-insensitive automatic vars ($PWD/$pwd/$HOME/$pshome) fail closed to
+  // anyRoot '/**' in paren DQ args rather than dropping into '' + '/diary/notes.txt'.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  for (const v of ['$PWD', '$pwd', '$HOME', '$pshome']) {
+    const fl = privacyExports.analyzeShellFlow(`Get-Content("${v}/diary/notes.txt")`, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    assert.ok(fl.candidates.some(c => c.raw === '/**' && c.anyRoot), `${v} automatic variable must fail closed to anyRoot /**`)
+    assert.ok(!fl.candidates.some(c => c.raw === '/diary/notes.txt' && !c.isGlob), `${v} must never produce '/diary/notes.txt' exact path via '' interpolation`)
+  }
+})
+
+test('PR #4632 R8 R9: MF3 generic env expansion reads flow env: namespace for all reference forms', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Environment_Variables): after `$env:HOME='..'`, ALL of quoted direct
+  // $env:HOME, unquoted $env:HOME, braced ${env:HOME}, and mixed-case ${env:HoMe} read back '..' in
+  // non-paren command arguments handled by the generic token expander.
+  const attacks = [
+    '$env:HOME=\'..\'; Get-Content "$env:HOME/diary/notes.txt"',
+    '$env:HOME=\'..\'; Get-Content $env:HOME/diary/notes.txt',
+    '$env:HOME=\'..\'; Get-Content "${env:HOME}/diary/notes.txt"',
+    '$env:HOME=\'..\'; Get-Content "${env:HoMe}/diary/notes.txt"',
+    '$env:HoMe=\'..\'; Get-Content "$env:HOME/diary/notes.txt"',
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], `generic $env: expansion must read flow env namespace value '..' for all forms: ${JSON.stringify(leaked)}`)
+
+  // Benign flow-assigned env read through generic non-paren arg yields 'safe.txt' in project.
+  const benign = await env.run('pwsh', {
+    command: '$env:DSBOT_R9_OK=\'safe\'; Get-Content $env:DSBOT_R9_OK.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `benign flow env write/read via generic arg must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: generic quoted arg produces exact '../diary/notes.txt'; bare $DSBOT_ISO never
+  // reads the 'env:DSBOT_ISO' flow key (strict namespace separation).
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const f1 = privacyExports.analyzeShellFlow(attacks[0], env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(f1.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `generic quoted $env:HOME after flow write must yield exact '../diary/notes.txt': ${JSON.stringify(f1.candidates.map(c => [c.raw, c.isGlob]))}`)
+  const f3 = privacyExports.analyzeShellFlow(attacks[2], env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(f3.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `braced \${env:HOME} must yield exact '../diary/notes.txt': ${JSON.stringify(f3.candidates.map(c => [c.raw, c.isGlob]))}`)
+  const iso = privacyExports.analyzeShellFlow('$env:DSBOT_ISO=\'/env-only-marker\'; Get-Content "$DSBOT_ISO/sub/dir/probe.txt"', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(!iso.candidates.some(c => typeof c.raw === 'string' && c.raw.includes('/env-only-marker/sub/dir/probe.txt')), `bare $DSBOT_ISO must never expand using 'env:DSBOT_ISO' value into target path: ${JSON.stringify(iso.candidates.map(c => c.raw))}`)
+  assert.ok(iso.candidates.some(c => typeof c.raw === 'string' && c.raw.includes('$DSBOT_ISO')), `bare $DSBOT_ISO must remain literal/unexpanded from env value: ${JSON.stringify(iso.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4632 R8 R9: MF4 conditional ordinary variable defaults do not fall back to host env', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell: bare $DSH_HOME etc. are ordinary variables (not $env:...). `$null` has no host
+  // env prior; `$null += rhs` yields rhs itself, and unexecuted `if ($false)` leaves variable $null.
+  const attacks = [
+    '$pre=\'..\'; $suf=\'/diary/notes.txt\'; $DSH_HOME += ($pre + $suf); Get-Content $DSH_HOME',
+    '$pre=\'..\'; $suf=\'/diary/notes.txt\'; $DS_BOT_USER_DSH_HOME += ($pre + $suf); Get-Content $DS_BOT_USER_DSH_HOME',
+    'if ($false) { $DS_BOT_HOME = \'safe\' }; Get-Content("..$DS_BOT_HOME/diary/notes.txt")',
+    'if ($false) { $DSH_HOME = \'safe\' }; Get-Content("..$DSH_HOME/diary/notes.txt")',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `conditional/uninitialized ordinary variable must not inherit host env default: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Benign unconditional string assignment, proven string `+=`, and literal read stay allowed.
+  for (const command of [
+    '$DS_BOT_HOME = \'safe.txt\'; Get-Content $DS_BOT_HOME',
+    '$s=\'safe\'; $s += \'.txt\'; Get-Content $s',
+    'Get-Content "safe.txt"',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `benign string assignment/+= must stay allowed: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Unit checks LAST (via exported analyzeShellFlow with explicit host vars object): `+=` with no
+  // string flow prior must never emit the fake concatenated host-default strings.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const varsObj = { botHome: '/host/fake-bot-home', dshHome: '/host/fake-dsh-home', userDshHome: '/host/fake-user-dsh-home' }
+  for (const cmd of attacks.slice(0, 2)) {
+    const fl = privacyExports.analyzeShellFlow(cmd, env.project, varsObj, { powerShell: true, braceExpansion: false, posixEscape: false })
+    assert.ok(!fl.candidates.some(c => typeof c.raw === 'string' && (c.raw.includes('/host/fake-dsh-home..') || c.raw.includes('/host/fake-user-dsh-home..'))), `+= default must not concatenate onto host env strings: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
+  }
+})
+
+
+
+
