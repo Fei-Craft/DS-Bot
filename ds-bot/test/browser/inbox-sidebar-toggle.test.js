@@ -164,4 +164,96 @@ test('collapsed sidebar toggle stays clickable over non-modal panes without cove
   assert.equal(titlebarCheck.toggleZ, '46')
   assert.equal(titlebarCheck.toggleHitId, 'toggle')
   assert.equal(titlebarCheck.backHitId, 'back')
+
+  // 6. Non-titlebar Inbox with a nested non-leaving unportaled aria-modal dialog:
+  //    toggle stays below .bt-ib-pane (z=30) and must not intercept pointer hits;
+  //    once the nested dialog is marked data-leaving, toggle lifts back to z=46.
+  await page.setContent(`<!doctype html><html><head>${baseStyles}</head><body>
+    <div class="bt-pane bt-ib-pane" style="left:0">
+      <div class="bt-ib-page" role="dialog" aria-modal="true">
+        <header class="bt-ib-top"><div class="bt-ib-top-in"><div class="bt-ib-head-row"><h1>Inbox</h1></div></div></header>
+      </div>
+      <div id="nested-modal" role="dialog" aria-modal="true" style="position:absolute;inset:0;background:rgba(0,0,0,.3)"></div>
+    </div>
+    <button type="button" id="toggle" class="bt-round bt-title-toggle" data-left="hidden" aria-label="Expand sidebar">T</button>
+  </body></html>`)
+
+  const nestedModalCheck = await page.evaluate(() => {
+    const toggle = document.getElementById('toggle')
+    const modal = document.getElementById('nested-modal')
+    const r = toggle.getBoundingClientRect()
+    const active = {
+      z: getComputedStyle(toggle).zIndex,
+      hitId: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.id ?? null,
+    }
+    modal.setAttribute('data-leaving', 'true')
+    const leaving = {
+      z: getComputedStyle(toggle).zIndex,
+      hitId: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.id ?? null,
+    }
+    return { active, leaving }
+  })
+  assert.equal(nestedModalCheck.active.z, '30', 'nested non-leaving aria-modal inside .bt-ib-pane must keep toggle at z-index 30')
+  assert.notEqual(nestedModalCheck.active.hitId, 'toggle', 'toggle must not intercept pointer hits over nested aria-modal in .bt-ib-pane')
+  assert.equal(nestedModalCheck.leaving.z, '46', 'leaving nested modal must allow toggle to lift back over .bt-ib-pane')
+  assert.equal(nestedModalCheck.leaving.hitId, 'toggle')
+
+  // 7. Non-titlebar Inbox with a nested non-leaving unportaled role="alertdialog":
+  //    toggle stays below .bt-ib-pane (z=30) and must not intercept pointer hits.
+  await page.setContent(`<!doctype html><html><head>${baseStyles}</head><body>
+    <div class="bt-pane bt-ib-pane" style="left:0">
+      <div class="bt-ib-page" role="dialog" aria-modal="true">
+        <header class="bt-ib-top"><div class="bt-ib-top-in"><div class="bt-ib-head-row"><h1>Inbox</h1></div></div></header>
+      </div>
+      <div id="nested-alert" role="alertdialog" style="position:absolute;inset:0;background:rgba(0,0,0,.3)"></div>
+    </div>
+    <button type="button" id="toggle" class="bt-round bt-title-toggle" data-left="hidden" aria-label="Expand sidebar">T</button>
+  </body></html>`)
+
+  const nestedAlertCheck = await page.evaluate(() => {
+    const toggle = document.getElementById('toggle')
+    const r = toggle.getBoundingClientRect()
+    return {
+      z: getComputedStyle(toggle).zIndex,
+      hitId: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.id ?? null,
+    }
+  })
+  assert.equal(nestedAlertCheck.z, '30', 'nested non-leaving alertdialog inside .bt-ib-pane must keep toggle at z-index 30')
+  assert.notEqual(nestedAlertCheck.hitId, 'toggle', 'toggle must not intercept pointer hits over nested alertdialog in .bt-ib-pane')
+
+  // 8. Non-titlebar Inbox coexisting with a sibling blocking CreateBot .bt-pane:
+  //    .bt-ib-pane presence must not override the blocking-modal guard; toggle stays at z=30
+  //    and Create Bot's Back button receives clicks unobstructed.
+  await page.setContent(`<!doctype html><html><head>${baseStyles}</head><body>
+    <div class="bt-pane bt-ib-pane" style="left:0">
+      <div class="bt-ib-page" role="dialog" aria-modal="true">
+        <header class="bt-ib-top"><div class="bt-ib-top-in"><div class="bt-ib-head-row"><h1>Inbox</h1></div></div></header>
+      </div>
+    </div>
+    <div class="bt-pane" style="left:0">
+      <div class="bt-create" role="dialog" aria-modal="true">
+        <div class="bt-create-head">
+          <button type="button" id="back" class="bt-icon-btn" aria-label="Back to new chat" style="width:28px;height:28px">←</button>
+          <span class="bt-create-title">Create Bot</span>
+          <button type="button" id="close" class="bt-icon-btn" aria-label="Close" style="width:28px;height:28px">×</button>
+        </div>
+      </div>
+    </div>
+    <button type="button" id="toggle" class="bt-round bt-title-toggle" data-left="hidden" aria-label="Expand sidebar">T</button>
+  </body></html>`)
+
+  const siblingCreateBotCheck = await page.evaluate(() => {
+    const toggle = document.getElementById('toggle')
+    const back = document.getElementById('back')
+    const br = back.getBoundingClientRect()
+    const tr = toggle.getBoundingClientRect()
+    return {
+      toggleZ: getComputedStyle(toggle).zIndex,
+      backHitId: document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)?.id ?? null,
+      togglePointHitId: document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2)?.id ?? null,
+    }
+  })
+  assert.equal(siblingCreateBotCheck.toggleZ, '30', 'sibling blocking CreateBot .bt-pane alongside .bt-ib-pane must keep toggle at z-index 30')
+  assert.equal(siblingCreateBotCheck.backHitId, 'back', 'Create Bot back button must remain clickable when .bt-ib-pane is also mounted')
+  assert.notEqual(siblingCreateBotCheck.togglePointHitId, 'toggle', 'toggle must not intercept pointer hits over sibling Create Bot modal')
 })

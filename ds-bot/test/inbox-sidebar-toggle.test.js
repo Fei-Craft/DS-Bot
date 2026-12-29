@@ -232,7 +232,10 @@ test('SHELL_CSS keeps collapsed sidebar toggle clickable over Inbox aligned stri
   const { SHELL_CSS: css, INBOX_CSS: inboxCss } = await loadBundle()
   assert.match(css, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body:has\(>\.bt-title-toggle\[data-left=hidden\]\)>\.bt-pane::before\{left:calc\(40px \+ var\(--bt-caption-start,0px\)\)\}/)
   assert.match(css, /html\[data-windows-titlebar\] body:has\(>\.bt-pane\)>\.bt-title-toggle\[data-left=hidden\]\{z-index:calc\(var\(--bt-z-pane\) \+ 1\)\}/)
-  assert.match(css, /html:not\(\[data-windows-titlebar\]\) body:has\(>\.bt-ib-pane\)>\.bt-title-toggle\[data-left=hidden\]\{left:16px;top:calc\(var\(--bt-chrome-top,0px\) \+ 16px\);width:30px;height:30px;z-index:calc\(var\(--bt-z-pane\) \+ 1\);border:0;background:transparent;color:var\(--bt-ink-2\)\}/)
+  assert.match(css, /html:not\(\[data-windows-titlebar\]\) body:has\(>\.bt-ib-pane\)>\.bt-title-toggle\[data-left=hidden\]\{left:16px;top:calc\(var\(--bt-chrome-top,0px\) \+ 16px\);width:30px;height:30px;border:0;background:transparent;color:var\(--bt-ink-2\)\}/)
+  assert.doesNotMatch(css, /bt-ib-pane\)>\.bt-title-toggle\[data-left=hidden\]\{[^}]*z-index/)
+  const nonTitlebarLiftRules = css.match(/html:not\(\[data-windows-titlebar\]\)[^\n]*\.bt-title-toggle[^\n]*z-index:calc\(var\(--bt-z-pane\) \+ 1\)/g) ?? []
+  assert.equal(nonTitlebarLiftRules.length, 1, 'blocking-modal-aware .bt-pane rule must be the sole non-titlebar toggle z-index lift rule')
   assert.doesNotMatch(css, /bt-ib-pane\)>\.bt-title-toggle\[data-left=hidden\]\{[^}]*--bt-top-clearance/)
   assert.match(css, /html:not\(\[data-windows-titlebar\]\) body:has\(>\.bt-title-toggle\[data-left=hidden\]\)>\.bt-ib-pane \.bt-ib-top\{padding-left:54px\}/)
   assert.doesNotMatch(inboxCss, /\.bt-ib-top\{[^}]*border-bottom/)

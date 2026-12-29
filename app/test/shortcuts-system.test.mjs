@@ -891,9 +891,11 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
     pageInst.unmount()
   }
 
-  // resolveActiveModal ranks DOM modals (lightbox / native card) above Inbox while ignoring Inbox's own .bt-ib-page.
+  // resolveActiveModal ranks DOM modals (lightbox / native card / nested Inbox modal) above Inbox while ignoring Inbox's own .bt-ib-page.
   const inboxNode = { classList: { contains: c => c === 'bt-ib-page' }, closest: sel => (sel === '.bt-ib-pane' ? {} : null) }
+  const nestedInboxModal = { classList: { contains: () => false }, closest: sel => (sel === '.bt-ib-pane' ? {} : null) }
   const lightboxNode = { classList: { contains: () => false }, closest: () => null }
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode] }), 'inbox')
+  assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode, nestedInboxModal] }), 'dialog')
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode, lightboxNode] }), 'dialog')
 })
