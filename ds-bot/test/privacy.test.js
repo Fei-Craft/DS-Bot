@@ -9569,6 +9569,14 @@ test('PR #4632 R8 R20: closure locks for adjacent comments nested parens and com
   assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'])
 })
 
+test('PR #4632 R8 R21: M1 non-comment <# exit at exact close index skips close and registers following comment', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r21-a-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf } = r19PsFlow(project)
 
-
+  // At normal i === isolateEnd, exit must skip '#>' to text[isolateEnd + 2] (space), not fall into line-comment branch at '#'.
+  const script = "Write-Output foo(1+<# ' #> ; $y = <# ' #> 2"
+  assert.deepEqual(varOf(script, 'y'), ['2'], 'following assignment y after #> must evaluate to exact value 2, not be swallowed by # line comment')
+  assert.ok(cmdsOf(script).some(tokens => tokens[0] === '$y' && tokens.length === 3 && tokens[2] === '2'), '$y command segment must stay intact without # tokens: ' + JSON.stringify(cmdsOf(script)))
+})
 

@@ -3368,10 +3368,11 @@ function computePowerShellBlockComments(text) {
     if (isolateEnd !== -1 && i >= isolateEnd) {
       stack.length = 0
       for (const saved of isolateSavedStack) stack.push({ ...saved })
+      const closeEnd = isolateEnd
       isolateEnd = -1
       isolateSavedStack = null
       // Skip `#>` itself as literal non-comment text so its `#` never opens a line comment.
-      i = i <= isolateEnd + 1 ? Math.min(isolateEnd + 2, text.length) : i
+      i = i <= closeEnd + 1 ? Math.min(closeEnd + 2, text.length) : i
       continue
     }
     let top = stack[stack.length - 1]
