@@ -408,7 +408,7 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
       onClick: () => actions.toggleApproval?.(targetId),
     },
     h('span', { className: 'bt-apv-dot', 'aria-hidden': true }),
-    h('span', { className: 'bt-apv-label' }, label),
+    h('span', { className: 'bt-apv-label' }, h('span', { className: 'bt-island-fit' }, label)),
     approvals.length > 1 ? h('span', { className: 'bt-apv-count' }, approvals.length) : null,
     // One Bot is named in the label already.
     bots.length > 1 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
@@ -440,6 +440,7 @@ export const MEMBER_CSS = `
 .bt-mw-island-list{display:flex;flex-direction:column;gap:2px}
 .bt-mw-island-row{display:flex;align-items:center;gap:8px;min-width:0;border-radius:10px;padding:0 6px;transition:background-color .12s ease}
 .bt-mw-island-row:hover{background:var(--bt-hover)}
+@media (hover:hover){.bt-mw-island-row:not(:hover,:focus-within) .bt-member-stop{opacity:0}}
 .bt-mw-island-btn{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:6px 2px;border:0;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;border-radius:8px}
 .bt-mw-island-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-mw-island-btn>.bt-mark{flex:none}

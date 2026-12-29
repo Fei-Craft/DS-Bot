@@ -3,7 +3,7 @@
 // transcript tail (`RequestTail`), the group island, member details, Inbox, and the
 // background task deck — draws it here on DeepView with the exact same clean layout
 // and button bar as Computer Use's AppAccessCard.
-import { createElement as h, useCallback, useLayoutEffect, useRef } from 'react'
+import { createElement as h, Fragment, useCallback, useLayoutEffect, useRef } from 'react'
 import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
 import { approvalNoteKeys, approvalViewOf } from './approval-match.js'
 import { isImeComposing } from './enter-key.js'
@@ -13,6 +13,7 @@ import { formatToolApprovalTitle, rawToolId } from './tool-labels.js'
 import { TechnicalDetails } from './tech-details.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
+import { WorkSource } from './work-source.js'
 
 function isEditableElement(node) {
   if (!node || typeof node !== 'object') return false
@@ -139,7 +140,7 @@ export function ToolApprovalCard({
     : ''
   const shownTitle = title ?? approvalQuestionTitle(approval, icon || headMeta ? '' : botName)
   const shownDetail = detailText && (typeof shownTitle !== 'string' || detailText.trim() !== shownTitle.trim()) ? detailText : null
-  const taskBadge = textOf(approval.workerTitle ?? approval.taskTitle)
+  const source = textOf(approval.workerTitle ?? approval.taskTitle)
   const off = busy || readOnly
 
   return h(DeepView, {
@@ -151,10 +152,14 @@ export function ToolApprovalCard({
     tabIndex: allowShortcuts ? 0 : undefined,
     icon,
     title: shownTitle,
-    detail: shownDetail,
+    detail: source || shownDetail ? h(Fragment, null,
+      source ? h(WorkSource, {
+        title: source,
+        onOpen: approval.workerTitle && actions?.openWorker ? () => actions.openWorker(approval.ownerSessionId, { id: approval.workerId, title: source }) : undefined,
+      }) : null,
+      shownDetail) : null,
     ariaLabel: ariaLabel ?? undefined,
     headMeta,
-    badge: taskBadge ? h('span', { className: 'bt-q-badge', title: taskBadge }, taskBadge) : null,
     busy,
     error,
     onKeyDown,
