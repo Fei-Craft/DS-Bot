@@ -2,15 +2,16 @@ import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
 import {
   DEFAULT_HEAP_BYTES,
+  DEFAULT_MAX_PENDING_CALLS,
   DEFAULT_STACK_BYTES,
   IMAGE_DATA_PLACEHOLDER,
   MAX_HEADER_BYTES,
-  MAX_INFLIGHT_CALLS,
   MAX_INFLIGHT_INPUT_BYTES,
   MAX_SLOTS_BYTES,
   MAX_TIMER_DELAY_MS,
   MAX_TIMERS,
   PROTOCOL_VERSION,
+  WIRE_INFLIGHT_WINDOW,
   createFrameReader,
   encodeFrame,
   liftStringSlots,
@@ -25,7 +26,7 @@ const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
-const DEFAULT_DRY_RUN_MAX_CALLS = 128
+const DEFAULT_DRY_RUN_MAX_CALLS = DEFAULT_MAX_PENDING_CALLS
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
 const MAX_VALUE_BYTES = Math.min(MAX_HEADER_BYTES, MAX_SLOTS_BYTES)
@@ -91,9 +92,10 @@ function writeFrame(header, buffers = []) {
   writeEncodedParts(encodeCheckedFrame(header, buffers))
 }
 
-function writeErrorFrame(error) {
+function writeErrorFrame(error, queuedCallsCount = 0) {
+  const extra = Number.isInteger(queuedCallsCount) && queuedCallsCount > 0 ? { queuedCalls: queuedCallsCount } : {}
   try {
-    writeFrame({ type: 'error', error })
+    writeFrame({ type: 'error', error, ...extra })
   } catch {
     const rawMsg = typeof error?.message === 'string' ? error.message : String(error?.message ?? 'Unknown sandbox error')
     const compact = {
@@ -113,7 +115,7 @@ function writeErrorFrame(error) {
       compact.toolUseId = error.toolUseId
     }
     if (Number.isFinite(error?.heldElsewhere) && error.heldElsewhere > 0) compact.heldElsewhere = error.heldElsewhere
-    writeFrame({ type: 'error', error: compact })
+    writeFrame({ type: 'error', error: compact, ...extra })
   }
 }
 
@@ -291,14 +293,15 @@ const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
   }
 
   function searchTools(query, opts) {
+    const allTools = ensureDiscovery().allTools
     const options = opts && typeof opts === 'object' ? opts : {}
     const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit))
       : 12
     const nsFilter = options.namespace
     const filtered = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
+    for (let i = 0; i < allTools.length; i++) {
+      if (matchesNamespace(allTools[i].namespace, nsFilter)) filtered.push(allTools[i])
     }
     const rawQuery = String(query ?? '').trim().toLowerCase()
     if (!rawQuery) {
@@ -348,14 +351,15 @@ const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
   }
 
   function resolveDocsForSelector(sel) {
+    const { allTools, toolDocsExact, toolDocsLower } = ensureDiscovery()
     const lower = sel.toLowerCase()
     if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
     if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
 
     // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
     const byExactPath = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      const entry = ALL_TOOLS[i]
+    for (let i = 0; i < allTools.length; i++) {
+      const entry = allTools[i]
       if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
         const d = toolDocsExact[entry.name]
         if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
@@ -365,8 +369,8 @@ const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
 
     // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
     const byNamespace = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      const entry = ALL_TOOLS[i]
+    for (let i = 0; i < allTools.length; i++) {
+      const entry = allTools[i]
       const nsLower = entry.namespace.toLowerCase()
       if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
         const d = toolDocsExact[entry.name]
@@ -377,21 +381,57 @@ const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
   }
 `
 
-const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
-  const toolDocsLower = Object.create(null)
-  if (config.toolDocs && typeof config.toolDocs === 'object') {
-    const docKeys = Object.keys(config.toolDocs)
-    for (let i = 0; i < docKeys.length; i++) {
-      const k = docKeys[i]
-      const v = config.toolDocs[k]
-      if (typeof v !== 'string') continue
-      toolDocsExact[k] = v
-      const lower = k.toLowerCase()
-      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+const LAZY_DISCOVERY_SOURCE = `  const _discObjectKeys = Object.keys
+  const _discObjectCreate = Object.create
+  const _discObjectFreeze = Object.freeze
+  const _discObjectHasOwn = Object.hasOwn
+  const _discObjectDefineProperty = Object.defineProperty
+  const _discArray = Array
+  const _discArrayIsArray = Array.isArray
+  const _discString = String
+  const _discToLowerCase = String.prototype.toLowerCase
+  let _discoveryState = null
+  function ensureDiscovery() {
+    if (_discoveryState !== null) return _discoveryState
+    const raw = bridge.readDiscovery()
+    const rawCatalog = raw && _discArrayIsArray(raw.catalog) ? raw.catalog : []
+    const allToolsList = new _discArray(rawCatalog.length)
+    for (let i = 0; i < rawCatalog.length; i++) {
+      const item = rawCatalog[i]
+      const entry = _discObjectFreeze({
+        name: _discString(item && item.name !== undefined ? item.name : ''),
+        path: _discString(item && item.path !== undefined ? item.path : ''),
+        namespace: _discString(item && item.namespace !== undefined ? item.namespace : ''),
+        description: _discString(item && item.description !== undefined ? item.description : ''),
+      })
+      _discObjectDefineProperty(allToolsList, i, {
+        __proto__: null,
+        value: entry,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
     }
+    const allTools = _discObjectFreeze(allToolsList)
+    const toolDocsExact = _discObjectCreate(null)
+    const toolDocsLower = _discObjectCreate(null)
+    if (raw && raw.toolDocs && typeof raw.toolDocs === 'object') {
+      const docKeys = _discObjectKeys(raw.toolDocs)
+      for (let i = 0; i < docKeys.length; i++) {
+        const k = docKeys[i]
+        const v = raw.toolDocs[k]
+        if (typeof v !== 'string') continue
+        toolDocsExact[k] = v
+        const lower = _discToLowerCase.call(k)
+        if (!_discObjectHasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+      }
+    }
+    _discoveryState = { allTools, toolDocsExact, toolDocsLower }
+    return _discoveryState
   }
+`
 
-  function describeTool(namesOrPaths) {
+const DESCRIBE_TOOL_SOURCE = `  function describeTool(namesOrPaths) {
     const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
     const selectors = []
     for (let i = 0; i < rawList.length; i++) {
@@ -439,7 +479,8 @@ const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
     const limit = Math.max(1, Math.min(25, Number.isInteger(args.limit) ? args.limit : 10))
     const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
     if (matches.length === 0) {
-      const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
+      const allTools = ensureDiscovery().allTools
+      const namespaces = Array.from(new Set(allTools.map(entry => entry.namespace))).sort(cmpCodeUnit)
       return 'No tools matched "' + query + '"' + (args.namespace ? ' in namespace "' + args.namespace + '"' : '')
         + '. Available namespaces: ' + (namespaces.join(', ') || '(none)') + '.'
     }
@@ -1024,14 +1065,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     return Object.freeze(value)
   }
 
-  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
-  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
-    name: String(item && item.name !== undefined ? item.name : ''),
-    path: String(item && item.path !== undefined ? item.path : ''),
-    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
-    description: String(item && item.description !== undefined ? item.description : ''),
-  })))
-
+${LAZY_DISCOVERY_SOURCE}
 ${SEARCH_TOOLS_SOURCE}
 ${DESCRIBE_TOOL_SOURCE}
   const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -1170,7 +1204,6 @@ ${DESCRIBE_TOOL_SOURCE}
     clearTimeout,
     clearInterval,
     require,
-    ALL_TOOLS,
     searchTools,
     describeTool,
     tool_search,
@@ -1187,6 +1220,11 @@ ${DESCRIBE_TOOL_SOURCE}
       configurable: false,
     })
   }
+  Object.defineProperty(globalThis, 'ALL_TOOLS', {
+    get() { return ensureDiscovery().allTools },
+    enumerable: true,
+    configurable: false,
+  })
 
   ${LAZY_WEB_APIS_HELPER_SOURCE}
   installLazyWebApis(null)
@@ -1986,14 +2024,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return Object.freeze(value)
   }
 
-  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
-  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
-    name: String(item && item.name !== undefined ? item.name : ''),
-    path: String(item && item.path !== undefined ? item.path : ''),
-    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
-    description: String(item && item.description !== undefined ? item.description : ''),
-  })))
-
+${LAZY_DISCOVERY_SOURCE}
 ${SEARCH_TOOLS_SOURCE}
 ${DESCRIBE_TOOL_SOURCE}
   function dryLoad() {
@@ -2037,7 +2068,6 @@ ${DESCRIBE_TOOL_SOURCE}
     clearTimeout: noop,
     clearInterval: noop,
     require,
-    ALL_TOOLS,
     searchTools,
     describeTool,
     tool_search,
@@ -2054,12 +2084,100 @@ ${DESCRIBE_TOOL_SOURCE}
       configurable: false,
     })
   }
+  Object.defineProperty(globalThis, 'ALL_TOOLS', {
+    get() { return ensureDiscovery().allTools },
+    enumerable: true,
+    configurable: false,
+  })
 
   ${LAZY_WEB_APIS_HELPER_SOURCE}
   installLazyWebApis({ isTaintedValue, makeTainted, taintSentinel: TAINT_SENTINEL })
 })`
 
-function toGuestHandle(ctx, value, budget = null) {
+const AUTO_RETURN_IMAGE_KEYS = new Set([
+  'type',
+  'source',
+  'attachment',
+  'data',
+  'mimeType',
+  'mediaType',
+  'path',
+])
+
+function isPlainAutoReturnImage(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || value.type !== 'image') {
+    return false
+  }
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i++) {
+    if (!AUTO_RETURN_IMAGE_KEYS.has(keys[i])) return false
+  }
+  return true
+}
+
+function tryFastJsonSerialize(value, remainingBudget) {
+  if (value === null || typeof value !== 'object') return null
+  let primitiveCount = 0
+  let containerCount = 0
+  const seen = new Set()
+  function check(node, depth) {
+    if (depth > 64) return false
+    if (node === null) {
+      primitiveCount += 1
+      return true
+    }
+    const t = typeof node
+    if (t === 'boolean' || t === 'string') {
+      primitiveCount += 1
+      return true
+    }
+    if (t === 'number') {
+      if (!Number.isFinite(node) || Object.is(node, -0)) return false
+      primitiveCount += 1
+      return true
+    }
+    if (t !== 'object') return false
+    if (seen.has(node)) return false
+    seen.add(node)
+    try {
+      if (Array.isArray(node)) {
+        containerCount += 1
+        for (let i = 0; i < node.length; i++) {
+          if (!(i in node) || node[i] === undefined) return false
+          if (!check(node[i], depth + 1)) return false
+        }
+        return true
+      }
+      const proto = Object.getPrototypeOf(node)
+      if (proto !== Object.prototype && proto !== null) return false
+      if (typeof node.toJSON === 'function') return false
+      containerCount += 1
+      const keys = Object.keys(node)
+      for (let i = 0; i < keys.length; i++) {
+        const v = node[keys[i]]
+        if (v === undefined) continue
+        if (!check(v, depth + 1)) return false
+      }
+      return true
+    } finally {
+      seen.delete(node)
+    }
+  }
+  if (!check(value, 0) || (primitiveCount + containerCount) < 8) return null
+  const json = JSON.stringify(value)
+  if (typeof json !== 'string') return null
+  const jsonBytes = Buffer.byteLength(json, 'utf8')
+  const estimatedBytes = jsonBytes + primitiveCount * 16 + containerCount * 64
+  // Require both 4x JSON headroom and estimatedBytes to fit before entering the fast path
+  // so dense primitive arrays or object-heavy graphs under tight heap limits fall back cleanly
+  // to recursive accounting instead of parsing and throwing a spurious OOM.
+  if (Number.isFinite(remainingBudget) && Math.max(jsonBytes * 4, estimatedBytes) >= remainingBudget) {
+    return null
+  }
+  return { json, estimatedBytes }
+}
+
+function toGuestHandle(ctx, value, budget = null, jsonParseFn = null, isStopped = null) {
   if (value === null) return ctx.null
   if (value === undefined) return ctx.undefined
   const t = typeof value
@@ -2083,6 +2201,50 @@ function toGuestHandle(ctx, value, budget = null) {
       throw new RangeError('out of memory')
     }
     return h
+  }
+
+  if (jsonParseFn && t === 'object') {
+    const fast = tryFastJsonSerialize(value, budget ? budget.remaining : Infinity)
+    if (fast !== null) {
+      const strH = ctx.newString(fast.json)
+      if (ctx.typeof(strH) !== 'string') {
+        strH.dispose()
+        throw new RangeError('out of memory')
+      }
+      let parsedRes
+      try {
+        parsedRes = ctx.callFunction(jsonParseFn, ctx.undefined, strH)
+      } finally {
+        strH.dispose()
+      }
+      if (!parsedRes.error) {
+        if (budget !== null) {
+          budget.remaining -= fast.estimatedBytes
+        }
+        return parsedRes.value
+      }
+      let parseErrMsg = ''
+      try {
+        if (ctx.typeof(parsedRes.error) === 'object') {
+          const msgH = ctx.getProp(parsedRes.error, 'message')
+          try {
+            if (ctx.typeof(msgH) === 'string') parseErrMsg = ctx.getString(msgH)
+          } finally {
+            msgH.dispose()
+          }
+        } else if (ctx.typeof(parsedRes.error) === 'string') {
+          parseErrMsg = ctx.getString(parsedRes.error)
+        }
+      } catch {}
+      parsedRes.error.dispose()
+      if (isStopped?.() || /out of memory/i.test(parseErrMsg)) {
+        throw new RangeError(/out of memory/i.test(parseErrMsg) ? 'out of memory' : (parseErrMsg || 'interrupted'))
+      }
+      if (/interrupted/i.test(parseErrMsg)) {
+        throw new Error(parseErrMsg)
+      }
+      // Fall through to recursive handle construction on unexpected non-fatal parse failure.
+    }
   }
 
   if (Array.isArray(value)) {
@@ -2194,16 +2356,18 @@ function makeBridgeErrorHandle(ctx, kind, message) {
   return toGuestHandle(ctx, { __dsbErr: true, kind, message })
 }
 
-function runEvaluation(quickjs, frame, onDone) {
+function runEvaluation(quickjs, frame, evalDiscovery, onDone) {
   const scriptOrigin = typeof frame.scriptOrigin === 'string' && frame.scriptOrigin.length > 0
     ? frame.scriptOrigin
     : 'script.js'
   const limits = frame.limits && typeof frame.limits === 'object' ? frame.limits : {}
   const heapBytes = Number.isFinite(limits.heapBytes) && limits.heapBytes > 0 ? limits.heapBytes : DEFAULT_HEAP_BYTES
   const stackBytes = Number.isFinite(limits.stackBytes) && limits.stackBytes > 0 ? limits.stackBytes : DEFAULT_STACK_BYTES
-  const maxInflightCalls = Number.isFinite(limits.maxInflightCalls) && limits.maxInflightCalls > 0
-    ? limits.maxInflightCalls
-    : MAX_INFLIGHT_CALLS
+  const hasExplicitMaxInflight = Number.isFinite(limits.maxInflightCalls) && limits.maxInflightCalls > 0
+  const maxPendingCalls = hasExplicitMaxInflight
+    ? Math.floor(limits.maxInflightCalls)
+    : DEFAULT_MAX_PENDING_CALLS
+  const wireWindow = Math.min(maxPendingCalls, WIRE_INFLIGHT_WINDOW)
   const maxInflightInputBytes = Number.isFinite(limits.maxInflightInputBytes) && limits.maxInflightInputBytes > 0
     ? limits.maxInflightInputBytes
     : MAX_INFLIGHT_INPUT_BYTES
@@ -2214,6 +2378,8 @@ function runEvaluation(quickjs, frame, onDone) {
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
+  const jsonParseRes = ctx.evalCode('JSON.parse', '<native-json-parse>')
+  const nativeJsonParse = jsonParseRes.error ? (jsonParseRes.error.dispose(), null) : jsonParseRes.value
 
   let interrupted = false
   let cpuTimedOut = false
@@ -2224,12 +2390,14 @@ function runEvaluation(quickjs, frame, onDone) {
   let callSeq = 0
   let settledCount = 0
   let lastSettled = null
-  let inFlightCount = 0
+  let totalPendingCalls = 0
   let inFlightInputBytes = 0
   let timerSeq = 0
   let lastHeldElsewhere = Number.isFinite(frame.heldElsewhere) && frame.heldElsewhere > 0 ? frame.heldElsewhere : 0
 
   const pendingCalls = new Map()
+  const queuedCalls = []
+  let queuedHead = 0
   let returned = false
   const activeTimers = new Map()
   let mainPromiseHandle = null
@@ -2244,6 +2412,24 @@ function runEvaluation(quickjs, frame, onDone) {
     activeTimers.clear()
   }
 
+  function flushQueuedCalls() {
+    while (!ended && !exited && pendingCalls.size < wireWindow && queuedHead < queuedCalls.length) {
+      const next = queuedCalls[queuedHead++]
+      pendingCalls.set(next.id, {
+        deferred: next.deferred,
+        label: next.label,
+        toolName: next.toolName,
+        inputBytes: next.inputBytes,
+        callSiteStack: next.callSiteStack,
+      })
+      writeEncodedParts(next.parts)
+    }
+    if (queuedHead > 0 && (queuedHead === queuedCalls.length || queuedHead >= 64)) {
+      queuedCalls.splice(0, queuedHead)
+      queuedHead = 0
+    }
+  }
+
   function disposeEval() {
     if (ended) return
     ended = true
@@ -2255,10 +2441,19 @@ function runEvaluation(quickjs, frame, onDone) {
       entry.deferred.dispose()
     }
     pendingCalls.clear()
+    for (let i = queuedHead; i < queuedCalls.length; i++) {
+      queuedCalls[i].deferred.dispose()
+    }
+    queuedCalls.length = 0
+    queuedHead = 0
+    totalPendingCalls = 0
 
     if (mainPromiseHandle) {
       mainPromiseHandle.dispose()
       mainPromiseHandle = null
+    }
+    if (nativeJsonParse) {
+      nativeJsonParse.dispose()
     }
     if (helpers) {
       helpers.registerExecuteResult.dispose()
@@ -2542,7 +2737,7 @@ function runEvaluation(quickjs, frame, onDone) {
     } finally {
       if (errHandle?.alive) errHandle.dispose()
     }
-    writeErrorFrame(error)
+    writeErrorFrame(error, queuedCalls.length - queuedHead)
     disposeEval()
   }
 
@@ -2551,7 +2746,7 @@ function runEvaluation(quickjs, frame, onDone) {
     const error = { origin, message }
     if (lastSettled) error.settled = lastSettled
     if (origin === 'memory' && lastHeldElsewhere > 0) error.heldElsewhere = lastHeldElsewhere
-    writeErrorFrame(error)
+    writeErrorFrame(error, queuedCalls.length - queuedHead)
     disposeEval()
   }
 
@@ -2688,7 +2883,7 @@ function runEvaluation(quickjs, frame, onDone) {
 
     const state = ctx.getPromiseState(mainPromiseHandle)
     // Calls that were not awaited still belong to the script: ending here would cancel them.
-    const waitsForCalls = state.type === 'fulfilled' && pendingCalls.size > 0
+    const waitsForCalls = state.type === 'fulfilled' && totalPendingCalls > 0
     if (waitsForCalls) {
       if (!returned) {
         returned = true
@@ -2722,12 +2917,18 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const valH = state.value
+    if (oomTriggered) {
+      valH.dispose()
+      finishWithHostError('memory', 'out of memory')
+      return
+    }
+    let rawReturn
     let returnValue
     let readError
     const ranOutBefore = cpuTimedOut || oomTriggered
     try {
       // A returned object can bring its own getters and toJSON().
-      returnValue = omitImageData(withStepCpuBudget(() => fromGuestHandle(valH)))
+      rawReturn = withStepCpuBudget(() => fromGuestHandle(valH))
     } catch (err) {
       readError = err
     }
@@ -2740,6 +2941,7 @@ function runEvaluation(quickjs, frame, onDone) {
 
     let { ops: storeOps, error: storeOpsError } = readStoreOps()
     let lateErrors = readLateErrors()
+    let pendingAutoImageParts = null
     if (readError) {
       if (readError instanceof ValueTooLargeError && storeOps.length > 0) {
         returnValue = `[code-mode: return value omitted because it exceeded the ${MAX_VALUE_BYTES}-byte IPC frame limit]`
@@ -2747,6 +2949,29 @@ function runEvaluation(quickjs, frame, onDone) {
         finishWithHostError('program', readError.message || String(readError))
         return
       }
+    } else if (isPlainAutoReturnImage(rawReturn)) {
+      const checkedImg = validateAndNormalizeImage(rawReturn)
+      if (!checkedImg.error) {
+        try {
+          const { skeleton, slots, buffers } = liftStringSlots(checkedImg.image)
+          const imgHeader = {
+            type: 'image',
+            autoReturn: true,
+            slotTarget: 'value',
+            value: skeleton,
+          }
+          if (slots.length > 0) imgHeader.slots = slots
+          pendingAutoImageParts = encodeCheckedFrame(imgHeader, buffers)
+          returnValue = undefined
+        } catch {
+          // Fall through to omitted-data text return if the image frame exceeds IPC limits.
+          returnValue = omitImageData(rawReturn)
+        }
+      } else {
+        returnValue = omitImageData(rawReturn)
+      }
+    } else {
+      returnValue = omitImageData(rawReturn)
     }
 
     function buildDoneFrame(retVal, hasRet, ops, opsErr, errs = lateErrors) {
@@ -2855,6 +3080,9 @@ function runEvaluation(quickjs, frame, onDone) {
         return
       }
     }
+    if (pendingAutoImageParts !== null) {
+      writeEncodedParts(pendingAutoImageParts)
+    }
     writeEncodedParts(parts)
     disposeEval()
   }
@@ -2908,8 +3136,8 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const callToolFn = ctx.newFunction('callTool', (toolNameH, pathH, labelH, inputH, stackH) => {
     if (ended || exited) return ctx.undefined
-    if (inFlightCount >= maxInflightCalls) {
-      return makeBridgeErrorHandle(ctx, 'RangeError', `Too many concurrent tool calls (limit: ${maxInflightCalls})`)
+    if (totalPendingCalls >= maxPendingCalls) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', `Too many concurrent tool calls (limit: ${maxPendingCalls})`)
     }
 
     const toolName = ctx.getString(toolNameH)
@@ -2971,10 +3199,14 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const deferred = ctx.newPromise()
-    inFlightCount++
+    totalPendingCalls++
     inFlightInputBytes += inputBytes
-    pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
-    writeEncodedParts(parts)
+    if (pendingCalls.size < wireWindow && queuedHead === queuedCalls.length) {
+      pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
+      writeEncodedParts(parts)
+    } else {
+      queuedCalls.push({ id, parts, deferred, label, toolName, inputBytes, callSiteStack })
+    }
 
     return deferred.handle
   })
@@ -3097,6 +3329,7 @@ function runEvaluation(quickjs, frame, onDone) {
     if (ended || exited) return ctx.undefined
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const remainingQueued = queuedCalls.length - queuedHead
     const droppedTimers = activeTimers.size
     clearAllTimers()
     if (storeOps.length > 0) {
@@ -3111,6 +3344,7 @@ function runEvaluation(quickjs, frame, onDone) {
         }
         if (storeOpsError) header.storeOpsError = storeOpsError
         if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (remainingQueued > 0) header.queuedCalls = remainingQueued
         if (slots.length > 0) header.slots = slots
         if (lastSettled) header.settled = lastSettled
         parts = encodeCheckedFrame(header, buffers)
@@ -3125,6 +3359,7 @@ function runEvaluation(quickjs, frame, onDone) {
           storeOpsError: storeOpsError || `store() operations exceed IPC frame limit: ${encodeErr}`,
         }
         if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (remainingQueued > 0) header.queuedCalls = remainingQueued
         if (lastSettled) header.settled = lastSettled
         writeFrame(header)
       }
@@ -3132,6 +3367,7 @@ function runEvaluation(quickjs, frame, onDone) {
       const header = { type: 'exit' }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (droppedTimers > 0) header.droppedTimers = droppedTimers
+      if (remainingQueued > 0) header.queuedCalls = remainingQueued
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -3222,6 +3458,45 @@ function runEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'readStored', readStoredFn)
   readStoredFn.dispose()
 
+  const isEvalStopped = () => interrupted || cpuTimedOut || oomTriggered || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)
+
+  const readDiscoveryFn = ctx.newFunction('readDiscovery', () => {
+    if (ended || exited) return ctx.undefined
+    try {
+      const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+      const handle = toGuestHandle(
+        ctx,
+        { catalog: evalDiscovery.catalog, toolDocs: evalDiscovery.toolDocs },
+        Number.isFinite(remaining) ? { remaining } : null,
+        nativeJsonParse,
+        isEvalStopped,
+      )
+      if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+        handle.dispose()
+        oomTriggered = true
+        interrupted = true
+        return { error: ctx.newError('out of memory') }
+      }
+      return handle
+    } catch (err) {
+      const actualOom = heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes
+      if (actualOom) {
+        oomTriggered = true
+        interrupted = true
+        return { error: ctx.newError('out of memory') }
+      }
+      const msg = err?.message || 'Failed to transfer tool discovery metadata'
+      if (/out of memory/i.test(msg)) {
+        // Pre-flight budget rejection caught before actual heap exhaustion: return a clean
+        // catchable error without poisoning oomTriggered, matching readStored().
+        return { error: ctx.newError('Tool discovery metadata does not fit in the memory left to this script') }
+      }
+      return { error: ctx.newError(msg) }
+    }
+  })
+  ctx.setProp(bridgeObj, 'readDiscovery', readDiscoveryFn)
+  readDiscoveryFn.dispose()
+
   const loadWebApisFn = ctx.newFunction('loadWebApis', () => {
     if (ended || exited) return ctx.undefined
     const res = ctx.evalCode(GUEST_WEB_APIS_SOURCE, '<guest-web-apis>')
@@ -3242,12 +3517,10 @@ function runEvaluation(quickjs, frame, onDone) {
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
       inputs: frameInputs && typeof frameInputs === 'object' ? frameInputs : {},
-      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
-      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
       storeSnapshot: storedMeta,
       storeLimits: frame.storeLimits && typeof frame.storeLimits === 'object' ? frame.storeLimits : null,
       maxTimerDelayMs: MAX_TIMER_DELAY_MS,
-    }, Number.isFinite(remaining) ? { remaining } : null)
+    }, Number.isFinite(remaining) ? { remaining } : null, nativeJsonParse, isEvalStopped)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
       configHandle.dispose()
       throw new RangeError('out of memory')
@@ -3255,8 +3528,11 @@ function runEvaluation(quickjs, frame, onDone) {
   } catch (err) {
     bridgeObj.dispose()
     const msg = err?.message || 'Failed to transfer script config'
-    const isOom = /out of memory/i.test(msg)
-    finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : msg)
+    const isOom = oomTriggered || /out of memory/i.test(msg) || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)
+    if (isOom) finishWithHostError('memory', 'out of memory')
+    else if (cpuTimedOut) finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+    else if (interrupted) finishWithHostError('interrupted', 'Execution cancelled')
+    else finishWithHostError('runtime', msg)
     return null
   }
 
@@ -3378,7 +3654,7 @@ function runEvaluation(quickjs, frame, onDone) {
       const entry = pendingCalls.get(msg.id)
       if (!entry) return
       pendingCalls.delete(msg.id)
-      inFlightCount = Math.max(0, inFlightCount - 1)
+      totalPendingCalls = Math.max(0, totalPendingCalls - 1)
       inFlightInputBytes = Math.max(0, inFlightInputBytes - entry.inputBytes)
       lastSettled = { label: entry.label, ordinal: ++settledCount }
 
@@ -3459,7 +3735,7 @@ function runEvaluation(quickjs, frame, onDone) {
         let valH
         try {
           const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
-          valH = toGuestHandle(ctx, msg.value, Number.isFinite(remaining) ? { remaining } : null)
+          valH = toGuestHandle(ctx, msg.value, Number.isFinite(remaining) ? { remaining } : null, nativeJsonParse, isEvalStopped)
           if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
             valH.dispose()
             throw new RangeError('out of memory')
@@ -3467,8 +3743,11 @@ function runEvaluation(quickjs, frame, onDone) {
         } catch (err) {
           entry.deferred.dispose()
           const errMsg = err?.message || 'Failed to transfer tool result'
-          const isOom = /out of memory/i.test(errMsg)
-          finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          const isOom = oomTriggered || /out of memory/i.test(errMsg) || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)
+          if (isOom) finishWithHostError('memory', 'out of memory')
+          else if (cpuTimedOut) finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+          else if (interrupted) finishWithHostError('interrupted', 'Execution cancelled')
+          else finishWithHostError('runtime', errMsg)
           return
         }
         let resolveErr = null
@@ -3497,6 +3776,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
 
       pumpJobs()
+      if (!ended && !exited) flushQueuedCalls()
     },
     cancel() {
       if (ended) return
@@ -3511,7 +3791,7 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 }
 
-function runDryRunEvaluation(quickjs, frame, onDone) {
+function runDryRunEvaluation(quickjs, frame, evalDiscovery, onDone) {
   const scriptOrigin = typeof frame.scriptOrigin === 'string' && frame.scriptOrigin.length > 0
     ? frame.scriptOrigin
     : 'script.js'
@@ -3534,9 +3814,12 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
+  const jsonParseRes = ctx.evalCode('JSON.parse', '<dry-native-json-parse>')
+  const nativeJsonParse = jsonParseRes.error ? (jsonParseRes.error.dispose(), null) : jsonParseRes.value
 
   const recordedCalls = []
   const unboundCalls = []
+  let callsOverflowed = false
   let ended = false
   let exited = false
   let interrupted = false
@@ -3554,6 +3837,9 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       mainPromiseHandle.dispose()
       mainPromiseHandle = null
     }
+    if (nativeJsonParse) {
+      nativeJsonParse.dispose()
+    }
     ctx.dispose()
     rt.dispose()
     onDone()
@@ -3564,6 +3850,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     try {
       writeFrame({
         type: 'dry_run_result',
+        ...(callsOverflowed ? { callsOverflowed: true } : {}),
         ...payload,
         recordedCalls,
         unboundCalls,
@@ -3661,7 +3948,10 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
 
   const recordCallFn = ctx.newFunction('recordCall', (toolNameH, pathH, inputJsonH, rawArgTypeH, argCountH, stackH) => {
     if (ended || exited) return ctx.undefined
-    if (recordedCalls.length >= maxRecordedCalls) return ctx.undefined
+    if (recordedCalls.length >= maxRecordedCalls) {
+      callsOverflowed = true
+      return ctx.undefined
+    }
 
     const toolName = ctx.getString(toolNameH)
     const path = readStringArray(pathH)
@@ -3710,7 +4000,10 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
 
   const recordUnboundFn = ctx.newFunction('recordUnbound', (pathH, stackH) => {
     if (ended || exited) return ctx.undefined
-    if (unboundCalls.length >= maxRecordedCalls) return ctx.undefined
+    if (unboundCalls.length >= maxRecordedCalls) {
+      callsOverflowed = true
+      return ctx.undefined
+    }
 
     const path = readStringArray(pathH)
     const callSiteStack = stackH && ctx.typeof(stackH) === 'string' ? ctx.getString(stackH) : ''
@@ -3737,6 +4030,43 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'emitExit', emitExitFn)
   emitExitFn.dispose()
 
+  const isDryStopped = () => interrupted || timedOut || oomTriggered || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)
+
+  const readDiscoveryFn = ctx.newFunction('readDiscovery', () => {
+    if (ended || exited) return ctx.undefined
+    try {
+      const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+      const handle = toGuestHandle(
+        ctx,
+        { catalog: evalDiscovery.catalog, toolDocs: evalDiscovery.toolDocs },
+        Number.isFinite(remaining) ? { remaining } : null,
+        nativeJsonParse,
+        isDryStopped,
+      )
+      if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+        handle.dispose()
+        oomTriggered = true
+        interrupted = true
+        return { error: ctx.newError('out of memory') }
+      }
+      return handle
+    } catch (err) {
+      const actualOom = heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes
+      if (actualOom) {
+        oomTriggered = true
+        interrupted = true
+        return { error: ctx.newError('out of memory') }
+      }
+      const msg = err?.message || 'Failed to transfer dry-run discovery metadata'
+      if (/out of memory/i.test(msg)) {
+        return { error: ctx.newError('Tool discovery metadata does not fit in the memory left to this script') }
+      }
+      return { error: ctx.newError(msg) }
+    }
+  })
+  ctx.setProp(bridgeObj, 'readDiscovery', readDiscoveryFn)
+  readDiscoveryFn.dispose()
+
   const loadWebApisFn = ctx.newFunction('loadWebApis', () => {
     if (ended || exited) return ctx.undefined
     const res = ctx.evalCode(GUEST_WEB_APIS_SOURCE, '<guest-web-apis>')
@@ -3757,11 +4087,9 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
-      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
-      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
       storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : undefined,
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
-    }, Number.isFinite(remaining) ? { remaining } : null)
+    }, Number.isFinite(remaining) ? { remaining } : null, nativeJsonParse, isDryStopped)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
       configHandle.dispose()
       throw new RangeError('out of memory')
@@ -3769,12 +4097,13 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
   } catch (err) {
     bridgeObj.dispose()
     const msg = err?.message || 'Failed to transfer dry-run config'
-    const isOom = /out of memory/i.test(msg)
+    const isOom = oomTriggered || /out of memory/i.test(msg) || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)
+    const reason = isOom ? 'memory' : timedOut ? 'timeout' : interrupted ? 'cancelled' : 'error'
     sendDryResult({
       ok: false,
       truncated: true,
-      reason: isOom ? 'memory' : 'error',
-      ...(isOom ? {} : { error: msg }),
+      reason,
+      ...(reason === 'error' ? { error: msg } : {}),
     })
     return null
   }
@@ -3940,6 +4269,16 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
 async function main() {
   const quickjs = await newQuickJSWASMModuleFromVariant(variant)
   let activeEval = null
+  let cachedDiscovery = { catalog: [], toolDocs: {} }
+
+  function resolveDiscovery(frame) {
+    if (frame.reuseDiscovery === true) return cachedDiscovery
+    cachedDiscovery = {
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+    }
+    return cachedDiscovery
+  }
 
   const reader = createFrameReader({
     onFrame(frame) {
@@ -3951,7 +4290,7 @@ async function main() {
           })
           return
         }
-        activeEval = runEvaluation(quickjs, frame, () => {
+        activeEval = runEvaluation(quickjs, frame, resolveDiscovery(frame), () => {
           activeEval = null
         })
         return
@@ -3970,7 +4309,7 @@ async function main() {
           })
           return
         }
-        activeEval = runDryRunEvaluation(quickjs, frame, () => {
+        activeEval = runDryRunEvaluation(quickjs, frame, resolveDiscovery(frame), () => {
           activeEval = null
         })
         return

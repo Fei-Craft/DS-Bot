@@ -5280,10 +5280,11 @@ test('CONNECT gracefully drains buffered tail response on clean upstream EOF und
 })
 
 test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled clients cannot leak bridge FDs', async () => {
-  const payloadSize = 16 * 1024 * 1024
-  const stalledPayload = Buffer.alloc(payloadSize, 0x5a)
+  const stallChunk = Buffer.alloc(1024 * 1024, 0x5a)
+  const maxStallOfferBytes = 256 * 1024 * 1024
   let currentUpstream = null
   const upstreamClosed = Promise.withResolvers()
+  const bridgeWrites = new WeakMap()
 
   const bridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
@@ -5296,6 +5297,19 @@ test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled 
       const upstream = new PassThrough()
       upstream.setNoDelay = () => upstream
       currentUpstream = upstream
+      const pipe = upstream.pipe.bind(upstream)
+      upstream.pipe = (dest, ...args) => {
+        const stats = { socket: dest, bytes: 0, backpressured: false }
+        const write = dest.write.bind(dest)
+        dest.write = (chunk, ...writeArgs) => {
+          stats.bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk))
+          const result = write(chunk, ...writeArgs)
+          if (result === false) stats.backpressured = true
+          return result
+        }
+        bridgeWrites.set(upstream, stats)
+        return pipe(dest, ...args)
+      }
       upstream.once('end', () => {
         upstream.destroy()
       })
@@ -5308,9 +5322,10 @@ test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled 
   const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   try {
-    // 1. Upstream pushes a single 16 MiB chunk + clean EOF into a paused TCP clientSocket so
-    //    `upstream.readableEnded === true` while `clientSocket.writableEnded && !writableFinished`.
-    //    The 150ms drain timeout must destroy the bridge-side clientSocket instead of hanging forever.
+    // 1. Feed a paused TCP client until the bridge-side clientSocket really stays write-stalled
+    //    (Windows loopback can absorb more than a fixed 16 MiB burst before applying backpressure),
+    //    then push clean upstream EOF. The 150ms drain timeout must destroy that clientSocket instead
+    //    of hanging forever in `writableEnded && !writableFinished`.
     const stalledClient = net.connect({ host: '127.0.0.1', port: bridge.guestPort })
     const headerSeen = Promise.withResolvers()
     const clientDone = Promise.withResolvers()
@@ -5338,14 +5353,39 @@ test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled 
       + `Proxy-Authorization: ${auth}\r\n\r\n`,
     )
     await headerSeen.promise
-    // Push 16 MiB + FIN in one write, then resume past pipe()'s backpressure pause so upstream emits
-    // clean EOF immediately while the paused TCP clientSocket stays in `writableEnded && !writableFinished`.
-    currentUpstream.end(stalledPayload)
+    const stalledWrite = bridgeWrites.get(currentUpstream)
+    assert.ok(stalledWrite, 'test harness must observe the upstream pipe attachment')
+    const stalledSocket = stalledWrite.socket
+    let offeredBytes = 0
+    const offerChunk = () => {
+      currentUpstream.write(stallChunk)
+      offeredBytes += stallChunk.length
+      if (offeredBytes > maxStallOfferBytes) {
+        throw new Error(`loopback did not sustain clientSocket backpressure after ${String(maxStallOfferBytes)} offered bytes`)
+      }
+    }
+    for (;;) {
+      while (!stalledSocket.writableNeedDrain) {
+        offerChunk()
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      // Stop feeding briefly: write backpressure that drains anyway only means the kernel still
+      // accepts more data. A genuinely stalled paused client keeps the socket write-stalled.
+      await new Promise(resolve => setTimeout(resolve, 50))
+      if (stalledSocket.writableNeedDrain) break
+    }
+    assert.equal(stalledWrite.backpressured, true, 'test setup must observe clientSocket.write() backpressure')
+    // Resume past pipe()'s backpressure pause so upstream emits clean EOF immediately while the
+    // paused TCP clientSocket stays in `writableEnded && !writableFinished`.
+    currentUpstream.end(stallChunk)
     setImmediate(() => currentUpstream.resume())
     await Promise.race([
       upstreamClosed.promise,
       new Promise((_, reject) => setTimeout(() => reject(new Error('upstream did not emit clean EOF')), 2000)),
     ])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stalledSocket.writableEnded, true, 'clean upstream EOF must end the bridge client socket')
+    assert.equal(stalledSocket.writableFinished, false, 'test setup must leave the stalled client socket draining')
     // Wait past clientDrainTimeoutMs (150ms) before resuming so the bridge drain timer reaps clientSocket.
     await new Promise(resolve => setTimeout(resolve, 400))
     stalledClient.resume()
@@ -5353,7 +5393,7 @@ test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled 
       clientDone.promise,
       new Promise((_, reject) => setTimeout(() => reject(new Error('stalled client socket was not reaped by drain timeout')), 2000)),
     ])
-    assert.ok(bodyBytes < payloadSize, `drain timeout must cut off stalled client before flushing all ${String(payloadSize)} bytes, got ${String(bodyBytes)}`)
+    assert.ok(bodyBytes < stalledWrite.bytes, `drain timeout must cut off stalled client before flushing all ${String(stalledWrite.bytes)} bytes written to the bridge socket, got ${String(bodyBytes)}`)
     stalledClient.destroy()
 
     // 2. Small clean upstream EOF (`writableFinished === true`) waits for client FIN and closes cleanly.
