@@ -370,3 +370,31 @@ test('display-only view drafts use display-view: prefix so keepDrafts(view:) and
   assert.match(needsYouSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, hostId, drafts, questionDraftSig, viewDraftSig\]/)
 })
 
+test('keepHostDrafts with inboxOnly + includeTailFallback prunes settled :tail fallback drafts in bot maps without touching inline rowKey drafts', () => {
+  clearAllChatDrafts()
+  const botDrafts = draftsForChat('host-tail:bot:chief')
+  const inboxDrafts = draftsForChat('host-tail:inbox:s-bg')
+  const otherHostDrafts = draftsForChat('host-other:bot:chief')
+
+  botDrafts.set('view:s-main:tail', new Map([['choice', 'stale-tail']]))
+  botDrafts.set('view:s-main:tail/custom', 'stale-tail-custom')
+  botDrafts.set('view:s-main:row-inline-1', new Map([['choice', 'keep-inline']]))
+  botDrafts.set('display-view:s-main:row-display-1', new Map([['slider', 7]]))
+  inboxDrafts.set('view:s-bg:v-settled', new Map([['choice', 'gone']]))
+  otherHostDrafts.set('view:s-main:tail', new Map([['choice', 'other-host']]))
+
+  keepHostDrafts('host-tail', 'view:', [], { inboxOnly: true, includeTailFallback: true })
+
+  assert.equal(botDrafts.has('view:s-main:tail'), false, 'settled :tail fallback draft in bot map must be pruned')
+  assert.equal(botDrafts.has('view:s-main:tail/custom'), false, 'settled :tail subkey in bot map must be pruned')
+  assert.equal(botDrafts.has('view:s-main:row-inline-1'), true, 'inline rowKey view draft in bot map must be preserved')
+  assert.equal(botDrafts.has('display-view:s-main:row-display-1'), true, 'display-only view draft must be preserved')
+  assert.equal(inboxDrafts.has('view:s-bg:v-settled'), false, 'settled inbox view draft must be pruned')
+  assert.equal(otherHostDrafts.has('view:s-main:tail'), true, 'other host :tail draft must be untouched')
+
+  const viewSrc = readFileSync(new URL('./view.tsx', import.meta.url), 'utf8')
+  assert.match(viewSrc, /localExpectedRef[\s\S]*?Object\.is\(current, localExpectedRef\.current\)[\s\S]*?setCustomDraft\(initialChoiceCustomDraft\(current, declaredValues, multi\)\)/)
+
+  clearAllChatDrafts()
+})
+

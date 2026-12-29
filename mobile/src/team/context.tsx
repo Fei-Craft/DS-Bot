@@ -42,8 +42,23 @@ export interface TeamCtx {
 const Ctx = createContext<TeamCtx>({ team: null, online: false, error: null, call: async () => { throw offline() }, computer: null })
 export const useTeam = () => useContext(Ctx)
 
+// Track the last signed-in cloud account ID so passive token expiry does not wipe
+// unrelated LAN/self-hosted hosts' drafts, while signing into a different cloud
+// account wipes all local drafts and outbox rows cleanly.
+let lastCloudUserId: string | undefined
+
+export function resetCloudAccountTrackingForTests(): void {
+  lastCloudUserId = undefined
+}
+
 export function TeamProvider({ computer, identity, children }: { computer: SavedComputer; identity: PhoneIdentity; children: ReactNode }) {
   const keepAliveBg = useRef(false)
+  useEffect(() => {
+    void loadCloudSession().then(session => {
+      const uid = typeof session?.user?.id === 'string' && session.user.id !== '' ? session.user.id : undefined
+      if (uid !== undefined && lastCloudUserId === undefined) lastCloudUserId = uid
+    }).catch(() => {})
+  }, [])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const sync = () => void readPrefs().then(prefs => {
@@ -76,15 +91,30 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
         return loadCloudSession().then(session => {
-          if (session !== null) return
+          if (session === null) {
+            // Passive cloud-auth expiry: abort remote staged entries on the closing host
+            // without wiping unrelated hosts' local drafts or outbox rows. Explicit sign-out
+            // in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
+            if (rawCall !== undefined) {
+              return clearHostDraftAttachments(hostId, rawCall)
+                .then(() => flushPendingHostAborts(hostId, rawCall))
+            }
+            return clearHostDraftAttachments(hostId)
+          }
+          const nextUserId = typeof session.user?.id === 'string' && session.user.id !== ''
+            ? session.user.id
+            : undefined
+          const accountChanged = lastCloudUserId !== undefined && nextUserId !== undefined && nextUserId !== lastCloudUserId
+          if (nextUserId !== undefined) lastCloudUserId = nextUserId
+          if (!accountChanged) return
           clearAllChatDrafts()
           clearAllDraftText()
           if (rawCall !== undefined) {
             return clearHostDraftAttachments(hostId, rawCall)
               .then(() => flushPendingHostAborts(hostId, rawCall))
-              .then(() => clearAllDraftAttachments())
+              .then(() => clearAllDraftAttachments(undefined, undefined, { clearOutbox: true }))
           }
-          return clearAllDraftAttachments()
+          return clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
         }).catch(() => {})
       }
       clearHostDrafts(hostId)

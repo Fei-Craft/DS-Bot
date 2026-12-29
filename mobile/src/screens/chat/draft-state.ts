@@ -282,20 +282,38 @@ export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): voi
   }
 }
 
+const isTailFallbackKey = (key: string, kind: string): boolean => {
+  if (!key.startsWith(kind)) return false
+  const slash = key.indexOf('/', kind.length)
+  const base = slash === -1 ? key : key.slice(0, slash)
+  return base.endsWith(':tail')
+}
+
 // Prunes settled drafts of one kind across cached per-chat Maps belonging to hostId.
-// When inboxOnly is true, only isolated `:inbox:` Maps are pruned so ChatView's
-// inline view drafts in `:bot:`/`:room:` Maps are not disturbed.
+// When inboxOnly is true, only isolated `:inbox:` Maps are fully pruned so ChatView's
+// inline view drafts in `:bot:`/`:room:` Maps are not disturbed; if includeTailFallback
+// is also set, settled `view:<sessionId>:tail` fallback keys are pruned across all host Maps.
 export function keepHostDrafts(
   hostId: string,
   kind: string,
   waiting: string[],
-  options?: { inboxOnly?: boolean },
+  options?: { inboxOnly?: boolean; includeTailFallback?: boolean },
 ): void {
   if (hostId === '') return
   const inboxPrefix = `${hostId}:inbox:`
   for (const [key, map] of chatDrafts.entries()) {
     if (hostIdOfChatKey(key) !== hostId) continue
-    if (options?.inboxOnly === true && !key.startsWith(inboxPrefix)) continue
+    if (options?.inboxOnly === true && !key.startsWith(inboxPrefix)) {
+      if (options.includeTailFallback === true) {
+        for (const draftKey of [...map.keys()]) {
+          if (isTailFallbackKey(draftKey, kind) && !waiting.some(prefix => under(draftKey, prefix))) {
+            map.delete(draftKey)
+            notifyDraftEntry(map, draftKey)
+          }
+        }
+      }
+      continue
+    }
     keepDrafts(map, kind, waiting)
   }
 }

@@ -660,7 +660,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       }
     }
     mark('sending')
-    const sendMessage = async () => {
+    const sendMessage = async (isRetryAttempt: boolean) => {
       const images: string[] = []
       const files: string[] = []
       const abortAbandoned = () => {
@@ -780,12 +780,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         att.stagedId = undefined
         if (att.handle !== undefined) att.handle.stagedId = undefined
       }
-      // Best-effort abort for sent stagedIds: on a normal send the host already consumed them
-      // (no-op), while on a duplicate-requestId retry (`alreadyAdmitted` + `restoreClaimed`)
-      // this immediately frees the restored staged copies (and queues for reconnect retry if
-      // the link drops) instead of leaking them for 30 min.
-      for (const stagedId of [...images, ...files]) {
-        void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+      // On duplicate-requestId retries (`alreadyAdmitted` + `restoreClaimed`), best-effort
+      // abort the restored staged copies (queuing for reconnect retry if the link drops).
+      // Normal first-attempt sends already consumed them on the host, so skip the extra RPCs.
+      if (isRetryAttempt) {
+        for (const stagedId of [...images, ...files]) {
+          void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+        }
       }
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
@@ -793,7 +794,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
     const sendWithStaleRetry = async () => {
       try {
-        await sendMessage()
+        await sendMessage(entry.attempt !== undefined)
       } catch (firstFailure) {
         const isStale = (firstFailure as { code?: string } | null)?.code === 'bot/stale'
         if (
@@ -809,7 +810,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         await abortOutboxAttachments(hostId, entry.attachments, call, false)
         if (tornDown() || !outboxOf(key).some(o => o.item.localId === localId)) throw firstFailure
         await trackWithAbortFlush(entry.attachments)
-        await sendMessage()
+        await sendMessage(true)
       }
     }
     try {
@@ -822,7 +823,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           try { await sendWithStaleRetry() } finally { release() }
         })
       } else {
-        await sendMessage()
+        await sendMessage(entry.attempt !== undefined)
       }
     } catch (failure) {
       if (!outboxOf(key).some(o => o.item.localId === localId)) {

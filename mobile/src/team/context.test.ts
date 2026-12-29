@@ -40,7 +40,7 @@ interface RenderRuntime {
   slots: HookSlot[]
   index: number
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
-  cloudSession: { token: string } | null
+  cloudSession: { token?: string; user?: { id: string } } | null
   cloudAuthListeners: Set<() => void>
   useRef: (initial: unknown) => { current: unknown }
   useMemo: (fn: () => unknown, deps?: unknown[]) => unknown
@@ -326,6 +326,7 @@ before(async () => {
   })
   const mod = await import('./context.tsx')
   TeamProviderFn = mod.TeamProvider as typeof TeamProviderFn
+  mod.resetCloudAccountTrackingForTests()
 })
 
 after(() => {
@@ -482,6 +483,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
 
   // 1. Host switch: stage both a draft attachment and an inflightOutbox attachment on host A,
   //    plus a previously queued pendingHostAbort for host A.
+  runtime.cloudSession = { token: 'ok', user: { id: 'user-1' } }
   render(hostA)
   assert.equal(runtime.cloudAuthListeners.size, 1, 'TeamProvider must register only one serialized cloud-auth listener')
   const chatA = 'host-a:bot:chief'
@@ -551,14 +553,18 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.ok(closeAIdx > doneAIdx, `expected close:host-a (${closeAIdx}) after rpc-done (${doneAIdx})`)
   assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
 
-  // 2. Passive cloud-auth expiry on host B: stage both a draft and an in-flight outbox attachment,
-  //    set cloudSession = null, fire listeners. Must flush stage-upload-abort before close,
-  //    evict drafts, and keep outbox local file intact without firing clearOutbox listeners.
+  // 2. Passive cloud-auth expiry on host B: stage both a draft and an in-flight outbox attachment
+  //    on host B plus unrelated drafts on host C (e.g. a LAN host). Set cloudSession = null and fire
+  //    listeners. Must flush stage-upload-abort on host B before close while preserving unrelated
+  //    host C's drafts/text/attachments and outbox local files.
   events.length = 0
+  runtime.cloudSession = { user: { id: 'user-1' } }
   const chatB = 'host-b:bot:chief'
   const chatBOutbox = 'host-b:bot:outbox'
+  const chatC = 'host-c:bot:lan'
   const fileB = makeItem('b-1')
   const outboxFileB = makeItem('b-out-1')
+  const fileC = makeItem('c-lan-1')
   enqueueDraftAttachments(chatB, [fileB], {
     call: async () => ({}),
     canChunkUpload: true,
@@ -577,16 +583,29 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     maxFileBytes: 64 * 1024 * 1024,
     uploadFn: async () => ({ id: 'staged-b-out-1', kind: 'file', size: 512 }),
   })
+  enqueueDraftAttachments(chatC, [fileC], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-c-1', kind: 'file', size: 512 }),
+  })
   draftsForChat(chatB).set('question:s2:q2/custom', 'draft B')
   keepDraftText(chatB, 'unsent text B')
+  draftsForChat(chatC).set('question:s3:q3/custom', 'draft C')
+  keepDraftText(chatC, 'unsent text C')
   await new Promise<void>(resolve => setTimeout(resolve, 10))
   takeDraftAttachments(chatBOutbox)
   assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-b-1')
   assert.equal(hostOutboxAttachmentCount('host-b'), 1)
+  assert.equal(draftAttachmentsOf(chatC)[0]?.stagedId, 'staged-c-1')
 
   let clearOutboxFired = 0
   const unsubClearOutbox = onClearAllDraftAttachments(() => { clearOutboxFired += 1 })
   try {
+    events.length = 0
     runtime.cloudSession = null
     for (const listener of [...runtime.cloudAuthListeners]) listener()
     await new Promise<void>(resolve => setTimeout(resolve, 10))
@@ -595,21 +614,37 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     assert.equal(events.some(e => e.includes('staged-b-out-1')), true)
     await flushResolvers()
     await flushResolvers()
+
+    const doneBAuthIdx = events.lastIndexOf('rpc-done:host-b:stage-upload-abort')
+    const closeBAuthIdx = events.indexOf('close:host-b')
+    assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b auth expiry, got: ${JSON.stringify(events)}`)
+    assert.ok(closeBAuthIdx > doneBAuthIdx, `expected close:host-b (${closeBAuthIdx}) after rpc-done (${doneBAuthIdx})`)
+    assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
+    assert.equal(draftAttachmentsOf(chatB).length, 0)
+    assert.equal(hostOutboxAttachmentCount('host-b'), 0)
+    assert.equal(fileB.cleaned, true)
+    assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
+    assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')
+    assert.equal(hasChatDrafts(chatC), true, 'passive cloud-auth expiry must preserve unrelated host card drafts')
+    assert.equal(draftTextOf(chatC), 'unsent text C', 'passive cloud-auth expiry must preserve unrelated host text drafts')
+    assert.equal(draftAttachmentsOf(chatC).length, 1, 'passive cloud-auth expiry must preserve unrelated host draft attachments')
+    assert.equal(fileC.cleaned, false)
+
+    // Signing back in as a DIFFERENT cloud account wipes all hosts' drafts, text, attachments, AND outbox.
+    runtime.cloudSession = { user: { id: 'user-2' } }
+    for (const listener of [...runtime.cloudAuthListeners]) listener()
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    await flushResolvers()
+    assert.equal(clearOutboxFired, 1, 'cloud account switch must clear Chat.tsx outbox rows')
+    assert.equal(hasChatDrafts(chatB), false)
+    assert.equal(hasChatDrafts(chatC), false)
+    assert.equal(draftTextOf(chatB), '')
+    assert.equal(draftTextOf(chatC), '')
+    assert.equal(draftAttachmentsOf(chatC).length, 0)
+    assert.equal(fileC.cleaned, true)
   } finally {
     unsubClearOutbox()
   }
-  const doneBAuthIdx = events.lastIndexOf('rpc-done:host-b:stage-upload-abort')
-  const closeBAuthIdx = events.indexOf('close:host-b')
-  assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b auth expiry, got: ${JSON.stringify(events)}`)
-  assert.ok(closeBAuthIdx > doneBAuthIdx, `expected close:host-b (${closeBAuthIdx}) after rpc-done (${doneBAuthIdx})`)
-  assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
-  assert.equal(draftAttachmentsOf(chatB).length, 0)
-  assert.equal(hostOutboxAttachmentCount('host-b'), 0)
-  assert.equal(fileB.cleaned, true)
-  assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
-  assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')
-  assert.equal(hasChatDrafts(chatB), false)
-  assert.equal(draftTextOf(chatB), '', 'passive cloud-auth expiry must clear text drafts')
 
   // 3. Re-mount on host A and verify unmount flushes async stage-upload-abort before close.
   events.length = 0

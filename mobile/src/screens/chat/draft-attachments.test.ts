@@ -2196,4 +2196,60 @@ test('flushAndAwaitHostAborts waits for slow unawaited abortOutboxAttachments an
   clearPendingHostAborts()
 })
 
+test('pendingHostAborts protects active quota-bearing entries from eviction by quota-less aborts and preserves quota.expiresAt', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-pending-priority'
+  const offlineCall: AttachmentCall = async () => { throw new Error('link/offline') }
+  const now = Date.now()
+
+  // Queue a real quota-bearing abort with a short remaining TTL (50ms).
+  await abortHostStagedAttachment(hostA, { id: 'quota-short-ttl' }, offlineCall, undefined, {
+    quota: {
+      kind: 'file',
+      pool: 'disk',
+      stagedBytes: 10 * 1024 * 1024,
+      expiresAt: now + 50,
+    },
+  })
+  // Queue a real quota-bearing abort with normal 30-min TTL.
+  await abortHostStagedAttachment(hostA, { id: 'quota-real-1' }, offlineCall, undefined, {
+    quota: {
+      kind: 'file',
+      pool: 'disk',
+      stagedBytes: 12 * 1024 * 1024,
+      expiresAt: now + HOST_STAGED_TTL_MS,
+    },
+  })
+  assert.equal(pendingHostAbortCount(hostA), 2)
+
+  // Flood 80 quota-less best-effort aborts (> MAX_PENDING_HOST_ABORTS = 64).
+  for (let i = 0; i < 80; i += 1) {
+    await abortHostStagedAttachment(hostA, { id: `best-effort-${i}` }, offlineCall)
+  }
+  assert.equal(pendingHostAbortCount(hostA), 64)
+  // Real quota-bearing entries MUST NOT have been evicted by quota-less entries.
+  assert.equal(hostAttachmentCount(hostA, 'file'), 2)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 22 * 1024 * 1024)
+
+  // After 70ms, quota-short-ttl expires at its original quota.expiresAt (not extended by 30m).
+  await new Promise<void>(resolve => setTimeout(resolve, 70))
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 12 * 1024 * 1024)
+
+  // Flushing on reconnect delivers quota-real-1.
+  const flushed: string[] = []
+  await flushPendingHostAborts(hostA, async (_ep, payload) => {
+    const id = (payload as { id?: string } | undefined)?.id
+    if (id) flushed.push(id)
+    return { ok: true }
+  })
+  assert.equal(flushed.includes('quota-real-1'), true, 'real quota-bearing abort must survive quota-less flood')
+  assert.equal(flushed.includes('quota-short-ttl'), false, 'expired quota entry must not linger past its quota.expiresAt')
+  assert.equal(pendingHostAbortCount(hostA), 0)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
 

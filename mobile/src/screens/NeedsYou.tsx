@@ -474,7 +474,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
     keepDrafts(drafts, 'view:', viewDraftKeys)
     if (hostId !== '') {
       keepHostDrafts(hostId, 'question:', waitingQuestions)
-      keepHostDrafts(hostId, 'view:', viewDraftKeys, { inboxOnly: true })
+      keepHostDrafts(hostId, 'view:', viewDraftKeys, { inboxOnly: true, includeTailFallback: true })
     }
   }, [teamReady, hostId, drafts, questionDraftSig, viewDraftSig])
   const gone = useLeaving(items)

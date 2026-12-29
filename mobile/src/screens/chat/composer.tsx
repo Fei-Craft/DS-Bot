@@ -30,6 +30,8 @@ import {
 import {
   draftAttachmentsOf,
   enqueueDraftAttachments,
+  flushAndAwaitHostAborts,
+  hasPendingOrInflightHostAborts,
   removeDraftAttachment,
   retryDraftAttachment,
   subscribeDraftAttachments,
@@ -37,6 +39,7 @@ import {
   type DraftAttachment,
   type DraftAttachmentHandle,
 } from './draft-attachments.ts'
+import { hostIdOfChatKey } from './draft-state.ts'
 import {
   acquireSideSubmitLock,
   clearDraftTextIfUnchanged,
@@ -146,11 +149,19 @@ export function Composer({
     }
   }, [])
 
-  const enqueueItems = useCallback((items: PickedAttachment[]) => {
+  const enqueueItems = useCallback(async (items: PickedAttachment[]) => {
     if (items.length === 0) return
     if (!mountedRef.current) {
       for (const item of items) item.cleanup?.()
       return
+    }
+    const hostId = hostIdOfChatKey(chatKey)
+    if (hasPendingOrInflightHostAborts(hostId)) {
+      await flushAndAwaitHostAborts(hostId, call)
+      if (!mountedRef.current) {
+        for (const item of items) item.cleanup?.()
+        return
+      }
     }
     const { error } = enqueueDraftAttachments(chatKey, items, {
       call,
@@ -380,7 +391,16 @@ export function Composer({
   }
 
   const retryAttachment = (entry: DraftAttachment) => {
-    const result = retryDraftAttachment(chatKey, entry.item.id, { call, callBinary, canChunkUpload }, t)
+    const transport = { call, callBinary, canChunkUpload }
+    const hostId = hostIdOfChatKey(chatKey)
+    if (hasPendingOrInflightHostAborts(hostId)) {
+      void flushAndAwaitHostAborts(hostId, call).then(() => {
+        const result = retryDraftAttachment(chatKey, entry.item.id, transport, t)
+        if (mountedRef.current) setPickError(result.error)
+      })
+      return
+    }
+    const result = retryDraftAttachment(chatKey, entry.item.id, transport, t)
     setPickError(result.error)
   }
 
@@ -498,7 +518,7 @@ export function Composer({
     setPreparing(true)
     try {
       const items = kind === 'images' ? await pickImages() : await pickFiles()
-      enqueueItems(items)
+      await enqueueItems(items)
     } catch (failure) {
       if (mountedRef.current) setPickError(t(failure instanceof Error ? failure.message : String(failure)))
     } finally {

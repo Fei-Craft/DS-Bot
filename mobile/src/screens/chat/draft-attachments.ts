@@ -334,8 +334,19 @@ function enqueuePendingAbort(
   const list = (pendingHostAborts.get(hostId) ?? []).filter(entry => entry.expiresAt > now)
   const existing = list.find(entry => abortTargetsMatch(entry, target))
   if (existing === undefined) {
-    list.push({ uploadId: target.uploadId, id: target.id, expiresAt, abortFn, quota })
-    while (list.length > MAX_PENDING_HOST_ABORTS) list.shift()
+    const hasActiveQuota = (entry: { quota?: PendingAbortQuota; expiresAt: number }) => (
+      entry.quota !== undefined && (entry.quota.expiresAt ?? entry.expiresAt) > now
+    )
+    const incoming: PendingHostAbort = { uploadId: target.uploadId, id: target.id, expiresAt, abortFn, quota }
+    if (!hasActiveQuota(incoming) && list.length >= MAX_PENDING_HOST_ABORTS && list.every(hasActiveQuota)) {
+      return
+    }
+    list.push(incoming)
+    while (list.length > MAX_PENDING_HOST_ABORTS) {
+      const dropIndex = list.findIndex(entry => !hasActiveQuota(entry))
+      if (dropIndex >= 0) list.splice(dropIndex, 1)
+      else list.shift()
+    }
   } else {
     if (existing.uploadId === undefined && target.uploadId !== undefined) existing.uploadId = target.uploadId
     if (existing.id === undefined && target.id !== undefined) existing.id = target.id
@@ -507,12 +518,15 @@ function sendAbortWithRetry(
     removeMatchingPendingAborts(hostId, target)
     return Promise.resolve()
   }
+  const pendingExpiresAt = options?.quota?.expiresAt !== undefined && options.quota.expiresAt > now
+    ? options.quota.expiresAt
+    : undefined
   if (call === undefined) {
-    enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
+    enqueuePendingAbort(hostId, target, abortFn, pendingExpiresAt, options?.quota)
     return Promise.resolve()
   }
   if (options?.enqueuePendingBeforeCall === true) {
-    enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
+    enqueuePendingAbort(hostId, target, abortFn, pendingExpiresAt, options?.quota)
   }
   let reservation: InflightHostAbort | undefined
   if (
@@ -533,7 +547,7 @@ function sendAbortWithRetry(
   }, () => {
     releaseInflightAbort(reservation)
     if (!isAbortConfirmed(hostId, target)) {
-      enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
+      enqueuePendingAbort(hostId, target, abortFn, pendingExpiresAt, options?.quota)
     }
   })
   trackInflightAbortPromise(hostId, settled)
