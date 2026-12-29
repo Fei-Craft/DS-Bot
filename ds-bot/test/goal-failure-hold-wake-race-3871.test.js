@@ -135,7 +135,10 @@ function makeHarness({ failureHold, saveImpl } = {}) {
   room.goal = started.goal
   if (failureHold !== undefined) room.goal.failureHold = failureHold
   installGoals(rt)
-  const trigger = name => { for (const fn of hooks[name]) fn() }
+  const trigger = name => {
+    for (const fn of hooks[name]) fn()
+    return hooks[name].length
+  }
   const cleanup = () => { for (const fn of cleanups) fn?.() }
   const goalChecks = () => followups.filter(m => m.source?.role === 'goal')
   return { rt, room, followups, goalChecks, trigger, cleanup }
@@ -209,8 +212,9 @@ test('#3871 M1-B: late timer after onRefresh expired wake does not duplicate Goa
   assert.equal(timer.cleared, true, 'scheduleExpiredWake cancels the stale armed timer')
 
   // Even if a delayed timer callback still runs while microtask wake awaits rt.save(), it must not double-wake.
-  clock.fire(timer)
+  timer.fn()
   await flush(6)
+  assert.equal(saveCalls, 2, 'the late callback did not start a second wake save')
   gate.resolve()
   await flush(20)
 
@@ -383,8 +387,9 @@ test('#3871 R3: the saved snapshot at relay dispatch cannot wake a second host',
   const restarted = makeHarness()
   t.after(restarted.cleanup)
   restarted.room.goal = structuredClone(atDispatch)
-  restarted.trigger('load')
+  assert.equal(restarted.trigger('adopted'), 1, 'restart ran the hydration hook')
   await flush()
+  assert.equal(clock.live().length, 0)
   assert.equal(restarted.goalChecks().length, 0)
   assert.equal(atDispatch.failureHold.woke, true)
   assert.equal(atDispatch.nudges, 1)
@@ -621,4 +626,35 @@ test('#3871 R5: a normal idle check saves its single attempt before dispatch', a
   assert.equal(saved[0].revision, revision + 1)
   assert.equal(saved[0].failureHold, undefined)
   assert.equal(host.goalChecks().length, 1)
+})
+
+for (const status of ['posted', 'waiting-approval', 'waiting-answer']) {
+  test(`#3871 R5b: an admin who recovered with ${status} in the same round stays recovered`, async t => {
+    const clock = withManualTimers(t, 990_000_000)
+    const host = makeHarness()
+    t.after(host.cleanup)
+    host.rt.noteGoalTurnFailure('r1', { by: 'chief', sessionId: 'gc', failureId: 'old' })
+    await host.rt.goalDrive(host.room, { slots: [
+      { id: 'chief', status: 'failed', exchangeId: 'old' },
+      { id: 'chief', status, exchangeId: 'new' },
+    ] })
+    assert.equal(host.room.goal.failureHold, undefined)
+    assert.equal(clock.live().length, 0)
+    assert.equal(host.goalChecks().length, 1)
+  })
+}
+
+test('#3871 R5b: a later admin failure wins over earlier recovery and an interim working slot', async t => {
+  const clock = withManualTimers(t, 990_000_000)
+  const host = makeHarness()
+  t.after(host.cleanup)
+  await host.rt.goalDrive(host.room, { slots: [
+    { id: 'chief', status: 'failed', exchangeId: 'old' },
+    { id: 'chief', status: 'posted' },
+    { id: 'chief', status: 'failed', exchangeId: 'last' },
+    { id: 'chief', status: 'working' },
+  ] })
+  assert.equal(host.room.goal.failureHold.failureId, 'last')
+  assert.deepEqual(clock.live().map(timer => timer.ms), [60_000])
+  assert.equal(host.goalChecks().length, 0)
 })

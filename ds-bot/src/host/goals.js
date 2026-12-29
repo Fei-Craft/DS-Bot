@@ -868,19 +868,11 @@ export function install(rt) {
     entry.timer = timer
   }
 
-  // Only the admin's own slot failing in this round is the admin's failure. `round.failed`
-  // is the round's report list and may also name a member whose earlier turn failed late
-  // (a `lateRoomFailure` notice posted while this round ran), so it cannot decide a goal
-  // pause.
-  const adminFailedSlot = (admin, round) => round.slots.find(slot => slot.id === admin.id && slot.status === 'failed')
-
-  // A round ends the pause only when it is real evidence the admin works again: its own
-  // posted or waiting reply, a user message, or a member's actual work. A slow
-  // turn can still fail after its round closes with an interim working status.
   const ADMIN_BACK_STATUSES = ['posted', 'waiting-approval', 'waiting-answer']
-  const roundClearsFailure = (admin, round) => round.userMessage === true
-    || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
-    || round.slots.some(slot => slot.id === admin.id && ADMIN_BACK_STATUSES.includes(slot.status))
+  // A member can call the admin back in the same round. Use the last failure or
+  // recovery, ignoring interim work and late notices from older rounds in round.failed.
+  const adminOutcome = (admin, round) => round.slots.findLast(slot => slot.id === admin.id
+    && (slot.status === 'failed' || ADMIN_BACK_STATUSES.includes(slot.status)))
 
   // Only the admin's own failure holds the check: a member that failed cannot answer
   // the admin's goal check either way, and a member's failure must not silence the room.
@@ -1061,19 +1053,21 @@ export function install(rt) {
     }
     // Progress resets the idle budget, but cannot clear a failure the admin
     // just earned while responding to the user or reviewing a member's work.
-    const failedSlot = adminFailedSlot(admin, round)
+    const outcome = adminOutcome(admin, round)
     const memberWorked = round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
     if (round.userMessage === true || memberWorked) goal.nudges = 0
-    if (failedSlot !== undefined) {
+    if (outcome?.status === 'failed') {
       // A different member may keep this round open past the admin's part switch.
       // Session creation failures have neither a started turn nor an exchange.
-      const failureId = failedSlot.exchangeId
+      const failureId = outcome.exchangeId
       const turn = failureId === undefined ? undefined
         : round.started?.find(item => item.botId === admin.id && item.exchangeId === failureId)
       noteGoalTurnFailure(room.id, { by: admin.id, sessionId: turn?.sessionId, failureId })
       return
     }
-    if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
+    if (round.settle !== true && (round.userMessage === true || memberWorked || outcome !== undefined)) {
+      clearGoalTurnFailures(room.id)
+    }
     if (goalFailureHeld(room)) return
     const activeEntry = goalFailures.get(room.id)
     if (activeEntry?.wakePending === true) return

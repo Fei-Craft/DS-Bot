@@ -404,3 +404,7 @@ export function reminderPrompts(text) {
     return []
   }
 }
+
+// Models often echo the transcript format ("Name: …") despite the instruction.
+export const stripOwnName = (name, text) => text.replace(new RegExp(`^\\s*\\**${escapeRegExp(name)}\\**\\s*[:：]\\s*`), '').trim()
+export const isPass = text => text === '' || /^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i.test(text)

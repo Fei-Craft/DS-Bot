@@ -7,7 +7,7 @@ import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isTakenBack, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
-import { splitRef, stripReasoning, textOf } from './text.js'
+import { isPass, splitRef, stripOwnName, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { isWorkerResultSource } from '../shared/worker-source.js'
@@ -27,10 +27,6 @@ export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL
 // Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
 // without auto-waking queued inbox messages behind them.
 export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
-// The pass forms a group turn can answer with, the same set `groups.js` accepts after
-// reasoning markup is stripped: a bare [PASS] hands the turn back, so it is never proof
-// that a failed admin works again.
-const PASS_REPLY = /^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i
 // Host-originated structural recovery failures that require user intervention or retry
 // once bounded automatic retries are exhausted (e.g. a stalled part rollover).
 export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
@@ -5499,6 +5495,11 @@ export function install(rt) {
     const premature = cutOff && prematureCutOff(snap.usage, route)
     rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
     if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
+    const normalizedReply = () => {
+      const raw = stripReasoning(snap.texts.join('\n\n').trim())
+      const name = groupOwner === undefined ? undefined : rt.botOf(groupOwner.botId)?.name
+      return name === undefined ? raw : stripOwnName(name, raw)
+    }
     let goalTurnRealOutput = false
     // Real output: tool calls or text a working admin produced, not a bare [PASS] or
     // an empty reply. A resumed turn continues work it was already given, so it proves
@@ -5509,7 +5510,7 @@ export function install(rt) {
       || snap.shown === true
       || state.questions?.[id]?.askedAt >= snap.began
       || state.views?.[id]?.askedAt >= snap.began
-      || (rawReply !== '' && !PASS_REPLY.test(rawReply))
+      || !isPass(rawReply)
     )
     if (!suppressed && failure !== undefined) {
       if (snap.claimedUser.length > 0) rememberLostUserPrompt(id, snap.claimedUser)
@@ -5528,8 +5529,8 @@ export function install(rt) {
       unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
       // Reasoning markup a gateway inlined comes off before the pass test:
       // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
-      const rawReply = stripReasoning(snap.texts.join('\n\n').trim())
-      const explicitPassOnly = snap.workToolCount === 0 && rawReply !== '' && PASS_REPLY.test(rawReply)
+      const rawReply = normalizedReply()
+      const explicitPassOnly = snap.workToolCount === 0 && rawReply !== '' && isPass(rawReply)
       goalTurnRealOutput = realOutputWith(rawReply)
       if (groupOwner !== undefined && snap.info?.resumed === true) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'restarted' }, snap.since)
       else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
@@ -5537,7 +5538,7 @@ export function install(rt) {
     } else {
       // A max-token cut can still carry real work from the admin.
       if (!suppressed && failure === undefined && reason?.kind === 'max-tokens') {
-        goalTurnRealOutput = realOutputWith(stripReasoning(snap.texts.join('\n\n').trim()))
+        goalTurnRealOutput = realOutputWith(normalizedReply())
       }
       const guard = runawayGuards.get(id)
       if (guard !== undefined) {
@@ -5850,7 +5851,6 @@ export function install(rt) {
         // the failed slot report the same incident even when no source arrived.
         const waiting = info === undefined && [...roomWaiters.values()].find(matchesWaiter)
         const inRound = info === undefined && rt.failRoomTurn?.(id, failure) === true
-        if (inRound) snap.failedExchangeId = waiting?.slot?.exchangeId
         if (!inRound) {
           const claimedRoom = info === undefined ? claimedRoomSources.at(-1) : undefined
           settleUncommittedClaimedRooms(
@@ -5872,6 +5872,8 @@ export function install(rt) {
             void Promise.resolve(rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
           }
         } else {
+          snap.failedExchangeId = waiting?.slot?.exchangeId
+          if (snap.failedExchangeId !== undefined && stoppedRoomTurns.delete(snap.failedExchangeId)) snap.roomTurnStopped = true
           settleUncommittedClaimedRooms(
             id,
             claimedRoomSources.filter(source => source.exchangeId !== undefined && !waiterExchanges.has(source.exchangeId)),

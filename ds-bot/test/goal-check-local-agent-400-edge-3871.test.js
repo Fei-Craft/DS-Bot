@@ -1351,3 +1351,51 @@ test('#3871 R5: a queued write cannot persist a check cancelled before its wake 
   assert.deepEqual([...new Set(snapshots)], [1])
   assert.equal(readSavedRoom(home).goal.failureHold, undefined)
 })
+
+for (const [kind, reply] of [['completed', 'Chief: [PASS]'], ['max-tokens', '<think>ok</think>**Chief**：【PASS】']]) {
+  test(`#3871 R5b: a named pass on ${kind} keeps the admin pause`, async t => {
+    const host = await startHost(t)
+    await startRuntimeGoal(host)
+    const { rt } = host
+    const room = rt.roomOf('r1')
+    rt.noteGoalTurnFailure(room.id, { by: 'a', sessionId: 'ga', failureId: 'first' })
+    const unblock = t.mock.method(rt, 'unblockTasks')
+    turnOf(host, 'ga', 1, reply, { kind })
+    await drainTurns()
+    assert.equal(room.goal.failureHold?.failureId, 'first')
+    assert.equal(host.goalChecks().length, 0)
+    assert.equal(unblock.mock.callCount(), 0)
+    turnOf(host, 'ga', 2, 'Chief: finished', { kind: 'completed' })
+    await settle(() => host.goalChecks().length >= 1)
+    assert.equal(room.goal.failureHold, undefined)
+    assert.equal(room.goal.nudges, 1)
+    assert.equal(unblock.mock.callCount(), 1)
+  })
+}
+
+test('#3871 R5b: a stopped claimed waiter cannot start a failure pause on turn error', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  const source = { kind: 'bot', role: 'room', exchangeId: 'stopped-waiter', roomId: 'r1' }
+  const slot = { id: 'a', exchangeId: source.exchangeId, status: 'speaking' }
+  rt.roomProgress.set('round', { roomId: source.roomId, slots: [slot] })
+  rt.roomWaiters.set(source.exchangeId, {
+    sessionId: 'ga', botId: 'a', roomId: source.roomId, slot,
+    fail() { slot.status = 'failed'; rt.roomWaiters.delete(source.exchangeId) },
+  })
+  host.emit('ga', 'turn/start', { turn: 1 })
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+    listener({ agent: { id: 'ga' }, message: { source }, turn: 1 })
+  }
+  assert.equal(rt.liveOf('ga').info, undefined)
+  assert.equal(rt.liveOf('ga').claimed.at(-1).exchangeId, source.exchangeId)
+  await rt.stopRoomTurn('ga', source.exchangeId)
+  assert.equal(rt.roomWaiters.has(source.exchangeId), true)
+  host.emit('ga', 'turn/end', { turn: 1, reason: { kind: 'error', error: new Error(TRANSPORT_400) } })
+  assert.equal(rt.roomWaiters.has(source.exchangeId), false)
+  assert.equal(slot.status, 'failed')
+  assert.equal(rt.roomOf('r1').goal.failureHold, undefined)
+  await drainTurns()
+  assert.deepEqual(host.goalChecks(), [])
+})

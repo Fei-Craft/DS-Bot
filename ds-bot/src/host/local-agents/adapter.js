@@ -4052,7 +4052,10 @@ export class LocalAgentAdapter extends LlmAdapter {
             })
             return
           }
-          if (failedModel !== requestedModel) throw llmError
+          if (failedModel !== requestedModel) {
+            this.noteFailedTurn(live, llmError, failedRoute, sessionId, options, error)
+            throw llmError
+          }
         }
         if (
           !customTurn
