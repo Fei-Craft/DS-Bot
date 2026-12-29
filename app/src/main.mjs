@@ -20,7 +20,7 @@ import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
 import { createProxyBridge } from './proxy-bridge.mjs'
 import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfig, writeProxyPrefs } from './proxy-prefs.mjs'
-import { createWebFetchBridge } from './web-fetch.mjs'
+import { createWebFetchBridge, createWebFetchSessionProxy } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
@@ -286,20 +286,14 @@ async function applySessionProxy(ses) {
 }
 
 // Public web-fetch sessions route through the bridge's DNS-pinned public-only listener so
-// Chromium never resolves target DNS itself. Explicit literal local/LAN fetches keep the
-// existing proxy setting. Fail closed when the bridge is unavailable rather than reusing a
-// partition with stale/mismatched proxy rules.
-async function applyWebFetchSessionProxy(ses, { initialPrivateLiteral = false } = {}) {
-  if (!ses?.setProxy) return { publicProxy: false }
-  if (initialPrivateLiteral) {
-    await applySessionProxy(ses)
-    return { publicProxy: false }
-  }
-  const publicConfig = proxyBridge?.publicSessionProxy?.()
-  if (!publicConfig) throw new Error('public proxy bridge is not ready')
-  await ses.setProxy(publicConfig)
-  return { publicProxy: true }
-}
+// Chromium never resolves target DNS itself. Explicit literal local/LAN fetches and initial
+// intranet hostnames whose DNS resolves only to private IPs keep the existing proxy setting
+// (Tier 2A's DNS/IP policy still pins those sessions to the initial private IP set). Fail closed
+// when the bridge is unavailable rather than reusing a partition with stale/mismatched proxy rules.
+const applyWebFetchSessionProxy = createWebFetchSessionProxy({
+  applyDefaultSessionProxy: applySessionProxy,
+  getPublicSessionProxy: () => proxyBridge?.publicSessionProxy?.(),
+})
 
 // electron-updater's session goes through the bridge, which follows the setting live, so the
 // update check and download honor the same proxy as the rest of the app: the launch

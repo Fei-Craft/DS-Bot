@@ -280,6 +280,9 @@ export function createOriginPolicy(initialUrl) {
   return {
     initialHost,
     initialPrivateLiteral,
+    hasInitialDnsPrivateIps() {
+      return Boolean(initialDnsPrivateIps && initialDnsPrivateIps.size > 0)
+    },
     classifyInitialRecords(records) {
       if (initialPrivateLiteral || !Array.isArray(records) || records.length === 0) {
         return { allowed: true }
@@ -888,7 +891,12 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
           }
           if (!proxied) pinnedRecords = records
         }
-        if (proxied) publicProxyUrl = selectPublicBridgeProxyUrl(currentUrl, routeProxy)
+        // A non-literal intranet host whose DNS resolves purely to private IPs (e.g. wiki.corp)
+        // is allowed by createOriginPolicy only for its own initial host. Keep that host on the
+        // normal desktop proxy/direct path; any cross-host redirect still routes via dsbot-public.
+        const isInitialDnsPrivateHost = policy.hasInitialDnsPrivateIps()
+          && normalizeHost(currentUrl.hostname) === policy.initialHost
+        if (proxied && !isInitialDnsPrivateHost) publicProxyUrl = selectPublicBridgeProxyUrl(currentUrl, routeProxy)
       }
 
       const init = {
@@ -916,6 +924,16 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
       }
 
       try {
+        if (publicProxyUrl && response.status === 403
+          && String(response.headers.get('x-ds-bot-proxy-block') ?? '').toLowerCase() === 'ssrf') {
+          await response.body?.cancel?.()
+          throw new WebError(
+            redirectsFollowed > 0
+              ? `redirect from public host to private address (${currentUrl.hostname}) is blocked`
+              : `private address (${currentUrl.hostname}) is blocked`,
+            redirectsFollowed > 0 ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
+          )
+        }
         if (REDIRECT_STATUSES.has(response.status)) {
           if (redirectsFollowed >= options.maxRedirects) {
             await response.body?.cancel?.()

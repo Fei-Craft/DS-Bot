@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, test } from 'node:test'
-import { createWebFetchBridge } from '../src/web-fetch.mjs'
+import { createWebFetchBridge, createWebFetchSessionProxy } from '../src/web-fetch.mjs'
 
 function createFakeElectron({ onLoad } = {}) {
   const partitionMap = new Map()
@@ -24,6 +24,7 @@ function createFakeElectron({ onLoad } = {}) {
         ses.clearStorageData = async () => { ses.clearStorageCount += 1 }
         ses.clearCache = async () => { ses.clearCacheCount += 1 }
         ses.clearAuthCache = async () => { ses.clearAuthCacheCount += 1 }
+        ses.setProxy = async (config) => { ses.proxyConfig = config }
         ses.webRequest = {
           onBeforeRequest: (fn) => { ses.beforeRequestHandler = fn },
           onHeadersReceived: (fn) => { ses.headersReceivedHandler = fn },
@@ -729,6 +730,190 @@ describe('createWebFetchBridge', () => {
     assert.equal(recovered.result.statusCode, 200)
     assert.equal(seen[0], 'web-fetch-slot-0')
     assert.notEqual(seen[1], 'web-fetch-slot-0', 'partition with failed proxy configuration must be retired')
+    bridge.close()
+  })
+
+  test('createWebFetchSessionProxy keeps initialPrivateDns sessions on the default proxy and fails closed without public config', async () => {
+    const calls = []
+    const defaultConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:7777;https=127.0.0.1:7777' }
+    const publicConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555', proxyBypassRules: '<-loopback>' }
+    const configure = createWebFetchSessionProxy({
+      applyDefaultSessionProxy: async () => { calls.push('default') },
+      getPublicSessionProxy: () => publicConfig,
+    })
+    const ses = { setProxy: async (config) => { calls.push(config) } }
+
+    assert.deepEqual(await configure(ses, { initialPrivateLiteral: false, initialPrivateDns: true }), { publicProxy: false })
+    assert.equal(calls[0], 'default')
+    assert.equal(calls.length, 1, 'initialPrivateDns must not call setProxy with the public-only config')
+
+    calls.length = 0
+    assert.deepEqual(await configure(ses, { initialPrivateLiteral: false, initialPrivateDns: false }), { publicProxy: true })
+    assert.deepEqual(calls, [publicConfig])
+
+    calls.length = 0
+    assert.deepEqual(await configure(ses, { initialPrivateLiteral: true }), { publicProxy: false })
+    assert.deepEqual(calls, ['default'])
+
+    const unready = createWebFetchSessionProxy({
+      applyDefaultSessionProxy: async () => {},
+      getPublicSessionProxy: () => null,
+    })
+    await assert.rejects(
+      () => unready(ses, { initialPrivateLiteral: false, initialPrivateDns: false }),
+      /public proxy bridge is not ready/,
+    )
+  })
+
+  test('DNS-private intranet initial host keeps the default session proxy, pins details.ip, and blocks private redirects', async () => {
+    const loadedConfigs = []
+    const publicConfig = {
+      mode: 'fixed_servers',
+      proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
+      proxyBypassRules: '<-loopback>',
+    }
+    const defaultConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:7777;https=127.0.0.1:7777' }
+    const electron = createFakeElectron({
+      async onLoad({ wc, ses, url }) {
+        loadedConfigs.push(ses.proxyConfig)
+        let wrongIpBlocked = false
+        ses.headersReceivedHandler({
+          resourceType: 'mainFrame',
+          url,
+          statusCode: 200,
+          ip: '10.0.0.6',
+          responseHeaders: { 'content-type': ['text/html'] },
+        }, ({ cancel }) => { wrongIpBlocked = cancel })
+        assert.equal(wrongIpBlocked, true, 'DNS-private intranet host must reject a private IP outside its initial DNS set')
+
+        let rightIpBlocked = false
+        ses.headersReceivedHandler({
+          resourceType: 'mainFrame',
+          url,
+          statusCode: 200,
+          ip: '10.0.0.5',
+          responseHeaders: { 'content-type': ['text/html'] },
+        }, ({ cancel }) => { rightIpBlocked = cancel })
+        assert.equal(rightIpBlocked, false, 'DNS-private intranet host must accept its initial private IP')
+
+        const redirectBlocked = await new Promise((resolve) => {
+          ses.beforeRequestHandler({ url: 'http://other.corp/secret', resourceType: 'mainFrame' }, ({ cancel }) => resolve(cancel))
+        })
+        assert.equal(redirectBlocked, true, 'DNS-private initial host must not unlock redirects to another private host')
+        queueMicrotask(() => wc.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'http://other.corp/secret', true))
+      },
+    })
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession: createWebFetchSessionProxy({
+        applyDefaultSessionProxy: async (ses) => { ses.proxyConfig = defaultConfig },
+        getPublicSessionProxy: () => publicConfig,
+      }),
+      lookup: async (host) => host === 'wiki.corp'
+        ? [{ address: '10.0.0.5', family: 4 }]
+        : [{ address: '10.0.0.6', family: 4 }],
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+
+    const res = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'intranet-redir', url: 'http://wiki.corp/start', timeoutMs: 5000 }, resolve)),
+      'DNS-private intranet initial fetch',
+    )
+    assert.equal(res.code, 'WEB_REDIRECT_BLOCKED')
+    assert.deepEqual(loadedConfigs, [defaultConfig], 'DNS-private intranet session must use the default proxy config, not the public-only listener')
+    bridge.close()
+  })
+
+  test('classifies x-ds-bot-proxy-block: ssrf 403 responses on public proxy sessions as WEB_BLOCKED_URL or WEB_REDIRECT_BLOCKED', async () => {
+    const publicConfig = {
+      mode: 'fixed_servers',
+      proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
+      proxyBypassRules: '<-loopback>',
+    }
+    const scenarios = [
+      { id: 'ssrf-initial', url: 'https://public.example/blocked', responseUrl: 'https://public.example/blocked', code: 'WEB_BLOCKED_URL' },
+      { id: 'ssrf-redirect', url: 'https://public.example/start', responseUrl: 'https://private.example/secret', code: 'WEB_REDIRECT_BLOCKED' },
+    ]
+    for (const scenario of scenarios) {
+      const electron = createFakeElectron({
+        async onLoad({ wc, ses }) {
+          let canceled = false
+          ses.headersReceivedHandler({
+            resourceType: 'mainFrame',
+            url: scenario.responseUrl,
+            statusCode: 403,
+            ip: '127.0.0.1',
+            responseHeaders: { 'X-DS-Bot-Proxy-Block': ['ssrf'], 'content-type': ['text/plain'] },
+          }, ({ cancel }) => { canceled = cancel })
+          assert.equal(canceled, true, 'bridge SSRF header must cancel the mainFrame response')
+          queueMicrotask(() => wc.emit('did-fail-load', {}, -3, 'ERR_ABORTED', scenario.responseUrl, true))
+        },
+      })
+      const bridge = createWebFetchBridge({
+        BrowserWindow: electron.BrowserWindow,
+        session: electron.session,
+        configureSession: async (ses) => {
+          ses.proxyConfig = publicConfig
+          return { publicProxy: true }
+        },
+        lookup: publicLookup,
+        maxConcurrent: 1,
+        settlePollMs: 5,
+        maxSettleWaitMs: 20,
+      })
+      const res = await withDeadline(
+        new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: scenario.id, url: scenario.url, timeoutMs: 5000 }, resolve)),
+        scenario.id,
+      )
+      assert.equal(res.code, scenario.code)
+      assert.match(res.error, /private address/i)
+      bridge.close()
+    }
+  })
+
+  test('public proxy session still returns ordinary WAF 403 responses without an SSRF block header', async () => {
+    const publicConfig = {
+      mode: 'fixed_servers',
+      proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
+      proxyBypassRules: '<-loopback>',
+    }
+    const electron = createFakeElectron({
+      async onLoad({ win, wc, ses, url }) {
+        let canceled = false
+        ses.headersReceivedHandler({
+          resourceType: 'mainFrame',
+          url,
+          statusCode: 403,
+          ip: '127.0.0.1',
+          responseHeaders: { 'content-type': ['text/html'] },
+        }, ({ cancel }) => { canceled = cancel })
+        assert.equal(canceled, false, 'ordinary WAF 403 must not be treated as an SSRF block')
+        ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 403, responseHeaders: { 'content-type': ['text/html'] } })
+        win._eval = () => ({ url, contentType: 'text/html', html: '<html><body>Access Denied by CDN WAF</body></html>', text: 'Access Denied' })
+        queueMicrotask(() => wc.emit('did-finish-load'))
+      },
+    })
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession: async (ses) => {
+        ses.proxyConfig = publicConfig
+        return { publicProxy: true }
+      },
+      lookup: publicLookup,
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+    const res = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'waf-403', url: 'https://public.example/page', timeoutMs: 5000 }, resolve)),
+      'ordinary WAF 403',
+    )
+    assert.equal(res.result.statusCode, 403)
+    assert.match(res.result.body.content, /Access Denied/)
     bridge.close()
   })
 })

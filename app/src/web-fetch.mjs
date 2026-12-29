@@ -101,6 +101,23 @@ function normalizeUrlForCompare(raw) {
   }
 }
 
+export function createWebFetchSessionProxy({
+  applyDefaultSessionProxy,
+  getPublicSessionProxy,
+} = {}) {
+  return async function configureWebFetchSessionProxy(ses, { initialPrivateLiteral = false, initialPrivateDns = false } = {}) {
+    if (!ses?.setProxy) return { publicProxy: false }
+    if (initialPrivateLiteral || initialPrivateDns) {
+      await applyDefaultSessionProxy?.(ses)
+      return { publicProxy: false }
+    }
+    const publicConfig = getPublicSessionProxy?.()
+    if (!publicConfig) throw new Error('public proxy bridge is not ready')
+    await ses.setProxy(publicConfig)
+    return { publicProxy: true }
+  }
+}
+
 /**
  * Create the IPC handler for `ds-bot:web-fetch` and `ds-bot:web-fetch-abort`.
  * @param {{ BrowserWindow: any, session: any, lookup?: Function, maxConcurrent?: number, settlePollMs?: number, maxSettleWaitMs?: number }} deps
@@ -147,6 +164,8 @@ export function createWebFetchBridge({
     let settleTimer
     let settled = false
     let blockedRedirectHost
+    let proxyBlockedHost
+    let proxyBlockedIsRedirect = false
     let cancelledMainFrame
     let unsupportedContentType
     let downloadTriggered = false
@@ -270,7 +289,10 @@ export function createWebFetchBridge({
       let configureFailed = false
       let configureResult
       const configurePromise = Promise.resolve()
-        .then(() => configureSession?.(ses, { initialPrivateLiteral: policy.initialPrivateLiteral }))
+        .then(() => configureSession?.(ses, {
+          initialPrivateLiteral: policy.initialPrivateLiteral,
+          initialPrivateDns: policy.hasInitialDnsPrivateIps(),
+        }))
         .then((result) => { configureResult = result; configureSettled = true }, () => { configureSettled = true; configureFailed = true })
       await raceWithSignal(configurePromise, taskAbort.signal).catch(() => {})
       if (taskAbort.signal.aborted && !configureSettled) cleanOk = false
@@ -398,7 +420,19 @@ export function createWebFetchBridge({
       ses.webRequest?.onHeadersReceived?.((details, callback) => {
         const isMain = details?.resourceType === 'mainFrame'
         let reqHost = ''
-        try { reqHost = new URL(String(details?.url ?? '')).hostname } catch {}
+        let reqUrl = ''
+        try {
+          const parsed = new URL(String(details?.url ?? ''))
+          reqHost = parsed.hostname
+          reqUrl = parsed.toString()
+        } catch {}
+        if (publicProxySession && isMain && details?.statusCode === 403
+          && readHeaderValue(details?.responseHeaders, 'x-ds-bot-proxy-block').trim().toLowerCase() === 'ssrf') {
+          proxyBlockedHost = reqHost || 'private address'
+          proxyBlockedIsRedirect = normalizeUrlForCompare(reqUrl) !== normalizeUrlForCompare(url)
+          callback({ cancel: true })
+          return
+        }
         // A proxied session's details.ip is the loopback proxy endpoint, not the target IP;
         // the public bridge already pinned target DNS and blocked private addresses at dial time.
         if (!publicProxySession && !policy.initialPrivateLiteral && typeof details?.ip === 'string' && details.ip.length > 0 && !policy.isConnectedIpAllowed(reqHost, details.ip)) {
@@ -476,19 +510,24 @@ export function createWebFetchBridge({
         }
         const onFinish = () => settleLoad(resolve)
         const onGone = () => settleLoad(reject, new Error('renderer closed'))
+        const blockedErrorMessage = () => proxyBlockedHost
+          ? (proxyBlockedIsRedirect
+              ? `redirect from public host to private address (${proxyBlockedHost}) is blocked`
+              : `private address (${proxyBlockedHost}) is blocked`)
+          : blockedRedirectHost
+            ? `redirect from public host to private address (${blockedRedirectHost}) is blocked`
+            : ''
         const onFail = (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
           if (isMainFrame === false) return
           // -3 is ERR_ABORTED, emitted routinely during redirects unless we deliberately blocked/cancelled.
-          if (errorCode === -3 && !blockedRedirectHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
-          settleLoad(reject, new Error(blockedRedirectHost
-            ? `redirect from public host to private address (${blockedRedirectHost}) is blocked`
-            : cancelledMainFrame
-              ? cancelledMainFrame.message
-              : unsupportedContentType
-                ? `unsupported content type "${unsupportedContentType}"`
-                : downloadTriggered
-                  ? 'unsupported downloadable content'
-                  : `load failed (${errorCode}): ${errorDescription || 'network error'}`))
+          if (errorCode === -3 && !blockedRedirectHost && !proxyBlockedHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
+          settleLoad(reject, new Error(blockedErrorMessage() || (cancelledMainFrame
+            ? cancelledMainFrame.message
+            : unsupportedContentType
+              ? `unsupported content type "${unsupportedContentType}"`
+              : downloadTriggered
+                ? 'unsupported downloadable content'
+                : `load failed (${errorCode}): ${errorDescription || 'network error'}`)))
         }
         abortPendingWait = (err) => settleLoad(reject, err ?? new Error('aborted'))
         wc.once('did-finish-load', onFinish)
@@ -496,8 +535,8 @@ export function createWebFetchBridge({
         wc.once?.('destroyed', onGone)
         wc.once?.('render-process-gone', onGone)
         void Promise.resolve(wc.loadURL(url)).catch((error) => {
-          if (error?.code === 'ERR_ABORTED' && !blockedRedirectHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
-          settleLoad(reject, error)
+          if (error?.code === 'ERR_ABORTED' && !blockedRedirectHost && !proxyBlockedHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
+          settleLoad(reject, blockedErrorMessage() ? new Error(blockedErrorMessage()) : error)
         })
       })
 
@@ -582,13 +621,15 @@ export function createWebFetchBridge({
       await runBody()
     } catch (error) {
       if (!task.aborted && !settled) {
-        const code = blockedRedirectHost
-          ? 'WEB_REDIRECT_BLOCKED'
-          : cancelledMainFrame
-            ? cancelledMainFrame.code
-            : (unsupportedContentType || downloadTriggered)
-              ? 'WEB_UNSUPPORTED_CONTENT_TYPE'
-              : 'WEB_PROVIDER_ERROR'
+        const code = proxyBlockedHost
+          ? (proxyBlockedIsRedirect ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL')
+          : blockedRedirectHost
+            ? 'WEB_REDIRECT_BLOCKED'
+            : cancelledMainFrame
+              ? cancelledMainFrame.code
+              : (unsupportedContentType || downloadTriggered)
+                ? 'WEB_UNSUPPORTED_CONTENT_TYPE'
+                : 'WEB_PROVIDER_ERROR'
         finish({
           type: 'ds-bot:web-fetch-response',
           id,

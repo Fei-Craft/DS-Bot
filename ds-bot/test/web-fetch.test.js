@@ -70,6 +70,26 @@ async function withMockProxyEnv(env, fn) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>Remote-DNS article</body></html>')
       return
     }
+    if (req.url === 'http://public.example/ok') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>Public OK</body></html>')
+      return
+    }
+    if (req.url === 'http://wiki.corp/to-other') {
+      res.writeHead(302, { location: 'http://other.corp/admin' }).end()
+      return
+    }
+    if (req.url === 'http://wiki.corp/to-public') {
+      res.writeHead(302, { location: 'http://public.example/ok' }).end()
+      return
+    }
+    if (req.url === 'http://public.example/to-ssrf') {
+      res.writeHead(302, { location: 'http://rebind.example/secret' }).end()
+      return
+    }
+    if (req.url === 'http://rebind.example/secret') {
+      res.writeHead(403, { 'x-ds-bot-proxy-block': 'ssrf' }).end('Private target refused')
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>INTERNAL LAN SECRET</body></html>')
   })
   await new Promise((resolve, reject) => {
@@ -101,6 +121,8 @@ async function withMockProxyEnv(env, fn) {
 }
 
 const publicAndPrivateLookup = async (host) => {
+  if (host === 'wiki.corp') return [{ address: '10.0.0.5', family: 4 }]
+  if (host === 'other.corp') return [{ address: '10.0.0.6', family: 4 }]
   if (host === 'lan-private.nip.io') return [{ address: '192.168.1.50', family: 4 }]
   if (host === 'mixed.nip.io') return [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]
   if (host === 'corp-only.example') {
@@ -381,6 +403,80 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
         err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
       )
       assert.equal(requests.length, 2, 'redirect to mixed public/private DNS must never reach the proxy')
+    })
+  })
+
+  test('proxied Tier 1 keeps DNS-private initial intranet host on normal proxy while cross-host redirects use dsbot-public', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      const normalAuth = `Basic ${Buffer.from('dsbot:privsecret').toString('base64')}`
+      const publicAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+
+      const intranet = await provider.fetch({ url: 'http://wiki.corp/docs' })
+      assert.equal(intranet.statusCode, 200)
+      assert.match(intranet.body.content, /INTERNAL LAN SECRET/)
+      assert.equal(requests[0].url, 'http://wiki.corp/docs')
+      assert.equal(requests[0].headers['proxy-authorization'], normalAuth, 'DNS-private initial intranet host must stay on the normal desktop proxy identity')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://wiki.corp/to-other' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 2, 'wiki.corp redirect to another private host must be blocked before sending the redirect target')
+      assert.equal(requests[1].url, 'http://wiki.corp/to-other')
+
+      const crossHost = await provider.fetch({ url: 'http://wiki.corp/to-public' })
+      assert.equal(crossHost.statusCode, 200)
+      assert.match(crossHost.body.content, /Public OK/)
+      assert.equal(requests.length, 4)
+      assert.equal(requests[2].url, 'http://wiki.corp/to-public')
+      assert.equal(requests[2].headers['proxy-authorization'], normalAuth)
+      assert.equal(requests[3].url, 'http://public.example/ok')
+      assert.equal(requests[3].headers['proxy-authorization'], publicAuth, 'cross-host public redirect must still route through dsbot-public')
+    })
+  })
+
+  test('proxied Tier 1 maps x-ds-bot-proxy-block: ssrf 403 responses to SSRF errors without browser fallback', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      let browserCalls = 0
+      const provider = createAutoFetchProvider({
+        lookup: publicAndPrivateLookup,
+        browserFetch: async () => {
+          browserCalls += 1
+          return { url: 'https://example.com', statusCode: 200, body: { kind: 'html', content: 'should not run' }, truncated: false }
+        },
+      })
+      const publicAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://rebind.example/secret' }),
+        err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+      )
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].headers['proxy-authorization'], publicAuth)
+      assert.equal(browserCalls, 0, 'bridge SSRF 403 on initial URL must not trigger browser fallback')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/to-ssrf' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 3)
+      assert.equal(requests[1].url, 'http://public.example/to-ssrf')
+      assert.equal(requests[2].url, 'http://rebind.example/secret')
+      assert.equal(requests[2].headers['proxy-authorization'], publicAuth)
+      assert.equal(browserCalls, 0, 'bridge SSRF 403 on redirected hop must not trigger browser fallback')
     })
   })
 
