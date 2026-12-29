@@ -109,6 +109,20 @@ test('keepSameItems and computeRefreshedChatPageState preserve item identity and
     cursor: nonPrefixNext.cursor,
   })
   assert.deepEqual(preservedCarry.older, [prevState.older[0], firstItem, duplicateShapeItem])
+
+  // Identical unkeyed messages (no seq/id/requestId) at the tail/head boundary
+  // must NOT be treated as an overlap and dropped.
+  const unkeyedBoundaryNext: ChatPage = {
+    ...nextPage,
+    items: [{ ...duplicateShapeItem }, secondItem],
+  }
+  const preservedUnkeyedCarry = computeRefreshedChatPageState(nonPrefixPrev, unkeyedBoundaryNext, {
+    chatKey: 'host:room:r-1',
+    carryBackfill: true,
+    resetHistory: false,
+    cursor: unkeyedBoundaryNext.cursor,
+  })
+  assert.deepEqual(preservedUnkeyedCarry.older, [prevState.older[0], firstItem, duplicateShapeItem])
 })
 
 test('reconcileVisibleOutbox settles echoed messages and cleanupSettledOutbox cleans attachment resources', () => {

@@ -48,12 +48,20 @@ export function appendFeedChatItem(
   return { ...prev, page: { ...prev.page, items: [...prev.page.items, item] } }
 }
 
+function hasStableItemIdentity(item: ChatItem): boolean {
+  return item.seq !== undefined
+    || (item.id !== undefined && item.id !== '')
+    || (item.requestId !== undefined && item.requestId !== '')
+}
+
 function trimCarriedTailOverlap(prevItems: ChatItem[], nextItems: ChatItem[]): ChatItem[] {
   const maxOverlap = Math.min(prevItems.length, nextItems.length)
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
     let matched = true
     for (let i = 0; i < overlap; i += 1) {
-      if (!deepEqual(prevItems[prevItems.length - overlap + i], nextItems[i])) {
+      const prevItem = prevItems[prevItems.length - overlap + i]
+      const nextItem = nextItems[i]
+      if (!hasStableItemIdentity(prevItem) || !hasStableItemIdentity(nextItem) || !deepEqual(prevItem, nextItem)) {
         matched = false
         break
       }
