@@ -358,6 +358,236 @@ describe('code-mode sandbox host and worker', () => {
     assert.equal(failed.lateErrors.length, 1)
     assert.match(failed.lateErrors[0], /save.*disk full/)
 
+    // Handled late rejections via .catch(), .then(_, onRejected), .finally().catch(),
+    // Promise.allSettled(), Promise.all().catch(), and winning Promise.race() stay silent.
+    const caughtTexts = []
+    const caught = await pool.run({
+      code: 'tools.save({ n: 13 }).catch(e => text("caught:" + e.message)); return "ok"',
+      bindings: [{ path: ['save'], toolName: 'save' }],
+      onToolCall,
+      onText: ev => caughtTexts.push(ev.value),
+    }).result
+    assert.equal(caught.status, 'completed')
+    assert.equal(caught.returnValue, 'ok')
+    assert.equal(caught.lateErrors, undefined)
+    assert.equal(caughtTexts.length, 1)
+    assert.match(caughtTexts[0], /^caught:.*disk full/)
+
+    const thenHandled = await start('tools.save({ n: 13 }).then(() => {}, () => "handled"); return "ok"')
+    assert.equal(thenHandled.lateErrors, undefined)
+
+    const finallyHandled = await start('tools.save({ n: 13 }).finally(() => {}).catch(() => {}); return "ok"')
+    assert.equal(finallyHandled.lateErrors, undefined)
+
+    const settled = await start('Promise.allSettled([tools.save({ n: 13 })]); return "ok"')
+    assert.equal(settled.lateErrors, undefined)
+
+    const allCaught = await start('Promise.all([tools.save({ n: 13 })]).catch(() => {}); return "ok"')
+    assert.equal(allCaught.lateErrors, undefined)
+
+    const raceWon = await pool.run({
+      code: 'Promise.race([tools.save({ n: 1 }), tools.save({ n: 13 })]); return "ok"',
+      bindings: [{ path: ['save'], toolName: 'save' }],
+      onToolCall: async ({ input }) => {
+        await new Promise(resolve => setTimeout(resolve, input.n === 1 ? 5 : 40))
+        if (input.n === 13) throw new Error('disk full')
+        return input.n * 10
+      },
+    }).result
+    assert.equal(raceWon.status, 'completed')
+    assert.equal(raceWon.lateErrors, undefined)
+
+    const fallbackOk = await start('tools.save({ n: 13 }).catch(() => tools.save({ n: 7 })); return "ok"')
+    assert.equal(fallbackOk.lateErrors, undefined)
+    assert.ok(finished.includes(7))
+
+    // Handled fire-and-forget async functions (try/catch around await, asyncFn().catch(),
+    // hoisted async declarations, and async class/object methods) must NOT produce false lateErrors.
+    const asyncIifeCaught = await start('(async () => { try { await tools.save({ n: 13 }) } catch {} })(); return "ok"')
+    assert.equal(asyncIifeCaught.lateErrors, undefined)
+
+    const forEachCaught = await start('[1, 13].forEach(async n => { try { await tools.save({ n }) } catch {} }); return "ok"')
+    assert.equal(forEachCaught.lateErrors, undefined)
+
+    const asyncFnDotCatch = await start('bg().catch(() => {}); return "ok"\nasync function bg() { return await tools.save({ n: 13 }) }')
+    assert.equal(asyncFnDotCatch.lateErrors, undefined)
+
+    const asyncSecondAwaitCaught = await start(`
+      async function bg() {
+        await tools.save({ n: 1 })
+        try { await tools.save({ n: 13 }) } catch {}
+      }
+      bg()
+      return "ok"
+    `)
+    assert.equal(asyncSecondAwaitCaught.lateErrors, undefined)
+
+    const asyncMethodCaught = await start(`
+      class Base { tag() { return "base" } }
+      class Runner extends Base {
+        async go(n, extra, opt = 1)
+        {
+          try { await tools.save({ n }) } catch { return super.tag() + ":" + this.tag() + ":" + arguments.length }
+        }
+      }
+      const strictObj = {
+        async check(a, b) {
+          'use strict'
+          return this === undefined
+        },
+      }
+      const detached = strictObj.check
+      const res = await new Runner().go(13)
+      new Runner().go(13)
+      return {
+        res,
+        goLen: Runner.prototype.go.length,
+        checkLen: strictObj.check.length,
+        detachedStrict: await detached(),
+      }
+    `)
+    assert.equal(asyncMethodCaught.status, 'completed', JSON.stringify(asyncMethodCaught.error))
+    assert.deepEqual(asyncMethodCaught.returnValue, {
+      res: 'base:base:1',
+      goLen: 2,
+      checkLen: 2,
+      detachedStrict: true,
+    })
+    assert.equal(asyncMethodCaught.lateErrors, undefined)
+
+    const resolveWrapCaught = await start('Promise.resolve(tools.save({ n: 13 })).catch(() => {}); return "ok"')
+    assert.equal(resolveWrapCaught.lateErrors, undefined)
+
+    // Unhandled derived rejections MUST still surface in lateErrors (including adoption via
+    // Promise.resolve().then(), new Promise(), and uncaught async functions/methods).
+    const thenOnly = await start('tools.save({ n: 13 }).then(v => v * 2); return "ok"')
+    assert.equal(thenOnly.lateErrors?.length, 1)
+    assert.match(thenOnly.lateErrors[0], /disk full/)
+
+    const finallyOnly = await start('tools.save({ n: 13 }).finally(() => {}); return "ok"')
+    assert.equal(finallyOnly.lateErrors?.length, 1)
+    assert.match(finallyOnly.lateErrors[0], /disk full/)
+
+    const catchRethrow = await start('tools.save({ n: 13 }).catch(e => { throw new Error("rethrow:" + e.message) }); return "ok"')
+    assert.equal(catchRethrow.lateErrors?.length, 1)
+    assert.match(catchRethrow.lateErrors[0], /rethrow:.*disk full/)
+
+    const allUncaught = await start('Promise.all([tools.save({ n: 13 })]); return "ok"')
+    assert.equal(allUncaught.lateErrors?.length, 1)
+    assert.match(allUncaught.lateErrors[0], /disk full/)
+
+    const splitBranch = await start('const p = tools.save({ n: 13 }); p.catch(() => {}); p.then(v => v); return "ok"')
+    assert.equal(splitBranch.lateErrors?.length, 1)
+    assert.match(splitBranch.lateErrors[0], /disk full/)
+
+    const fallbackFail = await start('tools.save({ n: 13 }).catch(() => tools.save({ n: 13 })); return "ok"')
+    assert.equal(fallbackFail.lateErrors?.length, 1)
+    assert.match(fallbackFail.lateErrors[0], /disk full/)
+
+    const forEachFail = await start('[1, 13].forEach(async n => { await tools.save({ n }) }); return "ok"')
+    assert.equal(forEachFail.lateErrors?.length, 1)
+    assert.match(forEachFail.lateErrors[0], /disk full/)
+
+    const resolveThenUncaught = await start('Promise.resolve().then(() => tools.save({ n: 13 })); return "ok"')
+    assert.equal(resolveThenUncaught.lateErrors?.length, 1)
+    assert.match(resolveThenUncaught.lateErrors[0], /disk full/)
+
+    const resolveThenCaught = await start('Promise.resolve().then(() => tools.save({ n: 13 })).catch(() => {}); return "ok"')
+    assert.equal(resolveThenCaught.lateErrors, undefined)
+
+    const newPromiseUncaught = await start('new Promise((res, rej) => { tools.save({ n: 13 }).then(res, rej) }); return "ok"')
+    assert.equal(newPromiseUncaught.lateErrors?.length, 1)
+    assert.match(newPromiseUncaught.lateErrors[0], /disk full/)
+
+    const newPromiseCaught = await start('new Promise((res, rej) => { tools.save({ n: 13 }).then(res, rej) }).catch(() => {}); return "ok"')
+    assert.equal(newPromiseCaught.lateErrors, undefined)
+
+    const asyncPostToolThrow = await start('(async () => { await tools.save({ n: 1 }); throw new Error("post-tool boom") })(); return "ok"')
+    assert.equal(asyncPostToolThrow.lateErrors?.length, 1)
+    assert.match(asyncPostToolThrow.lateErrors[0], /post-tool boom/)
+
+    const asyncMethodUncaught = await start('const obj = { async go() { await tools.save({ n: 13 }) } }; obj.go(); return "ok"')
+    assert.equal(asyncMethodUncaught.lateErrors?.length, 1)
+    assert.match(asyncMethodUncaught.lateErrors[0], /disk full/)
+
+    const asyncGenUncaught = await start('async function* gen() { yield await tools.save({ n: 13 }) }; gen().next(); return "ok"')
+    assert.equal(asyncGenUncaught.lateErrors?.length, 1)
+    assert.match(asyncGenUncaught.lateErrors[0], /disk full/)
+
+    const asyncGenCaught = await start('async function* gen() { yield await tools.save({ n: 13 }) }; gen().next().catch(() => {}); return "ok"')
+    assert.equal(asyncGenCaught.lateErrors, undefined)
+
+    const staticBlockUncaught = await start('class C { static /* { */ { async function bg() { await tools.save({ n: 13 }) } bg() } }; return "ok"')
+    assert.equal(staticBlockUncaught.lateErrors?.length, 1)
+    assert.match(staticBlockUncaught.lateErrors[0], /disk full/)
+
+    const switchCaseUncaught = await start('switch (2) { case 1: async function bg() { await tools.save({ n: 13 }) } break; case 2: bg(); break }; return "ok"')
+    assert.equal(switchCaseUncaught.lateErrors?.length, 1)
+    assert.match(switchCaseUncaught.lateErrors[0], /disk full/)
+
+    const emptyLateReject = await start('tools.save({ n: 1 }).then(() => Promise.reject("")); return "ok"')
+    assert.equal(emptyLateReject.lateErrors?.length, 1)
+    assert.ok(emptyLateReject.lateErrors[0].length > 0)
+
+    const throwingSpeciesLate = await start(`
+      let armed = false
+      class BadSpecies extends Promise {
+        static get [Symbol.species]() { if (armed) throw new Error('species boom'); return Promise }
+      }
+      const p = new BadSpecies((res, rej) => { tools.save({ n: 13 }).then(res, rej) })
+      armed = true
+      try { p.then(() => {}) } catch {}
+      return "ok"
+    `)
+    assert.equal(throwingSpeciesLate.lateErrors?.length, 1)
+    assert.match(throwingSpeciesLate.lateErrors[0], /disk full/)
+
+    // Unbounded late rejections with large strings must stay capped and never drop store() ops.
+    const lateFlood = await start(`
+      store('kept', 'yes', 'must survive late rejection flood')
+      const slow = tools.save({ n: 1 })
+      slow.then(() => {
+        for (let i = 0; i < 100; i++) {
+          Promise.reject('E' + i + ':' + 'x'.repeat(20_000))
+        }
+      })
+      return 'flood-ok'
+    `)
+    assert.equal(lateFlood.status, 'completed', JSON.stringify(lateFlood.error))
+    assert.equal(lateFlood.returnValue, 'flood-ok')
+    assert.equal(lateFlood.storeOps?.length, 1)
+    assert.equal(lateFlood.storeOps[0].key, 'kept')
+    assert.equal(lateFlood.storeOps[0].json, '"yes"')
+    assert.ok(lateFlood.lateErrors && lateFlood.lateErrors.length >= 2 && lateFlood.lateErrors.length <= 65)
+    assert.ok(lateFlood.lateErrors.every(m => m.length <= 4097))
+    const summaryLine = lateFlood.lateErrors.at(-1)
+    const m = /^\.\.\. and (\d+) more unhandled rejection\(s\)$/.exec(summaryLine)
+    assert.ok(m, `expected overflow summary line, got ${JSON.stringify(summaryLine)}`)
+    assert.equal((lateFlood.lateErrors.length - 1) + Number(m[1]), 100)
+
+    // Custom [Symbol.species] returning a non-Promise object must not crash .then().
+    const customSpecies = await start(`
+      class FakeP extends Promise {
+        static get [Symbol.species]() {
+          return function FakeCtor(exec) { exec(() => {}, () => {}); return { fake: true } }
+        }
+      }
+      const fp = FakeP.resolve(1)
+      const derived = fp.then(x => x + 1)
+      return {
+        fake: derived.fake === true,
+        instOk: Promise.resolve(1) instanceof Promise,
+        sameRef: (() => { const p = Promise.resolve(1); return Promise.resolve(p) === p })(),
+      }
+    `)
+    assert.equal(customSpecies.status, 'completed', JSON.stringify(customSpecies.error))
+    assert.deepEqual(customSpecies.returnValue, { fake: true, instOk: true, sameRef: true })
+
+    // Hostile prototype tampering cannot suppress unhandled late errors.
+    const hostile = await start('Map.prototype.forEach = () => {}; Promise.prototype.then = () => {}; tools.save({ n: 13 }); return "ok"')
+    assert.equal(hostile.lateErrors?.length, 1)
+    assert.match(hostile.lateErrors[0], /disk full/)
+
     const exited = await start('tools.save({ n: 9 }); exit()')
     assert.equal(exited.status, 'exited')
     assert.equal(exited.inFlightCount, 1)

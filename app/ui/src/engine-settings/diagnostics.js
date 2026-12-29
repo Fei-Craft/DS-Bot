@@ -8,7 +8,7 @@ import { isBannedNamespace } from './schema.js'
 import { useEngineSettingsState } from './state.js'
 import { SubagentDetailForm } from './subagent.js'
 
-export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, openToken = 0, surfaceMode = 'bot', extraContent = null, summaryItems = null }) {
+export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, openToken = 0, surfaceMode = 'bot', extraContent = null }) {
   const [open, setOpen] = useState(() => Boolean(openToken || subTarget))
   const [expandedIds, setExpandedIds] = useState(() => {
     const initial = subTarget === 'inventory' ? '' : normalizeDetailTarget(subTarget, surfaceMode)
@@ -49,13 +49,9 @@ export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, o
     return buildDiagnosticConfigItems(settingsData, surfaceMode)
   }, [settingsData, activeLang, surfaceMode])
 
-  const collapsedSummary = (Array.isArray(summaryItems) && summaryItems.length > 0
-    ? summaryItems
-    : [t('Shell'), t('Agent loop'), t('Plugin list')]).join(' · ')
   const cfgDisabled = Boolean(busyKey) || readOnly || !settingsData?.writable
 
   return h('section', { className: 'bt-set-section dsb-diag-section', 'data-engine-diagnostics': '' },
-    h('h3', null, t('Advanced')),
     h('div', { className: 'bt-set-card' },
       h('button', {
         type: 'button',
@@ -65,8 +61,7 @@ export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, o
         onClick: () => setOpen(cur => !cur),
       },
       h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-set-collapse-title' }, t('Engine diagnostics')),
-        h('span', { className: 'bt-set-hint' }, collapsedSummary)),
+        h('span', { className: 'bt-set-collapse-title' }, t('Engine diagnostics'))),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon))),
       h(Collapse, { open }, open ? h('div', { className: 'dsb-diag-body' },
         h(StatusAlert, { error }),

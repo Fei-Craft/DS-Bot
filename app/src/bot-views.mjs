@@ -232,6 +232,7 @@ export class BotViews {
       desiredPreviewAppearance: dormant?.previewAppearance ?? 'system',
       previewZoom: dormant?.previewZoom ?? 1,
       previewEmulationGen: 0,
+      previewProcessGen: 0,
       previewEmulationQueue: Promise.resolve(),
       picking: false,
       pickingGen: 0,
@@ -308,6 +309,75 @@ export class BotViews {
         entry.error = description
         this.#publish(entry)
       }
+    })
+    contents.on('render-process-gone', (_event, details) => {
+      if (details?.reason === 'clean-exit') return
+      if (this.#views.get(tabId) !== entry) return
+      const reason = typeof details?.reason === 'string' && details.reason.trim() !== '' ? details.reason.trim() : 'crashed'
+      entry.initialLoading = false
+      entry.error = reason === 'crashed' ? 'The page crashed.' : `The page crashed (${reason}).`
+      entry.picking = false
+      entry.pickingGen += 1
+      entry.suppressNextEscUp = false
+      if (entry.consolePublishTimer !== null) {
+        clearTimeout(entry.consolePublishTimer)
+        entry.consolePublishTimer = null
+      }
+      entry.previewEmulationGen += 1
+      entry.previewProcessGen += 1
+      entry.debuggerAttached = false
+      entry.previewEmulating = false
+      entry.previewAppearance = 'system'
+      entry.mainFrameId = undefined
+      entry.detachedChildSessions.clear()
+      const detachedSockets = new Set()
+      for (const [socket, sessionMap] of [...entry.sessionMaps]) {
+        const rootSessionId = entry.sessions.get(socket)
+        const childRoutes = []
+        for (const [id, route] of [...sessionMap]) {
+          if (route.entry !== entry) continue
+          if (route.nativeId) {
+            childRoutes.push([id, route])
+            sessionMap.delete(id)
+          }
+        }
+        // Detach child sessions leaves-first before detaching the root session so
+        // Playwright tears down child and root CDP domains cleanly instead of hanging.
+        const remaining = new Map(childRoutes)
+        while (remaining.size > 0) {
+          const leaves = [...remaining.entries()].filter(([id]) => ![...remaining.values()].some(r => r.parentNativeId === id))
+          const batch = leaves.length > 0 ? leaves : [...remaining.entries()]
+          for (const [id, route] of batch) {
+            remaining.delete(id)
+            const parentSessionId = route.parentNativeId || rootSessionId
+            this.#send(socket, {
+              ...(parentSessionId ? { sessionId: parentSessionId } : {}),
+              method: 'Target.detachedFromTarget',
+              params: { sessionId: id },
+            })
+          }
+        }
+        if (rootSessionId) {
+          detachedSockets.add(socket)
+          sessionMap.delete(rootSessionId)
+          entry.sessions.delete(socket)
+          entry.lastAttachedAt = Date.now()
+          this.#send(socket, { sessionId: rootSessionId, method: 'Inspector.targetCrashed', params: {} })
+          this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId: rootSessionId, targetId: tabId } })
+        }
+        entry.sessionMaps.delete(socket)
+      }
+      for (const [socket, rootSessionId] of [...entry.sessions]) {
+        if (detachedSockets.has(socket)) continue
+        entry.sessions.delete(socket)
+        entry.lastAttachedAt = Date.now()
+        this.#send(socket, { sessionId: rootSessionId, method: 'Inspector.targetCrashed', params: {} })
+        this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId: rootSessionId, targetId: tabId } })
+      }
+      if (contents.debugger?.isAttached?.() === true) {
+        try { contents.debugger.detach() } catch {}
+      }
+      this.#publish(entry)
     })
     contents.on('did-start-loading', () => this.#publish(entry))
     contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry) })
@@ -856,6 +926,7 @@ export class BotViews {
       entry.sessionMaps.clear()
       entry.previewEmulating = false
       entry.previewEmulationGen += 1
+      entry.previewProcessGen += 1
       this.#releaseDebugger(entry)
       this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
     }
@@ -1236,8 +1307,9 @@ export class BotViews {
 
   #applyPreviewEmulation(entry, requestedMode, { internal = false } = {}) {
     const gen = ++entry.previewEmulationGen
+    const procGen = entry.previewProcessGen
     const run = async () => {
-      if (gen !== entry.previewEmulationGen) return
+      if (gen !== entry.previewEmulationGen || procGen !== entry.previewProcessGen) return
       if (this.#views.get(entry.tabId) !== entry) return
       const mode = internal ? entry.desiredPreviewAppearance : requestedMode
       const contents = this.#liveContents(entry)
@@ -1254,9 +1326,14 @@ export class BotViews {
           await contents.debugger.sendCommand('Emulation.setEmulatedMedia', {
             features: [{ name: 'prefers-color-scheme', value: mode }],
           })
+          if (procGen !== entry.previewProcessGen || this.#views.get(entry.tabId) !== entry || (!entry.debuggerAttached && contents.debugger.isAttached?.() !== true)) return
           entry.previewEmulating = true
           entry.previewAppearance = mode
+          if (internal && gen === entry.previewEmulationGen && prevAppearance !== mode) {
+            this.#publishTransient(entry)
+          }
         } catch {
+          if (procGen !== entry.previewProcessGen || this.#views.get(entry.tabId) !== entry) return
           const stillAttached = entry.debuggerAttached || contents.debugger.isAttached?.() === true
           if (entry.sessions.size > 0 && prevEmulating && stillAttached) {
             entry.previewEmulating = true
@@ -1280,6 +1357,7 @@ export class BotViews {
         } catch {
           cleared = false
         }
+        if (procGen !== entry.previewProcessGen || this.#views.get(entry.tabId) !== entry) return
         if (!cleared && entry.sessions.size > 0) {
           // Bot still owns the CDP session so we cannot detach; keep the real emulated state.
           entry.previewEmulating = true
@@ -1530,7 +1608,7 @@ export class BotViews {
           if (clientState.autoAttach) for (const entry of targets()) if (!entry.sessions.has(socket)) attach(entry)
           reply({}); return
         }
-        if (method === 'Target.attachToTarget') {
+        if (!sessionId && method === 'Target.attachToTarget') {
           const entry = this.#owned(botId, params.targetId)
           const attached = attach(entry)
           if (attached === undefined) return
@@ -1596,6 +1674,18 @@ export class BotViews {
           }
           const result = await contents.debugger.sendCommand(method, nativeParams, route.nativeId)
           if (!isActive() || sessions.get(sessionId) !== route) return
+          if (method === 'Target.attachToTarget'
+            && typeof result?.sessionId === 'string'
+            && result.sessionId
+            && !route.entry.detachedChildSessions.has(result.sessionId)
+            && result.sessionId !== route.entry.sessions.get(socket)
+            && !sessions.has(result.sessionId)) {
+            sessions.set(result.sessionId, {
+              entry: route.entry,
+              nativeId: result.sessionId,
+              ...(route.nativeId ? { parentNativeId: route.nativeId } : {}),
+            })
+          }
           reply(this.#framePayload(route.entry, method, result, { isChildSession: Boolean(route.nativeId) }))
           return
         }
