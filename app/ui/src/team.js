@@ -427,8 +427,27 @@ export function createTeam({ onPluginsChange } = {}) {
   // chats, and tasks inside one shared `BotPanel` strip.
   const WORKSPACE_TABS_STORAGE_KEY = 'dsb.workspace.tabs.v1'
   const MAX_SAVED_WORKSPACE_SESSIONS = 30
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileBotId: null, fileRoot: null, fileResolvedRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
+  const EMPTY_FILE_FIELDS = { file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileBotId: null, fileRoot: null, fileResolvedRoot: null, fileFallback: null }
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], ...EMPTY_FILE_FIELDS, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
+  const nonEmptyString = value => typeof value === 'string' && value !== '' ? value : null
+  const lineNumber = value => Number.isInteger(value) && value > 0 ? value : null
+  // Use the same allowlist in both directions. Virtual previews and callbacks are transient.
+  const savePreview = (previews, id, entry) => {
+    if (!isPreviewTabId(id) || id.startsWith('preview:doc:') || entry?.virtual === true || !nonEmptyString(entry?.path)) return
+    previews[id] = {
+      id,
+      path: entry.path,
+      line: lineNumber(entry.line),
+      endLine: lineNumber(entry.endLine),
+      lineNonce: 0,
+      sessionId: nonEmptyString(entry.sessionId),
+      botId: nonEmptyString(entry.botId),
+      root: nonEmptyString(entry.root),
+      resolvedRoot: nonEmptyString(entry.resolvedRoot),
+      fallback: null,
+    }
+  }
   const loadSavedWorkspaceMap = () => {
     const out = new Map()
     try {
@@ -439,28 +458,14 @@ export function createTeam({ onPluginsChange } = {}) {
       for (const [key, entry] of Object.entries(parsed)) {
         if (!key || !entry || typeof entry !== 'object') continue
         const previews = {}
-        for (const [pid, meta] of Object.entries(entry.previews ?? {})) {
-          if (!isPreviewTabId(pid) || pid.startsWith('preview:doc:') || meta?.virtual === true || !meta || typeof meta.path !== 'string' || meta.path === '') continue
-          previews[pid] = {
-            id: pid,
-            path: meta.path,
-            line: Number.isInteger(meta.line) && meta.line > 0 ? meta.line : null,
-            endLine: Number.isInteger(meta.endLine) && meta.endLine > 0 ? meta.endLine : null,
-            lineNonce: 0,
-            sessionId: typeof meta.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : null,
-            botId: typeof meta.botId === 'string' && meta.botId !== '' ? meta.botId : null,
-            root: typeof meta.root === 'string' && meta.root !== '' ? meta.root : null,
-            resolvedRoot: typeof meta.resolvedRoot === 'string' && meta.resolvedRoot !== '' ? meta.resolvedRoot : null,
-            fallback: null,
-          }
-        }
+        for (const [id, meta] of Object.entries(entry.previews ?? {})) savePreview(previews, id, meta)
         const previewTabs = Array.isArray(entry.tabs)
           ? entry.tabs.filter(id => typeof id === 'string' && isPreviewTabId(id) && Boolean(previews[id]))
           : Object.keys(previews)
         if (previewTabs.length === 0) continue
         out.set(key, {
           tabs: previewTabs,
-          tab: typeof entry.tab === 'string' && entry.tab !== '' ? entry.tab : null,
+          tab: nonEmptyString(entry.tab),
           previews,
         })
       }
@@ -489,23 +494,7 @@ export function createTeam({ onPluginsChange } = {}) {
     }
     const normalized = normalizeRightPanel(panel)
     const previews = {}
-    for (const id of normalized.tabs) {
-      if (!isPreviewTabId(id) || id.startsWith('preview:doc:')) continue
-      const entry = normalized.previews?.[id]
-      if (!entry || entry.virtual === true || typeof entry.path !== 'string' || entry.path === '') continue
-      previews[id] = {
-        id,
-        path: entry.path,
-        line: Number.isInteger(entry.line) && entry.line > 0 ? entry.line : null,
-        endLine: Number.isInteger(entry.endLine) && entry.endLine > 0 ? entry.endLine : null,
-        lineNonce: 0,
-        sessionId: typeof entry.sessionId === 'string' && entry.sessionId !== '' ? entry.sessionId : null,
-        botId: typeof entry.botId === 'string' && entry.botId !== '' ? entry.botId : null,
-        root: typeof entry.root === 'string' && entry.root !== '' ? entry.root : null,
-        resolvedRoot: typeof entry.resolvedRoot === 'string' && entry.resolvedRoot !== '' ? entry.resolvedRoot : null,
-        fallback: null,
-      }
-    }
+    for (const id of normalized.tabs) savePreview(previews, id, normalized.previews?.[id])
     const previewTabs = normalized.tabs.filter(id => isPreviewTabId(id) && Boolean(previews[id]))
     if (previewTabs.length === 0) {
       if (savedWorkspaceBySession.delete(key)) persistSavedWorkspaceMap()
@@ -579,53 +568,42 @@ export function createTeam({ onPluginsChange } = {}) {
     }
     return prefix + out.join('/')
   }
+  const isAbsolutePreview = normalized => normalized.startsWith('/') || /^[a-z]:\//.test(normalized)
   const canonicalPreviewPath = (target, root = null) => {
     const normTarget = normalizePreviewPosix(target)
     if (!normTarget) return ''
-    if (normTarget.startsWith('/') || /^[a-z]:\//.test(normTarget)) return normTarget
+    if (isAbsolutePreview(normTarget)) return normTarget
     const normRoot = normalizePreviewPosix(root)
     if (!normRoot) return normTarget
     return normalizePreviewPosix(`${normRoot}/${normTarget}`)
   }
   const previewTabIdFor = (path, sessionId, root, { forceScope = false } = {}) => {
     const canon = canonicalPreviewPath(path, root)
-    if (!forceScope && (canon.startsWith('/') || /^[a-z]:\//.test(canon))) return `preview:${canon}`
+    if (!forceScope && isAbsolutePreview(canon)) return `preview:${canon}`
     return `preview:${sessionId ?? ''}:${root ?? ''}:${canon || path}`
   }
+  const firstPreview = panel => panel.tabs.find(id => isPreviewTabId(id) && panel.previews?.[id])
   const syncActivePreviewFields = (panel) => {
     const activePreview = isPreviewTabId(panel.tab) ? (panel.previews?.[panel.tab] ?? null) : null
-    if (activePreview) {
-      return {
-        ...panel,
-        file: activePreview.path,
-        fileLine: activePreview.line ?? null,
-        fileEndLine: activePreview.endLine ?? null,
-        fileSessionId: activePreview.sessionId ?? null,
-        fileBotId: activePreview.botId ?? null,
-        fileRoot: activePreview.root ?? null,
-        fileResolvedRoot: activePreview.resolvedRoot ?? null,
-        fileFallback: activePreview.fallback ?? null,
-      }
-    }
-    const firstPreviewId = panel.tabs.find(id => isPreviewTabId(id) && panel.previews?.[id])
-    const fallbackPreview = firstPreviewId ? panel.previews[firstPreviewId] : null
+    const fallbackId = !activePreview && firstPreview(panel)
+    const preview = activePreview || (fallbackId ? panel.previews[fallbackId] : null)
     return {
       ...panel,
-      file: fallbackPreview?.path ?? null,
-      fileLine: fallbackPreview?.line ?? null,
-      fileEndLine: fallbackPreview?.endLine ?? null,
-      fileSessionId: fallbackPreview?.sessionId ?? null,
-      fileBotId: fallbackPreview?.botId ?? null,
-      fileRoot: fallbackPreview?.root ?? null,
-      fileResolvedRoot: fallbackPreview?.resolvedRoot ?? null,
-      fileFallback: fallbackPreview?.fallback ?? null,
+      file: activePreview ? activePreview.path : preview?.path ?? null,
+      fileLine: preview?.line ?? null,
+      fileEndLine: preview?.endLine ?? null,
+      fileSessionId: preview?.sessionId ?? null,
+      fileBotId: preview?.botId ?? null,
+      fileRoot: preview?.root ?? null,
+      fileResolvedRoot: preview?.resolvedRoot ?? null,
+      fileFallback: preview?.fallback ?? null,
     }
   }
   const normalizeRightPanel = (prev) => {
     if (!prev || typeof prev !== 'object') return { ...EMPTY_RIGHT_PANEL, tabs: [], previews: {} }
     const tabs = Array.isArray(prev.tabs)
-      ? prev.tabs.filter(id => typeof id === 'string' && id !== '')
-      : (typeof prev.tab === 'string' && prev.tab !== '' ? [prev.tab] : [])
+      ? prev.tabs.filter(nonEmptyString)
+      : (nonEmptyString(prev.tab) ? [prev.tab] : [])
     const previews = prev.previews && typeof prev.previews === 'object' ? { ...prev.previews } : {}
     if (tabs.includes('preview') && prev.file && !previews.preview) {
       previews.preview = {
@@ -668,18 +646,18 @@ export function createTeam({ onPluginsChange } = {}) {
       tab: nextTab,
       previews: {},
       collapsedPreviewTabs: [],
-      file: null,
-      fileLine: null,
-      fileEndLine: null,
-      fileSessionId: null,
-      fileBotId: null,
-      fileRoot: null,
-      fileResolvedRoot: null,
-      fileFallback: null,
+      ...EMPTY_FILE_FIELDS,
       revealDir: null,
       changes: null,
     }
   }
+  const previewSession = (id, snap) => {
+    const shownId = shown.getSnapshot?.()
+    return nonEmptyString(id) ?? nonEmptyString(shownId) ?? nonEmptyString(snap?.details)
+  }
+  const findPreviewBot = (snap, id) => (snap.bots ?? []).find(item => item?.id === id || item?.sessionId === id || (Array.isArray(item?.parts) && item.parts.includes(id)))
+  const samePreviewOwner = (entry, sessionId, botId) => (entry.sessionId ?? null) === sessionId && (entry.botId ?? null) === botId
+  const previewPath = input => typeof input === 'string' ? input : nonEmptyString(input?.path) ?? ''
   const openWorkspaceTab = (tabId, updateFn, fallbackSubject = null) => {
     if (typeof tabId !== 'string' || tabId === '') return
     const snap = roster.getSnapshot()
@@ -884,9 +862,8 @@ export function createTeam({ onPluginsChange } = {}) {
       closeShortcuts: () => ui.set(state => (state.shortcuts ? { ...state, shortcuts: false } : state)),
       hasRightSidebar: () => true,
       revealFolder: (input) => {
-        const raw = typeof input === 'string' ? input : (typeof input?.path === 'string' ? input.path : '')
-        const target = raw.replace(/[\\/]+$/, '')
-        const revealSessionId = typeof input?.sessionId === 'string' && input.sessionId !== '' ? input.sessionId : null
+        const target = previewPath(input).replace(/[\\/]+$/, '')
+        const revealSessionId = nonEmptyString(input?.sessionId)
         openWorkspaceTab('files', prev => ({
           ...prev,
           revealDir: target,
@@ -894,36 +871,29 @@ export function createTeam({ onPluginsChange } = {}) {
         }), revealSessionId)
       },
       openFile: (path) => {
-        const target = typeof path === 'string' ? path : (typeof path?.path === 'string' ? path.path : '')
+        const target = previewPath(path)
         if (target === '') return
-        const explicitSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
-        const explicitBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
+        const explicitSessionId = nonEmptyString(path?.sessionId)
+        const explicitBotId = nonEmptyString(path?.botId)
         const uiSnap = ui.getSnapshot()
-        const shownSid = shown.getSnapshot?.()
-        const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
-        const fileSessionId = explicitSessionId ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+        const fileSessionId = previewSession(explicitSessionId, uiSnap)
         const rosterSnap = roster.getSnapshot?.() ?? null
-        const resolveOwningBotId = (sid) => {
-          if (!sid || !rosterSnap) return null
-          const direct = rosterSnap.byId?.[sid]
-          if (direct?.id) return direct.id
-          const found = (rosterSnap.bots ?? []).find(item => item?.id === sid || item?.sessionId === sid || (Array.isArray(item?.parts) && item.parts.includes(sid)))
-          return found?.id ?? null
-        }
-        const fileBotId = explicitBotId ?? resolveOwningBotId(fileSessionId)
+        const fileBotId = explicitBotId ?? (fileSessionId && rosterSnap
+          ? (rosterSnap.byId?.[fileSessionId]?.id || findPreviewBot(rosterSnap, fileSessionId)?.id) ?? null
+          : null)
         const isDir = path?.isDir === true || (/[\\/]$/.test(target) && target !== '/' && !/^[A-Za-z]:[\\/]$/.test(target))
         if (isDir) {
           actions.revealFolder({ path: target, sessionId: fileSessionId })
           return
         }
-        const fileRoot = typeof path?.root === 'string' && path.root !== '' ? path.root : null
-        const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
-        const fileEndLine = Number.isInteger(path?.endLine) && path.endLine > 0 ? path.endLine : null
+        const fileRoot = nonEmptyString(path?.root)
+        const fileLine = lineNumber(path?.line)
+        const fileEndLine = lineNumber(path?.endLine)
         const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
         const currentPanel = uiSnap?.rightPanel
         const existingEntries = Object.values(currentPanel?.previews ?? {})
         const normTarget = normalizePreviewPosix(target)
-        const targetIsAbs = normTarget.startsWith('/') || /^[a-z]:\//.test(normTarget)
+        const targetIsAbs = isAbsolutePreview(normTarget)
         const activeSid = fileSessionId ?? currentPanel?.sessionId ?? uiSnap?.subject ?? null
         const resolvePrimaryRootFor = (sid, botId) => {
           if (!sid || !rosterSnap) return null
@@ -946,11 +916,9 @@ export function createTeam({ onPluginsChange } = {}) {
         const effectiveRoot = fileRoot ?? (targetIsAbs ? null : primaryRoot)
         const targetCanon = canonicalPreviewPath(target, effectiveRoot)
         const matchedExisting = existingEntries.find((entry) => {
-          if (!entry) return false
-          if ((entry.sessionId ?? null) !== fileSessionId) return false
-          if ((entry.botId ?? null) !== fileBotId) return false
+          if (!entry || !samePreviewOwner(entry, fileSessionId, fileBotId)) return false
           const entryNorm = normalizePreviewPosix(entry.path)
-          const entryIsAbs = entryNorm.startsWith('/') || /^[a-z]:\//.test(entryNorm)
+          const entryIsAbs = isAbsolutePreview(entryNorm)
           const entryPrimaryRoot = resolvePrimaryRootFor(entry.sessionId ?? activeSid, entry.botId ?? null)
           const entryRoot = entry.root ?? (entryIsAbs ? null : entryPrimaryRoot)
           if (!targetIsAbs && effectiveRoot === null && entryRoot !== null) return false
@@ -959,10 +927,7 @@ export function createTeam({ onPluginsChange } = {}) {
         })
         const baseTabId = previewTabIdFor(target, explicitBotId ? `${explicitSessionId ?? activeSid ?? ''}:${explicitBotId}` : explicitSessionId, effectiveRoot)
         const occupying = currentPanel?.previews?.[baseTabId] ?? null
-        const occupiedByOther = occupying !== null && (
-          (occupying.sessionId ?? null) !== fileSessionId
-          || (occupying.botId ?? null) !== fileBotId
-        )
+        const occupiedByOther = occupying !== null && !samePreviewOwner(occupying, fileSessionId, fileBotId)
         const tabId = matchedExisting?.id ?? (
           occupiedByOther
             ? previewTabIdFor(target, `${fileSessionId ?? ''}|${fileBotId ?? ''}`, effectiveRoot, { forceScope: true })
@@ -970,11 +935,7 @@ export function createTeam({ onPluginsChange } = {}) {
         )
         openWorkspaceTab(tabId, (prev) => {
           const rawPrev = prev.previews?.[tabId] ?? null
-          const prevEntry = rawPrev !== null
-            && (rawPrev.sessionId ?? null) === fileSessionId
-            && (rawPrev.botId ?? null) === fileBotId
-            ? rawPrev
-            : null
+          const prevEntry = rawPrev !== null && samePreviewOwner(rawPrev, fileSessionId, fileBotId) ? rawPrev : null
           const nextLineNonce = fileLine !== null ? ((prevEntry?.lineNonce ?? 0) + 1) : (prevEntry?.lineNonce ?? 0)
           const nextPreviews = {
             ...prev.previews,
@@ -1000,21 +961,15 @@ export function createTeam({ onPluginsChange } = {}) {
         const rawId = typeof id === 'string' && id.trim() !== '' ? id.trim() : label
         const baseTabId = `preview:doc:${rawId}`
         const uiSnap = ui.getSnapshot()
-        const shownSid = shown.getSnapshot?.()
-        const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
-        const ownerSessionId = (typeof docSessionId === 'string' && docSessionId !== '' ? docSessionId : null)
-          ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+        const ownerSessionId = previewSession(docSessionId, uiSnap)
         const rosterSnap = roster.getSnapshot?.() ?? null
         const ownerBot = ownerSessionId && rosterSnap
-          ? (rosterSnap.byId?.[ownerSessionId] ?? (rosterSnap.bots ?? []).find(item => item?.id === ownerSessionId || item?.sessionId === ownerSessionId || (Array.isArray(item?.parts) && item.parts.includes(ownerSessionId))))
+          ? (rosterSnap.byId?.[ownerSessionId] ?? findPreviewBot(rosterSnap, ownerSessionId))
           : null
         const ownerBotId = ownerBot?.id ?? null
         const currentPanel = uiSnap?.rightPanel ?? null
         const occupying = currentPanel?.previews?.[baseTabId] ?? null
-        const occupiedByOther = occupying !== null && (
-          (occupying.sessionId ?? null) !== ownerSessionId
-          || (occupying.botId ?? null) !== ownerBotId
-        )
+        const occupiedByOther = occupying !== null && !samePreviewOwner(occupying, ownerSessionId, ownerBotId)
         const tabId = occupiedByOther
           ? `preview:doc:${ownerSessionId ?? ''}|${ownerBotId ?? ''}:${rawId}`
           : baseTabId
@@ -1043,7 +998,7 @@ export function createTeam({ onPluginsChange } = {}) {
       },
       setRightPanelTab: tabId => openWorkspaceTab(tabId, (prev) => {
         if (tabId === 'preview' && !prev.previews?.preview) {
-          const firstPreviewId = prev.tabs.find(id => isPreviewTabId(id) && prev.previews?.[id])
+          const firstPreviewId = firstPreview(prev)
           if (firstPreviewId) {
             return syncActivePreviewFields({
               ...prev,
