@@ -144,6 +144,24 @@ test('set-prefs persists reduced and off effects tiers independently of bot moti
   assert.deepEqual(invalidRes, { ok: false, error: { code: 'bot/invalid', message: 'Effects must be full, reduced or off', details: {} } })
 })
 
+test('set-prefs persists settingsExpanded=false for compact mode and clears on true or null', async (t) => {
+  const host = startHost()
+  t.after(host.stop)
+
+  assert.equal('settingsExpanded' in (host.saved().prefs ?? {}), false)
+
+  await host.call('set-prefs', { settingsExpanded: false })
+  assert.equal(host.saved().prefs.settingsExpanded, false)
+
+  await host.call('set-prefs', { settingsExpanded: true })
+  assert.equal('settingsExpanded' in host.saved().prefs, false)
+
+  await host.call('set-prefs', { settingsExpanded: false })
+  assert.equal(host.saved().prefs.settingsExpanded, false)
+  await host.call('set-prefs', { settingsExpanded: null })
+  assert.equal('settingsExpanded' in host.saved().prefs, false)
+})
+
 test('effectsOf normalizes missing and unknown values to full', () => {
   assert.equal(effectsOf(undefined), 'full')
   assert.equal(effectsOf(null), 'full')
@@ -723,6 +741,27 @@ test('useMorph restores clamped scrollTop on collapse, uses critically damped SP
   run('wide', { width: true })
   assert.equal(animateCalls.length, 1)
   assert.equal(animateCalls[0].opts.duration, client.SPRING_SHAPE.duration)
+
+  // A fold sent back mid-way starts at the height and the speed on screen, then lands.
+  run('shut')
+  animations.length = 0
+  cardHeight = 100
+  run('rest')
+  animations.length = 0
+  animateCalls = []
+  cardHeight = 300
+  run('open')
+  const from = Number.parseFloat(animateCalls[0].frames[0].height)
+  animations[0].currentTime = 60
+  cardHeight = Math.round(from + (300 - from) * client.SPRING_SLIDE.progress(60))
+  const onScreen = cardHeight
+  animations[0].cancel = () => { animations.length = 0; cardHeight = from }
+  run('shut again')
+  const heights = animateCalls[1].frames.map(frame => Number.parseFloat(frame.height))
+  assert.equal(heights[0], onScreen)
+  assert.ok(heights[1] > heights[0], 'it slows down before it turns, instead of stopping dead')
+  assert.equal(heights.at(-1), from)
+  assert.equal(animateCalls[1].opts.easing, 'linear')
   cleanupFn?.()
 })
 

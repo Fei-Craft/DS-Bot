@@ -375,6 +375,7 @@ test('team-core update controller merges plugin, DSH, and ownApp updates without
     call: async (name, body) => {
       calls.push([name, body])
       if (name === 'update-check') return { phase: 'available', latest: '0.4.3', current: '0.4.2' }
+      if (name === 'update-rollback') return { phase: 'failed', action: 'rollback', targetVersion: body.version, error: 'boom' }
       if (name === 'update-install') return { phase: 'installing' }
       if (name === 'dsh-update-install') return { phase: 'installing', latest: '1.2.0' }
       return {}
@@ -391,13 +392,23 @@ test('team-core update controller merges plugin, DSH, and ownApp updates without
   try {
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(store.update.getSnapshot().latest, '0.4.3')
-    assert.equal(store.update.getSnapshot().ownApp.version, '0.4.2')
+    assert.deepEqual(store.update.getSnapshot().ownApp, { phase: 'idle', version: '0.4.2' })
+    assert.equal(store.update.getSnapshot().ownAppCanRollback, false)
 
     const countBefore = calls.filter(([n]) => n === 'update-check').length
     await ctrl.actions.checkUpdate()
     const countAfter = calls.filter(([n]) => n === 'update-check').length
     // Fresh checkUpdate must NOT trigger a second immediate update-check.
     assert.equal(countAfter - countBefore, 1)
+
+    // Starting a forward update after a failed rollback must strip stale rollback action/targetVersion.
+    await ctrl.actions.rollbackUpdate('0.4.1')
+    assert.equal(store.update.getSnapshot().action, 'rollback')
+    assert.equal(store.update.getSnapshot().targetVersion, '0.4.1')
+    await ctrl.actions.installUpdate()
+    assert.equal(store.update.getSnapshot().phase, 'installing')
+    assert.equal(store.update.getSnapshot().action, undefined)
+    assert.equal(store.update.getSnapshot().targetVersion, undefined)
 
     ownListener?.({ phase: 'available', version: '0.4.3' })
     assert.equal(store.update.getSnapshot().ownApp.phase, 'available')
@@ -490,6 +501,89 @@ test('team-core browser and computer controllers manage tabs, retains, cursor ab
   assert.deepEqual(stops, [['bot-a', false]])
   stopComputer()
   assert.equal(cursorAborted, true)
+})
+
+test('browser handoff actions call the host and resolve without a views bridge', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  // DSH Desktop 0.4.0-rc.1 exposes acquire, release and onOpenRequested only.
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return { endpoint }
+    },
+    store,
+    bridge,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(typeof ctrl.actions[name], 'function', `${name} must be callable without bridge.views`)
+  }
+  assert.deepEqual(await ctrl.actions.browserTakeover('bot-a'), { endpoint: 'browser-takeover' })
+  assert.deepEqual(await ctrl.actions.browserStop('bot-a'), { endpoint: 'browser-stop' })
+  assert.deepEqual(
+    await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'done' }),
+    { endpoint: 'browser-give-back' },
+  )
+  assert.deepEqual(calls, [
+    ['browser-takeover', { botId: 'bot-a' }],
+    ['browser-stop', { botId: 'bot-a' }],
+    ['browser-give-back', { botId: 'bot-a', callId: 'call-1', holdId: 'hold-1', outcome: 'done' }],
+  ])
+})
+
+test('browser handoff actions hold the desktop view after a successful host call', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const events = []
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+    views: {
+      hold: async (botId, held) => { events.push(`hold:${botId}:${held}`) },
+      subscribe: () => () => {},
+    },
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      events.push(`call:${endpoint}:${JSON.stringify(body)}`)
+      return true
+    },
+    store,
+    bridge,
+  })
+  assert.equal(await ctrl.actions.browserTakeover('bot-a'), true)
+  assert.equal(await ctrl.actions.browserStop('bot-a'), true)
+  assert.equal(await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'skip' }), true)
+  assert.deepEqual(events, [
+    'call:browser-takeover:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-stop:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-give-back:{"botId":"bot-a","callId":"call-1","holdId":"hold-1","outcome":"skip"}',
+    'hold:bot-a:false',
+  ])
+})
+
+test('browser handoff actions are absent when no browser bridge is present', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return true
+    },
+    store,
+    bridge: null,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(ctrl.actions[name], undefined, `${name} must stay hidden without a browser bridge`)
+  }
+  assert.deepEqual(calls, [])
 })
 
 test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openSession, and host hooks uniformly', async () => {

@@ -446,6 +446,8 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle (Windows)
         run: npm run build
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - name: Run desktop app unit tests (Windows)
         run: npm test
       - run: node scripts/seed-electron-checksums.mjs
@@ -526,7 +528,8 @@ jobs:
               Where-Object { $_.DisplayName -like 'DS Bot*' } |
               Select-Object -ExpandProperty DisplayVersion
           }
-          $deadline = (Get-Date).AddSeconds(240)
+          # A silent install takes about four minutes on these runners.
+          $deadline = (Get-Date).AddSeconds(600)
           while ((Installed-Version) -ne $env:NEXT_VERSION -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
           if ((Installed-Version) -ne $env:NEXT_VERSION) { throw "The installed version is $(Installed-Version), not $env:NEXT_VERSION" }
           while ((Get-Process | Where-Object { $_.Path -like '*dsbot-updater*' }) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
@@ -607,6 +610,9 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle (macOS)
         run: npm run build
+      - name: Install Chromium for the browser tests
+        if: matrix.arch == 'arm64'
+        run: npx playwright-core install --only-shell chromium
       - name: Run desktop app unit tests (macOS)
         if: matrix.arch == 'arm64'
         run: npm test

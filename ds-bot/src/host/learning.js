@@ -620,6 +620,7 @@ export function install(rt) {
   let stopped = false
   let writing = Promise.resolve()
   const persist = () => {
+    rt.bumpLive?.('learning', 'learningSettled', 'inbox')
     if (stopped) return writing
     if (stuck !== undefined) {
       if (!warnedStuck) {

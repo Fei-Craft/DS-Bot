@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { callMark } from './call-mark.js'
 import { checkLocalBrowserAvailable } from './browser/executable.js'
 import { mountBrowserPlugin } from './browser/mount.js'
 import { openBotBrowser } from './browser/session.js'
@@ -131,7 +132,9 @@ export function handoffHold(rt, botId, { sessionId, callId, rootCallId, ...hold 
   return own && callId !== undefined
     ? {
         ...hold,
+        id: randomUUID(),
         callId,
+        ...callMark(rt, sessionId, callId),
         ...(typeof rootCallId === 'string' && rootCallId !== '' && rootCallId !== callId ? { rootCallId } : {}),
         sessionId,
       }
