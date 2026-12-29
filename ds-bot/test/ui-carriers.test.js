@@ -536,7 +536,8 @@ test('useIslandLiveRegion throttles rapid polite pod updates, respects livePrior
     tree = render(ui.DynamicIsland, props2)
     assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Awaiting approval · 1', 'highest-priority polite pod wins when throttle window flushes')
 
-    // 3. Unmounting the active higher-priority pod falls back to an unannounced remaining pod.
+    // 3. Unmounting the active higher-priority pod within the throttle window clears the stale
+    //    announcement and waits for the remaining throttle window before announcing the queued pod.
     const props3 = {
       pill,
       pods: [
@@ -545,7 +546,13 @@ test('useIslandLiveRegion throttles rapid polite pod updates, respects livePrior
     }
     render(ui.DynamicIsland, props3)
     tree = render(ui.DynamicIsland, props3)
-    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (2/3)', 'unmounting active pod announces unannounced remaining pod')
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '', 'unmounting active pod within throttle window clears stale text without bypassing throttle')
+    assert.equal(timers.size, 1, 'remaining unannounced pod waits on throttle timer')
+    const pendingCbs = Array.from(timers.values())
+    timers.clear()
+    for (const cb of pendingCbs) cb()
+    tree = render(ui.DynamicIsland, props3)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (2/3)', 'unannounced remaining pod announces once throttle window flushes')
 
     // 4. Once that lower-priority pod has already been announced, mounting and then clearing a
     //    transient higher-priority polite notice must NOT re-announce the unchanged lower-priority pod.
@@ -1330,6 +1337,63 @@ test('useIslandLiveRegion preserves throttle window when the last polite entry c
     entry.cb()
     tree = render(ui.DynamicIsland, propsB)
     assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Status B')
+  } finally {
+    Date.now = prevNow
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('useIslandLiveRegion respects POLITE_THROTTLE_MS when clearing the displayed polite entry while another polite entry is queued', () => {
+  const prevNow = Date.now
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  let now = 40_000
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi()
+  const Host = ({ showA, showB }) => h(ui.IslandLiveProvider, null,
+    h('div', null, showA ? h(ui.IslandPod, { label: 'A', live: 'polite', livePriority: 1 }) : null),
+    h('div', null, showB ? h(ui.IslandPod, { label: 'B', live: 'polite', livePriority: 1 }) : null))
+
+  try {
+    Date.now = () => now
+    globalThis.setTimeout = (cb, ms) => {
+      const id = nextTimerId++
+      timers.set(id, { cb, ms })
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. T=0: Pod A announces immediately.
+    render(Host, { showA: true, showB: false })
+    let tree = render(Host, { showA: true, showB: false })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'A')
+
+    // 2. T=50: Pod B reports and is queued behind the 1000ms polite throttle window.
+    now += 50
+    render(Host, { showA: true, showB: true })
+    tree = render(Host, { showA: true, showB: true })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'A')
+    assert.equal(timers.size, 1)
+    assert.equal([...timers.values()][0].ms, 950)
+
+    // 3. T=60: Pod A unmounts/clears -> stale 'A' clears, Pod B must wait the remaining 940ms.
+    now += 10
+    render(Host, { showA: false, showB: true })
+    tree = render(Host, { showA: false, showB: true })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '',
+      'clearing displayed polite entry must not bypass POLITE_THROTTLE_MS to announce queued entry early')
+    assert.equal(timers.size, 1, 'queued polite entry remains scheduled')
+    const [entry] = [...timers.values()]
+    assert.equal(entry.ms, 940, 'timer waits for remaining 940ms of the 1000ms throttle window')
+
+    // 4. T=1000: Throttle window elapses -> Pod B announces.
+    now += entry.ms
+    timers.clear()
+    entry.cb()
+    tree = render(Host, { showA: false, showB: true })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'B')
   } finally {
     Date.now = prevNow
     globalThis.setTimeout = prevSetTimeout

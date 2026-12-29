@@ -17,6 +17,7 @@ const { outputFiles } = await build({
       "export { installDshAdapter, syncDshNode } from './src/client/adapter-dsh.js'",
       "export { CellEmpty } from './src/client/cell-empty.js'",
       "export { InlineCleanHistory, useTranscriptView } from './src/client/header.js'",
+      "export { registerHostNodeSync } from './src/client/chat-room.js'",
       "export { ActivityIndicator } from './src/client/activity-row.js'",
       "export { NewDivider } from './src/client/cells.js'",
     ].join('\n'),
@@ -520,6 +521,57 @@ test('4586: header InlineCleanHistory and useTranscriptView avoid body subtree c
     assert.ok(center.querySelector('[data-bt-clean-earlier]'), 'removing foreign .bt-earlier remounts inline history')
   } finally {
     stopAdapter()
+    env.cleanupAll()
+  }
+})
+
+test('InlineCleanHistory in ancestors mode mounts when transcript subtree is added later without ancestor attribute changes', async () => {
+  const env = createEnv('<!doctype html><html><body><div id="center"><div id="head"></div></div></body></html>')
+  const { document, exports } = env
+  const stopSync = exports.registerHostNodeSync((node) => {
+    const c = node?.parentElement
+    if (c?.querySelector?.('[data-bt-flow],[data-bt-scroll]')) c.setAttribute('data-bt-center', '')
+  })
+  try {
+    const center = document.getElementById('center')
+    const head = document.getElementById('head')
+    const headRef = { current: head }
+
+    // Initial sync enters watchedMode = 'ancestors' because head is connected but scopeOf() is null.
+    exports.InlineCleanHistory({ sessionId: 's1', headRef, roster: {}, actions: {}, useUi: fn => fn({}) })
+    env.flushEffects()
+    env.flushRaf()
+    assert.equal(center.querySelector('[data-bt-clean-earlier]'), null, 'not mounted before transcript exists')
+
+    // Unrelated sibling additions under head ancestors must not schedule rAF.
+    env.resetRafScheduled()
+    const noise = document.createElement('div')
+    noise.className = 'unrelated-toast'
+    center.appendChild(noise)
+    await tick()
+    assert.equal(env.getRafScheduled(), 0, 'unrelated sibling addition in ancestors mode does not schedule sync')
+
+    // Appending a sibling subtree containing [data-bt-scroll]/[data-bt-flow] (without ancestor
+    // attribute mutations) must trigger sync() and mount InlineCleanHistory before [data-bt-flow].
+    const wrap = document.createElement('div')
+    const scroll = document.createElement('div')
+    scroll.setAttribute('data-bt-scroll', '')
+    const col = document.createElement('div')
+    col.setAttribute('data-bt-column', '')
+    const flow = document.createElement('div')
+    flow.setAttribute('data-bt-flow', '')
+    col.appendChild(flow)
+    scroll.appendChild(col)
+    wrap.appendChild(scroll)
+    center.appendChild(wrap)
+    await tick()
+    env.flushRaf()
+
+    const mounted = center.querySelector('[data-bt-clean-earlier]')
+    assert.ok(mounted, 'InlineCleanHistory mounts when transcript subtree is added in ancestors mode')
+    assert.equal(mounted.nextSibling, flow, 'mounted directly before [data-bt-flow]')
+  } finally {
+    stopSync()
     env.cleanupAll()
   }
 })

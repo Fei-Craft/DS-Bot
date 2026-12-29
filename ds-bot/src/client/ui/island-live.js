@@ -133,26 +133,16 @@ export function useIslandLiveRegion() {
     const settleClearedPolite = (token) => {
       const meta = metaRef.current
       clearTimer()
-      const unannounced = pickLiveEntry(entriesRef.current, 'polite', true)
       const wasDisplayed = meta.displayedPoliteToken === token
-      if (unannounced) {
-        if (wasDisplayed) {
-          unannounced.announced = true
-          meta.displayedPoliteToken = unannounced.token
-          meta.lastAt = Date.now()
-          setPoliteAnnouncement(unannounced.text)
-          if (pickLiveEntry(entriesRef.current, 'polite', true)) schedulePolite()
-        } else {
-          schedulePolite()
+      if (pickLiveEntry(entriesRef.current, 'polite', true)) {
+        schedulePolite()
+        if (wasDisplayed && meta.displayedPoliteToken === token) {
+          meta.displayedPoliteToken = null
+          setText('polite', '')
         }
         return
       }
-      if (!pickLiveEntry(entriesRef.current, 'polite')) {
-        meta.displayedPoliteToken = null
-        setText('polite', '')
-        return
-      }
-      if (wasDisplayed) {
+      if (wasDisplayed || !pickLiveEntry(entriesRef.current, 'polite')) {
         meta.displayedPoliteToken = null
         setText('polite', '')
       }

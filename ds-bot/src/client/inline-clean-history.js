@@ -131,6 +131,10 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
               relevant = true
               break
             }
+            for (const n of record.addedNodes) {
+              if (isRelevantNode(n, false)) { relevant = true; break }
+            }
+            if (relevant) break
           }
           if (!relevant) return
         } else {
