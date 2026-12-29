@@ -98,6 +98,7 @@ const entryCode = `
   export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
+  export { prepareClassicTranscript } from './ui/src/session-rare-rows.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -276,6 +277,7 @@ const {
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
   SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow, Chat, createTeam,
+  prepareClassicTranscript,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -4424,10 +4426,27 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   process.firstElementChild = body
   const processScroller = makeScroller(500)
   const processFlow = link([process])
-  const stepAnchor = captureViewportAnchor(processScroller, processFlow, { preserveProcessStep: true })
+  const stepAnchor = captureViewportAnchor(processScroller, processFlow, el => el === body)
   assert.equal(stepAnchor?.el, step)
   assert.equal(stepAnchor?.rowEl, process)
   assert.equal(stepAnchor?.viewportTop, 10)
+
+  const page = prepareClassicTranscript([{ kind: 'tool', turn: 1, key: 'tool:1' }], null, () => true)
+  process.dataset = { btVrow: process.key }
+  process.contains = el => el === body || el === step
+  processFlow.children = [process]
+  for (const [before, after, expected] of [[200, 240, 40], [250, 290, 0], [310, 350, 0]]) {
+    body.clientHeight = Math.min(before, 250)
+    body.scrollHeight = before
+    const pageAnchor = page.capturePageAnchor(processScroller, processFlow, page.settled, captureViewportAnchor)
+    body.clientHeight = Math.min(after, 250)
+    body.scrollHeight = after
+    step._setTop(150)
+    let drift = 0
+    assert.ok(pageAnchor.restore(processScroller, processFlow, (_, dy) => { drift += dy }))
+    assert.equal(drift, expected, 'only steps that still fit can shift the outer transcript on prepend')
+    step._setTop(110)
+  }
 
   const processAnchor = captureViewportAnchor(processScroller, processFlow)
   assert.equal(processAnchor?.el, body)

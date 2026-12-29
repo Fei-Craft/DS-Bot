@@ -2109,7 +2109,7 @@ function sameMentionBotList(a, b) {
 
 const ATOMIC_ANCHOR_TAGS = new Set(['P', 'LI', 'BLOCKQUOTE', 'PRE', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BUTTON', 'IMG'])
 
-function pickInnerAnchor(row, scrollerTop, scrollerBottom, preserveProcessStep) {
+function pickInnerAnchor(row, scrollerTop, scrollerBottom, canAnchorProcessStep) {
   let container = row
   let best = null
   for (let depth = 0; depth < 8; depth += 1) {
@@ -2130,8 +2130,8 @@ function pickInnerAnchor(row, scrollerTop, scrollerBottom, preserveProcessStep) 
     // (paragraph/pending image wrapper) crossing the top edge, so images expanding below
     // the reading point inside the same block never push the reading point off-screen.
     if (first.el.classList?.contains('dsb-turn-proc-body')) {
-      // An inner scroll changes a step's viewport position without moving the transcript.
-      if (!preserveProcessStep) return first
+      // Only pagination can opt into tracking a step inside the process.
+      if (!canAnchorProcessStep?.(first.el)) return first
     } else if (first.rect.top >= scrollerTop - 1) return first
     const tag = typeof first.el.tagName === 'string' ? first.el.tagName.toUpperCase() : ''
     if (ATOMIC_ANCHOR_TAGS.has(tag) || first.el.hasAttribute?.('data-bt-img-pending')) return first
@@ -2226,7 +2226,7 @@ function matchesMessage(row, key) {
     || (Array.isArray(row.seqs) && row.seqs.some(seq => sessionEventMessageId(seq) === key))
 }
 
-export function captureViewportAnchor(scroller, flow, { preserveProcessStep = false } = {}) {
+export function captureViewportAnchor(scroller, flow, canAnchorProcessStep) {
   if (!scroller || !flow) return null
   const scrollerRect = scroller.getBoundingClientRect()
   const scrollerTop = scrollerRect.top
@@ -2240,7 +2240,7 @@ export function captureViewportAnchor(scroller, flow, { preserveProcessStep = fa
       // When a tall virtual row (e.g. multiple images or a long reply) starts above the
       // viewport top, anchor to the first visible block inside it so intra-row image loads
       // above the viewport compensate scrollTop instead of shifting visible content down.
-      const inner = rect.top < scrollerTop - 1 ? pickInnerAnchor(child, scrollerTop, scrollerBottom, preserveProcessStep) : null
+      const inner = rect.top < scrollerTop - 1 ? pickInnerAnchor(child, scrollerTop, scrollerBottom, canAnchorProcessStep) : null
       const el = inner ? inner.el : child
       const viewportTop = inner ? (inner.rect.top - scrollerTop) : rowViewportTop
       const msgEl = child.hasAttribute?.('data-bt-message-id') ? child : child.querySelector?.('[data-bt-message-id]')

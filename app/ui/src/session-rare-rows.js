@@ -531,6 +531,9 @@ function projectClassicRows(source, isVisible, initialTime) {
   return { rows, clocks, visibleCount, endTime: prevTime }
 }
 
+// Prepending steps inside a clipped process can move them without moving the transcript.
+const processFits = body => body.scrollHeight <= body.clientHeight + 1
+
 export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
   const timeline = projectClassicRows(settled, isVisible)
@@ -551,7 +554,12 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
     },
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
-      const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
+      let processBody
+      const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), body => {
+        if (!processFits(body)) return false
+        processBody = body
+        return true
+      })
       const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
       const key = attrs?.btVrow ?? attrs?.btClassicRow
       if (!key) return null
@@ -571,7 +579,8 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         restore(node, nextFlow, applyScrollDrift) {
           const row = Array.from(nextFlow?.children ?? []).find(el => el.dataset.btVrow === anchorKey)
           if (!row) return false
-          const keepInner = row.contains(anchor.el)
+          // The new page can turn a previously fitting process into a separate scroll area.
+          const keepInner = row.contains(anchor.el) && (!processBody || processFits(processBody))
           const target = keepInner ? anchor.el : row
           const rect = target.getBoundingClientRect()
           if (rect.height <= 0) return false
