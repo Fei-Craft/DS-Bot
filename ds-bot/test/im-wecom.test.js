@@ -2408,9 +2408,10 @@ test('a new turn after a long answer streams its short answer immediately', asyn
 
 // ---- W40: lifecycle state machine (per design docs/plans/2026-12-09) ----
 
-// State machine acceptance: the full happy path walks IDLE→OPEN→TYPING→FINAL
-// with the held entry carrying an explicit state label at every step.
-test('stream state machine: happy path walks IDLE→OPEN→TYPING→FINAL with explicit state labels', async (t) => {
+// Stream lifecycle: the first frame opens the stream unfinished, and the
+// closing frame finishes it with the final answer. WeCom's stream protocol has
+// no `state` field, so wire frames must omit it.
+test('stream lifecycle: first frame opens unfinished and the finish frame closes with the final answer', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
   const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
@@ -2422,11 +2423,13 @@ test('stream state machine: happy path walks IDLE→OPEN→TYPING→FINAL with e
   handle.onReplyStream('u1', 'first chunk', 'chunk')
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
   const open = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
-  assert.equal(open.body.stream.state, 'TYPING', 'the first typing frame enters the TYPING state')
+  assert.equal(open.body.stream.finish, false, 'the first frame opens unfinished')
+  assert.equal(Object.hasOwn(open.body.stream, 'state'), false, 'wire stream frames omit the undefined state field')
   await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-sm' })
   await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
   const fin = fake.packets.find(packet => packet.body?.stream?.finish === true)
-  assert.equal(fin.body.stream.state, 'FINAL', 'the FINAL transition carries its state label')
+  assert.equal(fin.body.stream.finish, true, 'the closing frame finishes the stream')
+  assert.equal(Object.hasOwn(fin.body.stream, 'state'), false, 'wire stream frames omit the undefined state field')
 })
 
 // C1/C3: a new inbound message closes the previous turn's stream and resets
