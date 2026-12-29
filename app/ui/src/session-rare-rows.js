@@ -616,7 +616,7 @@ function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMo
       className: 'dsb-vrow',
       'data-bt-vrow': wrapMode === 'committed' ? row.key : undefined,
       'data-bt-row-key': grouped && wrapMode === 'classic' ? row.key : undefined,
-      'data-bt-row-session': wrapMode === 'committed' || grouped ? props.sessionId : undefined,
+      'data-bt-row-session': wrapMode !== 'live' || grouped ? props.sessionId : undefined,
       'data-bt-classic-row': wrapMode === 'classic' ? row.key : undefined,
       'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
     }, ...rendered)]

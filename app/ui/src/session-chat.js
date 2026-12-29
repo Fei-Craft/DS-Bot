@@ -1647,7 +1647,7 @@ function renderTranscriptRows(props) {
         className: 'dsb-vrow',
         'data-bt-vrow': wrapVirtualRow === 'committed' ? row.key : undefined,
         'data-bt-classic-row': wrapVirtualRow === 'classic' ? row.key : undefined,
-        'data-bt-row-session': wrapVirtualRow === 'committed' && sessionId ? sessionId : undefined,
+        'data-bt-row-session': wrapVirtualRow === 'live' ? undefined : sessionId,
         'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
         'data-after-u': isAfterUser ? '' : undefined,
       }, ...children)]
@@ -2177,7 +2177,7 @@ function resolveAnchorTarget(anchor, scroller) {
     return { el: anchor.rowEl, docTop: anchor.rowDocTop, viewportTop: anchor.rowViewportTop }
   }
   if (!scroller) return null
-  const root = scroller.querySelector?.('[data-bt-flow]') ?? scroller
+  const root = scroller.querySelector?.(TRANSCRIPT_FLOW) ?? scroller
   const rowDocTop = Number.isFinite(anchor.rowDocTop) ? anchor.rowDocTop : anchor.docTop
   const rowViewportTop = Number.isFinite(anchor.rowViewportTop) ? anchor.rowViewportTop : anchor.viewportTop
   const findMessage = () => findMatchingAnchorNode(root, 'data-bt-message-id', anchor.msgKey, 'data-bt-message-session', anchor.msgSession)
@@ -2513,12 +2513,14 @@ export function SessionTranscript({
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
 
+  const classicDeferring = classic && !classicGroupingReady && classicGroupingResult === null
+  // A reader can scroll the fallback before the grouping chunk arrives.
+  // Unmounting it for initial measurement would reset the scroller to zero.
+  const hasReadableRows = totalCommitted > 0 && (!classicDeferring || !following)
   // Only delay the initial mount. A transcript crossing the threshold later
   // must keep its existing contents while the window is being measured.
-  const hasGroupedRows = classicGroupingReady && totalCommitted > 0
   const preparing = canVirtualize && !activeMetrics.height
     && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
-  const classicDeferring = classic && !classicGroupingReady && classicGroupingResult === null
   const initialScrollTopRef = useRef(initialScrollTop)
   initialScrollTopRef.current = initialScrollTop
   const initVirtualWindow = useCallback((node) => {
@@ -2586,7 +2588,7 @@ export function SessionTranscript({
     const flow = scroller.querySelector(TRANSCRIPT_FLOW)
     if (!canVirtualize) {
       // Empty snapshots must leave initialization to the first populated virtual window.
-      if (!hasGroupedRows) return
+      if (!hasReadableRows) return
       // Have viewport metrics ready when an earlier Classic page first crosses the threshold.
       syncViewportMetrics(scroller.scrollTop || 0, scroller.clientHeight || 0, computeVirtualOriginTop(scroller, flow, rowGapPx), !following, false, 1, 1)
       return undefined
@@ -2770,7 +2772,7 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, hasGroupedRows, classic, scrollerRef, sessionId, rowModeKey, following, preparing, initVirtualWindow, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift, rowGapPx])
+  }, [canVirtualize, hasReadableRows, classic, scrollerRef, sessionId, rowModeKey, following, preparing, initVirtualWindow, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift, rowGapPx])
 
   // Keep a live viewport anchor while virtualization is temporarily inactive (e.g. `forceFullMount`
   // during `messageJump`/`jumpPinned`, or `<= VIRTUAL_THRESHOLD` before crossing 48 rows) so
@@ -2779,7 +2781,7 @@ export function SessionTranscript({
     if (canVirtualize || classic) return undefined
     const scroller = scrollerRef?.current
     if (!scroller) return undefined
-    const flow = scroller.querySelector?.('[data-bt-flow]')
+    const flow = scroller.querySelector?.(TRANSCRIPT_FLOW)
     if (!flow) return undefined
     const capture = () => {
       if (scroller.clientHeight === 0 || scroller.clientWidth === 0) return
@@ -3054,7 +3056,7 @@ export function SessionTranscript({
     restorePendingRef.current = false
     if (!virtualActive) return false
     const scroller = scrollerRef?.current
-    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     if (!scroller || !flow || scroller.clientHeight === 0 || scroller.clientWidth === 0) return false
     const curTop = scroller.scrollTop || 0
     const curHeight = scroller.clientHeight || 0
@@ -3175,7 +3177,7 @@ export function SessionTranscript({
     // A restored slice starts at the saved offset, not a scroll-away from the tail.
     wasFollowingRef.current = !preparing && following
     wasVirtualActiveRef.current = virtualActive
-    if (!preparing && totalCommitted > 0 && (!classic || classicGroupingReady)) mountedSessionRef.current = sessionId
+    if (!preparing && hasReadableRows) mountedSessionRef.current = sessionId
     // Sync `dmVisibleRef` / `deferHeadRef` before `onTailHydrated` runs so empty-transcript
     // auto-fill and scroll restore always read the committed frame's visibility and defer state.
     flushDeferState()
@@ -3324,7 +3326,7 @@ export function SessionTranscript({
     if (classic && (virtualActive || !canVirtualize)) {
       previousClassicRef.current = { sessionId, headSeq: classicHeadSeq, rows: displayCommitted, showThinking }
     }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, classicGroupingReady, showThinking, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, hasReadableRows, showThinking, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })

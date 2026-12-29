@@ -216,10 +216,12 @@ export function findAnchorElement(root, anchor) {
   //   `EarlierParts` rows rendered outside regular committed `[data-bt-vrow]` wrappers
   //   (skipping non-earlier `[data-bt-vrow]` subtrees so zero-height committed rows are never bypassed).
   if (anchor.kind === 'vrow') {
-    const rowElements = root.querySelectorAll('[data-bt-row-key]')
+    // Classic can reopen on a short page or the ungrouped fallback. Match the
+    // saved wrapper without making it take precedence over messages at capture.
+    const rowElements = root.querySelectorAll('[data-bt-row-key], [data-bt-classic-row]')
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
-      const elKey = el.getAttribute('data-bt-row-key')
+      const elKey = el.getAttribute('data-bt-row-key') ?? el.getAttribute('data-bt-classic-row')
       if (elKey !== anchor.key && baseTurnTailKey(elKey) !== anchor.key) continue
       if (elements.length > 0) {
         const parentVrow = el.closest?.('[data-bt-vrow]')
