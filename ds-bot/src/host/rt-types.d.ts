@@ -70,6 +70,8 @@ export interface HostRuntime {
   agentPresetRows: any
   /** @owner src/host/turns.js */
   agentWorkView: any
+  /** @owner src/host/announcements.js */
+  announcements: any
   /** @owner src/host/approvals.js */
   answerApproval: any
   /** @owner src/host/handoffs.js */
@@ -289,6 +291,8 @@ export interface HostRuntime {
   /** @owner src/host/capabilities.js */
   capabilityStatusesView: any
   /** @owner src/host/im/index.js */
+  captureCleanRoomReportOrigin: any
+  /** @owner src/host/im/index.js */
   captureImOrigin: any
   /** @owner src/host/turns.js */
   carryRunawayGuard: any
@@ -360,6 +364,8 @@ export interface HostRuntime {
   cleanExtraDirs: any
   /** @owner src/host/permissions.js */
   cleanRoomPermission: any
+  /** @owner src/host/im/index.js */
+  cleanRoomReportOrigin: any
   /** @owner src/host/folders.js */
   cleanWorkDir: any
   /** @owner src/host/turns.js */
@@ -382,6 +388,8 @@ export interface HostRuntime {
   clearProviderKey: any
   /** @owner src/host/groups.js */
   clearRoomIdleStreak: any
+  /** @owner src/host/groups.js */
+  clearRoomOriginState: any
   /** @owner src/host/im/index.js */
   clearRoomWebRound: any
   /** @owner src/host/turns.js */
@@ -500,6 +508,8 @@ export interface HostRuntime {
   deleteEmptySection: any
   /** @owner src/host/resolved-views.js */
   deleteResolvedViews: any
+  /** @owner src/host/store.js */
+  deleteRestNote: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -812,6 +822,8 @@ export interface HostRuntime {
   hasActiveSessionClaim: any
   /** @owner src/host/dsh-adapter.js */
   hasActiveWorkClaim: any
+  /** @owner src/host/im/index.js */
+  hasCleanProactiveRoomReport: any
   /** @owner src/host/turns.js */
   hasDispatchedSessions: any
   /** @owner src/host/coordination-db.js */
@@ -1062,6 +1074,10 @@ export interface HostRuntime {
   isUsable: any
   /** @owner src/host/bot-tasks.js */
   isUserMessageDurable: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkDispatching: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkStopping: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/handoffs.js */
@@ -1242,6 +1258,8 @@ export interface HostRuntime {
   noteHeldPartDeliveryRecovery: any
   /** @owner src/host/turns.js */
   noteLocalAgentEvent: any
+  /** @owner src/host/im/index.js */
+  noteMemberDelegation: any
   /** @owner src/host/resume.js */
   notePendingDelivery: any
   /** @owner src/host/models.js */
@@ -1262,6 +1280,8 @@ export interface HostRuntime {
   noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
   noteWorkCompleted: any
+  /** @owner src/host/worker-sessions.js */
+  noteWorkerActivity: any
   /** @owner src/host/mobile.js */
   noticeCursor: any
   /** @owner src/host/feed.js */
@@ -1475,6 +1495,8 @@ export interface HostRuntime {
   /** @owner src/host/requests.js */
   pruneOrphanRequests: any
   /** @owner src/host/worker-sessions.js */
+  publicWorkerOf: any
+  /** @owner src/host/worker-sessions.js */
   publicWorkersOf: any
   /** @owner src/host/connectors/index.js */
   publishDsBotIssue: any
@@ -1494,6 +1516,8 @@ export interface HostRuntime {
   questionImWithheld: any
   /** @owner src/host/store.js */
   readOnly: any
+  /** @owner src/host/store.js */
+  readRestNote: any
   /** @owner src/host/handoffs.js */
   readResultFile: any
   /** @owner src/host/store.js */
@@ -1559,6 +1583,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   recoverPendingRoomLedgerDispatches: any
   /** @owner src/host/dsh-adapter.js */
+  recoverStrandedForegroundWork: any
+  /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWorkAsync: any
@@ -1574,6 +1600,8 @@ export interface HostRuntime {
   redactGroupVaultScope: any
   /** @owner src/host/secrets.js */
   redactSecrets: any
+  /** @owner src/host/worker-sessions.js */
+  redactWorkerText: any
   /** @owner src/host/parts.js */
   redriveInbox: any
   /** @owner src/host/store.js */
@@ -1596,6 +1624,8 @@ export interface HostRuntime {
   registerPartRetirementHook: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  registerShutdownDrain: any
   /** @owner src/host/store.js */
   registerStorageMigration: any
   /** @owner src/host/dsh-adapter.js */
@@ -1732,6 +1762,10 @@ export interface HostRuntime {
   roomFolderNotice: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
+  /** @owner src/host/groups.js */
+  roomHasLiveWork: any
+  /** @owner src/host/groups.js */
+  roomHasPendingWork: any
   /** @owner src/host/turns.js */
   roomInbox: any
   /** @owner src/host/groups.js */
@@ -1870,6 +1904,8 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
+  /** @owner src/host/roster.js */
+  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
@@ -1944,6 +1980,8 @@ export interface HostRuntime {
   startupDispatchHoldReason: any
   /** @owner src/host/bot-tasks.js */
   startupLegacyTaskWorkMatcher: any
+  /** @owner src/host/worker-sessions.js */
+  startUserWorker: any
   /** @owner src/host/store.js */
   state: any
   /** @owner index.js */
@@ -2028,6 +2066,8 @@ export interface HostRuntime {
   tagUsage: any
   /** @owner src/host/im/index.js */
   taintRoomImOrigin: any
+  /** @owner src/host/groups.js */
+  taintRoomReportOrigins: any
   /** @owner src/host/handoffs.js */
   takenWork: any
   /** @owner src/host/channel.js */
@@ -2100,6 +2140,8 @@ export interface HostRuntime {
   undeliveredReplyOf: any
   /** @owner src/host/resume.js */
   unreadOf: any
+  /** @owner src/host/im/index.js */
+  untaintCoordReport: any
   /** @owner src/host/roster.js */
   updateBot: any
   /** @owner src/host/update.js */
@@ -2190,6 +2232,8 @@ export interface HostRuntime {
   workerOwners: any
   /** @owner src/host/worker-sessions.js */
   workerToolAllowed: any
+  /** @owner src/host/worker-sessions.js */
+  workerWorkView: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */
@@ -2214,6 +2258,8 @@ export interface HostRuntime {
   workStateOf: any
   /** @owner src/host/turns.js */
   workView: any
+  /** @owner src/host/store.js */
+  writeRestNote: any
   /** @owner src/host/store.js */
   writeSegmentNote: any
   /** @owner src/host/xai-plan.js */

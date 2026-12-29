@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -18,7 +18,9 @@ import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { WorkerIslandPod } from './worker-island.js'
+import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
+import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -296,7 +298,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -515,6 +517,16 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
+  // The app puts the Bot's tint on `.dsb-chat` (app/ui/src/chat.js); here the body carries it.
+  const tintColor = bot === undefined ? undefined : bot.color ?? 'gray'
+  useEffect(() => {
+    if (tintColor === undefined || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    const { dataset, style } = document.body
+    if (!dataset || !style?.setProperty) return undefined
+    for (const [name, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name, value)
+    dataset.btBotTint = ''
+    return () => { delete dataset.btBotTint }
+  }, [tintColor])
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false
   const showGoal = room !== undefined && !away && (goal !== undefined || goalCompose)
   const showApprovals = approvalTargetId !== undefined && !away && approvals.length > 0
@@ -548,6 +560,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => () => {
     if (showLiveVoiceRef.current) closeVoiceRef.current?.()
   }, [])
+  const workerOwner = room ?? bot
+  const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
+  const workersExpandable = pendingWorkers > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -560,7 +575,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
+    else if (activeExtraPod === 'workers' && !workersExpandable) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, workersExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -578,12 +594,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
-  const workerOpen = activeExtraPod === 'workers'
-  const workerOwner = room ?? bot
+  const workerOpen = activeExtraPod === 'workers' && workersExpandable
   const extraPods = [
-    !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId) ? {
-      id: 'workers', open: workerOpen,
-      node: h(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
+    pendingWorkers > 0 ? {
+      id: 'workers', open: workerOpen, inline: true, count: pendingWorkers, fit: pendingWorkers,
+      node: ({ inline }) => h(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod('workers'), onClose: () => setOpenExtraPod(null) }),
     } : null,
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showLiveVoice ? {
@@ -598,6 +613,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useUi,
         useSessionStatus,
         useWork,
+        useUserQuestions,
         useBrowserPages,
         useFrame,
         useSidebarPref,
@@ -663,7 +679,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.()
   }, [approvalOpen, showApprovals])
-  const podRows = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
+  const pods = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
+  const podRows = pods === 1 && (showApprovals || extraPods[0]?.inline) ? 0 : pods
   // The island pads the transcript so its pod does not cover the first message.
   useEffect(() => {
     if (podRows <= 0) return undefined
@@ -680,7 +697,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
     goalShown
       ? h('span', { className: 'bt-pill-swap' },
-        h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
+        h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-title' }, view.title)),
         h('span', { className: 'bt-pill-name' }, name))
       : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
@@ -688,7 +705,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const headRef = useRef(null)
-  return h('div', { ref: headRef, className: 'bt-head' },
+  return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),

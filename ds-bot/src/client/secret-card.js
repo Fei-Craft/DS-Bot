@@ -58,11 +58,19 @@ function SourceSwitch({ value, onChange, className = 'bt-secret-scope-seg' }) {
 }
 
 export function SecretCard({ sessionId, bot, request, roster, actions, inline = false }) {
+  const secret = (roster.secrets ?? []).find(entry => entry.name === request.name)
+  const isReplace = request.kind === 'replace'
   const [value, setValue] = useState('')
-  const [reference, setReference] = useState('')
-  const [source, setSource] = useState('value')
+  const [reference, setReference] = useState(() => (isReplace && secret?.kind === 'external' && typeof secret.reference === 'string' ? secret.reference : ''))
+  const [source, setSource] = useState(() => (isReplace && secret?.kind === 'external' ? 'onepassword' : 'value'))
   const [scope, setScope] = useState('all')
   const [replacing, setReplacing] = useState(false)
+  const touchedRef = useRef(false)
+  useEffect(() => {
+    if (!isReplace || touchedRef.current || secret?.kind !== 'external') return
+    setSource('onepassword')
+    if (typeof secret.reference === 'string' && secret.reference !== '') setReference(secret.reference)
+  }, [isReplace, secret?.kind, secret?.reference])
   const hold = useDockHold(sessionId, 'secret', request.id, actions, inline)
   const noteId = useId()
   const delivery = request.delivery ?? 'vault'
@@ -70,7 +78,6 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const isRef = delivery === 'ref'
   const isFile = delivery === 'file'
   const shellFileMode = roster?.prefs?.secretShellMode === 'file'
-  const secret = (roster.secrets ?? []).find(entry => entry.name === request.name)
   const { busy, error, run } = useCardAction(
     (make) => {
       hold()
@@ -82,7 +89,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     },
   )
   const cancel = () => { void run(() => actions.secretCancel(request.id)) }
-  const filling = request.kind === 'fill' || replacing
+  const filling = request.kind === 'fill' || isReplace || replacing
   const usingExternal = isVault && filling && source === 'onepassword'
   const long = value.trim().length >= MIN_VALUE
   const refReady = validOpRef(reference)
@@ -90,9 +97,13 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const save = () => {
     if (!ready || busy) return
     if (usingExternal) {
-      void run(() => actions.secretSet({ requestId: request.id, reference: reference.trim(), scope }))
+      void run(() => actions.secretSet(isReplace
+        ? { requestId: request.id, reference: reference.trim(), expectedKind: 'replace' }
+        : { requestId: request.id, reference: reference.trim(), scope }))
     } else if (isVault) {
-      void run(() => actions.secretSet({ requestId: request.id, value, scope }))
+      void run(() => actions.secretSet(isReplace
+        ? { requestId: request.id, value, expectedKind: 'replace' }
+        : { requestId: request.id, value, scope }))
     } else {
       void run(() => actions.secretSet({ requestId: request.id, value }))
     }
@@ -125,8 +136,8 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
             filling && value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : '',
           ]
   const submitLabel = busy
-    ? t('Saving…')
-    : isRef ? t('Provide once') : isFile ? t('Save to file') : t('Save')
+    ? (isReplace ? t('Updating…') : t('Saving…'))
+    : isReplace ? t('Update') : isRef ? t('Provide once') : isFile ? t('Save to file') : t('Save')
   const startReplace = () => {
     hold()
     if (secret?.kind === 'external') {
@@ -175,7 +186,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h('span', { className: 'bt-secret-note-ico', 'aria-hidden': true }, h(LockIcon)),
     h('span', { className: 'bt-secret-note-text' }, ...note))
   const fieldHeaderRight = isVault
-    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, className: 'bt-secret-seg-compact' })
+    ? h(SourceSwitch, { value: source, onChange: next => { touchedRef.current = true; hold(); setSource(next) }, className: 'bt-secret-seg-compact' })
     : null
   const fields = filling
     ? [
@@ -191,19 +202,19 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               autoFocus: replacing,
               headerRight: fieldHeaderRight,
               note: noteNode,
-              onChange: next => { hold(); setReference(next) },
+              onChange: next => { touchedRef.current = true; hold(); setReference(next) },
             }
           : {
               id: 'value',
               kind: 'multiline-secret',
               label: t('Value'),
-              ariaLabel: t('Value of {name}', { name: request.name }),
-              placeholder: t('Value of {name}', { name: request.name }),
+              ariaLabel: isReplace ? t('New value of {name}', { name: request.name }) : t('Value of {name}', { name: request.name }),
+              placeholder: isReplace ? t('New value of {name}', { name: request.name }) : t('Value of {name}', { name: request.name }),
               value,
               autoFocus: replacing,
               headerRight: fieldHeaderRight,
               note: noteNode,
-              onChange: next => { hold(); setValue(next) },
+              onChange: next => { touchedRef.current = true; hold(); setValue(next) },
             },
       ]
     : []
@@ -216,7 +227,11 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     onFocusCapture: hold,
     onPointerDownCapture: hold,
     icon: h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
-    title: request.kind === 'allow' ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name }) : t('{name} needs a key', { name: bot.name }),
+    title: isReplace
+      ? t('Update existing secret')
+      : request.kind === 'allow'
+        ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name })
+        : t('{name} needs a key', { name: bot.name }),
     detail: h('span', { className: 'bt-secret-meta' },
       h('code', { className: 'bt-secret-name' }, h(MiddleEllipsis, { text: request.name, kind: 'id' })),
       request.purpose ? h('span', { className: 'bt-secret-meta-purpose' }, request.purpose) : null),
@@ -227,7 +242,11 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     error,
     footer,
   },
-  request.kind === 'allow' ? h('div', { className: 'bt-secret-saved' }, h(KeyIcon), t('Saved for {scope}', { scope: scopeLabel(secret?.scope, roster) })) : null,
+  request.kind === 'allow' || isReplace
+    ? h('div', { className: 'bt-secret-saved' }, h(KeyIcon), isReplace
+      ? t('Replaces saved key · {scope}', { scope: scopeLabel(secret?.scope, roster) })
+      : t('Saved for {scope}', { scope: scopeLabel(secret?.scope, roster) }))
+    : null,
   fileWarn,
   filling ? h(DeepViewFields, { className: 'bt-secret-body', fields, busy, onSubmit: save }) : noteNode,
   warn)
@@ -236,11 +255,15 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
 function SettledSecret({ bot, request, roster }) {
   const canceled = request.status === 'canceled'
   const delivery = request.delivery ?? 'vault'
-  const text = canceled ? t('{bot} asked for {name}', { bot: bot.name, name: request.name })
+  const text = canceled
+    ? (request.kind === 'replace'
+      ? t('{bot} asked to update {name}', { bot: bot.name, name: request.name })
+      : t('{bot} asked for {name}', { bot: bot.name, name: request.name }))
     : request.status === 'allowed' ? t('Allowed {bot} to use {name}', { bot: bot.name, name: request.name })
       : delivery === 'ref' ? t('Provided {name} once', { name: request.name })
         : delivery === 'file' ? t('Saved {name} to temp file', { name: request.name })
-          : t('Saved {name}', { name: request.name })
+          : request.kind === 'replace' ? t('Updated {name}', { name: request.name })
+            : t('Saved {name}', { name: request.name })
   return h(DeepView, {
     settled: true,
     className: 'bt-secret bt-secret-done',
@@ -591,8 +614,7 @@ export function SecretsPage({ roster, actions, run, Section }) {
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'secret-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add a key'))
   return [
     h(SecretStoreCard, { key: 'store', store: roster.secretStore, actions, run, Section, readOnly }),
-    h(Section, { key: 'list', title: t('Saved keys · {count}', { count: secrets.length }), action: addBtn },
-      secrets.length === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet.'))) : null,
+    h(Section, { key: 'list', title: secrets.length ? t('Saved keys · {count}', { count: secrets.length }) : null, action: addBtn },
       secrets.map(secret => h(SecretRow, { key: secret.name, secret, roster, actions, run, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? h(AddSecret, { actions, run, onDone: () => setAdding(false) }) : null),
     h(SecretOptionsCard, { key: 'options', prefs: roster.prefs, hasExternal, actions, run, Section, readOnly }),
