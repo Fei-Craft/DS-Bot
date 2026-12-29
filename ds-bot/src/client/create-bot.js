@@ -16,6 +16,7 @@ import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 import { BotTemplatePicker } from './bot-templates.js'
+import { WorkMode } from './work-mode.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const randomLook = (avoid = {}) => {
@@ -45,6 +46,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
+  const [routing, setRouting] = useState({ workMode: 'direct' })
   const [model, setModel] = useState(() => startModel(roster))
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
@@ -99,7 +101,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         }
         payload.templateChoice = { ...template.choice, review: view.review }
       } else if (template === null || (defaultTemplate && !actions.botTemplates)) payload.templateChoice = null
-      const bot = await actions.createBot(payload)
+      const bot = await actions.createBot(local || routing.workMode !== 'router' ? payload : { ...payload, ...routing })
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -197,6 +199,12 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
+      !local ? h('div', { className: 'bt-field' },
+        h('span', { className: 'bt-field-label' }, t('Work mode')),
+        h(WorkMode, {
+          mode: routing.workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
+          change: patch => setRouting(prev => ({ ...prev, ...patch })),
+        })) : null,
       !local ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Agent preset')),
         h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),

@@ -122,8 +122,8 @@ function validFlowMapping(src) {
   }
   const readPlain = () => {
     const start = i
-    while (i < src.length && !',{}[]\n'.includes(src[i])) {
-      if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t')) break
+    while (i < src.length && !',{}[]'.includes(src[i])) {
+      if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t' || src[i - 1] === '\n')) break
       if (src[i] === ':' && (i + 1 === src.length || ' \t\n,{}[]'.includes(src[i + 1]))) break
       i++
     }

@@ -531,3 +531,47 @@ test('transient session-policy denial rejects one call without tearing down the 
   assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
   await handle.release()
 })
+
+test('sibling Bot generation bump during mountAccess retries cleanly without tearing down healthy mount', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  let fatals = 0
+  let bumped = false
+  const origResolve = f.store.resolveComponent.bind(f.store)
+  const origList = f.store.list.bind(f.store)
+  const [initialRecord] = await origList()
+  let liveGeneration = initialRecord.generation
+  const handle = await f.open({
+    onFatal: () => { fatals++ },
+    facts: () => ({
+      session: { ...f.policy.session },
+      enabled: f.policy.enabled,
+      terminated: f.policy.terminated,
+      subject: f.policy.subject,
+      isolated: f.policy.isolated,
+      requestGeneration: liveGeneration,
+    }),
+  })
+  // Simulate a sibling Bot grant commit bumping generation from G to G+1 between
+  // resolveComponent() and store.list() on the first attempt of a call.
+  f.store.resolveComponent = async (...args) => {
+    const res = await origResolve(...args)
+    if (!bumped) {
+      bumped = true
+      const records = await origList()
+      const current = records.find(r => r.sourceId === initialRecord.sourceId)
+      const nextGen = current.generation + 1
+      await f.store.setGrants({
+        sourceId: current.sourceId,
+        expectedGeneration: current.generation,
+        grants: current.grants.map(g => ({ ...g, generation: nextGen })),
+      })
+      liveGeneration = nextGen
+    }
+    return res
+  }
+  const reply = await handle.call('echo', {})
+  assert.equal(reply.content[0].text, 'remote')
+  assert.equal(fatals, 0, 'benign sibling generation bump must not trigger fatal teardown')
+  await handle.release()
+})

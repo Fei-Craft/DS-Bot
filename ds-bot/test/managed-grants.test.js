@@ -997,3 +997,28 @@ test('rolled-back uninstall after failed denial clears pending when generation a
   assert.equal(after.managed[0].generation, 4)
   assert.deepEqual(after.managed[0].components[0].grants, [])
 })
+
+test('install duplicate source precheck normalizes symlink paths via realpath', { skip: process.platform === 'win32' }, async t => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'managed-grants-symlink-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const pkgDir = join(base, 'pkg')
+  await mkdir(join(pkgDir, 'skills', 'demo'), { recursive: true })
+  await writeFile(join(pkgDir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+    name: 'symlink-kit',
+  }))
+  await writeFile(join(pkgDir, 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo\n---\nBody\n')
+  const aliasDir = join(base, 'pkg-alias')
+  await symlink(pkgDir, aliasDir)
+  const store = createManagedInstallStore({ root: join(base, 'store'), assertWritable() {} })
+  const rt = { home: base, readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {}, warn() {} }
+  const { install, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+  const preview = await previewPluginDirectory(pkgDir)
+  await install({ path: pkgDir, fingerprint: preview.fingerprint }, {})
+  assert.equal(managed.records().length, 1)
+  await assert.rejects(
+    install({ path: aliasDir, fingerprint: preview.fingerprint }, {}),
+    /already registered/i,
+  )
+})

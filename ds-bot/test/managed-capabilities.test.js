@@ -527,3 +527,75 @@ test('idle Full-access Bot mounts managed skill with scripts/ across idle gaps',
   fullAccessStanding = false
   assert.equal(await alice.lookup(), undefined)
 })
+
+test('addManagedCapabilities never leaks removed preset tombstones and botTemplateRoutes awaits rt.load()', async () => {
+  const { addManagedCapabilities } = await import('../src/host/plugins/managed-mount.js')
+  const { botTemplateRoutes, assertBotTemplate } = await import('../src/host/bot-templates.js')
+
+  // 1. Preset tombstones must never appear in the Capability Library.
+  const library = addManagedCapabilities({}, {
+    records: () => [{
+      sourceId: 's1',
+      packageId: 'pkg',
+      generation: 3,
+      components: [],
+      tombstones: [
+        { key: 'k-preset', shortName: 'plugin-0123456789abcdef', type: 'preset', id: 'writer' },
+        { key: 'k-skill', shortName: 'notes', type: 'skill', id: 'notes' },
+      ],
+    }],
+  })
+  assert.equal(Object.hasOwn(library, 'plugin-0123456789abcdef'), false, 'preset tombstone must not leak into Capability Library')
+  assert.equal(library.notes?.kind, 'skill')
+  assert.equal(library.notes?.managed?.removed, true)
+
+  // 2. All three botTemplateRoutes handlers must call rt.load() before reading/mutating rt.state.
+  let loads = 0
+  let saves = 0
+  let resolveOpts
+  const fakeRt = {
+    state: { prefs: {} },
+    load: async () => { loads += 1; fakeRt.state.prefs = { defaultBotTemplate: 'k-preset' } },
+    save: async () => { saves += 1 },
+    botOf: () => undefined,
+    plugins: { managed: { ready: async () => {}, records: () => [], pending: () => false, terminated: () => false } },
+    resolveModel: async (ref, opts) => { resolveOpts = opts; return ref },
+  }
+  const routes = botTemplateRoutes(fakeRt)
+  const listed = await routes['bot-templates'].handler({ remote: false })
+  assert.equal(loads, 1)
+  assert.equal(listed.defaultKey, 'k-preset')
+  await assert.rejects(routes['preview-bot-template'].handler({ remote: false, body: { botId: 'missing', key: 'k-preset' } }), /Unknown Bot/)
+  assert.equal(loads, 2)
+  assert.equal(await routes['default-bot-template'].handler({ remote: false, body: { choice: null } }), true)
+  assert.equal(loads, 3)
+  assert.equal(saves, 1)
+  assert.equal(fakeRt.state.prefs.defaultBotTemplate, undefined)
+
+  // 3. assertBotTemplate reuses resolveComponent definitions/preview without double-hashing
+  //    and passes { fresh: false, allowFailedProvider: true } to rt.resolveModel().
+  const def = { title: 'Writer', role: 'Write', instructions: 'Be clear', model: 'test/model' }
+  const record = { sourceId: 's1', packageId: 'pkg', generation: 1, fingerprint: 'fp-1', components: [{ key: 'k-preset', type: 'preset', id: 'writer' }] }
+  fakeRt.plugins.managed = {
+    ready: async () => {},
+    records: () => [record],
+    pending: () => false,
+    terminated: () => false,
+    store: {
+      resolveComponent: async (_key, _sig, opts) => {
+        assert.equal(opts?.collectDefinitions, true)
+        return {
+          directory: '/nonexistent-never-rehashed',
+          component: record.components[0],
+          revision: 'fp-1',
+          generation: 1,
+          preview: { fingerprint: 'fp-1' },
+          definitions: new Map([['writer', def]]),
+        }
+      },
+    },
+  }
+  await assertBotTemplate(fakeRt, { id: 'b1', botTemplate: { key: 'k-preset', model: 'test/model', requires: [] } })
+  assert.equal(resolveOpts?.fresh, false)
+  assert.equal(resolveOpts?.allowFailedProvider, true)
+})

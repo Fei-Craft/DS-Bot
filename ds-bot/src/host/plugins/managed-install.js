@@ -253,26 +253,35 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     return record
   }
 
-  async function verify(record, signal) {
+  async function verify(record, signal, onTemplate) {
     const directory = join(root, record.snapshot)
     if (!await isManagedPath(directory, true)) throw new Error('Unsafe managed plugin directory')
-    const preview = await previewPluginDirectory(directory, signal)
+    const preview = await previewPluginDirectory(directory, signal, undefined, onTemplate)
     if (relative(directory, preview.sourceCandidate) || preview.fingerprint !== record.fingerprint || preview.name !== record.packageId || preview.version !== record.version ||
       preview.components.length !== record.components.length || preview.components.some(({ type, id, dependencies }, i) => {
         const component = record.components[i]
         return component.type !== type || component.id !== id || JSON.stringify(component.dependencies) !== JSON.stringify(dependencies)
       })) throw new Error('Managed plugin snapshot changed')
-    return directory
+    return { directory, preview }
   }
 
-  async function resolveComponent(key, signal) {
+  async function resolveComponent(key, signal, { collectDefinitions = false } = {}) {
     for (const record of await list()) {
       if (record.transition || record.pendingCleanup || record.removed) continue
       const component = record.components.find(c => c.key === key)
       if (!component || component.conflict) continue
-      const directory = await verify(record, signal)
+      const definitions = collectDefinitions ? new Map() : undefined
+      const { directory, preview } = await verify(record, signal, definitions ? (id, definition) => definitions.set(id, definition) : undefined)
       if ((await occupied()).some(entry => entry.id.toLowerCase() === component.shortName)) return null
-      return { directory, component, revision: record.fingerprint, generation: record.generation }
+      return {
+        directory,
+        component,
+        revision: record.fingerprint,
+        generation: record.generation,
+        grants: structuredClone(record.grants),
+        preview,
+        ...(definitions ? { definitions } : {}),
+      }
     }
     return null
   }
@@ -296,7 +305,7 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     resume: (terminated, warn) => write(() => storage.resume(terminated, warn)),
     install: (input, signal) => lifecycle(() => install(input, signal, fn => serialize(root, fn))),
     setGrants: (input, signal) => write(() => setGrants(input, signal)),
-    resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),
+    resolveComponent: (key, signal, options) => serialize(root, () => resolveComponent(key, signal, options)),
     recover: signal => write(() => recover(signal)),
   }
 }

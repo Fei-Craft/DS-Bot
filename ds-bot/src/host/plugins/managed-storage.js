@@ -265,6 +265,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           record.generation++
           await commit(records)
         }
+        // Preserve pendingCleanup fallback copies when the committed snapshot is missing or altered.
         if (!valid) continue
       }
       if (record.pendingCleanup) {

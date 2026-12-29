@@ -22,7 +22,7 @@ export function addManagedCapabilities(library, managed) {
   }
   for (const record of records) {
     for (const { key, shortName, type, id } of record.tombstones ?? []) {
-      if (Object.hasOwn(library, shortName)) continue
+      if ((type !== 'skill' && type !== 'mcp') || Object.hasOwn(library, shortName)) continue
       library[shortName] = { kind: type, name: shortName, description: record.packageId + ' / ' + id,
         managed: { sourceId: record.sourceId, component: key, generation: record.generation, removed: true } }
     }

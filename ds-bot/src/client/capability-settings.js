@@ -207,6 +207,12 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
     void run(save())
   }
   const items = [...(roster.capabilities ?? [])].sort((a, b) => Number(b.kind === 'pack') - Number(a.kind === 'pack') || a.name.localeCompare(b.name))
+  const byName = new Map(items.map(item => [item.name, item]))
+  const isUnavailable = item => Boolean(
+    item.managed?.removed
+    || (item.kind === 'pack' && Array.isArray(item.items) && item.items.length > 0
+      && item.items.every(child => byName.get(child)?.managed?.removed)),
+  )
   const builtinNames = new Set(items.filter(item => item.builtin).map(item => item.name))
   const attached = new Set(bot.capabilities ?? [])
   const catalog = new Set(bot.packs ?? [])
@@ -224,7 +230,8 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
       const needsApproval = (mode !== 'off' || sources.length > 0) && item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
       const hint = mode === 'always' && !needsApproval ? statusText(statuses[item.name]) : undefined
       const catalogOnly = item.builtin || (item.kind === 'pack' && item.items?.some(name => builtinNames.has(name)))
-      if (item.managed?.removed && saved === 'off' && sources.length === 0) return null
+      const unavailable = isUnavailable(item)
+      if (unavailable && saved === 'off' && sources.length === 0) return null
       const options = [['catalog', 'In catalog'], ['off', 'Off']]
       if (!catalogOnly) options.unshift(['always', 'Always on'])
       return h('div', { key: item.name, className: 'bt-set-row bt-bs-row bt-bs-stack' },
@@ -235,7 +242,7 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
           needsApproval ? h('span', { className: 'bt-set-hint bt-capability-hint' }, t('Needs approval'), ' · ', t('Allow it in Shared capabilities.')) : null,
           hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
         h(Segmented, { label: item.name, value: mode }, options.map(([value, label]) => h('button', {
-          key: value, type: 'button', 'aria-pressed': mode === value, disabled: disabled || (item.managed?.removed && value !== 'off'),
+          key: value, type: 'button', 'aria-pressed': mode === value, disabled: disabled || (unavailable && value !== 'off'),
           onClick: () => choose(item.name, saved, value),
         }, t(label)))))
     }))

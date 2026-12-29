@@ -29,10 +29,14 @@ async function readTemplate(rt, key, signal) {
   const record = managed?.records().find(item => item.components.some(component => component.key === key))
   const unavailable = () => invalid('The selected Bot template is unavailable. Restore its source or choose another template.')
   if (!usable(managed, record)) throw unavailable()
-  const entry = await managed.store.resolveComponent(key, signal)
+  const entry = await managed.store.resolveComponent(key, signal, { collectDefinitions: true })
   if (entry?.component.type !== 'preset' || entry.generation !== record.generation) throw unavailable()
-  const definitions = new Map()
-  const preview = await previewPluginDirectory(entry.directory, signal, undefined, (id, definition) => definitions.set(id, definition))
+  let definitions = entry.definitions
+  let preview = entry.preview
+  if (!definitions || !preview) {
+    definitions = new Map()
+    preview = await previewPluginDirectory(entry.directory, signal, undefined, (id, definition) => definitions.set(id, definition))
+  }
   if (preview.fingerprint !== entry.revision || !stillUsable(managed, record)) throw unavailable()
   return { key, record, definition: resolveTemplate(definitions, entry.component.id) }
 }
@@ -157,7 +161,7 @@ export async function assertBotTemplate(rt, bot, signal) {
   if (!template) return
   const { record } = await readTemplate(rt, template.key, signal)
   if (template.model !== undefined) {
-    const model = await rt.resolveModel(template.model, { cwd: bot.workDir, allowProbe: false }).catch(() => undefined)
+    const model = await rt.resolveModel(template.model, { cwd: bot.workDir, allowProbe: false, fresh: false, allowFailedProvider: true }).catch(() => undefined)
     if (model !== template.model) throw invalid('The required Bot template model is unavailable: ' + template.model)
   }
   const effectiveModel = effectiveModelOf(bot)
@@ -178,15 +182,17 @@ export function botTemplateRoutes(rt) {
   return {
     'bot-templates': { readOnly: true, async handler({ remote }) {
       local(remote)
+      await rt.load()
       const managed = rt.plugins?.managed
       await managed?.ready()
       const items = (managed?.records() ?? []).filter(record => usable(managed, record))
         .flatMap(record => record.components.filter(c => c.type === 'preset' && !c.conflict)
           .map(c => ({ key: c.key, id: c.id, source: record.packageId })))
-      return { items: items.sort((a, b) => a.key.localeCompare(b.key)), defaultKey: rt.state.prefs.defaultBotTemplate }
+      return { items: items.sort((a, b) => a.key.localeCompare(b.key)), defaultKey: rt.state.prefs?.defaultBotTemplate }
     } },
     'preview-bot-template': { readOnly: true, async handler({ remote, body, signal }) {
       local(remote)
+      await rt.load()
       await rt.plugins?.managed?.ready()
       const bot = body.botId === undefined ? undefined : rt.botOf(body.botId)
       if (body.botId !== undefined && !bot) throw invalid('Unknown Bot')
@@ -194,6 +200,8 @@ export function botTemplateRoutes(rt) {
     } },
     'default-bot-template': { async handler({ remote, body, signal }) {
       local(remote)
+      await rt.load()
+      rt.state.prefs ??= {}
       if (body.choice === null) delete rt.state.prefs.defaultBotTemplate
       else {
         const view = await previewBotTemplate(rt, { key: body.choice?.key, signal })

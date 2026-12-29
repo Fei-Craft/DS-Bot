@@ -227,42 +227,53 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     }
     signal.addEventListener('abort', release, { once: true })
     async function mountAccess() {
-      signal.throwIfAborted()
-      controller.signal.throwIfAborted()
-      const resolved = await store.resolveComponent(request.component, signal)
-      if (!resolved) throw invalidated
-      const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: !started, approvedTarget: request.target })
-      const target = await targetOf(config)
-      const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
-      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw invalidated
-      const liveFacts = facts()
-      const { session, enabled, terminated, subject, isolated, requestGeneration } = liveFacts
-      if (enabled !== true || terminated === true) throw invalidated
-      const expectedGeneration = requestGeneration ?? request.generation
-      const hasGrant = required => {
-        const original = { ...request, operation: required, generation: expectedGeneration }
-        const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
-          operation: required, target, purpose: request.purpose, subject, enabled, terminated }
-        const baseSession = { ...session, intent: 'execute', readOnly: false, privacy: 'allowed', hardAllowed: true, memberAllowed: true }
-        return record.grants.some(grant =>
-          decidePluginAuthorization({ request: original, current, grant, session: baseSession }).decision === 'continue')
+      for (let attempt = 0; attempt < 3; attempt++) {
+        signal.throwIfAborted()
+        controller.signal.throwIfAborted()
+        const resolved = await store.resolveComponent(request.component, signal)
+        if (!resolved) throw invalidated
+        const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: !started, approvedTarget: request.target })
+        const target = await targetOf(config)
+        const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
+        if (!record || record.fingerprint !== resolved.revision) throw invalidated
+        const liveFacts = facts()
+        const { session, enabled, terminated, subject, isolated, requestGeneration } = liveFacts
+        if (enabled !== true || terminated === true) throw invalidated
+        const expectedGeneration = requestGeneration ?? request.generation
+        // A sibling Bot grant/revoke on the same source can bump `generation` while
+        // `resolveManagedMcp`/`targetOf` hashes files outside the store lock; when
+        // fingerprint still matches and `facts()` adopted the newer generation cleanly,
+        // re-resolve instead of tearing down the healthy sibling mount.
+        if (record.generation !== resolved.generation || resolved.generation !== expectedGeneration) {
+          if (attempt < 2) continue
+          throw invalidated
+        }
+        const hasGrant = required => {
+          const original = { ...request, operation: required, generation: expectedGeneration }
+          const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
+            operation: required, target, purpose: request.purpose, subject, enabled, terminated }
+          const baseSession = { ...session, intent: 'execute', readOnly: false, privacy: 'allowed', hardAllowed: true, memberAllowed: true }
+          return record.grants.some(grant =>
+            decidePluginAuthorization({ request: original, current, grant, session: baseSession }).decision === 'continue')
+        }
+        // DSH synchronizes tools during startup and can refresh them on list changes.
+        // Both grants must remain live for the lifetime of either transport; reversible
+        // session policy denials (readOnly, privacy, etc.) reject the call without teardown.
+        if (!hasGrant('connect') || !hasGrant('tools/list')) throw invalidated
+        if (isolated !== true || session.intent !== 'execute') throw denied()
+        const allowed = required => {
+          const original = { ...request, operation: required, generation: expectedGeneration }
+          const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
+            operation: required, target, purpose: request.purpose, subject, enabled, terminated }
+          return record.grants.some(grant =>
+            decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')
+        }
+        if (!allowed('connect') || !allowed('tools/list')) throw denied()
+        signal.throwIfAborted()
+        controller.signal.throwIfAborted()
+        return { config, allowed }
       }
-      // DSH synchronizes tools during startup and can refresh them on list changes.
-      // Both grants must remain live for the lifetime of either transport; reversible
-      // session policy denials (readOnly, privacy, etc.) reject the call without teardown.
-      if (!hasGrant('connect') || !hasGrant('tools/list')) throw invalidated
-      if (isolated !== true || session.intent !== 'execute') throw denied()
-      const allowed = required => {
-        const original = { ...request, operation: required, generation: expectedGeneration }
-        const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
-          operation: required, target, purpose: request.purpose, subject, enabled, terminated }
-        return record.grants.some(grant =>
-          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')
-      }
-      if (!allowed('connect') || !allowed('tools/list')) throw denied()
-      signal.throwIfAborted()
-      controller.signal.throwIfAborted()
-      return { config, allowed }
+      throw invalidated
     }
     async function check(operation, callSignal = controller.signal) {
       callSignal.throwIfAborted()

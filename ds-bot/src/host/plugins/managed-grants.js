@@ -1,6 +1,6 @@
 import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
-import { mkdir, rmdir } from 'node:fs/promises'
+import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { reviewManagedChange } from './managed-review.js'
@@ -591,7 +591,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
     if (!hasRead || needsLeaseResume()) await refresh()
     if (resumeFailed) refuse('Managed plugin recovery failed')
     if (!input?.sourceId && typeof input?.path === 'string') {
-      const requestedPath = resolve(input.path)
+      const requestedPath = await realpath(input.path).catch(() => resolve(input.path))
       if (records.some(r => r.sourcePath && !relative(r.sourcePath, requestedPath))) {
         refuse('Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.')
       }

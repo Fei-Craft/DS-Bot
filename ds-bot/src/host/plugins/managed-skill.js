@@ -69,21 +69,31 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     return expectedGeneration
   }
   async function resolve() {
-    authorize()
-    const entry = await store.resolveComponent(request.component, active)
-    const expectedGeneration = authorize()
-    if (entry?.component.type !== 'skill' || entry.component.key !== request.component ||
-      entry.revision !== request.revision || entry.generation !== expectedGeneration) unavailable()
-    return entry
+    for (let attempt = 0; attempt < 3; attempt++) {
+      authorize()
+      const entry = await store.resolveComponent(request.component, active)
+      const expectedGeneration = authorize()
+      if (entry?.component.type !== 'skill' || entry.component.key !== request.component ||
+        entry.revision !== request.revision) unavailable()
+      if (entry.generation !== expectedGeneration) {
+        if (attempt < 2) continue
+        unavailable()
+      }
+      return entry
+    }
+    unavailable()
   }
-  const { directory, component } = await resolve()
-  const owner = (await store.list()).find(record => record.sourceId === component.owner)
+  const resolvedEntry = await resolve()
+  const { directory, component } = resolvedEntry
+  const initialGrants = Array.isArray(resolvedEntry.grants)
+    ? resolvedEntry.grants
+    : (await store.list()).find(record => record.sourceId === component.owner)?.grants
   const initialFacts = facts(request)
   const { current, session } = initialFacts
   const initialRequest = initialFacts.requestGeneration === undefined || initialFacts.requestGeneration === request.generation
     ? request
     : { ...request, generation: initialFacts.requestGeneration }
-  if (!owner?.grants.some(grant => decidePluginAuthorization({ request: initialRequest, current, grant, session }).decision === 'continue')) unavailable()
+  if (!initialGrants?.some(grant => decidePluginAuthorization({ request: initialRequest, current, grant, session }).decision === 'continue')) unavailable()
   const name = component.shortName
   const root = join(directory, 'skills', component.id)
   if (!await isManagedPath(root, true)) unavailable()

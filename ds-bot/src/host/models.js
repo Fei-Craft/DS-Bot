@@ -66,7 +66,7 @@ const GEMINI_MALFORMED = new Set([
 function failureCode(failure) {
   const code = failure?.code
   if (typeof code !== 'string' || code === '') return code
-  if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
+  if ((code === 'PI_AI_ERROR' || code === 'SERVER') && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
 }
@@ -1408,9 +1408,14 @@ export function install(rt) {
   async function resolveModel(text, scope) {
     const wanted = String(text ?? '').trim()
     if (isLocal(wanted)) return resolveLocalModel(wanted, scope)
-    const entries = (await catalog({ fresh: true })).filter(entry => !isLocal(entry.ref))
+    const { entries: allEntries, failed } = await listedCatalog({ fresh: scope?.fresh !== false })
+    const entries = allEntries.filter(entry => !isLocal(entry.ref))
     const exact = entries.find(entry => entry.ref === wanted)
     if (exact) return exact.ref
+    if (scope?.allowFailedProvider === true) {
+      const provider = splitRef(wanted)?.provider
+      if (provider !== undefined && failed.has(provider) && !refused.has(wanted)) return wanted
+    }
     const key = normalize(wanted)
     const named = entries.filter(entry => normalize(entry.id) === key || normalize(entry.name) === key)
     if (named.length === 1) return named[0].ref

@@ -21,6 +21,7 @@ import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
+import { WorkMode } from './work-mode.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
@@ -73,7 +74,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   }
   const open = staged !== null
   const modelMenu = h(ModelMenu, {
-    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: true,
+    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: bot.workMode !== 'router',
     onStageEngineSwitch: next => { if (!confirming) setStaged(next ?? null) },
   })
   return h(CardBox, { title: t('Model') },
@@ -272,6 +273,8 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         onConfirm: templateChoice => actions.updateBot(bot.id, { templateChoice }),
         onClear: () => actions.updateBot(bot.id, { templateChoice: null }),
       })) : null,
+    !botEngineOf(bot) ? h(Card, { title: t('Work mode') },
+      h(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })) : null,
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },

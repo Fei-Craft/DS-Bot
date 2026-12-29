@@ -324,3 +324,21 @@ test('a refused change goes through the existing error runner without changing t
   assert.deepEqual(errors, [failure])
   assert.equal(group.props.value, 'catalog')
 })
+
+test('user packs containing only removed managed items hide when off and disable enable buttons when attached', () => {
+  const caps = [
+    { name: 'notes', kind: 'skill', managed: { sourceId: 's1', component: 'c1', generation: 2, removed: true } },
+    { name: 'kit', kind: 'pack', items: ['notes'] },
+  ]
+  // When detached, neither the removed item nor the all-removed pack is shown.
+  assert.deepEqual(groups(render({}, { roster: { capabilities: caps } })).map(g => g.props.label), [])
+
+  // When still attached on the Bot, only Off remains clickable so the user can detach it cleanly.
+  const attachedTree = render({ capabilities: ['kit'] }, { roster: { capabilities: caps } })
+  const kitGroup = groups(attachedTree).find(g => g.props.label === 'kit')
+  assert.ok(kitGroup)
+  const [alwaysBtn, catalogBtn, offBtn] = kitGroup.props.children
+  assert.equal(alwaysBtn.props.disabled, true)
+  assert.equal(catalogBtn.props.disabled, true)
+  assert.equal(offBtn.props.disabled, false)
+})
