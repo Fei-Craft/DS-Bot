@@ -2094,3 +2094,107 @@ test('#3821 legacy native metadata cannot reintroduce masked values during reind
     assert.doesNotMatch(JSON.stringify(db.prepare('SELECT name, call_id FROM tool_outputs').all()), /legacy-sample-private/)
   } finally { db.close() }
 })
+
+async function cancellableAcp(onToolRecord) {
+  const { engine, session, send } = nativeAcp(onToolRecord)
+  const reply = Promise.withResolvers()
+  const peer = { notify() {}, request: () => reply.promise }
+  session._peer = engine.peer = peer
+  engine.ensure = async () => peer
+  const prompt = engine.prompt(session, [{ type: 'text', text: 'run' }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(session.pendingPrompt)
+  return { engine, session, send, async settle() { reply.resolve({ stopReason: 'cancelled' }); await prompt } }
+}
+
+test('#3821 ACP cancellation keeps a late completion successful in the archive', async t => {
+  const { save, read, file } = await nativeHistory(t)
+  const { engine, session, send, settle } = await cancellableAcp((_, rec) => save({ ...rec, seq: 2 }))
+  send({ title: 'Build', status: 'in_progress' })
+  engine.cancel(session)
+  send({ sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: 'build finished' })
+  send({ sessionUpdate: 'tool_call_update', status: 'failed', error: 'duplicate' })
+  send({ toolCallId: 'unrelated', title: 'late start', status: 'completed' })
+  await settle()
+  assert.deepEqual(session.drainQueue(), [])
+  assert.doesNotMatch(await read({ view: 'tools', only_errors: true }), /cli-ac/)
+  assert.match(await read({ call_id: 'cli-ac' }), /build finished/)
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1)
+})
+
+test('#3821 ACP cancellation consumes nameless team results and evicted native failures silently', async () => {
+  const rows = []
+  const { engine, session, send, settle } = await cancellableAcp((_, rec) => rows.push(rec))
+  send({ name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot', ToolName: 'list_bots' }, status: 'in_progress' })
+  send({ toolCallId: 'build', title: 'Build', status: 'in_progress' })
+  for (let i = 0; i < 100; i++) send({ toolCallId: 'p' + i, title: 'MCP: tool', status: 'pending' })
+  engine.cancel(session)
+  assert.ok(session.overflowTools.has('ac'))
+  send({ sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: 'team result' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'build', status: 'failed', error: 'compiler failed' })
+  assert.equal(session.overflowTools.size, 0)
+  await settle()
+  assert.deepEqual(rows.map(r => [r.callId, r.ok, r.output]), [['build', false, 'compiler failed']])
+  assert.deepEqual(session.drainQueue(), [])
+})
+
+test('#3821 ACP cancellation distinguishes queued approvals from permission denials', async () => {
+  const rows = []
+  const { engine, session, send, settle } = await cancellableAcp((_, rec) => rows.push(rec))
+  send({ title: 'edit', status: 'pending' })
+  const requests = ['ac', 'standalone'].map(toolCallId => engine.onRequest('session/request_permission', {
+    sessionId: 'acp', toolCall: { toolCallId, title: 'edit' }, options: [],
+  }))
+  engine.cancel(session)
+  for (const request of requests) assert.equal((await request).outcome.outcome, 'cancelled')
+  await settle()
+  assert.deepEqual(rows.map(r => r.callId).sort(), ['ac', 'standalone'])
+  for (const row of rows) assert.equal(row.output, 'Cancelled before completion')
+})
+
+test('#3821 ACP evicted anonymous MCP calls resolve to external or team identities', async t => {
+  const { read, save, file } = await nativeHistory(t)
+  const { engine, session, send } = nativeAcp((_, rec) => save({ ...rec, seq: 2 }))
+  for (const id of ['ok', 'error', 'team', 'unresolved']) send({ toolCallId: id, title: 'MCP: tool', status: 'pending' })
+  for (let i = 0; i < 100; i++) send({ toolCallId: 'p' + i, title: 'MCP: tool', status: 'pending' })
+  assert.equal(session.overflowTools.size, 4)
+  const update = (toolCallId, fields) => send({ sessionUpdate: 'tool_call_update', toolCallId, ...fields })
+  update('ok', { toolName: 'github__list_issues', status: 'in_progress' })
+  update('ok', { status: 'completed', rawOutput: 'issue list' })
+  update('error', { name: 'github__get_issue', status: 'failed', error: 'issue missing' })
+  update('team', { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot', ToolName: 'list_bots' }, status: 'completed' })
+  engine.flushPendingNativeTools(session)
+  const activity = session.drainQueue().filter(e => e.type === 'activity' && !e.team)
+  assert.equal(activity.length, 2)
+  assert.equal(activity[1].failed, true)
+  assert.match(await read({ call_id: 'cli-ok' }), /issue list/)
+  assert.match(await read({ view: 'tools', only_errors: true }), /cli-error/)
+  assert.match(await read({ call_id: 'cli-error' }), /issue missing/)
+  const rows = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(rows.map(r => r.name), ['github__list_issues', 'github__get_issue'])
+})
+
+test('#3821 ACP cancel without a pending prompt drains once and ignores a late team result', async () => {
+  const rows = []
+  const { engine, session, send } = nativeAcp((_, rec) => rows.push(rec))
+  send({ name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot', ToolName: 'list_bots' }, status: 'in_progress' })
+  send({ toolCallId: 'edit', title: 'edit', status: 'pending' })
+  const request = engine.onRequest('session/request_permission', { sessionId: 'acp', toolCall: { toolCallId: 'edit' } })
+  engine.cancel(session)
+  await request
+  send({ sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: 'team result' })
+  assert.deepEqual(rows.map(r => [r.callId, r.output]), [['edit', 'Cancelled before completion']])
+  assert.equal(session.toolCalls.size, 0)
+})
+
+test('#3821 ACP cancellation also covers approvals already queued by the adapter', async () => {
+  const rows = []
+  const { engine, session, send, settle } = await cancellableAcp((_, rec) => rows.push(rec))
+  send({ title: 'edit', status: 'pending' })
+  const request = engine.onRequest('session/request_permission', { sessionId: 'acp', toolCall: { toolCallId: 'ac' } })
+  LocalAgentAdapter.prototype.clearCancelledEvents({ events: session.drainQueue() })
+  engine.cancel(session)
+  await request
+  await settle()
+  assert.deepEqual(rows.map(r => r.output), ['Cancelled before completion'])
+})

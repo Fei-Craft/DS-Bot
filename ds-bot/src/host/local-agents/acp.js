@@ -945,7 +945,24 @@ export class AcpEngine {
     const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
     if (session === undefined) return
     this.noteMode(session, method, params?.update)
-    if (session.promptTurn?.cancelled) return
+    if (session.promptTurn?.cancelled ?? session.cancelledBeforePrompt) {
+      // Only finish known calls while cancellation is in flight. Never restart
+      // activity or accept a new call from the stopped prompt.
+      const update = params?.update
+      if (method !== 'session/update' || update?.sessionUpdate !== 'tool_call_update'
+        || !['completed', 'failed', 'cancelled'].includes(update.status)) return
+      const id = update.toolCallId
+      const known = session.toolCalls.get(id) ?? session.overflowTools?.get(id)
+      if (!known) return
+      session.toolCalls.delete(id)
+      session.overflowTools?.delete(id)
+      const call = mergeCall(known, update)
+      const opts = this.ownToolOptions(session)
+      if (!known[NATIVE_TEAM] && !ownToolCall(call, opts) && !isAnonymousMcpPlaceholder(call, opts)) {
+        this.reportNativeToolRecord(session, call, update)
+      }
+      return
+    }
     // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
     if (method === '_cognition.ai/compaction') {
       if (session.running) session.promptTurn?.onProgress?.()
@@ -1213,7 +1230,7 @@ export class AcpEngine {
     if (method === 'session/request_permission') {
       const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
       if (session === undefined) return Promise.reject({ code: -32603, message: 'unknown session' })
-      if (session.promptTurn?.cancelled === true) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      if (session.promptTurn?.cancelled ?? session.cancelledBeforePrompt) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
       if (session.running) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
       const call = callOf(session, params?.toolCall)
@@ -1234,14 +1251,23 @@ export class AcpEngine {
       const toolName = nativeToolNameOf(call)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
-        const reply = (optionId) => {
+        const turn = session.promptTurn
+        const reply = async (optionId) => {
           const allowed = options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
           if (!allowed && !team && toolCallId !== undefined) {
             // The terminal notice still needs the original identity for subagent
             // status. Preserve it even when the CLI never sends that notice.
             const pending = session.toolCalls.get(toolCallId) ?? session.overflowTools?.get(toolCallId)
-            if (pending) pending.error = 'Permission denied'
-            else this.reportNativeToolRecord(session, { ...call, error: 'Permission denied' }, { status: 'failed' })
+            // The adapter drains its permission queue immediately before cancel().
+            // Let that synchronous stop finish before classifying a null answer.
+            if (optionId === null && turn?.cancelled === false) await Promise.resolve()
+            const cancelled = optionId === null && (turn?.cancelled ?? session.cancelledBeforePrompt)
+            if (pending) {
+              if (!cancelled) pending.error = 'Permission denied'
+            } else {
+              const error = cancelled ? 'Cancelled before completion' : 'Permission denied'
+              this.reportNativeToolRecord(session, { ...call, error }, { status: 'failed' })
+            }
           }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
@@ -2113,10 +2139,12 @@ export class AcpEngine {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
-    this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
+    else if (session) session.cancelledBeforePrompt = true
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
     }
+    // A pending prompt owns the final flush, including on rejection or teardown.
+    if (!session?.pendingPrompt) this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
     if (session?.acpSessionId !== undefined && this.isSessionPeerCurrent(session)) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
@@ -3968,10 +3996,12 @@ function nativeToolNameOf(call) {
 }
 
 function nativeIdentity(call, opts) {
+  // Keep the provisional title out of name so a later toolName can resolve it.
+  if (isAnonymousMcpPlaceholder(call, opts)) return { toolCallId: call.toolCallId, title: call.title, status: call.status }
   return {
     toolCallId: call.toolCallId, name: nativeToolNameOf(call), status: call.status,
     ...(call.error === 'Permission denied' ? { error: call.error } : {}),
-    [NATIVE_TEAM]: call[NATIVE_TEAM] || ownToolCall(call, opts) || isAnonymousMcpPlaceholder(call, opts),
+    [NATIVE_TEAM]: call[NATIVE_TEAM] || ownToolCall(call, opts),
     [NATIVE_EXTERNAL]: call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, opts),
   }
 }
