@@ -808,6 +808,7 @@ test('real DSH R6 a group turn joining on step two stays stoppable and settles',
   const finishTool = Promise.withResolvers()
   const { root, rt, roomAgent, roomMember } = await bootRealDshBot(t, {
     groupMemberMoves: false,
+    withPersistence: true,
     onTurn: firstPartStep,
     toolExecute: async () => { tool.resolve(); await finishTool.promise; return 'Build log read' },
   })
@@ -1001,6 +1002,7 @@ for (const [opening, releaseFirst] of [[false, false], [true, false], [true, tru
     const answer = Promise.withResolvers()
     const { root, rt, roomAgent, roomMember, calls } = await bootRealDshBot(t, {
       groupMemberMoves: opening,
+      withPersistence: true,
       onTurn: async step => {
         if (!opening && step === 1) return firstPartStep()
         await answer.promise
@@ -1443,6 +1445,7 @@ test('#3384 Stop settles an overflow recovery before any joining pre-step', asyn
 test('#3384 member Stop settles work if cleanup already declined escalation', async t => {
   const { rt, roomAgent, roomMember } = await bootRealDshBot(t, {
     groupMemberMoves: true,
+    withPersistence: true,
     onTurn: async () => ({ text: 'unexpected model call' }),
   })
   const move = holdPartCreation(rt, t)
@@ -1467,6 +1470,7 @@ test('#3384 member Stop settles work if cleanup already declined escalation', as
 test('real DSH R6 member Stop widens a pinned cancellation during the final flush', { timeout: 10_000 }, async (t) => {
   const { root, rt, roomAgent, roomMember } = await bootRealDshBot(t, {
     groupMemberMoves: true,
+    withPersistence: true,
     onTurn: async () => ({ text: 'unexpected model call' }),
   })
   const move = holdPartCreation(rt, t)
