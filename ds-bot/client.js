@@ -3460,15 +3460,27 @@ var init_settings = __esm({
       "Connection dropped and retrying. Reconnect now": "连接中断，正在重试，点击立即重连",
       "Connection lost. Reconnect now": "连接异常，点击立即重连",
       "Connection lost. Refresh to retry": "连接异常，刷新重试",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "连接 GitHub 超时，请检查网络或代理设置。",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "使用辅助功能和屏幕录制权限操控 macOS 桌面应用。",
       "Copied the diagnostics.": "已复制诊断信息。",
       "Cost & speed": "耗时与消耗",
       "Could not check for updates.": "没能检查更新。",
       "Could not check for updates. Check your connection and try again.": "检查更新失败，请检查网络连接后重试。",
       "Could not check for updates. Try again later.": "检查更新失败，请稍后重试。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "没能检查更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "没能检查更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "没能检查更新：连接 GitHub 超时，请检查网络或代理设置。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "没能检查更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "没能检查更新：代理连接失败，请检查代理设置。",
       "Could not copy. Select the text below and copy it.": "无法复制。请选中下面的文字手动复制。",
+      "Could not download the update.": "没能下载更新。",
       "Could not download the update. Check your connection and try again.": "下载更新失败，请检查网络连接后重试。",
       "Could not download the update. Try again.": "下载更新失败，请重试。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "没能下载更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not download the update: GitHub returned an error. Try again later.": "没能下载更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "没能下载更新：连接超时，请检查网络或代理设置。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "没能下载更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "没能下载更新：代理连接失败，请检查代理设置。",
       "Could not install the update. Check your connection and try again.": "安装更新失败，请检查网络连接后重试。",
       "Could not install the update. Try again later.": "安装更新失败，请稍后重试。",
       "Could not leave full screen. Leave full screen and try again.": "无法退出全屏，请退出全屏后重试更新",
@@ -3476,13 +3488,17 @@ var init_settings = __esm({
       "Could not load previous versions.": "无法加载历史版本。",
       "Could not load session feedback": "无法加载会话反馈",
       "Could not open the settings file": "无法打开配置文件",
+      "Could not reach GitHub. Check your network or proxy settings.": "无法连接 GitHub，请检查网络或代理设置。",
       "Could not read the ChatGPT connection. Retry.": "无法读取 ChatGPT 连接状态，请重试。",
       "Could not read the SpaceXSI plan connection. Retry.": "无法读取 SpaceXSI 套餐连接状态，请重试。",
       "Could not remove feedback": "无法撤回反馈",
       "Could not roll back to {version}.": "未能回退到 {version}。",
+      "Could not roll back to {version}: {reason}": "未能回退到 {version}：{reason}",
       "Could not roll back.": "未能回退版本。",
+      "Could not roll back: {reason}": "未能回退版本：{reason}",
       "Could not save. Try again.": "保存失败，请重试",
       "Could not submit feedback": "无法提交反馈",
+      "Could not verify the downloaded update.": "下载的更新校验失败。",
       "Creator mode": "创造模式",
       "Credential name": "凭据名称",
       "Current: v{version}": "当前：v{version}",
@@ -3572,6 +3588,8 @@ var init_settings = __esm({
       General: "通用",
       "Getting ready to restart…": "正在准备重启…",
       "GitHub issue": "GitHub issue",
+      "GitHub rate limit reached. Try again later.": "GitHub 请求频率受限，请稍后再试。",
+      "GitHub returned an error. Try again later.": "GitHub 服务暂时异常，请稍后再试。",
       "Global plugins": "全局插件",
       "Good response": "回答有帮助",
       "Got it": "知道了",
@@ -3721,6 +3739,7 @@ var init_settings = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "已打开新的 GitHub issue。诊断信息太长，已复制到剪贴板，请粘贴到 issue 里。",
       Overview: "概览",
       "PTC mode": "PTC 模式",
+      "Package verification failed.": "安装包校验失败。",
       Page: "页面",
       "Pair a phone": "配对手机",
       Panels: "面板",
@@ -3753,6 +3772,7 @@ var init_settings = __esm({
       Providers: "服务商",
       Proxy: "代理",
       "Proxy address": "代理地址",
+      "Proxy connection failed. Check your proxy settings.": "代理连接失败，请检查代理设置。",
       Queue: "排队",
       "Quick switch": "快速切换",
       Quiet: "安静",
@@ -8008,15 +8028,27 @@ var init_settings2 = __esm({
       "Connection dropped and retrying. Reconnect now": "接続が中断され、再試行中です。今すぐ再接続",
       "Connection lost. Reconnect now": "接続が切れました。今すぐ再接続",
       "Connection lost. Refresh to retry": "接続が切れました。再読み込みして再試行してください",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "アクセシビリティと画面収録の権限を使って macOS のデスクトップアプリを操作します。",
       "Copied the diagnostics.": "診断情報をコピーしました。",
       "Cost & speed": "コストと速度",
       "Could not check for updates.": "アップデートを確認できませんでした。",
       "Could not check for updates. Check your connection and try again.": "アップデートを確認できませんでした。ネットワーク接続を確認して再試行してください。",
       "Could not check for updates. Try again later.": "アップデートを確認できませんでした。後でもう一度お試しください。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "アップデートを確認できませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "アップデートを確認できませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "アップデートを確認できませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
       "Could not copy. Select the text below and copy it.": "コピーできませんでした。下のテキストを選択してコピーしてください。",
+      "Could not download the update.": "アップデートをダウンロードできませんでした。",
       "Could not download the update. Check your connection and try again.": "アップデートをダウンロードできませんでした。ネットワーク接続を確認して再試行してください。",
       "Could not download the update. Try again.": "アップデートをダウンロードできませんでした。再試行してください。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "アップデートをダウンロードできませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not download the update: GitHub returned an error. Try again later.": "アップデートをダウンロードできませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "アップデートをダウンロードできませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
       "Could not install the update. Check your connection and try again.": "アップデートをインストールできませんでした。ネットワーク接続を確認して再試行してください。",
       "Could not install the update. Try again later.": "アップデートをインストールできませんでした。後でもう一度お試しください。",
       "Could not leave full screen. Leave full screen and try again.": "フルスクリーンを終了できませんでした。フルスクリーンを終了してから再試行してください。",
@@ -8024,13 +8056,17 @@ var init_settings2 = __esm({
       "Could not load previous versions.": "以前のバージョンを読み込めませんでした。",
       "Could not load session feedback": "セッションのフィードバックを読み込めませんでした",
       "Could not open the settings file": "設定ファイルを開けませんでした",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
       "Could not read the ChatGPT connection. Retry.": "ChatGPT の接続状態を取得できませんでした。再試行してください。",
       "Could not read the SpaceXSI plan connection. Retry.": "SpaceXSI プランの接続状態を取得できませんでした。再試行してください。",
       "Could not remove feedback": "フィードバックを取り消せませんでした",
       "Could not roll back to {version}.": "{version} に戻せませんでした。",
+      "Could not roll back to {version}: {reason}": "{version} に戻せませんでした：{reason}",
       "Could not roll back.": "バージョンを戻せませんでした。",
+      "Could not roll back: {reason}": "バージョンを戻せませんでした：{reason}",
       "Could not save. Try again.": "保存できませんでした。再試行してください。",
       "Could not submit feedback": "フィードバックを送信できませんでした",
+      "Could not verify the downloaded update.": "ダウンロードしたアップデートの検証に失敗しました。",
       "Creator mode": "クリエイターモード",
       "Credential name": "認証情報名",
       "Current: v{version}": "現在：v{version}",
@@ -8120,6 +8156,8 @@ var init_settings2 = __esm({
       General: "一般",
       "Getting ready to restart…": "再起動の準備中…",
       "GitHub issue": "GitHub Issue",
+      "GitHub rate limit reached. Try again later.": "GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "GitHub returned an error. Try again later.": "GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
       "Global plugins": "グローバルプラグイン",
       "Good response": "良い回答",
       "Got it": "わかりました",
@@ -8269,6 +8307,7 @@ var init_settings2 = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "GitHub Issue を開きました。診断情報が長いためクリップボードにコピーしました。Issue に貼り付けてください。",
       Overview: "概要",
       "PTC mode": "PTC モード",
+      "Package verification failed.": "パッケージの検証に失敗しました。",
       Page: "ページ",
       "Pair a phone": "スマートフォンをペアリング",
       Panels: "パネル",
@@ -8301,6 +8340,7 @@ var init_settings2 = __esm({
       Providers: "プロバイダー",
       Proxy: "プロキシ",
       "Proxy address": "プロキシアドレス",
+      "Proxy connection failed. Check your proxy settings.": "プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
       Queue: "キュー",
       "Quick switch": "クイック切り替え",
       Quiet: "控えめ",
@@ -13022,15 +13062,27 @@ var init_settings3 = __esm({
       "Connection dropped and retrying. Reconnect now": "연결이 끊어져 재시도 중입니다. 지금 재연결",
       "Connection lost. Reconnect now": "연결이 끊어졌습니다. 지금 재연결",
       "Connection lost. Refresh to retry": "연결이 끊어졌습니다. 새로고침하여 다시 시도하세요",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "손쉬운 사용 및 화면 기록 권한으로 macOS 데스크톱 앱을 제어합니다.",
       "Copied the diagnostics.": "진단 정보를 복사했습니다.",
       "Cost & speed": "비용 및 속도",
       "Could not check for updates.": "업데이트를 확인하지 못했습니다.",
       "Could not check for updates. Check your connection and try again.": "업데이트를 확인하지 못했습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
       "Could not check for updates. Try again later.": "업데이트를 확인하지 못했습니다. 나중에 다시 시도하세요.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "업데이트를 확인하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "업데이트를 확인하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "업데이트를 확인하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
       "Could not copy. Select the text below and copy it.": "복사하지 못했습니다. 아래 텍스트를 선택해 직접 복사하세요.",
+      "Could not download the update.": "업데이트를 다운로드하지 못했습니다.",
       "Could not download the update. Check your connection and try again.": "업데이트를 다운로드하지 못했습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
       "Could not download the update. Try again.": "업데이트를 다운로드하지 못했습니다. 다시 시도하세요.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update: GitHub returned an error. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "업데이트를 다운로드하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
       "Could not install the update. Check your connection and try again.": "업데이트를 설치하지 못했습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
       "Could not install the update. Try again later.": "업데이트를 설치하지 못했습니다. 나중에 다시 시도하세요.",
       "Could not leave full screen. Leave full screen and try again.": "전체 화면을 종료할 수 없습니다. 전체 화면을 종료한 후 다시 시도하세요.",
@@ -13038,13 +13090,17 @@ var init_settings3 = __esm({
       "Could not load previous versions.": "이전 버전을 불러오지 못했습니다.",
       "Could not load session feedback": "세션 피드백을 불러올 수 없습니다",
       "Could not open the settings file": "설정 파일을 열 수 없습니다",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
       "Could not read the ChatGPT connection. Retry.": "ChatGPT 연결 상태를 읽을 수 없습니다. 다시 시도하세요.",
       "Could not read the SpaceXSI plan connection. Retry.": "SpaceXSI 요금제 연결 상태를 읽을 수 없습니다. 다시 시도하세요.",
       "Could not remove feedback": "피드백을 삭제할 수 없습니다",
       "Could not roll back to {version}.": "{version}(으)로 되돌리지 못했습니다.",
+      "Could not roll back to {version}: {reason}": "{version}(으)로 되돌리지 못했습니다: {reason}",
       "Could not roll back.": "버전을 되돌리지 못했습니다.",
+      "Could not roll back: {reason}": "버전을 되돌리지 못했습니다: {reason}",
       "Could not save. Try again.": "저장하지 못했습니다. 다시 시도하세요.",
       "Could not submit feedback": "피드백을 제출할 수 없습니다",
+      "Could not verify the downloaded update.": "다운로드한 업데이트를 검증하지 못했습니다.",
       "Creator mode": "크리에이터 모드",
       "Credential name": "자격 증명 이름",
       "Current: v{version}": "현재: v{version}",
@@ -13134,6 +13190,8 @@ var init_settings3 = __esm({
       General: "일반",
       "Getting ready to restart…": "재시작 준비 중…",
       "GitHub issue": "GitHub 이슈",
+      "GitHub rate limit reached. Try again later.": "GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "GitHub returned an error. Try again later.": "GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
       "Global plugins": "전역 플러그인",
       "Good response": "좋은 응답",
       "Got it": "확인",
@@ -13283,6 +13341,7 @@ var init_settings3 = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "새 GitHub 이슈를 열었습니다. 진단 정보가 길어 클립보드에 복사했으니 이슈에 붙여넣으세요.",
       Overview: "개요",
       "PTC mode": "PTC 모드",
+      "Package verification failed.": "패키지 검증에 실패했습니다.",
       Page: "페이지",
       "Pair a phone": "휴대폰 페어링",
       Panels: "패널",
@@ -13315,6 +13374,7 @@ var init_settings3 = __esm({
       Providers: "공급자",
       Proxy: "프록시",
       "Proxy address": "프록시 주소",
+      "Proxy connection failed. Check your proxy settings.": "프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
       Queue: "대기열",
       "Quick switch": "빠른 전환",
       Quiet: "차분함",
@@ -18037,15 +18097,27 @@ var init_settings4 = __esm({
       "Connection dropped and retrying. Reconnect now": "Conexión interrumpida, reintentando. Reconectar ahora",
       "Connection lost. Reconnect now": "Conexión perdida. Reconectar ahora",
       "Connection lost. Refresh to retry": "Conexión perdida. Recarga para reintentar",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Controla aplicaciones de escritorio de macOS con permisos de Accesibilidad y Grabación de pantalla.",
       "Copied the diagnostics.": "Diagnóstico copiado.",
       "Cost & speed": "Costo y velocidad",
       "Could not check for updates.": "No se pudo buscar actualizaciones.",
       "Could not check for updates. Check your connection and try again.": "No se pudo buscar actualizaciones. Comprueba tu conexión e inténtalo de nuevo.",
       "Could not check for updates. Try again later.": "No se pudo buscar actualizaciones. Inténtalo más tarde.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "No se pudo buscar actualizaciones: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "No se pudo buscar actualizaciones: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "No se pudo buscar actualizaciones: se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "No se pudo buscar actualizaciones: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "No se pudo buscar actualizaciones: falló la conexión con el proxy. Revisa la configuración del proxy.",
       "Could not copy. Select the text below and copy it.": "No se pudo copiar. Selecciona el texto de abajo y cópialo.",
+      "Could not download the update.": "No se pudo descargar la actualización.",
       "Could not download the update. Check your connection and try again.": "No se pudo descargar la actualización. Comprueba tu conexión e inténtalo de nuevo.",
       "Could not download the update. Try again.": "No se pudo descargar la actualización. Inténtalo de nuevo.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "No se pudo descargar la actualización: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not download the update: GitHub returned an error. Try again later.": "No se pudo descargar la actualización: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "No se pudo descargar la actualización: se agotó el tiempo de conexión. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "No se pudo descargar la actualización: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "No se pudo descargar la actualización: falló la conexión con el proxy. Revisa la configuración del proxy.",
       "Could not install the update. Check your connection and try again.": "No se pudo instalar la actualización. Comprueba tu conexión e inténtalo de nuevo.",
       "Could not install the update. Try again later.": "No se pudo instalar la actualización. Inténtalo más tarde.",
       "Could not leave full screen. Leave full screen and try again.": "No se pudo salir de pantalla completa. Sal de pantalla completa e inténtalo de nuevo.",
@@ -18053,13 +18125,17 @@ var init_settings4 = __esm({
       "Could not load previous versions.": "No se pudieron cargar las versiones anteriores.",
       "Could not load session feedback": "No se pudieron cargar los comentarios de la sesión",
       "Could not open the settings file": "No se pudo abrir el archivo de ajustes",
+      "Could not reach GitHub. Check your network or proxy settings.": "No se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
       "Could not read the ChatGPT connection. Retry.": "No se pudo consultar la conexión de ChatGPT. Reintenta.",
       "Could not read the SpaceXSI plan connection. Retry.": "No se pudo consultar la conexión del plan de SpaceXSI. Reintenta.",
       "Could not remove feedback": "No se pudieron retirar los comentarios",
       "Could not roll back to {version}.": "No se pudo revertir a {version}.",
+      "Could not roll back to {version}: {reason}": "No se pudo revertir a {version}: {reason}",
       "Could not roll back.": "No se pudo revertir la versión.",
+      "Could not roll back: {reason}": "No se pudo revertir la versión: {reason}",
       "Could not save. Try again.": "No se pudo guardar. Inténtalo de nuevo.",
       "Could not submit feedback": "No se pudieron enviar los comentarios",
+      "Could not verify the downloaded update.": "No se pudo verificar la actualización descargada.",
       "Creator mode": "Modo creador",
       "Credential name": "Nombre de credencial",
       "Current: v{version}": "Actual: v{version}",
@@ -18149,6 +18225,8 @@ var init_settings4 = __esm({
       General: "General",
       "Getting ready to restart…": "Preparando para reiniciar…",
       "GitHub issue": "Issue de GitHub",
+      "GitHub rate limit reached. Try again later.": "Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "GitHub returned an error. Try again later.": "GitHub devolvió un error. Inténtalo más tarde.",
       "Global plugins": "Complementos globales",
       "Good response": "Buena respuesta",
       "Got it": "Entendido",
@@ -18298,6 +18376,7 @@ var init_settings4 = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "Se abrió un nuevo issue en GitHub. El diagnóstico es largo, por lo que está en el portapapeles: pégalo en el issue.",
       Overview: "Resumen",
       "PTC mode": "Modo PTC",
+      "Package verification failed.": "Falló la verificación del paquete.",
       Page: "Página",
       "Pair a phone": "Vincular un teléfono",
       Panels: "Paneles",
@@ -18330,6 +18409,7 @@ var init_settings4 = __esm({
       Providers: "Proveedores",
       Proxy: "Proxy",
       "Proxy address": "Dirección del proxy",
+      "Proxy connection failed. Check your proxy settings.": "Falló la conexión con el proxy. Revisa la configuración del proxy.",
       Queue: "En cola",
       "Quick switch": "Cambio rápido",
       Quiet: "Discreta",
@@ -23052,15 +23132,27 @@ var init_settings5 = __esm({
       "Connection dropped and retrying. Reconnect now": "Connexion interrompue, nouvelle tentative en cours. Se reconnecter maintenant",
       "Connection lost. Reconnect now": "Connexion perdue. Se reconnecter maintenant",
       "Connection lost. Refresh to retry": "Connexion perdue. Actualisez pour réessayer",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Contrôlez les applications macOS grâce aux autorisations d’accessibilité et d’enregistrement de l’écran.",
       "Copied the diagnostics.": "Diagnostics copiés.",
       "Cost & speed": "Coût et rapidité",
       "Could not check for updates.": "Impossible de vérifier les mises à jour.",
       "Could not check for updates. Check your connection and try again.": "Impossible de vérifier les mises à jour. Vérifiez votre connexion et réessayez.",
       "Could not check for updates. Try again later.": "Impossible de vérifier les mises à jour. Réessayez plus tard.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Impossible de vérifier les mises à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Impossible de vérifier les mises à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Impossible de vérifier les mises à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
       "Could not copy. Select the text below and copy it.": "Impossible de copier. Sélectionnez le texte ci-dessous et copiez-le.",
+      "Could not download the update.": "Impossible de télécharger la mise à jour.",
       "Could not download the update. Check your connection and try again.": "Impossible de télécharger la mise à jour. Vérifiez votre connexion et réessayez.",
       "Could not download the update. Try again.": "Impossible de télécharger la mise à jour. Réessayez.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Impossible de télécharger la mise à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Impossible de télécharger la mise à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : délai de connexion dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Impossible de télécharger la mise à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
       "Could not install the update. Check your connection and try again.": "Impossible d’installer la mise à jour. Vérifiez votre connexion et réessayez.",
       "Could not install the update. Try again later.": "Impossible d’installer la mise à jour. Réessayez plus tard.",
       "Could not leave full screen. Leave full screen and try again.": "Impossible de quitter le mode plein écran. Quittez le plein écran et réessayez.",
@@ -23068,13 +23160,17 @@ var init_settings5 = __esm({
       "Could not load previous versions.": "Impossible de charger les versions antérieures.",
       "Could not load session feedback": "Impossible de charger les retours de la session",
       "Could not open the settings file": "Impossible d’ouvrir le fichier de configuration",
+      "Could not reach GitHub. Check your network or proxy settings.": "Impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
       "Could not read the ChatGPT connection. Retry.": "Impossible de consulter la connexion ChatGPT. Réessayez.",
       "Could not read the SpaceXSI plan connection. Retry.": "Impossible de consulter la connexion au forfait SpaceXSI. Réessayez.",
       "Could not remove feedback": "Impossible de retirer l’avis",
       "Could not roll back to {version}.": "Impossible de revenir à {version}.",
+      "Could not roll back to {version}: {reason}": "Impossible de revenir à {version} : {reason}",
       "Could not roll back.": "Impossible de revenir à une version antérieure.",
+      "Could not roll back: {reason}": "Impossible de revenir à une version antérieure : {reason}",
       "Could not save. Try again.": "Échec de l’enregistrement. Réessayez.",
       "Could not submit feedback": "Impossible d’envoyer l’avis",
+      "Could not verify the downloaded update.": "Impossible de vérifier la mise à jour téléchargée.",
       "Creator mode": "Mode créateur",
       "Credential name": "Nom de l’identifiant",
       "Current: v{version}": "Actuelle : v{version}",
@@ -23164,6 +23260,8 @@ var init_settings5 = __esm({
       General: "Général",
       "Getting ready to restart…": "Préparation du redémarrage…",
       "GitHub issue": "Ticket GitHub",
+      "GitHub rate limit reached. Try again later.": "Limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "GitHub returned an error. Try again later.": "GitHub a renvoyé une erreur. Réessayez plus tard.",
       "Global plugins": "Plugins globaux",
       "Good response": "Bonne réponse",
       "Got it": "Compris",
@@ -23313,6 +23411,7 @@ var init_settings5 = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "Un nouveau ticket GitHub a été ouvert. Les diagnostics étant longs, ils ont été copiés dans le presse-papiers : collez-les dans le ticket.",
       Overview: "Vue d’ensemble",
       "PTC mode": "Mode PTC",
+      "Package verification failed.": "Échec de la vérification du paquet.",
       Page: "Page",
       "Pair a phone": "Associer un téléphone",
       Panels: "Panneaux",
@@ -23345,6 +23444,7 @@ var init_settings5 = __esm({
       Providers: "Fournisseurs",
       Proxy: "Proxy",
       "Proxy address": "Adresse du proxy",
+      "Proxy connection failed. Check your proxy settings.": "Échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
       Queue: "File d’attente",
       "Quick switch": "Accès rapide",
       Quiet: "Calme",
@@ -28066,15 +28166,27 @@ var init_settings6 = __esm({
       "Connection dropped and retrying. Reconnect now": "Verbindung abgebrochen, neuer Versuch läuft. Jetzt neu verbinden",
       "Connection lost. Reconnect now": "Verbindung unterbrochen. Jetzt neu verbinden",
       "Connection lost. Refresh to retry": "Verbindung unterbrochen. Zum Wiederholen neu laden",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Steuert macOS-Desktop-Apps mit den Berechtigungen für Bedienungshilfen und Bildschirmaufnahme.",
       "Copied the diagnostics.": "Diagnosedaten kopiert.",
       "Cost & speed": "Kosten & Geschwindigkeit",
       "Could not check for updates.": "Suche nach Updates fehlgeschlagen.",
       "Could not check for updates. Check your connection and try again.": "Suche nach Updates fehlgeschlagen. Prüfe deine Internetverbindung und versuche es erneut.",
       "Could not check for updates. Try again later.": "Suche nach Updates fehlgeschlagen. Bitte später erneut versuchen.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Suche nach Updates fehlgeschlagen: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
       "Could not copy. Select the text below and copy it.": "Kopieren fehlgeschlagen. Markiere den Text unten und kopiere ihn manuell.",
+      "Could not download the update.": "Update konnte nicht heruntergeladen werden.",
       "Could not download the update. Check your connection and try again.": "Download des Updates fehlgeschlagen. Prüfe deine Internetverbindung und versuche es erneut.",
       "Could not download the update. Try again.": "Download des Updates fehlgeschlagen. Bitte erneut versuchen.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: Zeitüberschreitung bei der Verbindung. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Update konnte nicht heruntergeladen werden: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
       "Could not install the update. Check your connection and try again.": "Installation des Updates fehlgeschlagen. Prüfe deine Internetverbindung und versuche es erneut.",
       "Could not install the update. Try again later.": "Installation des Updates fehlgeschlagen. Bitte später erneut versuchen.",
       "Could not leave full screen. Leave full screen and try again.": "Vollbildmodus konnte nicht verlassen werden. Verlasse den Vollbildmodus und versuche es erneut.",
@@ -28082,13 +28194,17 @@ var init_settings6 = __esm({
       "Could not load previous versions.": "Frühere Versionen konnten nicht geladen werden.",
       "Could not load session feedback": "Sitzungsfeedback konnte nicht geladen werden",
       "Could not open the settings file": "Konfigurationsdatei konnte nicht geöffnet werden",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
       "Could not read the ChatGPT connection. Retry.": "Die ChatGPT-Verbindung konnte nicht abgefragt werden. Versuche es erneut.",
       "Could not read the SpaceXSI plan connection. Retry.": "Die SpaceXSI-Abo-Verbindung konnte nicht abgefragt werden. Versuche es erneut.",
       "Could not remove feedback": "Feedback konnte nicht entfernt werden",
       "Could not roll back to {version}.": "Zurücksetzen auf {version} fehlgeschlagen.",
+      "Could not roll back to {version}: {reason}": "Zurücksetzen auf {version} fehlgeschlagen: {reason}",
       "Could not roll back.": "Version konnte nicht zurückgesetzt werden.",
+      "Could not roll back: {reason}": "Version konnte nicht zurückgesetzt werden: {reason}",
       "Could not save. Try again.": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
       "Could not submit feedback": "Feedback konnte nicht gesendet werden",
+      "Could not verify the downloaded update.": "Heruntergeladenes Update konnte nicht überprüft werden.",
       "Creator mode": "Creator-Modus",
       "Credential name": "Name der Zugangsdaten",
       "Current: v{version}": "Aktuell: v{version}",
@@ -28178,6 +28294,8 @@ var init_settings6 = __esm({
       General: "Allgemein",
       "Getting ready to restart…": "Neustart wird vorbereitet…",
       "GitHub issue": "GitHub-Issue",
+      "GitHub rate limit reached. Try again later.": "GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "GitHub returned an error. Try again later.": "GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
       "Global plugins": "Globale Plugins",
       "Good response": "Gute Antwort",
       "Got it": "Verstanden",
@@ -28327,6 +28445,7 @@ var init_settings6 = __esm({
       "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "Ein neues GitHub-Issue wurde geöffnet. Da die Diagnosedaten lang sind, wurden sie in die Zwischenablage kopiert: Füge sie bitte in das Issue ein.",
       Overview: "Übersicht",
       "PTC mode": "PTC-Modus",
+      "Package verification failed.": "Paketüberprüfung fehlgeschlagen.",
       Page: "Seite",
       "Pair a phone": "Telefon koppeln",
       Panels: "Seitenleisten",
@@ -28359,6 +28478,7 @@ var init_settings6 = __esm({
       Providers: "Anbieter",
       Proxy: "Proxy",
       "Proxy address": "Proxy-Adresse",
+      "Proxy connection failed. Check your proxy settings.": "Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
       Queue: "Warteschlange",
       "Quick switch": "Schnellwechsel",
       Quiet: "Ruhig",
@@ -95864,6 +95984,66 @@ function botHint(update) {
   const checked = t("Checked {time}", { time: whenText(update.checkedAt) });
   return `${update.latest ? t("Up to date") : t("Could not check for updates.")} · ${checked}`;
 }
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case "rate-limit":
+      return t("GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not reach GitHub. Check your network or proxy settings.");
+    case "verify":
+      return t("Package verification failed.");
+    case "http":
+      return t("GitHub returned an error. Try again later.");
+    default:
+      return "";
+  }
+}
+function ownAppFailedHint(ownApp, version2, isRollback) {
+  const errorKind = typeof ownApp.errorKind === "string" ? ownApp.errorKind : "";
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind);
+    if (reason) {
+      return version2 ? t("Could not roll back to {version}: {reason}", { version: version2, reason }) : t("Could not roll back: {reason}", { reason });
+    }
+    return version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.");
+  }
+  if (ownApp.failedStage === "download") {
+    switch (errorKind) {
+      case "verify":
+        return t("Could not verify the downloaded update.");
+      case "proxy":
+        return t("Could not download the update: proxy connection failed. Check your proxy settings.");
+      case "timeout":
+        return t("Could not download the update: connection timed out. Check your network or proxy settings.");
+      case "network":
+        return t("Could not download the update: could not reach GitHub. Check your network or proxy settings.");
+      case "rate-limit":
+        return t("Could not download the update: GitHub rate limit reached. Try again later.");
+      case "http":
+        return t("Could not download the update: GitHub returned an error. Try again later.");
+      default:
+        return t("Could not download the update.");
+    }
+  }
+  switch (errorKind) {
+    case "rate-limit":
+      return t("Could not check for updates: GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Could not check for updates: proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not check for updates: could not reach GitHub. Check your network or proxy settings.");
+    case "http":
+      return t("Could not check for updates: GitHub returned an error. Try again later.");
+    default:
+      return t("Could not check for updates.");
+  }
+}
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
@@ -95890,7 +96070,7 @@ function ownAppRow(ownApp) {
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
       return {
-        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        hint: ownAppFailedHint(ownApp, version2, isRollback),
         button: "check"
       };
     default:
@@ -139723,7 +139903,6 @@ function runStatsOf(values) {
   const usage = values?.tokenUsage;
   const pressure = values?.contextPressure;
   const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
   if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
     const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
     shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
