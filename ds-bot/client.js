@@ -52406,6 +52406,10 @@ function DynamicIsland({
 }) {
   const island = (0, import_react17.useRef)(null);
   const moreBtnRef = (0, import_react17.useRef)(null);
+  const focusTrackRef = (0, import_react17.useRef)(null);
+  const outsideDismissRef = (0, import_react17.useRef)(false);
+  const prevHasOverflowRef = (0, import_react17.useRef)(false);
+  const prevResetKeyRef = (0, import_react17.useRef)(resetKey);
   const leaveTimer = (0, import_react17.useRef)(null);
   const [hoveredState, setHoveredState] = (0, import_react17.useState)(null);
   const [overflowState, setOverflowState] = (0, import_react17.useState)(null);
@@ -52426,6 +52430,7 @@ function DynamicIsland({
   const compact2 = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow;
   const hasTopActions = topActions !== null && topActions !== void 0 && topActions !== false;
   const resolvedMorphKey = compact2 ? `compact:${morphKey}:ta:${hasTopActions ? 1 : 0}` : `${morphKey}:ta:${hasTopActions ? 1 : 0}:ho:${hasOverflow ? 1 : 0}:ov:${showOverflowPanel ? overflowPods.length : 0}`;
+  const hiddenPodKey = showOverflowPanel ? "" : overflowPods.map((entry, idx) => String(entry.id ?? cap + idx)).join("\0");
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE });
   (0, import_react17.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
@@ -52450,6 +52455,38 @@ function DynamicIsland({
     prevPrimaryOpen.current = primaryOpen;
     if (!wasOpen && primaryOpen && overflowOpen) setOverflowState(null);
   }, [primaryOpen, overflowOpen]);
+  (0, import_react17.useLayoutEffect)(() => {
+    const wasOutsideDismiss = outsideDismissRef.current;
+    outsideDismissRef.current = false;
+    const sessionChanged = prevResetKeyRef.current !== resetKey;
+    prevResetKeyRef.current = resetKey;
+    const hadOverflow = prevHasOverflowRef.current;
+    prevHasOverflowRef.current = hasOverflow;
+    const root = island.current;
+    const tracked = focusTrackRef.current;
+    if (!root || !tracked || wasOutsideDismiss || sessionChanged || typeof document === "undefined") {
+      if (sessionChanged) focusTrackRef.current = null;
+      return;
+    }
+    const active = document.activeElement;
+    const focusDropped = !active || active === document.body;
+    const findFallbackTarget = () => root.querySelector?.(".bt-pill") ?? root.querySelector?.('.bt-island-pod-item:not([hidden]) button, .bt-island-pod-item:not([hidden]) [tabindex]:not([tabindex="-1"])');
+    if (tracked.kind === "pod") {
+      const podNode = tracked.node;
+      const becameHidden = Boolean(podNode?.hidden);
+      const activeInsideHidden = Boolean(active && podNode && podNode.contains?.(active) && podNode.hidden);
+      if (becameHidden && (focusDropped || activeInsideHidden)) {
+        focusTrackRef.current = null;
+        const fallback = moreBtnRef.current ?? findFallbackTarget();
+        fallback?.focus?.();
+      }
+      return;
+    }
+    if (tracked.kind === "more" && hadOverflow && !hasOverflow && focusDropped) {
+      focusTrackRef.current = null;
+      findFallbackTarget()?.focus?.();
+    }
+  }, [hasOverflow, hiddenPodKey, resetKey]);
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) {
       clearTimeout(leaveTimer.current);
@@ -52464,6 +52501,25 @@ function DynamicIsland({
       setHovered(false);
     }, 180);
   } : void 0;
+  const onFocusCapture = (event) => {
+    outsideDismissRef.current = false;
+    const target = event.target;
+    if (target === moreBtnRef.current) {
+      focusTrackRef.current = { kind: "more" };
+      return;
+    }
+    const podItem = typeof target?.closest === "function" ? target.closest(".bt-island-pod-item") : null;
+    focusTrackRef.current = podItem ? { kind: "pod", node: podItem } : null;
+  };
+  const onBlurCapture = (event) => {
+    const next = event.relatedTarget;
+    if (next && island.current?.contains?.(next)) return;
+    const target = event.target;
+    if (target === moreBtnRef.current && !moreBtnRef.current?.isConnected) return;
+    const podItem = typeof target?.closest === "function" ? target.closest(".bt-island-pod-item") : null;
+    if (podItem && (podItem.hidden || !podItem.isConnected)) return;
+    focusTrackRef.current = null;
+  };
   const restoreOverflowFocus = () => {
     const root = island.current;
     const active = typeof document !== "undefined" ? document.activeElement : null;
@@ -52474,11 +52530,13 @@ function DynamicIsland({
     }
   };
   const handleClose = (reason) => {
+    if (reason === "outside" && showOverflowPanel) outsideDismissRef.current = true;
     if (reason === "escape" && showOverflowPanel) restoreOverflowFocus();
     setOverflowOpen(false);
     onClose?.();
   };
   const toggleOverflow = () => {
+    outsideDismissRef.current = false;
     if (showOverflowPanel) {
       restoreOverflowFocus();
       setOverflowOpen(false);
@@ -52512,6 +52570,8 @@ function DynamicIsland({
       "data-no-pill": hasTop ? void 0 : "",
       onMouseEnter: onEnter,
       onMouseLeave: onLeave,
+      onFocusCapture,
+      onBlurCapture,
       ...dataAttrs
     },
     canDismiss ? (0, import_react17.createElement)(IslandDismiss, { island, close: handleClose }) : null,

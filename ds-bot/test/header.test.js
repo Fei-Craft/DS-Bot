@@ -2283,3 +2283,124 @@ test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-ac
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'false', 'overflow tray collapses after single-action member-work pod click')
 })
 
+test('DynamicIsland restores focus to +N more when a focused pod moves into hidden overflow and to .bt-pill when +N more unmounts', async (t) => {
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true, format: 'cjs', platform: 'node', write: false,
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(islandBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (id) => {
+      if (id === 'react') return React
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { useEscape: () => {} }
+      throw new Error(`unexpected require: ${id}`)
+    },
+  })
+  const { DynamicIsland } = localMod.exports
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(document.getElementById('mount'))
+
+  const pillEl = h('button', { type: 'button', className: 'bt-pill' }, 'Room')
+  const makePod = (id, label) => ({
+    id,
+    open: false,
+    node: h('button', { type: 'button', className: 'bt-island-pod-bar', 'data-pod-btn': id }, label),
+  })
+
+  // 1. Two visible pods (goal, todo) — user focuses todo button.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const todoBtn = document.querySelector('button[data-pod-btn="todo"]')
+  assert.ok(todoBtn, 'todo button renders initially')
+  await act(async () => { todoBtn.focus() })
+  assert.equal(document.activeElement, todoBtn, 'todo button holds focus before overflow')
+
+  // 2. Higher-priority approvals pod arrives -> todo moves to hidden overflow; focus must move to +N more.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('approvals', 'Approvals'), makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, '+N more button appears when 3rd pod arrives')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="todo"]')?.hidden, true, 'todo pod is hidden in overflow')
+  assert.equal(document.activeElement, moreBtn, 'focus moves to +N more instead of staying in hidden pod or dropping to body')
+
+  // 3. Approvals resolves while focus is on +N more -> +N more unmounts; focus must restore to .bt-pill.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more'), null, '+N more unmounts when overflow clears')
+  assert.equal(document.activeElement, document.querySelector('button.bt-pill'), 'focus restores to .bt-pill when focused +N more unmounts')
+
+  // 4. Pill-less island: when focused +N more unmounts, focus falls back to the first visible pod button.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      maxVisiblePods: 2,
+      resetKey: 'room-2',
+      pods: [makePod('approvals', 'Approvals'), makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const pillLessMore = document.querySelector('button.bt-island-more')
+  assert.ok(pillLessMore)
+  await act(async () => { pillLessMore.focus() })
+  assert.equal(document.activeElement, pillLessMore)
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      maxVisiblePods: 2,
+      resetKey: 'room-2',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  assert.equal(document.activeElement, document.querySelector('button[data-pod-btn="goal"]'), 'pill-less island restores focus to first visible pod button when +N more unmounts')
+})
+
+
