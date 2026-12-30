@@ -227,6 +227,7 @@ export function SettingsShell(props) {
   } = props
   const settings = useUi(state => state.settings)
   const settingsSaving = useUi(state => state.settingsSaving)
+  const settingsSaveFeedback = useUi(state => state.settingsSaveFeedback)
   const releaseNotes = useUi(state => state.releaseNotes)
   const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
@@ -247,14 +248,16 @@ export function SettingsShell(props) {
   const [completed, setCompleted] = useState(() => new Set())
   useEffect(() => { if (!active) setCompleted(new Set()) }, [active])
   const step = pickStep({ steps, requested, active, completed })
-  // A step that appears takes over from an open Settings dialog once any in-flight save settles.
+  // A step that appears takes over from an open Settings dialog once any in-flight save
+  // settles without leaving error alerts or Undo controls behind.
   const seen = useRef(step)
+  const deferOnboarding = seen.current === undefined && step !== undefined && Boolean(settings) && (settingsSaving || settingsSaveFeedback)
   useEffect(() => {
     const appeared = seen.current === undefined && step !== undefined
-    if (appeared && settings && settingsSaving) return
+    if (appeared && settings && (settingsSaving || settingsSaveFeedback)) return
     seen.current = step
     if (appeared && settings) actions?.closeSettings?.()
-  }, [step, settings, settingsSaving])
+  }, [step, settings, settingsSaving, settingsSaveFeedback])
   const complete = (id) => {
     finishOnboarding()
     setCompleted(previous => (previous.has(id) ? previous : new Set([...previous, id])))
@@ -332,7 +335,7 @@ export function SettingsShell(props) {
       onRefresh: () => actions.refreshAnnouncements?.(true),
       onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
-    step !== undefined && !(settings && settingsSaving) ? renderSlot('settings.onboarding', {
+    step !== undefined && !deferOnboarding ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
       openSection: (id) => { finishOnboarding(); actions?.openSettings?.(...settingsPlace(id)) },
     }, { only: step.id }) : null)

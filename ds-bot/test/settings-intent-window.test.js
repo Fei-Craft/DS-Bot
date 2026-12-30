@@ -2328,3 +2328,62 @@ test('planSettings resolving or rejecting while a live row save is in flight exi
   }
 })
 
+test('SettingsIntent reports settingsSaveFeedback on failed trackSave and clears it on clean retry or unmount', async () => {
+  let savingState = false
+  let feedbackState = false
+  let failNext = true
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setTeamWorkspace: async (path) => {
+        if (failNext) throw new Error('Workspace save failed')
+        return { team: path }
+      },
+    },
+  })
+
+  await ui.type('team workspace')
+  await ui.wait(220)
+  const trigger = ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger')
+  assert.ok(trigger, 'team-workspace trigger rendered')
+
+  const pickWorkspace = async (targetPath) => {
+    await act(async () => {
+      ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+    const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+      .find(item => item.getAttribute('title') === targetPath)
+    assert.ok(nextOption, `FolderMenu lists workspace folder ${targetPath}`)
+    await act(async () => {
+      nextOption.click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+  }
+
+  // 1. Failed save settles with saving=false and feedback=true.
+  await pickWorkspace('/work-next')
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed save sets settingsSaveFeedback=true')
+
+  // 2. Clean retry clears settingsSaveFeedback back to false.
+  failNext = false
+  await pickWorkspace('/work-next')
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean retry clears settingsSaveFeedback')
+
+  // 3. Another failure followed by unmount always clears both flags.
+  failNext = true
+  await pickWorkspace('/work')
+  assert.equal(feedbackState, true)
+  await ui.close()
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'unmount clears settingsSaveFeedback')
+})
+

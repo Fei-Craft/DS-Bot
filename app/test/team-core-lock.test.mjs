@@ -815,3 +815,36 @@ test('behavior lock: desktop ui defaults, cross-window storage sync, and setChat
     p.dispose()
   }
 })
+
+test('behavior lock: desktop navigateHistory is blocked while settingsSaving is true', async () => {
+  const callHandler = async (endpoint) => (endpoint === 'state' ? makeRealHostState({ revision: 1 }) : {})
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    // Build history: bot-a-p2 -> bot-b
+    d.team.actions.openSession('bot-b')
+    assert.equal(d.team.snapshots.shown(), 'bot-b')
+    assert.equal(d.team.actions.canGoBack(), true)
+
+    // Open Settings and mark save in flight.
+    d.team.actions.openSettings('general')
+    d.team.actions.setSettingsSaving(true)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.ui().settingsSaving, true)
+
+    // History navigation must return false and preserve Settings + current session while saving.
+    assert.equal(d.team.actions.navigateHistory('back'), false)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.shown(), 'bot-b')
+
+    // Once save settles, history navigation resumes normally.
+    d.team.actions.setSettingsSaving(false)
+    assert.equal(d.team.actions.navigateHistory('back'), true)
+    assert.equal(d.team.snapshots.shown(), 'bot-a-p2')
+  } finally {
+    stop()
+  }
+})

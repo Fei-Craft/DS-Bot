@@ -233,11 +233,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
     // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
-    closeSettings: () => { ui.set(state => (state.settings && !state.settingsSaving ? { ...state, settings: null } : state)) },
+    closeSettings: () => { ui.set(state => (state.settings && !state.settingsSaving ? { ...state, settings: null, settingsSaveFeedback: false } : state)) },
     isSettingsSaving: () => ui.getSnapshot().settingsSaving === true,
-    setSettingsSaving: (saving) => {
+    setSettingsSaving: (saving, feedback) => {
       const next = Boolean(saving)
-      ui.set(state => (state.settingsSaving === next ? state : { ...state, settingsSaving: next }))
+      const hasFeedback = feedback === undefined ? undefined : Boolean(feedback)
+      ui.set((state) => {
+        const nextFeedback = hasFeedback === undefined ? state.settingsSaveFeedback : hasFeedback
+        if (state.settingsSaving === next && state.settingsSaveFeedback === nextFeedback) return state
+        return { ...state, settingsSaving: next, settingsSaveFeedback: nextFeedback }
+      })
     },
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
@@ -1750,6 +1755,12 @@ export function assembleTeamActions({
       const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()
+    },
+    // The panel as it was left: the same tab in front, the others beside it.
+    openPanel: (id) => {
+      const { view = 'details', side = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {}
+      const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
+      ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
     },
     toggleDetails: (id, force) => {
       browserCtrl.cancelPendingOpen?.()

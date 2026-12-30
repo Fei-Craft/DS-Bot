@@ -568,36 +568,56 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const found = useRef(null)
   const asked = useRef({ text: '', at: Infinity, abort: null, settling: false })
   const latest = useRef({})
-  Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving })
+  Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving, failures, done })
   const [inFlight, setInFlight] = useState(0)
+  const [saveFailed, setSaveFailed] = useState(false)
   const inFlightRef = useRef(0)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const saving = phase === 'saving' || inFlight > 0
+  const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
   const trackSave = useCallback((promise) => {
     if (!mounted.current || latest.current.leaving) return Promise.resolve(promise)
     inFlightRef.current += 1
     if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true)
     setInFlight(count => count + 1)
-    return Promise.resolve(promise).finally(() => {
+    let rejected = false
+    let commitFailed = false
+    return Promise.resolve(promise).then(
+      (value) => {
+        if (Array.isArray(value?.failed) && value.failed.length > 0) commitFailed = true
+        return value
+      },
+      (err) => {
+        rejected = true
+        throw err
+      },
+    ).finally(() => {
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
-      if (inFlightRef.current === 0 && latest.current.phase !== 'saving') actionsRef.current?.setSettingsSaving?.(false)
+      if (rejected) setSaveFailed(true)
+      else if (inFlightRef.current === 0) setSaveFailed(false)
+      const hasFeedback = rejected || commitFailed
+        || Object.keys(latest.current.failures ?? {}).length > 0
+        || (latest.current.done?.undo?.length ?? 0) > 0
+      if (inFlightRef.current === 0 && latest.current.phase !== 'saving') {
+        actionsRef.current?.setSettingsSaving?.(false, hasFeedback)
+      }
       setInFlight(count => Math.max(0, count - 1))
     })
   }, [])
   // Share saving state with host/store close paths so shortcuts, surface switches, and external
   // callers cannot dismiss Settings mid-save; always clear on unmount so a crashed dialog never sticks.
   useLayoutEffect(() => {
-    actions.setSettingsSaving?.(saving)
-  }, [saving, actions])
+    actions.setSettingsSaving?.(saving, saveFeedback)
+  }, [saving, saveFeedback, actions])
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
       inFlightRef.current = 0
-      actionsRef.current?.setSettingsSaving?.(false)
+      actionsRef.current?.setSettingsSaving?.(false, false)
     }
   }, [])
   const closeIfIdle = useCallback(() => {
