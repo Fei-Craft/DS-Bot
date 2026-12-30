@@ -24,7 +24,9 @@ const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
   let cur = el;
   while (cur) {
     if (cur.nodeType === 1) {
-      if (NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {
+      // Skip ancestor FIELDSET because HTML exempts controls inside its first <legend>;
+      // native form controls already reflect enclosing disabled fieldsets in el.matches(':disabled').
+      if ((cur === el || cur.tagName !== 'FIELDSET') && NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {
         return { ok: false, reason: 'disabled', detail: cur.tagName.toLowerCase() + ':disabled' };
       }
       const ariaDisabled = cur.getAttribute && cur.getAttribute('aria-disabled');

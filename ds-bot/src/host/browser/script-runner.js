@@ -98,13 +98,17 @@ export function createScriptSessionPool({
   let nextRunId = 0
   let poolDisposed = false
 
-  const destroyEntry = (entryOrKey, { markRebuilt = false } = {}) => {
+  const destroyEntry = (entryOrKey, { markRebuilt = false, reason = 'Script session was closed before it became ready.' } = {}) => {
     const entry = typeof entryOrKey === 'string' ? entries.get(entryOrKey) : entryOrKey
     if (!entry) return
     if (entries.get(entry.key) === entry) entries.delete(entry.key)
     if (markRebuilt && !poolDisposed) rebuiltNotice.add(entry.key)
     if (entry.disposed) return
     entry.disposed = true
+    if (entry.readyPending) {
+      entry.readyPending = false
+      try { entry.rejectReady?.(new Error(reason)) } catch {}
+    }
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
@@ -118,7 +122,7 @@ export function createScriptSessionPool({
     if (poolDisposed || !idleTimeoutMs || idleTimeoutMs <= 0) return
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null
-      if (!entry.activeRun) destroyEntry(entry.key)
+      if (!entry.activeRun && !entry.readyPending) destroyEntry(entry.key)
     }, idleTimeoutMs)
     entry.idleTimer.unref?.()
   }
@@ -126,7 +130,7 @@ export function createScriptSessionPool({
   const evictIfNeeded = () => {
     if (entries.size < maxSessions) return
     const candidates = [...entries.values()]
-      .filter(e => !e.activeRun)
+      .filter(e => !e.activeRun && !e.readyPending)
       .sort((a, b) => a.lastUsed - b.lastUsed)
     for (const victim of candidates) {
       if (entries.size < maxSessions) break
@@ -147,6 +151,8 @@ export function createScriptSessionPool({
       key,
       child,
       readyPromise: null,
+      readyPending: true,
+      rejectReady: null,
       stderrTail: '',
       activeRun: null,
       idleTimer: null,
@@ -161,9 +167,16 @@ export function createScriptSessionPool({
     let resolveReady
     let rejectReady
     entry.readyPromise = new Promise((resolve, reject) => {
-      resolveReady = resolve
-      rejectReady = reject
+      resolveReady = () => {
+        entry.readyPending = false
+        resolve()
+      }
+      rejectReady = (err) => {
+        entry.readyPending = false
+        reject(err)
+      }
     })
+    entry.rejectReady = rejectReady
     entry.readyPromise.catch(() => {})
 
     child.on('message', async (message) => {
@@ -201,8 +214,7 @@ export function createScriptSessionPool({
       if (entry.disposed) return
       const run = entry.activeRun
       const wasActive = Boolean(run)
-      destroyEntry(entry, { markRebuilt: wasActive })
-      rejectReady(new Error(errText))
+      destroyEntry(entry, { markRebuilt: wasActive, reason: errText })
       if (run) run.fail(new Error(errText))
     }
     child.on('error', error => onEnd(`Script session stopped: ${error?.message ?? error}`))
@@ -261,7 +273,36 @@ export function createScriptSessionPool({
       }
       entry.lastUsed = Date.now()
 
-      await entry.readyPromise
+      // Wait for persistent child startup with abort + bounded timeout so pool disposal,
+      // eviction, or child startup hangs can never deadlock runSerialized.
+      const startupTimeoutMs = Math.max(500, Math.min(timeout, 15_000))
+      let startupTimer = null
+      let onStartupAbort = null
+      try {
+        await new Promise((resolve, reject) => {
+          if (signal?.aborted) {
+            destroyEntry(entry, { markRebuilt: true, reason: 'The browser script was aborted.' })
+            reject(abortError())
+            return
+          }
+          onStartupAbort = () => {
+            destroyEntry(entry, { markRebuilt: true, reason: 'The browser script was aborted.' })
+            reject(abortError())
+          }
+          signal?.addEventListener('abort', onStartupAbort, { once: true })
+          startupTimer = setTimeout(() => {
+            startupTimer = null
+            const err = new Error(`Script session failed to start within ${startupTimeoutMs / 1000} seconds.`)
+            destroyEntry(entry, { markRebuilt: true, reason: err.message })
+            reject(err)
+          }, startupTimeoutMs)
+          startupTimer.unref?.()
+          entry.readyPromise.then(resolve, reject)
+        })
+      } finally {
+        if (startupTimer !== null) clearTimeout(startupTimer)
+        if (onStartupAbort) signal?.removeEventListener('abort', onStartupAbort)
+      }
       if (signal?.aborted) throw abortError()
 
       const runId = ++nextRunId

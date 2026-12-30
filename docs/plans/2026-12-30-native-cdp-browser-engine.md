@@ -40,9 +40,9 @@ DS Bot 的内置浏览器长期以 `playwright-core` 作为通用协议适配层
 
 ### 4. Electron 主进程与交互协同（含 `#4606` & `#4608` 加固）
 
-- **去自动化特征与保活**：Electron 启动添加 `--disable-blink-features=AutomationControlled`，Bot 分区剥离 UA 与 `Sec-CH-UA` 中的 `Electron`/`DS Bot` 标识；Bot 视图关闭 `disableDialogs` 并在活跃 CDP 会话或任务执行期间禁用 `backgroundThrottling`。
-- **FIFO 队列 + 对话框带外快通**：`app/src/bot-views.mjs` 对常规 CDP 指令保持严格 FIFO 串行（确保断连/接管/遗忘时干净丢弃未执行的排队附着），同时对 `Page.handleJavaScriptDialog` 与下载控制指令走带外快通通道，彻底解决打开 JS Dialog 时的死锁。
-- **18 键结构化权限移交**：`bot-browser.mjs` 保持权限默认拒绝（fail-closed），同时通过 `ds-bot:browser-permission-handoff` 将 18 类浏览器权限请求上报为结构化 `permission:*` hold。
+- **去自动化特征与保活**：Electron 启动添加 `--disable-blink-features=AutomationControlled`，Bot 分区剥离 UA 与 `Sec-CH-UA` 中的 `Electron`/`DS Bot` 标识；Bot 视图保持 `disableDialogs: true`（防止未附着或未启用 `Page.enable` 时页面弹窗冻结桌面窗口，同时保留独立模式完整 CDP 对话框状态机与 `browser_dialog` 控制）并在活跃 CDP 会话或任务执行期间禁用 `backgroundThrottling`。
+- **FIFO 队列 + 带外快通**：`app/src/bot-views.mjs` 对常规 CDP 指令保持严格 FIFO 串行（确保断连/接管/遗忘时干净丢弃未执行的排队附着），同时对 `Page.handleJavaScriptDialog`、`Runtime.runIfWaitingForDebugger`、子会话 `Target.detachFromTarget` 与下载控制指令走带外快通通道，彻底解决 JS Dialog 与 `waitForDebuggerOnStart` 子目标恢复时的死锁。
+- **18 键结构化权限移交**：`bot-browser.mjs` 保持权限默认拒绝（fail-closed），主进程通过 `ds-bot:browser-permission-handoff` 记录非阻塞诊断日志而不因被动页面请求卡死无人值守任务，显式 `browser_handoff` 完整支持 18 类结构化 `PERMISSION_REASON_KEYS`。
 - **原生弹窗 `window.open` 关联（`#4606`）**：保留真实 `window.opener` 与 `postMessage` 链路，同时修复 `disposed` 竞态、`blankHasContent` 判定、子 CDP 会话叶子优先拆解与驱逐归属隔离。
 - **透明输入互斥护盾（`#4608`）**：Bot 操控期间在活跃 `WebContentsView` 上覆盖透明输入拦截护盾、面板显示只读状态条与「接管 / 停止」按钮，同时修复多窗口锁重置、工具预检失败误持租约、快捷键漏拦与护盾崩溃熔断。
 

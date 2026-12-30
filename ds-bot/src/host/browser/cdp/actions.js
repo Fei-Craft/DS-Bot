@@ -41,7 +41,9 @@ const CLEAR_AND_FOCUS_FN = `function() {
   let cur = el;
   while (cur) {
     if (cur.nodeType === 1) {
-      if (NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {
+      // Skip ancestor FIELDSET because HTML exempts controls inside its first <legend>;
+      // native form controls already reflect enclosing disabled fieldsets in el.matches(':disabled').
+      if ((cur === el || cur.tagName !== 'FIELDSET') && NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {
         return { ok: false, reason: 'disabled', detail: cur.tagName.toLowerCase() + ':disabled' };
       }
       if (cur.getAttribute && cur.getAttribute('aria-disabled') === 'true') {
@@ -88,7 +90,7 @@ const CLEAR_AND_FOCUS_FN = `function() {
       }
     }
   } else if (el.isContentEditable) {
-    if ((el.textContent || '') !== '') {
+    if ((el.textContent || '') !== '' || (el.childNodes && el.childNodes.length > 0)) {
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
@@ -96,7 +98,12 @@ const CLEAR_AND_FOCUS_FN = `function() {
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      try { document.execCommand('delete', false); } catch { el.textContent = ''; }
+      try { document.execCommand('delete', false); } catch {}
+      if ((el.textContent || '') !== '' || (el.childNodes && el.childNodes.length > 0)) {
+        if (typeof el.replaceChildren === 'function') el.replaceChildren();
+        else el.textContent = '';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       if (!isFocused()) {
         el.focus();
         if (!isFocused()) return { ok: false, reason: 'focus-rejected', detail: 'focus lost while clearing contenteditable' };
@@ -388,19 +395,65 @@ export class ActionDispatcher {
   async navigate(targetId, url, { timeoutMs = 30_000, waitUntil = 'domcontentloaded' } = {}) {
     const record = this.#gateway.getPageRecord(targetId) ?? await this.#gateway.attachPage(targetId)
     const targetEvent = waitUntil === 'load' ? 'Page.loadEventFired' : 'Page.domContentEventFired'
+    const deadlineMs = Math.max(500, Math.min(timeoutMs, 15_000))
 
-    let loadedResolve
-    const loadedPromise = new Promise(resolve => { loadedResolve = resolve })
+    let settleResolve
+    let settleReject
+    let settled = false
+    const loadedPromise = new Promise((resolve, reject) => {
+      settleResolve = (val) => { if (!settled) { settled = true; resolve(val) } }
+      settleReject = (err) => { if (!settled) { settled = true; reject(err) } }
+    })
     const onLoaded = evt => {
-      if (evt.targetId === targetId && evt.sessionId === record.sessionId) loadedResolve(true)
+      if (evt.targetId === targetId && evt.sessionId === record.sessionId) settleResolve('loaded')
+    }
+    const onWithinDoc = evt => {
+      if (evt.targetId === targetId && evt.sessionId === record.sessionId) settleResolve('same-document')
     }
     const onNavigated = evt => {
       if (evt.targetId === targetId && evt.isMain) {
-        if (evt.frame?.url?.startsWith('chrome-error://')) loadedResolve('error')
+        if (evt.frame?.url?.startsWith('chrome-error://')) settleResolve('error-page')
       }
     }
+    const onDialog = evt => {
+      if (evt.targetId === targetId) settleResolve('dialog')
+    }
+    const onDownload = evt => {
+      if (!evt.targetId || evt.targetId === targetId) settleResolve('download')
+    }
+    const onResponse = evt => {
+      if (evt.targetId !== targetId || evt.sessionId !== record.sessionId) return
+      if (evt.type !== 'Document') return
+      const status = evt.response?.status
+      if (status === 204 || status === 205) settleResolve('no-content')
+    }
+    const onClosed = evt => {
+      if (!evt || evt.targetId === targetId) {
+        settleReject(new BrowserEngineError(
+          BROWSER_ERROR_CODES.TARGET_CLOSED,
+          `Target ${targetId} closed during navigation to ${url}.`,
+          { retryability: 'transient' },
+        ))
+      }
+    }
+    const onDisconnected = () => {
+      settleReject(new BrowserEngineError(
+        BROWSER_ERROR_CODES.TARGET_CLOSED,
+        `CDP disconnected during navigation to ${url}.`,
+        { retryability: 'transient' },
+      ))
+    }
+
     this.#gateway.on(targetEvent, onLoaded)
+    this.#gateway.on('Page.navigatedWithinDocument', onWithinDoc)
     this.#gateway.on('frameNavigated', onNavigated)
+    this.#gateway.on('dialogOpening', onDialog)
+    this.#gateway.on('Browser.downloadWillBegin', onDownload)
+    this.#gateway.on('Network.responseReceived', onResponse)
+    this.#gateway.on('targetDestroyed', onClosed)
+    this.#gateway.on('targetCrashed', onClosed)
+    this.#gateway.on('disconnected', onDisconnected)
+    let timer = null
     try {
       const nav = await this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs })
       if (nav?.errorText) {
@@ -408,15 +461,35 @@ export class ActionDispatcher {
         navErr.errorText = nav.errorText
         throw navErr
       }
-      await Promise.race([
-        loadedPromise,
-        sleep(Math.min(timeoutMs, 15_000)),
-      ])
+      // Same-document fragment navigation omits loaderId in CDP and never fires domContentEventFired.
+      if (!nav?.loaderId) {
+        await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+        return nav
+      }
+      await new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new BrowserEngineError(
+            BROWSER_ERROR_CODES.CDP_TIMEOUT,
+            `Navigation to ${url} timed out after ${deadlineMs}ms.`,
+            { retryability: 'transient' },
+          ))
+        }, deadlineMs)
+        timer.unref?.()
+        loadedPromise.then(resolve, reject)
+      })
       await this.#gateway.refreshFrameTree(targetId).catch(() => {})
       return nav
     } finally {
+      if (timer !== null) clearTimeout(timer)
       this.#gateway.off(targetEvent, onLoaded)
+      this.#gateway.off('Page.navigatedWithinDocument', onWithinDoc)
       this.#gateway.off('frameNavigated', onNavigated)
+      this.#gateway.off('dialogOpening', onDialog)
+      this.#gateway.off('Browser.downloadWillBegin', onDownload)
+      this.#gateway.off('Network.responseReceived', onResponse)
+      this.#gateway.off('targetDestroyed', onClosed)
+      this.#gateway.off('targetCrashed', onClosed)
+      this.#gateway.off('disconnected', onDisconnected)
     }
   }
 

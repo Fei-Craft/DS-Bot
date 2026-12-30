@@ -19,9 +19,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebError } from '@deepseek-ai/dsh-web'
 import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js'
+import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './src/host/browser/proxy.js'
 import { CdpTransport } from './src/host/browser/cdp/transport.js'
 import { CdpGateway } from './src/host/browser/cdp/gateway.js'
-import { WS_GUARD_INIT_SCRIPT, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
+import { createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -1118,7 +1119,7 @@ export function createNativeCdpBrowserFetch({
     return out
   }
 
-  async function spawnEphemeralChromium(executablePath, profileDir, signal) {
+  async function spawnEphemeralChromium(executablePath, profileDir, signal, { proxyUrl, proxyBypass } = {}) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason ?? new Error('aborted')); return }
       const args = [
@@ -1137,6 +1138,10 @@ export function createNativeCdpBrowserFetch({
         '--lang=en-US',
       ]
       if (!isHeadlessShellPath(executablePath)) args.push('--headless=new')
+      if (proxyUrl) {
+        args.push(`--proxy-server=${proxyUrl}`)
+        args.push(`--proxy-bypass-list=${proxyBypass || '<-loopback>'}`)
+      }
       if (process.platform === 'linux') {
         args.push('--disable-gpu', '--disable-dev-shm-usage')
         if (typeof process.getuid === 'function' && process.getuid() === 0) args.push('--no-sandbox')
@@ -1199,6 +1204,7 @@ export function createNativeCdpBrowserFetch({
     }
 
     let profileDir = null
+    let guardProxy = null
     let child = null
     let transport = null
     let blockedRedirectHost
@@ -1223,11 +1229,33 @@ export function createNativeCdpBrowserFetch({
       }
       if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
 
+      // Enforce SSRF & loopback/private-IP blocking at the TCP/CONNECT proxy layer
+      // (covering pages, iframes, Dedicated/Shared/Service Workers, binary WebSockets,
+      // http:/https: WS upgrades, and strict connect-src CSP pages without JS WS shimming).
+      const envHasProxy = hasEnvProxy(process.env)
+      const osProxy = !envHasProxy ? await detectOsSystemProxy().catch(() => ({ kind: 'none' })) : null
+      const pacOnly = osProxy?.kind === 'pac-only'
+      if (!pacOnly) {
+        guardProxy = await createBrowserGuardProxy({
+          dnsLookup: lookup,
+          bypassLoopback: Boolean(policy.initialPrivateLiteral),
+          ...(!policy.initialPrivateLiteral
+            ? {
+                isHostAllowed: (host) => policy.isTargetHostAllowed(host),
+                areAddressesAllowed: (host, addresses) => policy.areResolvedRecordsAllowed(host, addresses),
+              }
+            : {}),
+        })
+      }
+
       profileDir = await mkdtemp(join(tmpdir(), 'dsb-webfetch-'))
       let spawned = null
       for (let idx = 0; idx < executableCandidates.length; idx += 1) {
         try {
-          spawned = await spawnEphemeralChromium(executableCandidates[idx], join(profileDir, `try-${idx}`), deadline.signal)
+          spawned = await spawnEphemeralChromium(executableCandidates[idx], join(profileDir, `try-${idx}`), deadline.signal, {
+            proxyUrl: guardProxy?.proxy?.server,
+            proxyBypass: guardProxy?.proxy?.bypass,
+          })
           break
         } catch (error) {
           if (deadline.signal.aborted) throw translateTransportError(error, deadline, signal)
@@ -1270,9 +1298,16 @@ export function createNativeCdpBrowserFetch({
         return true
       }
 
+      let browserFetchEnabled = false
+      const wsGuardScript = pacOnly
+        ? createWsGuardInitScript({ allowLoopback: Boolean(policy.initialPrivateLiteral), hasGuardProxy: false })
+        : null
+
       gateway.on('Fetch.requestPaused', async (evt) => {
+        if (!evt.requestId) return
+        const sendOpts = evt.sessionId ? { sessionId: evt.sessionId } : {}
         const reqUrl = String(evt.request?.url ?? '')
-        if (reqUrl.includes(`${WS_GUARD_PATH}?u=`)) {
+        if (wsGuardScript && reqUrl.includes(`${WS_GUARD_PATH}?u=`)) {
           let verdict = 'block'
           try {
             const parsed = new URL(reqUrl)
@@ -1288,25 +1323,48 @@ export function createNativeCdpBrowserFetch({
             responseCode: 200,
             responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }],
             body: Buffer.from(verdict, 'utf8').toString('base64'),
-          }, { sessionId: evt.sessionId }).catch(() => {})
+          }, sendOpts).catch(() => {})
           return
         }
         const isDocument = evt.resourceType === 'Document'
         const allowed = await validateRequestUrl(reqUrl, isDocument).catch(() => false)
         if (!allowed) {
-          await transport.send('Fetch.failRequest', { requestId: evt.requestId, errorReason: 'BlockedByClient' }, { sessionId: evt.sessionId }).catch(() => {})
+          await transport.send('Fetch.failRequest', { requestId: evt.requestId, errorReason: 'BlockedByClient' }, sendOpts).catch(() => {})
           return
         }
-        await transport.send('Fetch.continueRequest', { requestId: evt.requestId }, { sessionId: evt.sessionId }).catch(() => {})
+        await transport.send('Fetch.continueRequest', { requestId: evt.requestId }, sendOpts).catch(() => {})
       })
 
       gateway.setNavigationGuard(async (_rec, sessionId) => {
-        await Promise.all([
-          transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId }).catch(() => {}),
-          transport.send('Page.addScriptToEvaluateOnNewDocument', { source: WS_GUARD_INIT_SCRIPT }, { sessionId }).catch(() => {}),
-        ])
+        const cmds = []
+        if (!browserFetchEnabled) {
+          cmds.push(transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId }).catch(() => {}))
+        }
+        if (wsGuardScript) {
+          cmds.push(transport.send('Page.addScriptToEvaluateOnNewDocument', { source: wsGuardScript }, { sessionId }).catch(() => {}))
+        }
+        if (cmds.length > 0) await Promise.all(cmds)
       })
 
+      if (pacOnly && wsGuardScript) {
+        gateway.setWorkerGuard(async (_info, workerSessionId) => {
+          const cmds = [
+            transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
+            transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }).catch(() => {}),
+          ]
+          if (!browserFetchEnabled) {
+            cmds.push(transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId: workerSessionId }).catch(() => {}))
+          }
+          await Promise.all(cmds)
+        })
+      }
+
+      try {
+        await transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] })
+        browserFetchEnabled = true
+      } catch {
+        browserFetchEnabled = false
+      }
       await gateway.initialize()
       await transport.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {})
       const pages = gateway.listPageRecords()
@@ -1466,6 +1524,7 @@ export function createNativeCdpBrowserFetch({
       await transport?.send?.('Browser.close', {}, { timeoutMs: 1_500 }).catch(() => {})
       await transport?.close?.().catch(() => {})
       killNativeFetchChild(child)
+      await guardProxy?.close?.().catch(() => {})
       if (profileDir) await rm(profileDir, { recursive: true, force: true }).catch(() => {})
       semaphore.release()
     }

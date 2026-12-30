@@ -2404,3 +2404,56 @@ test('BotViews keeps disableDialogs: true on Bot views and accepts native dsb-br
   assert.ok(events.some(e => e.method === 'Browser.downloadWillBegin' && e.params?.suggestedFilename === 'report.pdf'))
   assert.ok(events.some(e => e.method === 'Browser.downloadProgress' && e.params?.state === 'completed'))
 })
+
+test('BotViews executes Runtime.runIfWaitingForDebugger and child Target.detachFromTarget out-of-band during stalled FIFO command', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-OOB', url: 'https://example.com/' })
+
+  let releaseStalledNav = null
+  const executed = []
+  const origSend = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = async (method, params, sessionId) => {
+    executed.push({ method, params, sessionId })
+    if (method === 'Page.navigate') {
+      return new Promise(resolve => { releaseStalledNav = () => resolve({ frameId: 'f1', loaderId: 'l1' }) })
+    }
+    if (method === 'Target.attachToTarget') {
+      return { sessionId: 'child-sw-1' }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = attached.result.sessionId
+
+  // Register a child target session (e.g. ServiceWorker / OOPIF attached under rootSessionId).
+  const childAttach = await request(socket, 2, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true }, rootSessionId)
+  assert.equal(childAttach.result.sessionId, 'child-sw-1')
+
+  // Start a stalled root-tab Page.navigate that holds drain() busy.
+  const navPromise = request(socket, 3, 'Page.navigate', { url: 'https://pwa.example/' }, rootSessionId)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(releaseStalledNav, 'Page.navigate should be in flight inside drain()')
+
+  // While Page.navigate is stalled, Runtime.runIfWaitingForDebugger and child Target.detachFromTarget
+  // MUST complete immediately out-of-band without deadlocking behind drain().
+  const resumeRes = await Promise.race([
+    request(socket, 4, 'Runtime.runIfWaitingForDebugger', {}, 'child-sw-1'),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Runtime.runIfWaitingForDebugger deadlocked')), 500)),
+  ])
+  assert.equal(resumeRes.error, undefined)
+
+  const detachRes = await Promise.race([
+    request(socket, 5, 'Target.detachFromTarget', { sessionId: 'child-sw-1' }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('child Target.detachFromTarget deadlocked')), 500)),
+  ])
+  assert.equal(detachRes.error, undefined)
+
+  assert.ok(executed.some(e => e.method === 'Runtime.runIfWaitingForDebugger' && e.sessionId === 'child-sw-1'))
+  releaseStalledNav()
+  const navRes = await navPromise
+  assert.equal(navRes.result.loaderId, 'l1')
+})

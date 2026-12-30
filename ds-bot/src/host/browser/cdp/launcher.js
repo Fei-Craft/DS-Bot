@@ -162,9 +162,13 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
 }
 
 export const WS_GUARD_PATH = '/__dsb_internal_ws_guard__'
-export const WS_GUARD_INIT_SCRIPT = `(() => {
+
+export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = false } = {}) {
+  const allowLoopbackLiteral = allowLoopback ? 'true' : 'false'
+  const hasGuardProxyLiteral = hasGuardProxy ? 'true' : 'false'
+  return `(() => {
   const NativeWS = globalThis.WebSocket;
-  if (typeof NativeWS !== 'function') return;
+  if (typeof NativeWS !== 'function' || NativeWS.__dsbGuarded) return;
   const NativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
   const NativeURL = globalThis.URL;
   const NativeEventTarget = globalThis.EventTarget;
@@ -172,10 +176,23 @@ export const WS_GUARD_INIT_SCRIPT = `(() => {
   const NativeEvent = globalThis.Event;
   const NativeMessageEvent = globalThis.MessageEvent;
   const NativePromiseThen = Promise.prototype.then;
+  const NativePromiseResolve = Promise.resolve.bind(Promise);
   const NativeResponseText = typeof Response === 'function' ? Response.prototype.text : null;
   const nativeEncodeURI = globalThis.encodeURIComponent;
-  const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+  const rawSetTimeout = typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null;
+  const nativeSetTimeout = (fn, delay) => {
+    if (rawSetTimeout) return rawSetTimeout(fn, delay);
+    if (typeof globalThis.setTimeout === 'function') return globalThis.setTimeout(fn, delay);
+    FunctionCall.call(NativePromiseThen, NativePromiseResolve(), fn);
+    return 0;
+  };
   const FunctionCall = Function.prototype.call;
+  const ObjectCreate = Object.create;
+  const ObjectDefineProperties = Object.defineProperties;
+  const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? globalThis.addEventListener.bind(globalThis) : null;
+  const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? globalThis.removeEventListener.bind(globalThis) : null;
+  const ALLOW_LOOPBACK = ${allowLoopbackLiteral};
+  const HAS_GUARD_PROXY = ${hasGuardProxyLiteral};
 
   const isMetaV4 = (a, b, c, d) =>
     (a === 169 && b === 254)
@@ -263,71 +280,175 @@ export const WS_GUARD_INIT_SCRIPT = `(() => {
   };
   function GuardedWebSocket(url, protocols) {
     let parsed;
-    try { parsed = new NativeURL(String(url), globalThis.location && globalThis.location.href); } catch { return new NativeWS(url, protocols); }
-    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return new NativeWS(url, protocols);
-    if (isLoopback(parsed.hostname)) return new NativeWS(url, protocols);
+    try {
+      parsed = new NativeURL(String(url), globalThis.location && globalThis.location.href);
+    } catch {
+      return new NativeWS(url, protocols);
+    }
+    // WHATWG WebSocket spec upgrades http:/https: and relative URLs to ws:/wss:.
+    let proto = parsed.protocol;
+    if (proto === 'http:') proto = 'ws:';
+    else if (proto === 'https:') proto = 'wss:';
+    if (proto !== 'ws:' && proto !== 'wss:') {
+      return new NativeWS(url, protocols);
+    }
+    const normalizedHref = proto + parsed.href.slice(parsed.protocol.length);
+    if (ALLOW_LOOPBACK && isLoopback(parsed.hostname)) return new NativeWS(url, protocols);
+
     const target = new NativeEventTarget();
     let state = 0;
     let real = null;
     let closedEarly = false;
-    const proxy = {
-      get readyState() { return real ? real.readyState : state; },
-      get url() { return real ? real.url : parsed.href; },
-      get protocol() { return real ? real.protocol : ''; },
-      get extensions() { return real ? real.extensions : ''; },
-      get bufferedAmount() { return real ? real.bufferedAmount : 0; },
-      get binaryType() { return real ? real.binaryType : 'blob'; },
-      set binaryType(v) { if (real) real.binaryType = v; },
-      onopen: null, onmessage: null, onerror: null, onclose: null,
-      send(d) { if (real) real.send(d); },
-      close(code, reason) { closedEarly = true; if (real) real.close(code, reason); else state = 3; },
-      addEventListener: (...a) => (real ? real.addEventListener(...a) : target.addEventListener(...a)),
-      removeEventListener: (...a) => (real ? real.removeEventListener(...a) : target.removeEventListener(...a)),
-      dispatchEvent: (e) => (real ? real.dispatchEvent(e) : target.dispatchEvent(e)),
+    let pendingBinaryType = 'blob';
+    let onopen = null;
+    let onmessage = null;
+    let onerror = null;
+    let onclose = null;
+
+    const proxy = ObjectCreate(GuardedWebSocket.prototype);
+    ObjectDefineProperties(proxy, {
+      readyState: { get() { return real ? real.readyState : state; }, enumerable: true },
+      url: { get() { return real ? real.url : normalizedHref; }, enumerable: true },
+      protocol: { get() { return real ? real.protocol : ''; }, enumerable: true },
+      extensions: { get() { return real ? real.extensions : ''; }, enumerable: true },
+      bufferedAmount: { get() { return real ? real.bufferedAmount : 0; }, enumerable: true },
+      binaryType: {
+        get() { return real ? real.binaryType : pendingBinaryType; },
+        set(v) {
+          if (v === 'blob' || v === 'arraybuffer') {
+            pendingBinaryType = v;
+            if (real) real.binaryType = v;
+          }
+        },
+        enumerable: true,
+      },
+      onopen: { get() { return onopen; }, set(v) { onopen = typeof v === 'function' ? v : null; }, enumerable: true },
+      onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
+      onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
+      onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
+      send: { value(d) { if (real) real.send(d); }, enumerable: true },
+      close: { value(code, reason) { closedEarly = true; if (real) real.close(code, reason); else state = 3; }, enumerable: true },
+      addEventListener: { value(...a) { target.addEventListener(...a); }, enumerable: true },
+      removeEventListener: { value(...a) { target.removeEventListener(...a); }, enumerable: true },
+      dispatchEvent: { value(e) { return target.dispatchEvent(e); }, enumerable: true },
+    });
+
+    const openReal = () => {
+      if (closedEarly) return;
+      real = protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
+      real.binaryType = pendingBinaryType;
+      real.onopen = e => {
+        const ev = new NativeEvent('open');
+        try { if (onopen) onopen.call(proxy, ev); } catch {}
+        target.dispatchEvent(ev);
+      };
+      real.onmessage = e => {
+        const ev = new NativeMessageEvent('message', { data: e.data, origin: e.origin, lastEventId: e.lastEventId });
+        try { if (onmessage) onmessage.call(proxy, ev); } catch {}
+        target.dispatchEvent(ev);
+      };
+      real.onerror = e => {
+        const ev = new NativeEvent('error');
+        try { if (onerror) onerror.call(proxy, ev); } catch {}
+        target.dispatchEvent(ev);
+      };
+      real.onclose = e => {
+        const ev = new NativeCloseEvent('close', { code: e.code, reason: e.reason, wasClean: e.wasClean });
+        try { if (onclose) onclose.call(proxy, ev); } catch {}
+        target.dispatchEvent(ev);
+      };
     };
+
     const block = () => {
       state = 3;
       nativeSetTimeout(() => {
         const ev = new NativeCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
-        try { if (typeof proxy.onclose === 'function') proxy.onclose(ev); } catch {}
+        try { if (onclose) onclose.call(proxy, ev); } catch {}
         target.dispatchEvent(ev);
       }, 0);
     };
+
     if (isMeta(parsed.hostname)) { block(); return proxy; }
-    const base = (globalThis.location && (globalThis.location.protocol === 'http:' || globalThis.location.protocol === 'https:'))
+
+    const locProto = globalThis.location ? globalThis.location.protocol : '';
+    const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
+    const base = (locProto === 'http:' || locProto === 'https:')
       ? globalThis.location.origin
-      : null;
-    // Fail-closed for non-http(s) origins (about:blank, about:srcdoc, data:, blob:) so
-    // untrusted frames cannot bypass backend DNS metadata verification.
+      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (globalThis.origin.startsWith('http://') || globalThis.origin.startsWith('https://')))
+        ? globalThis.origin
+        : null;
+    // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
     if (!base || !NativeFetch || !NativeResponseText) { block(); return proxy; }
-    const guardReq = NativeFetch(base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(parsed.href));
+
+    const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref);
+    let cspBlocked = false;
+    let onCspViolation = null;
+    if (HAS_GUARD_PROXY && NativeAddEventListener && NativeRemoveEventListener) {
+      onCspViolation = (ev) => {
+        if (!ev || ev.isTrusted !== true) return;
+        const dir = String(ev.effectiveDirective || ev.violatedDirective || '');
+        const uri = String(ev.blockedURI || '');
+        if (dir.indexOf('connect-src') !== -1 && (uri.indexOf('${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
+          cspBlocked = true;
+        }
+      };
+      NativeAddEventListener('securitypolicyviolation', onCspViolation, true);
+    }
+    const clearCspListener = () => {
+      if (onCspViolation && NativeRemoveEventListener) {
+        NativeRemoveEventListener('securitypolicyviolation', onCspViolation, true);
+        onCspViolation = null;
+      }
+    };
+
+    const guardReq = NativeFetch(guardUrl);
     const textPromise = FunctionCall.call(NativePromiseThen, guardReq, (r) => FunctionCall.call(NativeResponseText, r));
     FunctionCall.call(
       NativePromiseThen,
       textPromise,
       (verdict) => {
+        clearCspListener();
         if (closedEarly) return;
         if (verdict !== 'allow') { block(); return; }
-        real = protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
-        real.onopen = e => { if (typeof proxy.onopen === 'function') proxy.onopen(e); target.dispatchEvent(new NativeEvent('open')); };
-        real.onmessage = e => { if (typeof proxy.onmessage === 'function') proxy.onmessage(e); target.dispatchEvent(new NativeMessageEvent('message', { data: e.data, origin: e.origin })); };
-        real.onerror = e => { if (typeof proxy.onerror === 'function') proxy.onerror(e); target.dispatchEvent(new NativeEvent('error')); };
-        real.onclose = e => { if (typeof proxy.onclose === 'function') proxy.onclose(e); target.dispatchEvent(new NativeCloseEvent('close', { code: e.code, reason: e.reason, wasClean: e.wasClean })); };
+        openReal();
       },
-      () => { if (!closedEarly) block(); },
+      () => {
+        // Blink dispatches SecurityPolicyViolationEvent as a queued macrotask that can arrive
+        // right after fetch()'s rejection microtask; wait one short macrotask when guardProxy
+        // is active before deciding whether the failure was a trusted connect-src CSP block.
+        const finishReject = () => {
+          clearCspListener();
+          if (closedEarly) return;
+          if (HAS_GUARD_PROXY && cspBlocked) { openReal(); return; }
+          block();
+        };
+        if (HAS_GUARD_PROXY && !cspBlocked) {
+          nativeSetTimeout(finishReject, 15);
+          return;
+        }
+        finishReject();
+      },
     );
     return proxy;
   }
   GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;
   GuardedWebSocket.prototype = NativeWS.prototype;
+  GuardedWebSocket.__dsbGuarded = true;
   globalThis.WebSocket = GuardedWebSocket;
 })();`
+}
+
+export const WS_GUARD_INIT_SCRIPT = createWsGuardInitScript()
 
 /**
  * Install CDP Fetch + WebSocket SSRF metadata guard onto a gateway session.
- * Covers both navigation and subresource requests, including pac-only enterprise environments.
+ * Uses browser-level Fetch.enable when supported (covering pages, OOPIFs, Dedicated Workers,
+ * SharedWorkers, and ServiceWorkers) and falls back to per-session Fetch + worker guards.
  */
-export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false } = {}) {
+export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false, hasGuardProxy = !pacOnly } = {}) {
+  const wsGuardScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy })
+  let browserFetchEnabled = false
+
   const isAllowed = async (rawUrl, { navigation = false } = {}) => {
     if (!safeBrowserRequestUrl(rawUrl, { navigation })) return false
     if (/^(?:https?|wss?):/i.test(rawUrl)) {
@@ -341,7 +462,8 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false 
 
   const onPaused = async (evt) => {
     const { requestId, request, resourceType, sessionId } = evt
-    if (!requestId || !sessionId) return
+    if (!requestId) return
+    const sendOpts = sessionId ? { sessionId } : {}
     const reqUrl = String(request?.url ?? '')
     if (reqUrl.includes(`${WS_GUARD_PATH}?u=`)) {
       let verdict = 'block'
@@ -359,15 +481,15 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false 
         responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }],
         body: Buffer.from(verdict, 'utf8').toString('base64'),
-      }, { sessionId }).catch(() => {})
+      }, sendOpts).catch(() => {})
       return
     }
     const navigation = resourceType === 'Document'
     const ok = await isAllowed(reqUrl, { navigation }).catch(() => false)
     if (ok) {
-      await gateway.transport.send('Fetch.continueRequest', { requestId }, { sessionId }).catch(() => {})
+      await gateway.transport.send('Fetch.continueRequest', { requestId }, sendOpts).catch(() => {})
     } else {
-      await gateway.transport.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, { sessionId }).catch(() => {})
+      await gateway.transport.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sendOpts).catch(() => {})
     }
   }
 
@@ -376,7 +498,16 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false 
     const url = evt?.url ?? ''
     if (!url) return
     const ok = await isAllowed(url, { navigation: false }).catch(() => false)
-    if (!ok && evt.targetId) {
+    if (ok) return
+    const worker = evt.sessionId ? gateway.getWorkerSession(evt.sessionId) : null
+    if (worker) {
+      await Promise.all([
+        gateway.transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {}),
+        gateway.transport.send('Target.closeTarget', { targetId: worker.targetId }).catch(() => {}),
+      ])
+      return
+    }
+    if (evt.targetId && evt.sessionId) {
       // Fail-closed: if a page in pac-only mode attempts a WS connection to a metadata host,
       // navigate that page to about:blank immediately to sever the handshake.
       await gateway.transport.send('Page.navigate', { url: 'about:blank' }, { sessionId: evt.sessionId }).catch(() => {})
@@ -387,21 +518,60 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false 
   gateway.on('Network.webSocketCreated', onWebSocketCreated)
 
   gateway.setNavigationGuard(async (_record, sessionId) => {
-    await Promise.all([
-      gateway.transport.send('Fetch.enable', {
-        patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-      }, { sessionId }).catch(() => {}),
+    const cmds = [
       gateway.transport.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: WS_GUARD_INIT_SCRIPT,
+        source: wsGuardScript,
       }, { sessionId }).catch(() => {}),
-    ])
+    ]
+    if (!browserFetchEnabled) {
+      cmds.push(
+        gateway.transport.send('Fetch.enable', {
+          patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+        }, { sessionId }).catch(() => {}),
+      )
+    }
+    await Promise.all(cmds)
   })
 
-  return () => {
+  if (pacOnly) {
+    // In pac-only proxy mode there is no local TCP guardProxy, so guard Dedicated Workers,
+    // SharedWorkers, and ServiceWorkers before their first JS line runs (without Runtime.enable).
+    gateway.setWorkerGuard(async (_info, workerSessionId) => {
+      const cmds = [
+        gateway.transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
+        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }).catch(() => {}),
+      ]
+      if (!browserFetchEnabled) {
+        cmds.push(
+          gateway.transport.send('Fetch.enable', {
+            patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+          }, { sessionId: workerSessionId }).catch(() => {}),
+        )
+      }
+      await Promise.all(cmds)
+    })
+  }
+
+  const enableBrowserFetch = async () => {
+    try {
+      await gateway.transport.send('Fetch.enable', {
+        patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+      })
+      browserFetchEnabled = true
+    } catch {
+      browserFetchEnabled = false
+    }
+    return browserFetchEnabled
+  }
+
+  const dispose = () => {
     gateway.off('Fetch.requestPaused', onPaused)
     gateway.off('Network.webSocketCreated', onWebSocketCreated)
     gateway.setNavigationGuard(null)
+    if (pacOnly) gateway.setWorkerGuard(null)
   }
+  dispose.enableBrowserFetch = enableBrowserFetch
+  return dispose
 }
 
 const CDP_DISCOVERY_TIMEOUT_MS = 10_000
@@ -584,7 +754,8 @@ export async function launchNativeBrowser({
       getOwnership,
     })
 
-    const disposeNavGuard = installCdpNavigationGuard(gateway, { dnsLookup, pacOnly })
+    const disposeNavGuard = installCdpNavigationGuard(gateway, { dnsLookup, pacOnly, hasGuardProxy: Boolean(guardProxy) })
+    await disposeNavGuard.enableBrowserFetch()
     await gateway.initialize()
 
     if (downloadDir) {

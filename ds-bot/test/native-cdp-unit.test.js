@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +24,7 @@ import { PageRefRegistry, nodeIdentityOf, parseRefToken } from '../src/host/brow
 import { PageLedgerStore } from '../src/host/browser/cdp/ledger.js'
 import { compactSemanticTree } from '../src/host/browser/cdp/snapshot.js'
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
+import { createBrowserGuardProxy } from '../src/host/browser/proxy.js'
 import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
 
 test('cdp/errors defines all 20 error codes, 18 permission keys, transient classification, and redaction', () => {
@@ -441,6 +443,7 @@ test('CdpContext isolates OOPIF documentUpdated from main-frame refs and preserv
   fakeTransport.closed = false
   fakeTransport.isSessionFresh = () => true
   fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
   fakeTransport.send = async (method, params) => {
     if (method === 'Target.createTarget') return { targetId: 't-bot' }
     if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
@@ -508,4 +511,123 @@ test('PageLedgerStore concurrent update burst never resets seq or loses tabs', a
   await reloaded.load()
   assert.equal(reloaded.labelForTarget('t0'), 'p1')
   assert.ok(reloaded.state.nextLabel >= 13, `expected monotonic nextLabel >= 13, got ${reloaded.state.nextLabel}`)
+})
+
+test('createScriptSessionPool never hangs when disposed or aborted during persistent child startup', async () => {
+  const pool = createScriptSessionPool({ maxSessions: 1, idleMs: 60_000 })
+  // Launch a persistent script and dispose immediately before child emits ready.
+  const pending = runIsolatedScript('return "late"', {}, { session: 'boot-race', sessionPool: pool, timeout: 5_000 })
+  pool.dispose()
+  await assert.rejects(
+    () => Promise.race([
+      pending,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('boot-race hung')), 1_500)),
+    ]),
+    /closed|stopped|pool/i,
+  )
+
+  const pool2 = createScriptSessionPool({ maxSessions: 1, idleMs: 60_000 })
+  try {
+    const ac = new AbortController()
+    const aborting = runIsolatedScript('return "aborted"', {}, { session: 'abort-boot', sessionPool: pool2, timeout: 5_000, signal: ac.signal })
+    ac.abort(new Error('user-cancelled-boot'))
+    await assert.rejects(
+      () => Promise.race([
+        aborting,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('abort-boot hung')), 1_500)),
+      ]),
+      /user-cancelled-boot|aborted|closed/i,
+    )
+  } finally {
+    pool2.dispose()
+  }
+})
+
+test('CdpGateway immediately rejects in-flight session commands on detach and target destruction', async () => {
+  const rejected = []
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = (sid, err) => { rejected.push({ sid, code: err?.code }) }
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', loaderId: 'l1', url: 'https://a.test/' } } }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t1', { url: 'https://a.test/' })
+  const rec = gw.getPageRecord('t1')
+  rec.childSessions.set('s-child', { sessionId: 's-child', targetId: 'f-child', frameId: 'f-child', url: 'https://b.test/' })
+
+  fakeTransport.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-child' } })
+  assert.ok(rejected.some(r => r.sid === 's-child' && r.code === BROWSER_ERROR_CODES.TARGET_CLOSED))
+
+  fakeTransport.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't1' } })
+  assert.ok(rejected.some(r => r.sid === 's-t1' && r.code === BROWSER_ERROR_CODES.TARGET_CLOSED))
+})
+
+test('CdpContext attributes noopener popup during active agent action to task cleanup while keeping idle user tabs', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-noopener-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'l1', url: 'https://a.test/' } } }
+    if (method === 'Target.closeTarget') return { success: true }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t-main', { url: 'https://a.test/' })
+  const ctx = createCdpContext({ gateway: gw, botId: 'np-bot', ledgerDir: dir, downloadDir: null })
+  await ctx.initializeLedger()
+
+  // Simulate Bot clicking a target=_blank rel=noopener link (no openerId, during _withAgentAction).
+  await ctx._withAgentAction('t-main', async () => {
+    await gw.attachPage('t-noopener', { url: 'https://docs.test/', openerId: null })
+    gw.emit('pageAttached', { info: { targetId: 't-noopener', url: 'https://docs.test/', openerId: null }, record: gw.getPageRecord('t-noopener') })
+  })
+
+  // Wait past the 350ms active-action grace window, then simulate user opening a tab manually.
+  await new Promise(r => setTimeout(r, 400))
+  await gw.attachPage('t-manual', { url: 'https://manual.test/', openerId: null })
+  gw.emit('pageAttached', { info: { targetId: 't-manual', url: 'https://manual.test/', openerId: null }, record: gw.getPageRecord('t-manual') })
+
+  await new Promise(r => setTimeout(r, 40))
+  const res = await ctx.finishTask({ keep: false })
+  assert.equal(res.closedLabels.length, 1, 'only the noopener popup opened during Bot action should be closed')
+  assert.equal(ctx.pageByTargetId('t-noopener'), undefined, 'Bot-clicked noopener tab must be cleaned up on finishTask')
+  assert.ok(ctx.pageByTargetId('t-manual'), 'manually opened idle tab must survive finishTask')
+})
+
+test('createBrowserGuardProxy with bypassLoopback: false and isHostAllowed blocks loopback CONNECT tunnels with 403', async (t) => {
+  const guard = await createBrowserGuardProxy({
+    env: {},
+    bypassLoopback: false,
+    isHostAllowed: (host) => host !== '127.0.0.1' && host !== 'localhost' && host !== '::1',
+  })
+  t.after(() => guard.close())
+
+  assert.equal(guard.proxy.bypass, '<-loopback>')
+  const proxyPort = Number(new URL(guard.proxy.server).port)
+  const responseHead = await new Promise((resolve, reject) => {
+    const sock = netConnect(proxyPort, '127.0.0.1', () => {
+      sock.write('CONNECT 127.0.0.1:43118 HTTP/1.1\r\nHost: 127.0.0.1:43118\r\n\r\n')
+    })
+    let buf = ''
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      if (buf.includes('\r\n\r\n')) { sock.destroy(); resolve(buf) }
+    })
+    sock.on('error', reject)
+    sock.on('end', () => resolve(buf))
+  })
+  assert.match(responseHead, /^HTTP\/1\.1 403 Forbidden/u)
 })

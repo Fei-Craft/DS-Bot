@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { WebSocketServer } from 'ws'
 import { BROWSER_ERROR_CODES } from '../../src/host/browser/cdp/errors.js'
 import { openBotBrowser } from '../../src/host/browser/session.js'
 import { createNativeCdpBrowserFetch } from '../../web-fetch.js'
@@ -75,6 +76,11 @@ async function startFixtureServers() {
         <input id="disabled-pass" type="password" disabled aria-label="Disabled passcode">
         <input id="hijack-pass" type="password" aria-label="Hijack passcode" onfocus="document.getElementById('public-box').focus()">
         <input id="zero-opacity-check" type="checkbox" aria-label="Hidden visual toggle" style="opacity:0;width:16px;height:16px">
+        <fieldset disabled>
+          <legend><input id="legend-input" type="text" aria-label="Legend field"></legend>
+          <input id="fieldset-disabled-input" type="text" aria-label="Disabled fieldset field">
+        </fieldset>
+        <div id="rich-editor" contenteditable="true" role="textbox" aria-label="Rich editor" style="min-height:24px;border:1px solid #999"><img alt="old-attachment" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></div>
         <div id="shadow-host"><span>Slotted Submit</span></div>
         <p id="result">none</p>
         <iframe id="cross-frame" src="${oopifOrigin}/" width="320" height="120" style="border:1px solid #ccc;display:block;margin-top:8px"></iframe>
@@ -102,7 +108,22 @@ async function startFixtureServers() {
 
     if (pathname === '/page-b') {
       sendHtml(`<!doctype html><html><head><title>Page B</title></head><body>
-        <main><h1>Arrived Page B</h1><button id="b-btn">Second Page Button</button></main>
+        <main><h1 id="top-b">Arrived Page B</h1><button id="b-btn">Second Page Button</button><section id="sec-b">Section B</section></main>
+      </body></html>`)
+      return
+    }
+
+    if (pathname === '/strict-csp') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy': "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'",
+      })
+      res.end(`<!doctype html><html><head><title>Strict CSP</title></head><body>
+        <form method="get" action="/page-b">
+          <input name="q" aria-label="CSP query">
+          <button type="submit">CSP Submit</button>
+        </form>
       </body></html>`)
       return
     }
@@ -224,6 +245,21 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
   assert.doesNotMatch(afterBlindGuards, /LEAK_DISABLED|LEAK_READONLY|LEAK_HIJACK/u, 'blindFill must never leak secret into previously focused field')
   assert.match(afterBlindGuards, /public-safe/u)
 
+  // First-legend input inside <fieldset disabled> MUST remain editable, while non-legend fieldset input rejects disabled.
+  const legendRef = /Legend field[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterBlindGuards)?.[1]
+  const fsDisabledRef = /Disabled fieldset field[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterBlindGuards)?.[1]
+  const richRef = /Rich editor[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterBlindGuards)?.[1]
+  assert.ok(legendRef && fsDisabledRef && richRef, `expected legend/fieldset/rich refs in:\n${afterBlindGuards}`)
+  await session.type(legendRef, 'legend-ok')
+  await assert.rejects(() => session.blindFill(fsDisabledRef, 'NOPE'), err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED)
+
+  // Rich-text contenteditable containing only an <img> attachment must clear the <img> when filled.
+  await session.type(richRef, 'fresh-text')
+  const afterRich = await session.snapshotText()
+  assert.match(afterRich, /legend-ok/u)
+  assert.match(afterRich, /fresh-text/u)
+  assert.doesNotMatch(afterRich, /old-attachment/u, 'fill must remove prior <img> child inside contenteditable')
+
   // 4b. browser_exec findRef() can find and click a below-the-fold ref not in the default viewport snapshot.
   const belowScriptRes = await session.runScript(`
     const ref = await findRef('Below Fold Action', 'button');
@@ -233,6 +269,22 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
     return full.includes('BELOW_CLICKED') ? 'BELOW_OK' : 'MISSING';
   `)
   assert.equal(belowScriptRes, 'BELOW_OK')
+
+  // 4c. Strict CSP (script-src 'none') must NOT fail evaluateOnNode with EvalError.
+  await session.open(`${baseUrl}/strict-csp`)
+  const cspSnap = await session.snapshotText()
+  const cspInputRef = /CSP query[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(cspSnap)?.[1]
+  const cspBtnRef = /CSP Submit[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(cspSnap)?.[1]
+  assert.ok(cspInputRef && cspBtnRef)
+  await session.type(cspInputRef, 'csp-clean')
+  await session.click(cspBtnRef)
+  const afterCsp = await session.snapshotText()
+  assert.match(afterCsp, /Arrived Page B/u)
+
+  // 4d. Same-document #hash navigation completes immediately without 15s timeout stall.
+  const hashStart = Date.now()
+  await session.open(`${baseUrl}/page-b#sec-b`)
+  assert.ok(Date.now() - hashStart < 4_000, 'same-document #hash navigation must complete promptly')
 
   // 5. Stale ref tombstone after navigation (strictly rejects old ref, never fuzzy-clicks).
   const oldRef = /button "Top Button"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
@@ -317,8 +369,92 @@ test('web-fetch Tier 2B uses pure native CDP without playwright-core', async (t)
   assert.match(fallbackRes.body.content, /Hydrated Native CDP Content/u)
 })
 
-test('WS_GUARD_INIT_SCRIPT resists global fetch tampering and blocks non-HTTP/IMDS WebSockets', async (t) => {
+test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMDS, preserves binaryType/instanceof, and respects strict connect-src CSP + pac-only workers', async (t) => {
   const srv = createServer((req, res) => {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    const port = srv.address().port
+    if (pathname === '/csp-binary') {
+      // Strict connect-src allows ONLY pinned-ok.example & rebind-meta.example WS (NO 'self'!),
+      // verifying GuardedWebSocket preserves binaryType='arraybuffer', instanceof WebSocket,
+      // and falls through to IP-pinned guardProxy (allowing pinned-ok while still blocking rebind-meta!).
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': `default-src 'self' 'unsafe-inline'; connect-src ws://pinned-ok.example:${port} ws://rebind-meta.example:${port}`,
+      })
+      res.end(`<!doctype html><html><head><title>CSP Binary WS</title></head><body>
+        <p id="csp-ws">pending</p>
+        <script>
+          (async () => {
+            const okRes = await new Promise(resolve => {
+              const ws = new WebSocket('ws://pinned-ok.example:${port}/bin');
+              const isInst = ws instanceof WebSocket;
+              ws.binaryType = 'arraybuffer';
+              const savedBt = ws.binaryType;
+              const onMsg = (e) => {
+                const isBuf = e.data instanceof ArrayBuffer;
+                const txt = isBuf ? new TextDecoder().decode(new Uint8Array(e.data)) : 'not-ab';
+                ws.removeEventListener('message', onMsg);
+                ws.close();
+                resolve([isInst, savedBt, isBuf, txt].join(':'));
+              };
+              ws.addEventListener('message', onMsg);
+              ws.onclose = () => resolve('closed-early');
+            });
+            const blockedRes = await new Promise(resolve => {
+              const ws = new WebSocket('ws://rebind-meta.example:${port}/bin');
+              ws.onopen = () => { ws.close(); resolve('open'); };
+              ws.onclose = () => resolve('blocked');
+            });
+            document.getElementById('csp-ws').textContent = okRes + '|' + blockedRes;
+          })();
+        </script>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/pac-worker') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>PAC Worker Guard</title></head><body>
+        <p id="pac-out">pending</p>
+        <script>
+          const code = \`
+            (async () => {
+              const fRes = await fetch('http://169.254.169.254/latest/meta-data/').then(() => 'fetched', () => 'fetch-blocked');
+              const probeWs = (u) => new Promise(resolve => {
+                const ws = new WebSocket(u);
+                ws.onopen = () => { ws.close(); resolve('open'); };
+                ws.onclose = e => resolve('ws-close:' + e.code);
+              });
+              const w1 = await probeWs('ws://169.254.169.254/ws');
+              const w2 = await probeWs('ws://rebind-meta.example/ws');
+              const w3 = await probeWs('http://169.254.169.254/ws');
+              postMessage([fRes, w1, w2, w3].join('|'));
+            })();
+          \`;
+          const w = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+          w.onmessage = (e) => { w.terminate(); document.getElementById('pac-out').textContent = e.data; };
+        </script>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/fetch-csp-ws') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': `default-src 'self' 'unsafe-inline'; connect-src ws://127.0.0.1:${port}`,
+      })
+      res.end(`<!doctype html><html><head><title>Fetch CSP Binary WS</title></head><body>
+        <div id="app">loading</div>
+        <script>
+          const ws = new WebSocket('ws://127.0.0.1:${port}/bin');
+          ws.binaryType = 'arraybuffer';
+          ws.onmessage = (e) => {
+            const text = e.data instanceof ArrayBuffer ? new TextDecoder().decode(new Uint8Array(e.data)) : 'WRONG_BLOB';
+            document.getElementById('app').innerHTML = '<h1>' + text + '</h1>';
+            ws.close();
+          };
+        </script>
+      </body></html>`)
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(`<!doctype html><html><head><title>WS Guard Hardening</title></head><body>
       <p id="ws-hard">pending</p>
@@ -338,34 +474,87 @@ test('WS_GUARD_INIT_SCRIPT resists global fetch tampering and blocks non-HTTP/IM
           const r2 = await probe(WebSocket, 'ws://168.63.129.16/ws');
           const r3 = await probe(WebSocket, 'ws://100.100.100.200/ws');
           const r4 = await probe(WebSocket, 'ws://[fe80::1]/ws');
+          const r5 = await probe(WebSocket, 'http://169.254.169.254/ws');
+          const r6 = await probe(WebSocket, 'http://rebind-meta.example/ws');
           const frameWS = document.getElementById('blank-frame').contentWindow.WebSocket;
-          const r5 = await probe(frameWS, 'ws://external.example/ws');
-          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5].join('|');
+          const r7 = await probe(frameWS, 'ws://external.example/ws');
+          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5, r6, r7].join('|');
         })();
       </script>
     </body></html>`)
   })
+  const wss = new WebSocketServer({ noServer: true })
+  srv.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.send(Buffer.from('BIN_WS_HYDRATED', 'utf8'))
+    })
+  })
   await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
   const port = srv.address().port
   const dir = mkdtempSync(join(tmpdir(), 'dsb-ws-hard-'))
+  const dirPac = mkdtempSync(join(tmpdir(), 'dsb-ws-pac-'))
   let session = null
+  let pacSession = null
   t.after(async () => {
     await session?.close().catch(() => {})
+    await pacSession?.close().catch(() => {})
+    wss.close()
     await closeHttpServer(srv)
     rmSync(dir, { recursive: true, force: true })
+    rmSync(dirPac, { recursive: true, force: true })
   })
+
+  const dnsLookup = async (host) => host === 'rebind-meta.example'
+    ? [{ address: '169.254.169.254', family: 4 }]
+    : [{ address: '127.0.0.1', family: 4 }]
 
   session = await openBotBrowser({
     botId: 'ws-hard',
     profileRoot: dir,
     headless: true,
-    dnsLookup: async (host) => host === 'rebind-meta.example'
-      ? [{ address: '169.254.169.254', family: 4 }]
-      : [{ address: '127.0.0.1', family: 4 }],
+    dnsLookup,
     ...browserOptions,
   })
 
   await session.open(`http://127.0.0.1:${port}/`)
-  const snap = await session.snapshotText({ waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008', waitMs: 5_000 })
-  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008/)
+  const snap = await session.snapshotText({
+    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008',
+    waitMs: 5_000,
+  })
+  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008/)
+
+  // Strict connect-src CSP + binaryType='arraybuffer' + instanceof WebSocket + guardProxy blocking rebind-meta.
+  await session.open(`http://127.0.0.1:${port}/csp-binary`)
+  const cspSnap = await session.snapshotText({
+    waitFor: 'true:arraybuffer:true:BIN_WS_HYDRATED|blocked',
+    waitMs: 5_000,
+  })
+  assert.match(cspSnap, /true:arraybuffer:true:BIN_WS_HYDRATED\|blocked/)
+
+  // pac-only mode (no guardProxy): browser-level Fetch.enable + worker pre-execution guard blocks Worker HTTP & WS SSRF.
+  pacSession = await openBotBrowser({
+    botId: 'ws-pac',
+    profileRoot: dirPac,
+    headless: true,
+    dnsLookup,
+    detectSystemProxy: async () => ({ kind: 'pac-only' }),
+    ...browserOptions,
+  })
+  await pacSession.open(`http://127.0.0.1:${port}/pac-worker`)
+  const pacSnap = await pacSession.snapshotText({
+    waitFor: 'fetch-blocked|ws-close:1008|ws-close:1008|ws-close:1008',
+    waitMs: 5_000,
+  })
+  assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008/)
+
+  // Native CDP web-fetch Tier 2B with strict connect-src CSP + binary ArrayBuffer WebSocket.
+  const fetcher = createNativeCdpBrowserFetch({
+    ...(browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {}),
+  })
+  const fetchRes = await fetcher(
+    { url: `http://127.0.0.1:${port}/fetch-csp-ws`, timeoutMs: 20_000, maxBodyChars: 100_000 },
+    AbortSignal.timeout(25_000),
+  )
+  assert.ok(fetchRes && fetchRes.body)
+  assert.match(fetchRes.body.content, /BIN_WS_HYDRATED/u)
 })

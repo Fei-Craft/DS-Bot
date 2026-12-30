@@ -45,8 +45,10 @@ export class CdpGateway extends EventEmitter {
   #isolatedWorlds = new Map() // `${sessionId}:${frameId}:${loaderId}` -> executionContextId
   #openDialogs = new Map() // targetId -> { type, message, url, defaultPrompt, hasBrowserHandler, sessionId, openedAt }
   #attachingPages = new Map() // targetId -> Promise<record>
+  #workerSessions = new Map() // sessionId -> { targetId, parentSessionId, type, url }
   #browserAutoAttach = false
   #onNavigationGuard = null
+  #onWorkerGuard = null
 
   /**
    * @param {import('./transport.js').CdpTransport} transport
@@ -70,6 +72,7 @@ export class CdpGateway extends EventEmitter {
     transport.on('disconnected', err => {
       this.#isolatedWorlds.clear()
       this.#openDialogs.clear()
+      this.#workerSessions.clear()
       this.emit('disconnected', err)
     })
   }
@@ -79,6 +82,14 @@ export class CdpGateway extends EventEmitter {
 
   setNavigationGuard(fn) {
     this.#onNavigationGuard = fn
+  }
+
+  setWorkerGuard(fn) {
+    this.#onWorkerGuard = fn
+  }
+
+  getWorkerSession(sessionId) {
+    return this.#workerSessions.get(sessionId) ?? null
   }
 
   getOpenDialog(targetId) {
@@ -130,7 +141,9 @@ export class CdpGateway extends EventEmitter {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
-        filter: [{ type: 'page' }],
+        filter: typeof this.#onWorkerGuard === 'function'
+          ? [{ type: 'page' }, { type: 'shared_worker' }, { type: 'service_worker' }]
+          : [{ type: 'page' }],
       })
       this.#browserAutoAttach = true
     } catch {
@@ -552,15 +565,29 @@ export class CdpGateway extends EventEmitter {
   #cleanupTarget(targetId) {
     const record = this.#pageSessions.get(targetId)
     if (!record) return
+    const closedErr = new BrowserEngineError(
+      BROWSER_ERROR_CODES.TARGET_CLOSED,
+      `Target ${targetId} closed while CDP command was in flight.`,
+      { retryability: 'transient' },
+    )
     this.#pageSessions.delete(targetId)
     this.#openDialogs.delete(targetId)
     this.#sessionToTarget.delete(record.sessionId)
     this.#invalidateIsolatedWorldsFor(record.sessionId)
+    this.#transport.rejectSessionPending?.(record.sessionId, closedErr)
     this.#transport.forgetSession(record.sessionId)
     for (const childId of record.childSessions.keys()) {
       this.#sessionToTarget.delete(childId)
       this.#invalidateIsolatedWorldsFor(childId)
+      this.#transport.rejectSessionPending?.(childId, closedErr)
       this.#transport.forgetSession(childId)
+    }
+    for (const [workerSessionId, info] of Array.from(this.#workerSessions.entries())) {
+      if (info.parentSessionId === record.sessionId || record.childSessions.has(info.parentSessionId)) {
+        this.#workerSessions.delete(workerSessionId)
+        this.#transport.rejectSessionPending?.(workerSessionId, closedErr)
+        this.#transport.forgetSession(workerSessionId)
+      }
     }
   }
 
@@ -575,7 +602,16 @@ export class CdpGateway extends EventEmitter {
       if (detachedSessionId) {
         const ownerTargetId = this.#sessionToTarget.get(detachedSessionId)
         this.#sessionToTarget.delete(detachedSessionId)
+        this.#workerSessions.delete(detachedSessionId)
         this.#invalidateIsolatedWorldsFor(detachedSessionId)
+        this.#transport.rejectSessionPending?.(
+          detachedSessionId,
+          new BrowserEngineError(
+            BROWSER_ERROR_CODES.TARGET_CLOSED,
+            `CDP session ${detachedSessionId} detached while command was in flight.`,
+            { retryability: 'transient' },
+          ),
+        )
         this.#transport.forgetSession(detachedSessionId)
         if (ownerTargetId) {
           const record = this.#pageSessions.get(ownerTargetId)
@@ -733,7 +769,8 @@ export class CdpGateway extends EventEmitter {
       || method === 'Network.webSocketCreated'
       || method === 'Fetch.requestPaused'
       || method === 'Page.loadEventFired'
-      || method === 'Page.domContentEventFired') {
+      || method === 'Page.domContentEventFired'
+      || method === 'Page.navigatedWithinDocument') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
       this.emit(method, { ...params, targetId, sessionId })
     }
@@ -820,6 +857,28 @@ export class CdpGateway extends EventEmitter {
         if (waiting) {
           await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {})
         }
+        return
+      }
+      if (typeof this.#onWorkerGuard === 'function'
+        && (info.type === 'worker' || info.type === 'shared_worker' || info.type === 'service_worker')) {
+        this.#workerSessions.set(childSessionId, {
+          targetId: info.targetId,
+          parentSessionId: parentSessionId ?? null,
+          type: info.type,
+          url: info.url || '',
+        })
+        const workerCmds = [
+          this.#onWorkerGuard(info, childSessionId).catch(() => {}),
+        ]
+        if (waiting) {
+          workerCmds.push(
+            this.#transport.send('Runtime.runIfWaitingForDebugger', {}, {
+              sessionId: childSessionId,
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}),
+          )
+        }
+        await Promise.all(workerCmds)
         return
       }
       await resumeAndDetach()

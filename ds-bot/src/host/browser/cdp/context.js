@@ -14,11 +14,6 @@ import { ElementResolver } from './resolver.js'
 import { ActionDispatcher } from './actions.js'
 import { PageLedgerStore } from './ledger.js'
 
-const ACTIVE_WRITE_TARGET_FN = `function(fnSource, arg) {
-  const fn = eval('(' + fnSource + ')');
-  return fn(this, arg);
-}`
-
 function buildCdpRequestObject(entry, { frameFor }) {
   const reqObj = {
     requestId: entry.requestId,
@@ -152,17 +147,18 @@ export class CdpPage extends EventEmitter {
   }
 
   async goto(url, options = {}) {
-    this.#context._markAgentAction(this.#targetId)
-    this.#lastNavServerAddr = null
-    await this.#context.actions.navigate(this.#targetId, url, {
-      timeoutMs: options.timeout ?? 30_000,
-      waitUntil: options.waitUntil ?? 'domcontentloaded',
+    return this.#context._withAgentAction(this.#targetId, async () => {
+      this.#lastNavServerAddr = null
+      await this.#context.actions.navigate(this.#targetId, url, {
+        timeoutMs: options.timeout ?? 30_000,
+        waitUntil: options.waitUntil ?? 'domcontentloaded',
+      })
+      const addr = this.#lastNavServerAddr
+      return {
+        url: () => this.url(),
+        serverAddr: async () => addr,
+      }
     })
-    const addr = this.#lastNavServerAddr
-    return {
-      url: () => this.url(),
-      serverAddr: async () => addr,
-    }
   }
 
   #notifyLoadWaiters() {
@@ -249,11 +245,14 @@ export class CdpPage extends EventEmitter {
   }
 
   async evaluateOnNode(resolved, fn, arg) {
+    // Pass fn directly as CDP Runtime.callFunctionOn functionDeclaration (never eval()),
+    // so strict-CSP pages omitting 'unsafe-eval' execute cleanly inside the isolated world.
+    const declaration = `function(arg) { return (${fn.toString()}).call(this, this, arg); }`
     return this.#context.gateway.callFunctionOnNode(
       this.#targetId,
       resolved.backendNodeId,
-      ACTIVE_WRITE_TARGET_FN,
-      [fn.toString(), arg],
+      declaration,
+      [arg],
       { sessionId: resolved.sessionId, frameId: resolved.frameId, awaitPromise: false },
     )
   }
@@ -264,43 +263,35 @@ export class CdpPage extends EventEmitter {
   }
 
   async clickTarget(resolved) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.click(this.#targetId, resolved)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.click(this.#targetId, resolved))
   }
 
   async hoverTarget(resolved) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.hover(this.#targetId, resolved)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.hover(this.#targetId, resolved))
   }
 
   async fillTarget(resolved, text) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.fill(this.#targetId, resolved, text)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.fill(this.#targetId, resolved, text))
   }
 
   async blindFillTarget(resolved, secretText) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.blindFill(this.#targetId, resolved, secretText)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.blindFill(this.#targetId, resolved, secretText))
   }
 
   async selectTarget(resolved, values) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.select(this.#targetId, resolved, values)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.select(this.#targetId, resolved, values))
   }
 
   async uploadTarget(resolved, files) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.upload(this.#targetId, resolved, files)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.upload(this.#targetId, resolved, files))
   }
 
   async pressKey(keyName, opts) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.pressKey(this.#targetId, keyName, opts)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKey(this.#targetId, keyName, opts))
   }
 
   async pressKeyOnNode(resolved, keyName) {
-    this.#context._markAgentAction(this.#targetId)
-    return this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName)
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName))
   }
 
   async scroll(direction) {
@@ -500,6 +491,8 @@ export class CdpContext extends EventEmitter {
   #pendingPopups = new Map() // targetId -> { page, openerId, info, commitPromise, resolveCommit }
   #agentCreatedTargets = new Set() // targetIds explicitly created by newPage()
   #agentDrivingTargets = new Map() // targetId -> expiresAt timestamp (ms)
+  #inFlightAgentActions = 0
+  #lastAgentActionEndedAt = 0
   #downloads = new Map() // guid -> { guid, url, suggestedFilename, savePath, donePromise, resolveDone, rejectDone, state, targetId }
   #closed = false
   #closingPromise = null
@@ -571,10 +564,25 @@ export class CdpContext extends EventEmitter {
     if (targetId) this.#agentDrivingTargets.set(targetId, Date.now() + windowMs)
   }
 
+  async _withAgentAction(targetId, fn) {
+    this._markAgentAction(targetId)
+    this.#inFlightAgentActions += 1
+    try {
+      return await fn()
+    } finally {
+      this.#inFlightAgentActions = Math.max(0, this.#inFlightAgentActions - 1)
+      this.#lastAgentActionEndedAt = Date.now()
+    }
+  }
+
   #isAgentDriving(targetId) {
     if (!targetId) return false
     const until = this.#agentDrivingTargets.get(targetId)
     return typeof until === 'number' && Date.now() <= until
+  }
+
+  #isAgentActionRecentlyActive(graceMs = 350) {
+    return this.#inFlightAgentActions > 0 || (this.#lastAgentActionEndedAt > 0 && (Date.now() - this.#lastAgentActionEndedAt) <= graceMs)
   }
 
   async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
@@ -688,6 +696,7 @@ export class CdpContext extends EventEmitter {
       const openerId = info.openerId ?? pending?.openerId ?? null
       const attributedToAgent = this.#agentCreatedTargets.has(info.targetId)
         || (Boolean(openerId) && this.#isAgentDriving(openerId))
+        || (!openerId && this.#isAgentActionRecentlyActive())
       void this.#syncLedgerSingle(info.targetId, {
         url: info.url || page.url(),
         openedBy: attributedToAgent ? 'agent' : 'unknown',

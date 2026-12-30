@@ -2088,6 +2088,7 @@ export class BotViews {
       'Browser.cancelDownload',
       'Browser.setDownloadBehavior',
       'Page.setDownloadBehavior',
+      'Runtime.runIfWaitingForDebugger',
     ])
     const handleMessage = async raw => {
       if (!isActive()) return
@@ -2232,14 +2233,17 @@ export class BotViews {
     }
     socket.on('message', raw => {
       if (!isActive()) return
-      let parsedMethod = ''
+      let parsedMsg = null
       try {
-        const msg = JSON.parse(raw.toString())
-        parsedMethod = typeof msg?.method === 'string' ? msg.method : ''
+        parsedMsg = JSON.parse(raw.toString())
       } catch {
         return
       }
-      if (OUT_OF_BAND_METHODS.has(parsedMethod)) {
+      const parsedMethod = typeof parsedMsg?.method === 'string' ? parsedMsg.method : ''
+      const isChildDetach = parsedMethod === 'Target.detachFromTarget'
+        && typeof parsedMsg?.params?.sessionId === 'string'
+        && Boolean(sessions.get(parsedMsg.params.sessionId)?.nativeId)
+      if (OUT_OF_BAND_METHODS.has(parsedMethod) || isChildDetach) {
         void handleMessage(raw).catch(() => {})
         return
       }
