@@ -11,8 +11,8 @@
 import { createDecipheriv, randomBytes } from 'node:crypto'
 import { chunkMarkdown } from '../format.js'
 import {
-  createChatQueue, detectImageMediaType, discardBody, FILE_LIMIT, IMAGE_LIMIT,
-  isHttpUrl, mediaSignal, readCappedBytes,
+  createChatQueue, detectImageMediaType, discardBody, fetchTrustedMedia,
+  FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, isTrustedUrl, mediaSignal, readCappedBytes,
 } from './media.js'
 import { retryDelay } from './retry.js'
 // `ws` is unconditional here even in tests: the gateway matches Connection /
@@ -60,6 +60,12 @@ const TRANSIENT_SEND_ERRCODES = new Set([-1, 45009, 45011])
 const delivered = new WeakMap()
 
 const socketUrl = env => String(env.config?.gateway ?? env.config?.api ?? WSS).replace(/\/+$/, '')
+const TRUSTED_MEDIA_HOSTS = /(^|\.)(qpic\.cn|qq\.com|wecom\.work|myqcloud\.com)$/i
+
+const isTrustedWecomMediaUrl = (raw, env) => isTrustedUrl(raw, {
+  hosts: TRUSTED_MEDIA_HOSTS,
+  customBases: [env?.config?.cdn, env?.config?.api, env?.config?.gateway],
+})
 // Keep the cause on screen: a refused handshake reports its HTTP status here.
 const socketError = (error) => {
   const code = error?.code ?? error?.cause?.code
@@ -784,13 +790,23 @@ async function downloadMedium(medium, env, limit, signal) {
     env.log?.warn?.('ds-bot im: wecom media has invalid URL, skipped')
     return undefined
   }
-  const response = await env.fetch(url, { signal: mediaSignal(signal) })
+  const sig = mediaSignal(signal)
+  const fetched = await fetchTrustedMedia(url, {
+    fetch: env.fetch,
+    signal: sig,
+    isTrusted: candidate => isTrustedWecomMediaUrl(candidate, env),
+  })
+  if (fetched.rejected !== undefined) {
+    env.log?.warn?.('ds-bot im: wecom media from untrusted URL (%s), skipped', fetched.rejected)
+    return undefined
+  }
+  const { response } = fetched
   if (!response.ok) {
     await discardBody(response)
     env.log?.warn?.('ds-bot im: wecom media download answered %s', response.status)
     return undefined
   }
-  const got = await readCappedBytes(response, limit)
+  const got = await readCappedBytes(response, limit, sig)
   if (got.overLimit) throw Object.assign(new Error('over the media cap'), { overLimit: true })
   if (got.bytes === undefined || got.bytes.length === 0) return undefined
   const key = Buffer.from(String(medium.aeskey ?? ''), 'base64')

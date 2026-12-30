@@ -9,7 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
+import { FILE_TABS_MAX, NEW_WORKER, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -198,13 +198,35 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           : state.view === 'browser' && snap.byId[id] === undefined ? 'details'
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
-                : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
-                    : state.view
+                : state.view === 'worker' && !(state.workerTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.id === state.worker) ? 'details'
+                  : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
+                    : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                      : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
     showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    openWorker: (sessionId, { id, title }) => {
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const own = state.workerTabs?.[subject] ?? []
+        return {
+          ...state, inbox: false, details: sessionId, view: 'worker', worker: id, renaming: false, tab: null, panelYield: yieldTo(state, 'worker'),
+          workerTabs: own.some(tab => tab.id === id) ? state.workerTabs : { ...state.workerTabs, [subject]: [...own, { id, title }] },
+        }
+      })
+    },
+    // Closing the one on show goes back to the list.
+    closeWorker: (sessionId, id) => {
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const rest = (state.workerTabs?.[subject] ?? []).filter(tab => tab.id !== id)
+        return {
+          ...state, workerTabs: { ...state.workerTabs, [subject]: rest },
+          ...(state.view === 'worker' && state.worker === id && subjectOf(roster.getSnapshot(), state.details) === subject ? { view: 'details', tab: 'workers', worker: null } : {}),
+        }
+      })
+    },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
@@ -397,10 +419,28 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call('set-all-work-mode', { workMode, changeWorkMode })),
+    // The tab that held the order becomes the Worker it started.
+    startWorker: async (sessionId, botId, order) => {
+      const worker = await after(call('worker-start', { botId, ...order }))
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const own = state.workerTabs?.[subject] ?? []
+        if (!own.some(tab => tab.id === NEW_WORKER)) return state
+        const shown = state.worker === NEW_WORKER && subjectOf(roster.getSnapshot(), state.details) === subject
+        return {
+          ...state, ...(shown ? { worker: worker.id } : {}),
+          workerTabs: { ...state.workerTabs, [subject]: own.some(tab => tab.id === worker.id)
+            ? own.filter(tab => tab.id !== NEW_WORKER)
+            : own.map(tab => (tab.id === NEW_WORKER ? { id: worker.id, title: worker.title } : tab)) },
+        }
+      })
+      return worker
+    },
     sendWorker: (botId, workerId, message, revision, roomId) => after(call('worker-send', { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
     stopWorker: (botId, workerId, revision, roomId) => after(call('worker-stop', { botId, workerId, revision, roomId })),
     inspectWorker: (botId, workerId, roomId) => call('worker-inspect', { botId, workerId, roomId }),
-    workerPage: (botId, roomId, before) => call('worker-page', { botId, roomId, before }),
+    workerPage: (botId, roomId, before, workerId) => call('worker-page', { botId, roomId, before, workerId }),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     resumeWork: id => after(call('resume-work', { id })),
@@ -481,8 +521,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs }
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
@@ -653,6 +693,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneRemove: id => after(call('phone-remove', { id })),
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
+    phoneAuthStart: () => after(call('phone-auth-start')),
+    phoneAuthCancel: () => after(call('phone-auth-cancel')),
+    phoneAuthSignOut: () => after(call('phone-auth-signout')),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
       provider,
@@ -1296,22 +1339,24 @@ export function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call('browser-takeover', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
-      browserStop: bridge.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call('browser-stop', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
-        await bridge.views.hold(botId, false)
+        await bridge.views?.hold?.(botId, false)
         return result
-      } : undefined,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
@@ -1677,6 +1722,7 @@ export function assembleTeamActions({
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
 
   const actions = {}
+  let changesOpenSeq = 0
   const sharedActions = {
     ...baseActions,
     ...storeActions,
@@ -1698,6 +1744,12 @@ export function assembleTeamActions({
       const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()
+    },
+    // The panel as it was left: the same tab in front, the others beside it.
+    openPanel: (id) => {
+      const { view = 'details', side = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {}
+      const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
+      ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
     },
     toggleDetails: (id, force) => {
       browserCtrl.cancelPendingOpen?.()
@@ -1722,12 +1774,13 @@ export function assembleTeamActions({
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'
         || typeof changes.sessionId !== 'string'
-        || !Number.isInteger(changes.seq)
-        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
-      let available = false
-      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice(t('These changes are no longer available')); return }
-      await host.openChanges?.(changes, actions)
+        || !Number.isInteger(changes.seq)) return
+      const seq = ++changesOpenSeq
+      const place = nav.actions.navSeq()
+      const current = () => seq === changesOpenSeq && place === nav.actions.navSeq()
+      host.cancelChanges?.()
+      const { openChanges } = await import('../changes-open.js')
+      await openChanges(changes, { current, call, actions, host })
     },
 
     steerQueued: async (sessionId) => {
@@ -1762,6 +1815,8 @@ export function assembleTeamActions({
     },
     setSurface: (mode) => {
       browserCtrl.cancelPendingOpen?.()
+      changesOpenSeq += 1
+      host.cancelChanges?.()
       return host.setSurface?.(mode, { actions })
     },
 

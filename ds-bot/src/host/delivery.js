@@ -827,7 +827,7 @@ export function install(rt) {
             timings.injectMs = elapsedSince(injectStartedAt)
 
             if (enqueued && typeof ctx.sessions?.flush === 'function') {
-              await boundedDispatchStage(
+              const flushed = await boundedDispatchStage(
                 () => ctx.sessions.flush(agent.session),
                 'session flush',
                 targetSessionId,
@@ -873,6 +873,12 @@ export function install(rt) {
                   },
                 },
               )
+              if (flushed === false) {
+                throw Object.assign(
+                  new Error(`Session flush for ${targetSessionId} returned false`),
+                  { code: 'session/flush-failed', delivered: true, sessionId: targetSessionId },
+                )
+              }
             } else {
               timings.flushMs = 0
             }
