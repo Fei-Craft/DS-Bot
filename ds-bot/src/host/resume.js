@@ -1167,6 +1167,9 @@ export function install(rt) {
         // Group-relay-managed room_call / room_caller works are reconciled via `groups.js` (`settleRoomBatches`),
         // never requeued into raw `dsh-adapter` dispatch bypassing `group_relay`.
         if (work.kind === 'room_work' && work.originKind === 'group') continue
+        // Remote W# work is driven by a host-plugin provider; provider-mount recovery resumes or
+        // closes it. Never settle it here as a missing local session.
+        if (work.executionKind === 'remote') continue
         // Works already owned by an active in-process `dsh-adapter` claim are live dispatches
         // from this process, not interrupted leftovers from a previous process.
         if (rt.hasActiveWorkClaim?.(work.workId, work.claimToken) === true) {

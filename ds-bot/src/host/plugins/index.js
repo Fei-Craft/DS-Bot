@@ -1624,6 +1624,76 @@ export function install(rt) {
     return false
   }
 
+  // Remote delegate target providers (host-plugin extension point). A host plugin registers a
+  // provider so `delegate_work` can resolve targets outside the local roster; every remote
+  // detail (transport, tokens, reconnect, audit) stays with the provider. The core only keeps a
+  // synthetic target id, a remote W# and settled results.
+  const delegateProviders = new Map()
+
+  function normaliseDelegateTarget(providerId, target) {
+    if (!target || typeof target !== 'object') return undefined
+    const serverId = typeof target.serverId === 'string' && target.serverId.trim() !== '' ? target.serverId.trim() : providerId
+    const remoteBotId = String(target.remoteBotId ?? target.id ?? '').trim()
+    const name = String(target.name ?? '').trim()
+    if (remoteBotId === '' || name === '') return undefined
+    return {
+      kind: 'remote',
+      id: `remote:${serverId}:${remoteBotId}`,
+      name,
+      providerId,
+      serverId,
+      remoteBotId,
+    }
+  }
+
+  function registerDelegateProvider(pluginId, provider) {
+    if (!provider || typeof provider !== 'object') throw new TypeError('Delegate provider must be an object.')
+    for (const method of ['resolve', 'submit', 'watch', 'cancel']) {
+      if (typeof provider[method] !== 'function') {
+        throw new TypeError(`Delegate provider requires a ${method}() function.`)
+      }
+    }
+    delegateProviders.set(pluginId, provider)
+    // Mount/restart recovery: resume unfinished remote W# for this provider (core watches with
+    // `resume:true`; never resubmits) and close ones that never recorded a remoteRunId.
+    if (typeof rt.recoverRemoteWorks === 'function') {
+      queueMicrotask(() => {
+        void Promise.resolve()
+          .then(() => rt.recoverRemoteWorks(pluginId))
+          .catch(error => rt.warn?.('ds-bot: remote delegate recovery failed: %s', error?.message ?? error))
+      })
+    }
+    return () => {
+      if (delegateProviders.get(pluginId) === provider) delegateProviders.delete(pluginId)
+    }
+  }
+
+  async function resolveDelegateTarget(name) {
+    const wanted = String(name ?? '').trim()
+    if (wanted === '') return undefined
+    for (const [providerId, provider] of delegateProviders.entries()) {
+      let hit
+      try { hit = await provider.resolve(wanted) } catch { continue }
+      const target = normaliseDelegateTarget(providerId, hit)
+      if (target !== undefined) return target
+    }
+    return undefined
+  }
+
+  async function listDelegateTargets() {
+    const targets = []
+    for (const [providerId, provider] of delegateProviders.entries()) {
+      if (typeof provider.listTargets !== 'function') continue
+      let raw
+      try { raw = await provider.listTargets() } catch { continue }
+      for (const item of Array.isArray(raw) ? raw : []) {
+        const target = normaliseDelegateTarget(providerId, item)
+        if (target !== undefined) targets.push(target)
+      }
+    }
+    return targets
+  }
+
   // Shared host builder used by both async `mountNativeDescriptor` and sync `mountBuiltinSlotSync`.
   function createPluginHost(descriptor, slotOverride = null) {
     const ownedTools = new Set()
@@ -1683,6 +1753,18 @@ export function install(rt) {
       pluginDataDir(botId) {
         const safePlugin = descriptor.id.replace(/[^a-z0-9._-]/gi, '_')
         return botId ? join(rt.home, 'plugin-data', safePlugin, String(botId)) : join(rt.home, 'plugin-data', safePlugin)
+      },
+      registerDelegateProvider(provider) {
+        const remove = registerDelegateProvider(descriptor.id, provider)
+        disposers.push(remove)
+        return remove
+      },
+      async resolveSecret(name) {
+        if (typeof name !== 'string' || name.trim() === '') {
+          throw Object.assign(new Error('Secret name required.'), { code: 'bot/invalid' })
+        }
+        await rt.loadSecrets?.()
+        return rt.secretValue?.(name.trim())
       },
       resolveSessionContext(execOrSessionId) {
         const sid = typeof execOrSessionId === 'string'
@@ -10768,6 +10850,10 @@ function oversizedConsentMessage(hashError) {
   rt.pluginToolBlockerFor = pluginToolBlockerFor
   rt.reconcilePlugins = reconcileAll
   rt.onPluginsStoreSync = onPluginsStoreSync
+  rt.registerDelegateProvider = (pluginId, provider) => registerDelegateProvider(pluginId, provider)
+  rt.resolveDelegateTarget = resolveDelegateTarget
+  rt.listDelegateTargets = listDelegateTargets
+  rt.delegateProviderById = id => delegateProviders.get(id)
   lastAppliedMaskSignature = effectivePluginMaskSignature()
   offStoreSync = rt.onStoreSync?.(() => rt.onPluginsStoreSync?.())
 }

@@ -200,7 +200,7 @@ export const PRIORITIES = Object.freeze(['foreground', 'interactive', 'backgroun
 export const PRIORITY_RANK = Object.freeze({ foreground: 0, interactive: 1, background: 2 })
 export const VISIBILITIES = Object.freeze(['private', 'direct', 'room'])
 export const WORKSPACE_MODES = Object.freeze(['read', 'write', 'isolated'])
-export const EXECUTION_KINDS = Object.freeze(['dsh', 'local_cli'])
+export const EXECUTION_KINDS = Object.freeze(['dsh', 'local_cli', 'remote'])
 
 const DEFAULT_STAGNATION_THRESHOLD = 3
 const ACTIVE_LEGACY_TASK_STATUSES = new Set(['running', 'waiting_work', 'waiting_approval'])
@@ -394,8 +394,8 @@ function mapReady(row) {
   }
 }
 
-const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS works (
+const WORKS_TABLE_SQL = table => `
+CREATE TABLE IF NOT EXISTS ${table} (
   work_id TEXT PRIMARY KEY,
   work_ref TEXT UNIQUE,
   bot_id TEXT NOT NULL,
@@ -418,7 +418,7 @@ CREATE TABLE IF NOT EXISTS works (
   visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'direct', 'room')),
   privacy_scoped INTEGER NOT NULL DEFAULT 0 CHECK (privacy_scoped IN (0, 1)),
   session_id TEXT,
-  execution_kind TEXT NOT NULL DEFAULT 'dsh' CHECK (execution_kind IN ('dsh', 'local_cli')),
+  execution_kind TEXT NOT NULL DEFAULT 'dsh' CHECK (execution_kind IN ('dsh', 'local_cli', 'remote')),
   workspace_dir TEXT,
   workspace_mode TEXT NOT NULL DEFAULT 'write' CHECK (workspace_mode IN ('read', 'write', 'isolated')),
   last_delivered_seq INTEGER NOT NULL DEFAULT 0,
@@ -446,7 +446,9 @@ CREATE TABLE IF NOT EXISTS works (
   started_at INTEGER,
   finished_at INTEGER
 );
+`
 
+const WORKS_INDEXES_SQL = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_works_bot_foreground
   ON works (bot_id)
   WHERE kind = 'foreground' AND status NOT IN ('done', 'failed', 'stopped');
@@ -461,7 +463,11 @@ CREATE INDEX IF NOT EXISTS idx_works_active_status
 CREATE INDEX IF NOT EXISTS idx_works_api_run
   ON works (updated_at DESC, work_id ASC)
   WHERE api_run_id IS NOT NULL;
+`
 
+const SCHEMA_SQL = `
+${WORKS_TABLE_SQL('works')}
+${WORKS_INDEXES_SQL}
 CREATE TABLE IF NOT EXISTS calls (
   call_id TEXT PRIMARY KEY,
   parent_work_id TEXT NOT NULL REFERENCES works(work_id),
@@ -1036,6 +1042,28 @@ export function openCoordinationDb({
       }
     }
 
+    // Existing v4 databases predate remote delegated work: their `works.execution_kind`
+    // CHECK only admits dsh/local_cli. Widen it in place (table rebuild) while keeping
+    // user_version at 4 so older builds can still open the database.
+    const ensureWorksRemoteKind = () => {
+      const row = conn.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'").get()
+      if (!row || /'remote'/.test(String(row.sql ?? ''))) return
+      const columns = conn.prepare('PRAGMA table_info(works)').all().map(col => `"${col.name}"`).join(', ')
+      const hadForeignKeys = (conn.prepare('PRAGMA foreign_keys').get()?.foreign_keys ?? 1) !== 0
+      conn.exec('PRAGMA foreign_keys = OFF')
+      try {
+        schemaTransaction(() => {
+          conn.exec(WORKS_TABLE_SQL('works__remote_migrated'))
+          conn.exec(`INSERT INTO works__remote_migrated (${columns}) SELECT ${columns} FROM works`)
+          conn.exec('DROP TABLE works')
+          conn.exec('ALTER TABLE works__remote_migrated RENAME TO works')
+          conn.exec(WORKS_INDEXES_SQL)
+        })
+      } finally {
+        if (hadForeignKeys) conn.exec('PRAGMA foreign_keys = ON')
+      }
+    }
+
     try {
       if (!readonly) assertWriteFence()
       conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`)
@@ -1125,6 +1153,7 @@ export function openCoordinationDb({
         if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 4) {
           schemaTransaction(() => conn.exec(ACTIVE_STATUS_INDEXES_SQL))
         }
+        ensureWorksRemoteKind()
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
           // while preserving full atomic crash-safe transactions. Switch only after
@@ -1309,7 +1338,7 @@ export function openCoordinationDb({
       "SELECT * FROM works WHERE logical_address = ? ORDER BY CASE WHEN status NOT IN ('done', 'failed', 'stopped') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
     ),
     listInterruptedWorks: db.prepare(
-      "SELECT * FROM works WHERE status = 'running' OR active_delivery_key IS NOT NULL ORDER BY updated_at ASC",
+      "SELECT * FROM works WHERE (status = 'running' OR active_delivery_key IS NOT NULL) AND execution_kind <> 'remote' ORDER BY updated_at ASC",
     ),
     insertWork: db.prepare(`
       INSERT INTO works (
@@ -2081,6 +2110,78 @@ export function openCoordinationDb({
       const next = typeof patch === 'function' ? patch(current) : { ...current, ...patch }
       prepareCached('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?').run(toJson(next), now(), workId)
       return mapWork(stmt.getWork.get(workId))
+    })
+  }
+
+  // Remote delegated work is driven by a host-plugin provider, not the local DSH scheduler.
+  // Marking it running does not enqueue it; the scheduler only picks ready-table entries.
+  function markRemoteWorkRunning(workId) {
+    nonEmptyString(workId, 'workId')
+    return transaction(() => {
+      const existing = stmt.getWork.get(workId)
+      if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
+      const ts = now()
+      prepareCached("UPDATE works SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE work_id = ? AND status IN ('idle', 'queued')")
+        .run(ts, ts, workId)
+      return mapWork(stmt.getWork.get(workId))
+    })
+  }
+
+  // Persist remote progress reported by the delegate provider: a waiting_human pause
+  // (`status='waiting'`, pendingAction summary, cursor) or resuming to `running` (clears
+  // the pendingAction), plus sparse cursor checkpoints. Never settles the work, never
+  // touches ready/scheduler state and never wakes a Bot; terminal results use closeWork.
+  function updateRemoteWorkState(workId, { state, pendingAction, lastEventId, checkpoint = false } = {}) {
+    nonEmptyString(workId, 'workId')
+    return transaction(() => {
+      const existing = stmt.getWork.get(workId)
+      if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
+      if (TERMINAL_WORK_STATUSES.has(existing.status)) return { work: mapWork(existing), updated: false }
+      const meta = fromJson(existing.meta_json) ?? {}
+      const previous = meta.remote && typeof meta.remote === 'object' ? meta.remote : {}
+      const remote = { ...previous }
+      let nextStatus = existing.status
+      let changed = false
+      if (state === 'waiting' && nextStatus !== 'waiting') { nextStatus = 'waiting'; changed = true }
+      if (state === 'running' && nextStatus !== 'running') { nextStatus = 'running'; changed = true }
+      if (state === 'waiting' || state === 'running') {
+        if (remote.state !== state) { remote.state = state; changed = true }
+      }
+      if (checkpoint === true && typeof lastEventId === 'string' && lastEventId !== '') {
+        if (remote.lastEventId !== lastEventId) { remote.lastEventId = lastEventId; changed = true }
+      }
+      if (state === 'waiting') {
+        if (typeof lastEventId === 'string' && lastEventId !== '' && remote.lastEventId !== lastEventId) {
+          remote.lastEventId = lastEventId
+          changed = true
+        }
+        if (pendingAction !== undefined) {
+          remote.pendingAction = pendingAction
+          const summary = typeof pendingAction === 'string'
+            ? pendingAction
+            : (pendingAction && typeof pendingAction === 'object' && typeof pendingAction.summary === 'string'
+              ? pendingAction.summary
+              : undefined)
+          if (summary !== undefined) remote.pendingActionSummary = summary
+          changed = true
+        }
+      }
+      if (state === 'running') {
+        if (typeof lastEventId === 'string' && lastEventId !== '' && remote.lastEventId !== lastEventId) {
+          remote.lastEventId = lastEventId
+          changed = true
+        }
+        if (remote.pendingAction !== undefined || remote.pendingActionSummary !== undefined) {
+          delete remote.pendingAction
+          delete remote.pendingActionSummary
+          changed = true
+        }
+      }
+      if (!changed) return { work: mapWork(existing), updated: false }
+      const ts = now()
+      prepareCached("UPDATE works SET status = ?, meta_json = ?, updated_at = ? WHERE work_id = ? AND status NOT IN ('done', 'failed', 'stopped')")
+        .run(nextStatus, toJson({ ...meta, remote }), ts, workId)
+      return { work: mapWork(stmt.getWork.get(workId)), updated: true }
     })
   }
 
@@ -4655,6 +4756,9 @@ export function openCoordinationDb({
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         return { requeued: false, reason: 'work_terminal', work: mapWork(work) }
       }
+      if (work.execution_kind === 'remote') {
+        return { requeued: false, reason: 'remote_provider_managed', work: mapWork(work) }
+      }
       if ((work.status === 'waiting' || work.status === 'idle') && work.kind !== 'foreground' && blockingRequiredWaitsFor(work) > 0) {
         return { requeued: false, reason: 'still_blocked', work: mapWork(work) }
       }
@@ -4690,6 +4794,7 @@ export function openCoordinationDb({
       const work = stmt.getWork.get(workId)
       if (!work) return { requeued: false, reason: 'not_found' }
       if (work.status !== 'running') return { requeued: false, reason: 'not_running', work: mapWork(work) }
+      if (work.execution_kind === 'remote') return { requeued: false, reason: 'remote_provider_managed', work: mapWork(work) }
       if (work.kind === 'room_work' && (work.origin_kind === 'group' || work.origin_kind === 'group_report')) {
         return { requeued: false, reason: 'relay_managed', work: mapWork(work) }
       }
@@ -4744,6 +4849,9 @@ export function openCoordinationDb({
     }
     if (work.status !== 'waiting') {
       return { action: 'untouched', reason: 'not_waiting', work: mapWork(work) }
+    }
+    if (work.execution_kind === 'remote') {
+      return { action: 'untouched', reason: 'remote_provider_managed', work: mapWork(work) }
     }
     // Group-relay-managed works (room batch members, room report trackers) are driven by
     // the relay watching the room Session, never by a coordDb dispatch turn of their own.
@@ -4889,6 +4997,7 @@ export function openCoordinationDb({
           AND w.kind <> 'foreground'
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
           AND +w.api_run_id IS NULL
+          AND w.execution_kind <> 'remote'
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND (
@@ -4963,6 +5072,7 @@ export function openCoordinationDb({
           AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
           AND +w.api_run_id IS NULL
+          AND w.execution_kind <> 'remote'
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
@@ -4981,6 +5091,7 @@ export function openCoordinationDb({
           AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
           AND +w.api_run_id IS NULL
+          AND w.execution_kind <> 'remote'
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
@@ -5011,6 +5122,7 @@ export function openCoordinationDb({
           AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
           AND +w.api_run_id IS NULL
+          AND w.execution_kind <> 'remote'
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND w.active_delivery_key IS NULL
@@ -6193,6 +6305,8 @@ export function openCoordinationDb({
     updateApiMeta,
     clearApiIdempotencyKey,
     updateWorkMeta,
+    markRemoteWorkRunning,
+    updateRemoteWorkState,
     receiveMessage,
     addWait,
     createCall,
