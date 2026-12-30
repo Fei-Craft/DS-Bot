@@ -1,6 +1,6 @@
 // What went wrong in this browser, for Settings → Feedback and the report it builds.
 // Calls whose failures the interface swallows (polls, previews) still land here.
-import { localAgentHostText, t, language } from './i18n.js'
+import { localAgentHostText, t } from './i18n.js'
 import {
   FAILURE_SHORT_LABELS as FAILURES,
   LOCAL_AGENT_HOST_REASON_CODES,
@@ -9,6 +9,8 @@ import {
   isAuthLikeFailure,
   shouldShowProviderReason,
 } from '../shared/failure-reason.js'
+
+export { WHAT_MAX, clientFacts, failureLabel, issueUrl } from './diagnostics-report.js'
 
 const MAX = 30
 // The same failure again within this window bumps a count instead of a new line.
@@ -47,14 +49,6 @@ export const clearClientErrors = () => { entries.length = 0 }
 
 export const clientErrors = () => entries.map(entry => (entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry }))
 
-export function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? 'DS Bot Desktop' : globalThis.dsBotPlugins ? 'DS Bot Web' : window.dshDesktop ? 'DSH Desktop' : 'DSH Web',
-    language: language(),
-    userAgent: navigator.userAgent,
-  }
-}
-
 // Codes whose raw messages are constructed by DS Bot's own local-agent host layer
 // (never external HTTP provider error bodies), so localAgentHostText() can safely localize
 // them using only local-agent rules without colliding with UI labels or form-validation rules.
@@ -76,11 +70,6 @@ export function extractProviderReason(raw, code, status) {
 // The short words for a known code, or undefined.
 export const knownFailure = code => (Object.hasOwn(FAILURES, code ?? '') ? t(FAILURES[code]) : undefined)
 
-export function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure('AUTH')
-  return knownFailure(code) ?? (message || code || t('Unknown error'))
-}
-
 export function failureLabelWithStatus(code, status, message) {
   const authLike = isAuthLikeFailure(code, status)
   const base = authLike
@@ -89,22 +78,4 @@ export function failureLabelWithStatus(code, status, message) {
   if (status === undefined || status === null || status === '') return base
   const codeText = String(status)
   return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`
-}
-
-// GitHub refuses very long addresses; past this the diagnostics go by the clipboard.
-const URL_LIMIT = 7000
-export const WHAT_MAX = 2000
-const PASTE_NOTE = 'DS Bot copied the diagnostics to the clipboard. Paste them here.'
-const REST_NOTE = 'The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.'
-
-export function issueUrl(base, { what = '', diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX)
-  const title = text.split('\n')[0].slice(0, 80)
-  const build = body => `${base}?${new URLSearchParams({ template: 'bug.yml', ...(title ? { title } : {}), ...(text ? { what: text } : {}), diagnostics: body })}`
-  const full = build(diagnostics)
-  if (full.length <= URL_LIMIT) return { url: full, inline: true }
-  // The versions table leads the report and stays short; only the errors make it
-  // long, and a report that lost the versions is hard to act on.
-  const facts = build(`${diagnostics.split('\n\n')[0]}\n\n${REST_NOTE}`)
-  return { url: facts.length <= URL_LIMIT ? facts : build(PASTE_NOTE), inline: false }
 }
