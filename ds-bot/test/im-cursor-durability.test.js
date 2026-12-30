@@ -6911,3 +6911,63 @@ test('host PR4910 R13 P1-2: unloaded session after flush() === false restores de
   assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-uf')), true)
   assert.equal(s.prompts.length, promptsBefore)
 })
+
+test('host PR4910 R14 P1-3: IM button on coordDirectContinuation hitting flush === false keeps claim coordHeld across session unload until pump confirms', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r14-p1-3' })
+  s.imTurn('a')
+
+  const q = { id: 'q-r14-coord-flush', callId: 'call-r14-cf', question: 'R14 coord flush?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'task', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${q.id}`, required: true })
+  const openWaitCount = () => s.rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length
+
+  s.rt.state.questions.a = q
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R14 coord flush?'))))
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = true
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  const btnAction = {
+    id: 'act-r14-cf',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: `q:${q.id}:0`,
+  }
+  const staleBefore = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+
+  // 1) Initial button click hits flush === false on coordDirectContinuation -> held + durable: false.
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'in-memory card stays claimed')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, q.id)
+  assert.equal(openWaitCount(), 1)
+
+  // 2) Live session unloads transiently while continuation is still in coordDb.
+  // Redelivery must hit reconcileAbsentImCardClaim -> coordHeld -> 'unconfirmed'
+  // (holding cursor WITHOUT restoring the card into live memory or replying stale!).
+  const savedAgent = s.agents.get('a')
+  s.agents.delete('a')
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'coordHeld claim must NOT restore live card while continuation is held')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBefore)
+  assert.equal(openWaitCount(), 1)
+
+  // 3) Live session returns and flush recovers -> scanPendingDirectContinuations confirms
+  // and settles deferred IM claim; next redelivery settles the IM card cleanly.
+  const editsBefore = s.fake.edits.length
+  s.agents.set('a', savedAgent)
+  failFlush = false
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount() === 0, 100),
+    'background continuation scan must settle deferred IM claim and resolve wait')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+
+  await s.fake.handlers.onAction(btnAction)
+  assert.ok(s.fake.edits.length > editsBefore, 'confirmed IM card must settle cleanly after durable pump and redelivery')
+})

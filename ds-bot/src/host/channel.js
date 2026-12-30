@@ -15,7 +15,7 @@ import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
-import { hasPersistedDeliveryInEvents } from './persisted-delivery.js'
+import { classifyDeliveryInEvents, isDurableDeliveryKind } from './persisted-delivery.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
@@ -2666,6 +2666,11 @@ export function install(rt) {
 
   const throwContinuationFailure = (sessionId, contRes, { requireImmediateAdmission = false, allowTerminalDiscard = false } = {}) => {
     if (contRes?.sent === true) return
+    const effectiveSessionId = (typeof contRes?.sessionId === 'string' && contRes.sessionId !== '')
+      ? contRes.sessionId
+      : (typeof contRes?.error?.sessionId === 'string' && contRes.error.sessionId !== ''
+        ? contRes.error.sessionId
+        : sessionId)
     if (contRes?.stopped === true) {
       const base = contRes.error instanceof Error && contRes.error.code === 'ELOCKLOST'
         ? contRes.error
@@ -2680,13 +2685,26 @@ export function install(rt) {
       throw base
     }
     if (contRes?.durable === false) {
-      throw flushFailedError(sessionId, contRes.error)
+      const err = flushFailedError(effectiveSessionId, contRes.error)
+      if ((contRes.held === true || contRes.error?.held === true) && err.held !== true) {
+        if (Object.isExtensible(err)) err.held = true
+        else {
+          throw Object.assign(
+            new Error(err.message, { cause: err }),
+            { code: 'session/flush-failed', delivered: err.delivered ?? true, durable: false, held: true, sessionId: effectiveSessionId },
+          )
+        }
+      }
+      if (err.sessionId !== effectiveSessionId && Object.isExtensible(err)) {
+        err.sessionId = effectiveSessionId
+      }
+      throw err
     }
     if (contRes?.held === true) {
       if (requireImmediateAdmission) {
         throw Object.assign(
-          new Error(`Direct continuation for ${sessionId} is held pending admission`, contRes.error !== undefined ? { cause: contRes.error } : undefined),
-          { code: 'session/flush-failed', delivered: false, durable: false, held: true, sessionId },
+          new Error(`Direct continuation for ${effectiveSessionId} is held pending admission`, contRes.error !== undefined ? { cause: contRes.error } : undefined),
+          { code: 'session/flush-failed', delivered: false, durable: false, held: true, sessionId: effectiveSessionId },
         )
       }
       return
@@ -2694,14 +2712,14 @@ export function install(rt) {
     if (contRes?.terminal === true) {
       if (allowTerminalDiscard && !requireImmediateAdmission) return
       throw contRes.error ?? Object.assign(
-        new Error(`Direct continuation for ${sessionId} is no longer active`),
+        new Error(`Direct continuation for ${effectiveSessionId} is no longer active`),
         { code: 'bot/stale', terminal: true },
       )
     }
     throw contRes?.error ?? Object.assign(
       new Error(contRes?.missing === true
-        ? `Direct continuation for ${sessionId} was dropped before admission`
-        : `Direct continuation for ${sessionId} is unavailable`),
+        ? `Direct continuation for ${effectiveSessionId} was dropped before admission`
+        : `Direct continuation for ${effectiveSessionId} is unavailable`),
       { code: 'bot/unavailable', ...(contRes?.missing === true ? { missing: true } : {}) },
     )
   }
@@ -2818,11 +2836,14 @@ export function install(rt) {
     if (questions === undefined && views === undefined) return undefined
     return { ...(questions !== undefined ? { questions } : {}), ...(views !== undefined ? { views } : {}) }
   }
-  const markImCardClaimDeferred = (requestId, session, { coordHeld = false, coordWorkId, coordIdempotencyKey } = {}) => {
+  const markImCardClaimDeferred = (requestId, session, { coordHeld = false, coordWorkId, coordIdempotencyKey, sessionId } = {}) => {
     if (typeof requestId !== 'string') return
     const claim = pendingImCardClaims.get(requestId)
     if (claim === undefined) return
     claim.deferred = true
+    if (typeof sessionId === 'string' && sessionId !== '' && sessionId !== claim.sessionId) {
+      claim.observedSessionId = sessionId
+    }
     if (coordHeld === true) {
       claim.coordHeld = true
       if (typeof coordWorkId === 'string' && coordWorkId !== '') claim.coordWorkId = coordWorkId
@@ -2889,7 +2910,7 @@ export function install(rt) {
     return false
   }
   const resolveImCardTargetSessionId = (claim, sessionId) => (
-    claim.observed === true
+    claim.observed === true || (typeof claim.observedSessionId === 'string' && claim.observedSessionId !== '')
       ? (claim.observedSessionId ?? claim.sessionId)
       : (typeof sessionId === 'string' && sessionId !== '' && sessionMatchesImCardClaim(sessionId, claim)
         ? sessionId
@@ -3069,31 +3090,43 @@ export function install(rt) {
           return finalizeConfirmed()
         }
         try {
+          const targetId = resolveImCardTargetSessionId(claim, nextSessionId)
+          const supersededTarget = typeof targetId === 'string' && targetId !== ''
+            && (rt.isSupersededPart?.(targetId) === true || isSupersededPart(targetId))
           const flushSession = resolveImCardFlushSession(claim, nextSession, nextSessionId)
           if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
             try {
               const flushed = await ctx.sessions.flush(flushSession)
               if (disposed) return { result: false }
               if (flushed !== false) {
-                return finalizeConfirmed()
+                const liveSupersededVerified = !supersededTarget
+                  || claim.observed === true
+                  || (typeof flushSession.snapshotEvents === 'function'
+                    && classifyDeliveryInEvents(
+                      flushSession.snapshotEvents(),
+                      ev => [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId),
+                      msg => msg?.id === rpcId || msg?.source?.rpcId === rpcId,
+                    ) === 'user_message')
+                if (liveSupersededVerified) {
+                  return finalizeConfirmed()
+                }
               }
             } catch {
               // Fall through to persisted evidence verification below.
             }
           }
           if (disposed) return { result: false }
-          const targetId = resolveImCardTargetSessionId(claim, nextSessionId)
           if (typeof rt.readSessionEvidence === 'function' && typeof targetId === 'string' && targetId !== '') {
             const read = await rt.readSessionEvidence(targetId, undefined, { preferPersisted: true })
             if (disposed) return { result: false }
-            const persistedMatch = read?.status === 'ok'
-              && read.persisted === true
-              && hasPersistedDeliveryInEvents(
+            const persistedKind = read?.status === 'ok' && read.persisted === true
+              ? classifyDeliveryInEvents(
                 read.events,
                 ev => [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId),
                 msg => msg?.id === rpcId || msg?.source?.rpcId === rpcId,
               )
-            if (persistedMatch) {
+              : 'none'
+            if (isDurableDeliveryKind(persistedKind, { superseded: supersededTarget })) {
               return finalizeConfirmed()
             }
           }
@@ -3216,10 +3249,12 @@ export function install(rt) {
     } catch (error) {
       if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
         // Keep the in-memory claim; confirmation settles once flush recovers.
-        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(sessionId)?.session, {
-          coordHeld: error?.held === true,
+        const deferredSessionId = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : sessionId
+        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(deferredSessionId)?.session, {
+          coordHeld: coordinationSource.coordDirectContinuation === true && error?.held === true,
           coordWorkId: coordinationSource.coordWorkId,
           coordIdempotencyKey: coordinationSource.idempotencyKey,
+          sessionId: deferredSessionId,
         })
       } else {
         forgetImCardClaim(requestId)
@@ -3311,10 +3346,12 @@ export function install(rt) {
         if (error?.code === 'session/flush-failed') settleViewWait()
       } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
         // Keep the in-memory claim; confirmation settles once flush recovers.
-        markImCardClaimDeferred(requestId, agent?.session, {
-          coordHeld: error?.held === true,
+        const deferredSessionId = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : sessionId
+        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(deferredSessionId)?.session, {
+          coordHeld: coordinationSource.coordDirectContinuation === true && error?.held === true,
           coordWorkId: coordinationSource.coordWorkId,
           coordIdempotencyKey: coordinationSource.idempotencyKey,
+          sessionId: deferredSessionId,
         })
       } else {
         forgetImCardClaim(requestId)

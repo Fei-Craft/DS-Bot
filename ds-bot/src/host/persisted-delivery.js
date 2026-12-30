@@ -1,14 +1,14 @@
-// Replays persisted DSH `user/message` and `agent/inbox/spliced` events to verify
-// whether a delivery is durably recorded on disk (either already materialized as
-// a `user/message` or still pending in `next-turn` / `next-step` inbox queues).
-// Fails closed if an inbox entry was spliced out without a subsequent `user/message`
-// or if splice coordinates are malformed.
-export function hasPersistedDeliveryInEvents(events, matchesUserMessage, matchesInboxMessage) {
-  if (!Array.isArray(events)) return false
+// Replays DSH `user/message` and `agent/inbox/spliced` events to classify how
+// a delivery is represented in the event stream:
+// - `'user_message'`: already materialized as an append-only `user/message`
+// - `'inbox'`: still pending in `next-turn` / `next-step` inbox queues
+// - `'none'`: absent, spliced out without a `user/message`, or corrupt splice coordinates
+export function classifyDeliveryInEvents(events, matchesUserMessage, matchesInboxMessage) {
+  if (!Array.isArray(events)) return 'none'
   const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
   let inboxCorrupt = false
   for (const ev of events) {
-    if (ev?.type === 'user/message' && matchesUserMessage(ev)) return true
+    if (ev?.type === 'user/message' && matchesUserMessage(ev)) return 'user_message'
     if (ev?.type !== 'agent/inbox/spliced' || inboxCorrupt) continue
     if (ev.data === null || typeof ev.data !== 'object') {
       inboxCorrupt = true
@@ -34,6 +34,13 @@ export function hasPersistedDeliveryInEvents(events, matchesUserMessage, matches
     }
     inbox.splice(start, removedCount, ...inserted)
   }
-  if (inboxCorrupt) return false
-  return pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)
+  if (inboxCorrupt) return 'none'
+  if (pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)) {
+    return 'inbox'
+  }
+  return 'none'
+}
+
+export function isDurableDeliveryKind(kind, { superseded = false } = {}) {
+  return kind === 'user_message' || (kind === 'inbox' && superseded !== true)
 }

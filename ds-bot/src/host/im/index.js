@@ -3924,6 +3924,7 @@ export function install(rt) {
       requestId,
       callerSupplied: true,
       targetOnly: true,
+      includeMemberSegments: true,
     })
     if (admitted?.admitted !== true) return { status: 'absent' }
     let userMessage = admitted.userMessage === true
@@ -3967,7 +3968,6 @@ export function install(rt) {
     if (known?.sessionId !== undefined) {
       const knownVerdict = await confirmActionAdmission(known.sessionId, requestId)
       if (knownVerdict.status !== 'absent') return knownVerdict
-      return absentOrReconciled(requestId)
     }
     // The route record is the in-memory fast path; it is consulted BEFORE
     // anything touches the chat record, so a redelivery whose chat has since

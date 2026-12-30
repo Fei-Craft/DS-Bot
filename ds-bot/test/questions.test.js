@@ -30,10 +30,43 @@ async function start() {
   const ctx = fakeContext()
   const followups = []
   const followupOptions = []
+  const sessionMap = new Map()
+  const sessionOf = (sessionId) => {
+    if (!sessionMap.has(sessionId)) {
+      const events = []
+      sessionMap.set(sessionId, { id: sessionId, events, snapshotEvents() { return [...events] } })
+    }
+    return sessionMap.get(sessionId)
+  }
   let flushResult
   Object.assign(ctx, {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: (message, options) => { followups.push(message); followupOptions.push(options) } } }), selectModel: async () => {} },
+    sessionController: {
+      create: async () => ({ sessionId: 's1' }),
+      resolveAgent: async sessionId => ({
+        agent: {
+          session: sessionOf(sessionId),
+          followup: (message, options) => {
+            followups.push(message)
+            followupOptions.push(options)
+            sessionOf(sessionId).events.push({
+              type: 'agent/inbox/spliced',
+              data: {
+                target: 'next-turn',
+                start: 0,
+                removedCount: 0,
+                inserted: [{
+                  id: options?.idempotencyKey ?? message.id,
+                  content: message.content,
+                  source: message.source ?? {},
+                }],
+              },
+            })
+          },
+        },
+      }),
+      selectModel: async () => {},
+    },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => flushResult },
   })
@@ -61,7 +94,7 @@ async function start() {
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
   return {
-    home, emit, ask, call, questions, followups, followupOptions,
+    home, emit, ask, call, questions, followups, followupOptions, sessionOf,
     setFlushResult(value) { flushResult = value },
     stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) },
   }
@@ -1155,13 +1188,13 @@ test('R6 P1-1: stale/unloaded claim.session does not shadow alreadyDurable or pe
 })
 
 test('R6 P1-2: coordDirectContinuation enqueued retry fails closed when flush is missing, session is unloaded, paused, or retired', async (t) => {
-  const { home, emit, ask, setFlushResult, stop } = await start()
+  const { home, emit, ask, sessionOf, setFlushResult, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('Direct retry fail-closed'), source: { kind: 'user' } })
 
   const agents = new Map()
-  const liveSession = { id: 'writer' }
+  const liveSession = sessionOf('writer')
   agents.set('writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } })
   const origCtxGet = rt.ctx.get
   rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
@@ -1440,7 +1473,7 @@ test('R10 P1: sendDirectContinuation preserves deterministic idempotencyKey from
 })
 
 test('R10 P2: persisted agent/inbox/spliced confirms durability when still pending (fail-closed if spliced out), and durable: false schedules retry', async (t) => {
-  const { home, emit, ask, setFlushResult, stop } = await start()
+  const { home, emit, ask, sessionOf, setFlushResult, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('R10 persisted spliced + retry'), source: { kind: 'user' } })
@@ -1452,7 +1485,7 @@ test('R10 P2: persisted agent/inbox/spliced confirms durability when still pendi
   rt.coordDb.parkWaiting(work.workId)
   rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
 
-  const liveSession = { id: 'writer' }
+  const liveSession = sessionOf('writer')
   const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
   const origCtxGet = rt.ctx.get
   const origReadEvidence = rt.readSessionEvidence
@@ -1625,7 +1658,7 @@ test('R11 P1-1: confirmImCardClaim preserves coalesced alreadyDurable flag writt
 })
 
 test('R11 P1-2: confirmAlreadyEnqueuedFlush never matches bare run-level source.rpcId from an earlier question', async (t) => {
-  const { home, emit, ask, followups, setFlushResult, stop } = await start()
+  const { home, emit, ask, followups, sessionOf, setFlushResult, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('R11 shared rpcId'), source: { kind: 'user' } })
@@ -1634,7 +1667,7 @@ test('R11 P1-2: confirmAlreadyEnqueuedFlush never matches bare run-level source.
   const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
   rt.coordDb.parkWaiting(work.workId)
 
-  const liveSession = { id: 'writer' }
+  const liveSession = sessionOf('writer')
   const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
   const origCtxGet = rt.ctx.get
   const origReadEvidence = rt.readSessionEvidence
@@ -1835,4 +1868,240 @@ test('R13 P1-1: terminal and missing sendDirectContinuation outcomes reject inst
   assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
   assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+})
+
+test('R14 P1-1: confirmAlreadyEnqueuedFlush fails closed when inbox is spliced out or inbox-only on a superseded part, and settles once user/message is recorded', async (t) => {
+  const { home, emit, ask, followups, sessionOf, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R14 P1-1'), source: { kind: 'user' } })
+  await ask('writer', 'call-r14-p1-1')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r14-p1-1-${asked.id}`
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  const liveSession = sessionOf('writer')
+  const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
+  const origCtxGet = rt.ctx.get
+  const origReadEvidence = rt.readSessionEvidence
+  const origIsSuperseded = rt.isSupersededPart
+  let superseded = false
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  rt.readSessionEvidence = async () => ({ status: 'not_found', events: [], persisted: true, source: 'persisted' })
+  rt.isSupersededPart = sid => (superseded && sid === 'writer')
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+    rt.isSupersededPart = origIsSuperseded
+  })
+
+  // Initial flush === false -> continuation stays state: 'enqueued', IM claim deferred.
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false && error?.held === true,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  const expectedKey = `coord-direct:${work.workId}:question:${asked.id}`
+  const retryArgs = {
+    sessionId: 'writer',
+    workId: work.workId,
+    coordWaitTarget: `question:${asked.id}`,
+    content: text('Lookout'),
+    idempotencyKey: expectedKey,
+    source: {
+      kind: 'ds-bot:reply',
+      rpcId: imReqId,
+      coordDirectContinuation: true,
+      coordWorkId: work.workId,
+      coordWaitTarget: `question:${asked.id}`,
+      idempotencyKey: expectedKey,
+    },
+  }
+
+  // 1) DSH splices/claims the inbox entry before emitting `user/message` -> live kind is `'none'`.
+  // Even with `flush() === true`, confirmAlreadyEnqueuedFlush MUST fail closed and NOT settle card/wait.
+  liveSession.events.push({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } })
+  setFlushResult(true)
+  const splicedRes = await rt.sendDirectContinuation(retryArgs)
+  assert.equal(splicedRes.sent, false)
+  assert.equal(splicedRes.held, true)
+  assert.equal(splicedRes.durable, false)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true,
+    'spliced-out inbox without user/message must NOT notifyDeferredImCardConfirmed')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 2) Re-queued inbox-only evidence on a superseded part (`isSupersededPart('writer') === true`)
+  // MUST ALSO fail closed even when `flush() === true`.
+  const sentSource = followups[0].source
+  liveSession.events.push({
+    type: 'agent/inbox/spliced',
+    data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: expectedKey, content: followups[0].content, source: sentSource }] },
+  })
+  superseded = true
+  const supersededInboxRes = await rt.sendDirectContinuation(retryArgs)
+  assert.equal(supersededInboxRes.sent, false)
+  assert.equal(supersededInboxRes.held, true)
+  assert.equal(supersededInboxRes.durable, false)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true,
+    'inbox-only evidence on superseded part must NOT confirm durability')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 3) Once `user/message` is recorded and flushed, durability is confirmed EVEN on a superseded part!
+  liveSession.events.push({
+    type: 'user/message',
+    data: { id: expectedKey, content: followups[0].content, source: sentSource },
+  })
+  const confirmedRes = await rt.sendDirectContinuation(retryArgs)
+  assert.equal(confirmedRes.sent, true)
+  assert.equal(confirmedRes.alreadyEnqueued, true)
+  // Wait for async notifyDeferredImCardConfirmed settlement microtasks/save.
+  const deadline = Date.now() + 1_000
+  while (rt.matchesPendingImCardClaim(imReqId, 'question', asked.id) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
+})
+
+test('R14 P1-2: confirmImCardClaim rejects inbox-only evidence on a superseded part and accepts user/message', async (t) => {
+  const { home, emit, ask, sessionOf, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R14 P1-2'), source: { kind: 'user' } })
+  await ask('writer', 'call-r14-p1-2')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r14-p1-2-${asked.id}`
+  const { wait, db } = fakeQuestionWait(asked.id, 'wt-r14-p1-2')
+  const prevDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = prevDb })
+
+  const liveSession = sessionOf('writer')
+  const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
+  const origCtxGet = rt.ctx.get
+  const origReadEvidence = rt.readSessionEvidence
+  const origIsSuperseded = rt.isSupersededPart
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  rt.isSupersededPart = sid => sid === 'writer'
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+    rt.isSupersededPart = origIsSuperseded
+  })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+
+  // Both live session flush (inbox-only) AND persisted readSessionEvidence (inbox-only)
+  // on a superseded part MUST return false!
+  setFlushResult(true)
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: imReqId, source: { rpcId: imReqId } }] },
+      },
+    ],
+  })
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer' }), false,
+    'live flush with inbox-only events on a superseded part must not settle claim')
+  assert.equal(wait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+
+  // Unload live session -> persisted fallback alone with inbox-only on superseded part MUST return false.
+  agents.delete('writer')
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer' }), false,
+    'persisted inbox-only evidence on a superseded part must be rejected')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+  assert.equal(wait.status, 'open')
+
+  // Once persisted evidence contains `user/message` on the superseded part, confirm succeeds.
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      { type: 'user/message', data: { content: text('Lookout'), source: { kind: 'ds-bot:reply', rpcId: imReqId } } },
+    ],
+  })
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer' }), true,
+    'persisted user/message on a superseded part proves durability')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(wait.status, 'resolved')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('R14 P1-3: flush === false on coordDirectContinuation preserves error.held and keeps claim coordHeld across session unload until background pump confirms', async (t) => {
+  const { home, emit, ask, sessionOf, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R14 P1-3'), source: { kind: 'user' } })
+  await ask('writer', 'call-r14-p1-3')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r14-p1-3-${asked.id}`
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  const liveSession = sessionOf('writer')
+  const liveAgent = { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }
+  const agents = new Map([['writer', liveAgent]])
+  const origCtxGet = rt.ctx.get
+  const origReadEvidence = rt.readSessionEvidence
+  const origFindAdmitted = rt.findAdmittedForSend
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  rt.readSessionEvidence = async () => ({ status: 'not_found', events: [], persisted: true, source: 'persisted' })
+  rt.findAdmittedForSend = async () => ({ admitted: false })
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+    rt.findAdmittedForSend = origFindAdmitted
+  })
+
+  // Flush fails after enqueue -> pumpDirectContinuation returns { sent: false, held: true, durable: false, error }.
+  // throwContinuationFailure MUST preserve `error.held === true` so markImCardClaimDeferred records `coordHeld: true`.
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false && error?.held === true,
+  )
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+
+  // Unload live session while pendingDirectContinuation is still held in coordDb:
+  // reconcileAbsentImCardClaim MUST see hasPendingDirectContinuation === true and return 'unconfirmed'
+  // (NOT restore the card into live memory or forget the claim!).
+  agents.delete('writer')
+  const reconciled = await rt.reconcileAbsentImCardClaim(imReqId)
+  assert.deepEqual(reconciled, { status: 'unconfirmed' })
+  assert.equal(rt.state.questions.writer, undefined, 'coordHeld claim must NOT restore live card while continuation is held')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // Restore live session and healthy flush -> background scan confirms and settles deferred IM claim.
+  agents.set('writer', liveAgent)
+  setFlushResult(true)
+  await rt.scanPendingDirectContinuations()
+  const deadline = Date.now() + 1_000
+  while (rt.matchesPendingImCardClaim(imReqId, 'question', asked.id) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
 })

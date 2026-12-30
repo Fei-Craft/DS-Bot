@@ -16,7 +16,7 @@ import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirt
 import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES, turnFailure } from './turns.js'
-import { hasPersistedDeliveryInEvents } from './persisted-delivery.js'
+import { classifyDeliveryInEvents, isDurableDeliveryKind } from './persisted-delivery.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const isWakingPreStepMessage = (msg) => {
@@ -6433,6 +6433,22 @@ export function install(rt) {
           : (!hasLiveRegistry && existingClaim?.session !== null && typeof existingClaim?.session === 'object'
             ? existingClaim.session
             : undefined)
+        const matchesPersistedSource = (src, id) => (
+          (typeof item.continuationToken === 'string' && item.continuationToken !== ''
+            && src?.coordContinuationToken === item.continuationToken)
+          || (typeof item.idempotencyKey === 'string' && item.idempotencyKey !== ''
+            && (src?.idempotencyKey === item.idempotencyKey
+              || src?.coordDeliveryKey === item.idempotencyKey
+              || id === item.idempotencyKey))
+        )
+        const classifyEvents = events => classifyDeliveryInEvents(
+          events,
+          ev => matchesPersistedSource(ev.data?.source, ev.data?.id ?? ev.data?.message?.id),
+          msg => matchesPersistedSource(msg?.source, msg?.id),
+        )
+        const isDurableKind = kind => isDurableDeliveryKind(kind, {
+          superseded: typeof sid === 'string' && sid !== '' && rt.isSupersededPart?.(sid) === true,
+        })
         let flushError
         if (liveSession !== undefined && typeof ctx.sessions?.flush === 'function') {
           try {
@@ -6443,14 +6459,24 @@ export function install(rt) {
               flushTimeoutMs(),
             )
             if (flushed !== false) {
-              pendingContinuationRetryDelayMs = 0
-              notifyDeferredImCardConfirmed(item, sid)
-              return { sent: true, held: false, alreadyEnqueued: true }
+              if (typeof liveSession.snapshotEvents === 'function') {
+                const liveKind = classifyEvents(liveSession.snapshotEvents())
+                if (isDurableKind(liveKind)) {
+                  pendingContinuationRetryDelayMs = 0
+                  notifyDeferredImCardConfirmed(item, sid)
+                  return { sent: true, held: false, alreadyEnqueued: true }
+                }
+                flushError = Object.assign(
+                  new Error(`Direct continuation for ${sid} has no durable live event after flush`),
+                  { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
+                )
+              }
+            } else {
+              flushError = Object.assign(
+                new Error(`Session flush for ${sid} returned false`),
+                { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
+              )
             }
-            flushError = Object.assign(
-              new Error(`Session flush for ${sid} returned false`),
-              { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
-            )
           } catch (error) {
             flushError = error
           }
@@ -6458,22 +6484,10 @@ export function install(rt) {
         if (typeof rt.readSessionEvidence === 'function' && typeof sid === 'string' && sid !== '') {
           try {
             const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(flushTimeoutMs()), { preferPersisted: true })
-            const matchesPersistedSource = (src, id) => (
-              (typeof item.continuationToken === 'string' && item.continuationToken !== ''
-                && src?.coordContinuationToken === item.continuationToken)
-              || (typeof item.idempotencyKey === 'string' && item.idempotencyKey !== ''
-                && (src?.idempotencyKey === item.idempotencyKey
-                  || src?.coordDeliveryKey === item.idempotencyKey
-                  || id === item.idempotencyKey))
-            )
-            const persistedMatch = read?.status === 'ok'
-              && read.persisted === true
-              && hasPersistedDeliveryInEvents(
-                read.events,
-                ev => matchesPersistedSource(ev.data?.source, ev.data?.id ?? ev.data?.message?.id),
-                msg => matchesPersistedSource(msg?.source, msg?.id),
-              )
-            if (persistedMatch) {
+            const persistedKind = read?.status === 'ok' && read.persisted === true
+              ? classifyEvents(read.events)
+              : 'none'
+            if (isDurableKind(persistedKind)) {
               pendingContinuationRetryDelayMs = 0
               notifyDeferredImCardConfirmed(item, sid)
               return { sent: true, held: false, alreadyEnqueued: true }
@@ -6484,10 +6498,10 @@ export function install(rt) {
         }
         const error = flushError ?? Object.assign(
           new Error(`Session flush for ${sid ?? workId} could not be confirmed`),
-          { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
+          { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
         )
         if (!disposed) schedulePendingContinuationRetry()
-        return { sent: false, held: true, durable: false, error }
+        return { sent: false, held: true, durable: false, sessionId: sid, error }
       }
       const initialClaim = activeClaimForItem(item)
       if (item.state === 'enqueued' && matchesContinuationClaim(initialClaim, item)) {
@@ -6836,7 +6850,16 @@ export function install(rt) {
           return { sent: false, held: false, stopped: true }
         }
         if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-          return { sent: false, held: false, durable: false }
+          return {
+            sent: false,
+            held: false,
+            durable: false,
+            sessionId: targetSessionId,
+            error: Object.assign(
+              new Error(`Session ${targetSessionId} was released or archived while confirming direct continuation`),
+              { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: targetSessionId },
+            ),
+          }
         }
       } catch (error) {
         if (!enqueued) {
@@ -6934,7 +6957,7 @@ export function install(rt) {
                 if (!isWriteLeaseLossError(markError)) throw markError
               }
               if (!disposed) schedulePendingContinuationRetry()
-              return { sent: false, held: true, durable: false, error }
+              return { sent: false, held: true, durable: false, sessionId: targetSessionId, error }
             }
             const inboxSweep = await sweepIdleParkedInboxBeforeUncertainPause(
               targetSessionId,
@@ -7002,7 +7025,19 @@ export function install(rt) {
             return { sent: false, held: false, stopped: true, durable: false, error }
           }
           if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-            return { sent: false, held: false, durable: false, error }
+            const releaseErr = error?.code === 'session/flush-failed' && error?.durable === false
+              ? (error.held === true ? error : Object.assign(new Error(error.message, { cause: error }), { code: 'session/flush-failed', delivered: error.delivered ?? true, durable: false, held: true, sessionId: targetSessionId }))
+              : Object.assign(
+                new Error(`Session ${targetSessionId} was released or archived while confirming direct continuation`, error !== undefined ? { cause: error } : undefined),
+                { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: targetSessionId },
+              )
+            return {
+              sent: false,
+              held: false,
+              durable: false,
+              sessionId: targetSessionId,
+              error: releaseErr,
+            }
           }
           try {
             markPendingContinuationEnqueued(coordDb, workId, item.idempotencyKey, item.continuationToken, claim)
@@ -7010,7 +7045,7 @@ export function install(rt) {
             if (!isWriteLeaseLossError(markError)) throw markError
           }
           if (!disposed) schedulePendingContinuationRetry()
-          return { sent: false, held: true, durable: false, error }
+          return { sent: false, held: true, durable: false, sessionId: targetSessionId, error }
         }
         return { sent: false, held: true, error, ...undurableIfEnqueued() }
       } finally {

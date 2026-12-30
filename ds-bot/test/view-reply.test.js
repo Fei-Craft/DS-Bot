@@ -38,12 +38,40 @@ async function start() {
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const ctx = fakeContext()
   const sent = []
+  const sessionMap = new Map()
+  const sessionOf = (sessionId) => {
+    if (!sessionMap.has(sessionId)) {
+      const events = []
+      sessionMap.set(sessionId, { id: sessionId, events, snapshotEvents() { return [...events] } })
+    }
+    return sessionMap.get(sessionId)
+  }
   let flushError
   Object.assign(ctx, {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {}, unarchiveSession: async () => {} },
     sessionController: {
       create: async () => ({ sessionId: 's1' }),
-      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup(message, options) { sent.push({ sessionId, message, options }) } } }),
+      resolveAgent: async sessionId => ({
+        agent: {
+          session: sessionOf(sessionId),
+          followup(message, options) {
+            sent.push({ sessionId, message, options })
+            sessionOf(sessionId).events.push({
+              type: 'agent/inbox/spliced',
+              data: {
+                target: 'next-turn',
+                start: 0,
+                removedCount: 0,
+                inserted: [{
+                  id: options?.idempotencyKey ?? message.id,
+                  content: message.content,
+                  source: message.source ?? {},
+                }],
+              },
+            })
+          },
+        },
+      }),
       selectModel: async () => {},
     },
     sessionTitle: { rename: async () => {} },
@@ -1413,4 +1441,60 @@ test('R13 P1-1: answerView rejects terminal/missing sendDirectContinuation and d
   assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', pending.id), true)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id)
   assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+})
+
+test('R14 P1-3: answerView preserves held: true and rebound sessionId when sendDirectContinuation returns durable: false + held: true', async (t) => {
+  const { home, show, team, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'R14 view rebound held', view: CHOICES }, 'call-r14-v-rebound')
+  const pending = (await team()).views['writer-now']
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer-now', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `view:${pending.id}`, required: true })
+
+  const origSendDirect = rt.sendDirectContinuation
+  const origHasPending = rt.hasPendingDirectContinuation
+  const origReadEvidence = rt.readSessionEvidence
+  const readSids = []
+  let stillHeld = true
+  rt.hasPendingDirectContinuation = () => stillHeld
+  rt.readSessionEvidence = async (sid) => {
+    readSids.push(sid)
+    return {
+      status: 'ok',
+      persisted: true,
+      events: [{ type: 'user/message', data: { content: text('A'), source: { kind: 'ds-bot:reply', rpcId: imReqId } } }],
+    }
+  }
+  t.after(() => {
+    rt.sendDirectContinuation = origSendDirect
+    rt.hasPendingDirectContinuation = origHasPending
+    rt.readSessionEvidence = origReadEvidence
+  })
+
+  const imReqId = `im:telegram:c1:action:bot1:act-r14-vrebound-${pending.id}`
+  rt.sendDirectContinuation = async () => ({
+    sent: false,
+    held: true,
+    durable: false,
+    sessionId: 'writer-rebound',
+    error: Object.assign(new Error('flush failed on rebound session'), { code: 'session/flush-failed', delivered: true, durable: false, sessionId: 'writer-rebound' }),
+  })
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false && error?.held === true && error?.sessionId === 'writer-rebound',
+  )
+  assert.equal(rt.state.views['writer-now'], undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id)
+
+  // While continuation is still held, reconcileAbsentImCardClaim keeps claim unconfirmed (does not restore view).
+  assert.deepEqual(await rt.reconcileAbsentImCardClaim(imReqId), { status: 'unconfirmed' })
+  assert.equal(rt.state.views['writer-now'], undefined)
+
+  // Confirming the claim without an explicit sessionId targets the rebound sessionId (`writer-rebound`).
+  stillHeld = false
+  assert.equal(await rt.confirmImCardClaim(imReqId), true)
+  assert.deepEqual(readSids, ['writer-rebound'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
 })
