@@ -179,7 +179,8 @@ test('nobody is asked after a short break, when it is off, or when little would 
     await t.test(name, async (t) => {
       const bot = await boot(t, options)
       await bot.say('Write the quarterly report.')
-      await pause(150)
+      if (name === 'short') await bot.noted()
+      else await pause(150)
       await bot.say('Plan a trip to Kyoto.')
       assert.equal(bot.current(), 'm1')
       assert.equal(bot.count('steward'), 0)

@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import * as acorn from 'acorn'
-
-const appDir = fileURLToPath(new URL('..', import.meta.url))
-const repoDir = fileURLToPath(new URL('../..', import.meta.url))
-const distDir = join(appDir, 'ui/dist')
+import { ensureFreshUiDist, UI_DIST_DIR as distDir } from './helpers/ensure-ui-dist.mjs'
 
 function staticChunkImports(assetRelPath) {
   const fullPath = join(distDir, assetRelPath)
@@ -50,43 +45,8 @@ function collectStaticClosure(roots) {
   return paths
 }
 
-function newestMtimeMs(target) {
-  const st = statSync(target)
-  if (!st.isDirectory()) return st.mtimeMs
-  let newest = st.mtimeMs
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
-    if (entry.name === 'dist' || entry.name === 'node_modules') continue
-    const child = newestMtimeMs(join(target, entry.name))
-    if (child > newest) newest = child
-  }
-  return newest
-}
-
-function ensureFreshDist() {
-  const htmlPath = join(distDir, 'index.html')
-  let stale = !existsSync(htmlPath)
-  if (!stale) {
-    const builtAt = statSync(htmlPath).mtimeMs
-    const inputs = [
-      join(appDir, 'vite.config.js'),
-      join(appDir, 'ui/index.html'),
-      join(appDir, 'ui/src'),
-      join(repoDir, 'ds-bot/src/client'),
-      join(repoDir, 'ds-bot/src/deep-view'),
-      join(repoDir, 'ds-bot/src/shared'),
-    ]
-    stale = inputs.some(input => existsSync(input) && newestMtimeMs(input) > builtAt)
-  }
-  if (stale) {
-    execFileSync(process.execPath, [join(appDir, 'node_modules/vite/bin/vite.js'), 'build'], {
-      cwd: appDir,
-      stdio: 'pipe',
-    })
-  }
-}
-
 test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into static stylesheet, and splits optional lazy chunks', () => {
-  ensureFreshDist()
+  ensureFreshUiDist()
   const html = readFileSync(join(distDir, 'index.html'), 'utf8')
   const assetRefs = [...html.matchAll(/(?:src|href)="\.\/assets\/([^"]+)"/g)].map(m => m[1])
   const eagerJs = assetRefs.filter(name => name.endsWith('.js'))
@@ -126,7 +86,7 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
 })
 
 test('desktop first-load eager bundle excludes non-English locales, xterm, and on-demand Settings pages', () => {
-  ensureFreshDist()
+  ensureFreshUiDist()
   const html = readFileSync(join(distDir, 'index.html'), 'utf8')
   const eagerFiles = [...html.matchAll(/(?:src|href)="\.\/(assets\/[^"]+)"/g)].map(match => match[1])
   const eagerJs = eagerFiles.filter(file => file.endsWith('.js'))

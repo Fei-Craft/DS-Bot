@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -13,8 +11,8 @@ import { createLocale } from '../ui/src/locale.js'
 import { registerBuiltinPresetLocales } from '../ui/src/preset-locales.js'
 import { createBuiltinPresetLocalesLoader } from '../ui/src/preset-locales-loader.js'
 import { openFeed } from '../ui/src/api.js'
+import { APP_DIR, ensureFreshUiDist } from './helpers/ensure-ui-dist.mjs'
 
-const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
 test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @media, and custom properties, and built CSS contains scaled rules', () => {
@@ -57,13 +55,8 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
   // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
+  ensureFreshUiDist()
   const distAssetsDir = new URL('../ui/dist/assets', import.meta.url)
-  if (!existsSync(distAssetsDir)) {
-    execFileSync(process.execPath, [join(APP_DIR, 'node_modules/vite/bin/vite.js'), 'build'], {
-      cwd: APP_DIR,
-      stdio: 'pipe',
-    })
-  }
   const builtCssFiles = readdirSync(distAssetsDir).filter(f => /^index-.*\.css$/.test(f))
   assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
   const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
