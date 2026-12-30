@@ -3801,3 +3801,65 @@ test('R23 regression: desktop-pane handoff saves downloads, iframe Document neve
   assert.ok(forgotten.includes('s-w-clean'), 'failed worker guard teardown must call transport.forgetSession')
   assert.ok(rejectedPending.includes('s-w-clean'), 'failed worker guard teardown must call transport.rejectSessionPending')
 })
+
+test('R24 regression: stale page Target.attachedToTarget after targetDestroyed is ignored and allowLoopback=false blocks full 127.0.0.0/8 & expanded ::1', async () => {
+  // 1. P2 #4: Out-of-order page Target.attachedToTarget for an already-destroyed target must not register ghost session.
+  const sent = []
+  let guardCalls = 0
+  let attachedEvents = 0
+  const tr = new EventEmitter()
+  tr.closed = false
+  tr.isSessionFresh = () => true
+  tr.forgetSession = () => {}
+  tr.rejectSessionPending = () => {}
+  tr.send = async (method, params, opts) => {
+    sent.push({ method, params, sessionId: opts?.sessionId })
+    return {}
+  }
+  const gw = new CdpGateway(tr)
+  gw.setNavigationGuard(async () => { guardCalls += 1 })
+  gw.on('pageAttached', () => { attachedEvents += 1 })
+
+  tr.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't-dead-r24' } })
+  tr.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-stale-r24',
+      targetInfo: { targetId: 't-dead-r24', type: 'page', url: 'https://ghost.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(gw.getPageRecord('t-dead-r24'), null, 'destroyed target must not be re-registered in #pageSessions')
+  assert.equal(guardCalls, 0, 'navigation guard must not run for already-destroyed target')
+  assert.equal(attachedEvents, 0, 'pageAttached must not emit for already-destroyed target')
+  assert.ok(sent.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-stale-r24'))
+  assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-stale-r24'))
+
+  // 2. Bonus: allowLoopback=false blocks full 127.0.0.0/8 (e.g. 127.0.0.2) and expanded ::1 synchronously with zero fetch.
+  let fetchCalls = 0
+  class FakeCloseEvent { constructor(type, init = {}) { this.type = type; this.code = init.code ?? 1000 } }
+  class FakeWS { send() {}; close() {}; addEventListener() {}; removeEventListener() {}; dispatchEvent() { return true } }
+  const sb = {
+    WebSocket: FakeWS,
+    CloseEvent: FakeCloseEvent,
+    Response: class { async text() { return '' } },
+    URL,
+    DOMException,
+    location: { href: 'https://public.example/', protocol: 'https:', origin: 'https://public.example' },
+    fetch: async () => { fetchCalls += 1; return { text: async () => '' } },
+    setTimeout,
+    encodeURIComponent,
+  }
+  sb.window = sb
+  sb.globalThis = sb
+  runInNewContext(createWsGuardInitScript({ allowLoopback: false, guardNonce: 'r24-lb' }), sb)
+  const codes = await runInNewContext(`
+    Promise.all(['ws://127.0.0.2/ws', 'ws://[0:0:0:0:0:0:0:1]/ws'].map(u => new Promise(resolve => {
+      const ws = new WebSocket(u);
+      ws.onclose = e => resolve(e.code);
+    })));
+  `, sb)
+  assert.deepEqual([...codes], [1008, 1008])
+  assert.equal(fetchCalls, 0, 'loopback literals under allowLoopback=false must block synchronously before fetch')
+})

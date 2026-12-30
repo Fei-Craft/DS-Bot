@@ -1136,6 +1136,10 @@ export class CdpGateway extends EventEmitter {
     // Immediately resume and detach non-iframe workers so background threads never deadlock.
     if (info.type !== 'iframe') {
       if (info.type === 'page') {
+        if (this.#destroyedTargets.has(info.targetId)) {
+          await resumeAndDetach()
+          return
+        }
         if (!this.#pageSessions.has(info.targetId)) {
           const record = {
             targetId: info.targetId,

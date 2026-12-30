@@ -651,12 +651,6 @@ export function createWsGuardInitScript({
     const isSiit = b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0;
     return (isMapped || isCompat || isSiit) ? isMetaV4(b[12], b[13], b[14], b[15]) : false;
   };
-  const isLoopback = (h) => {
-    let s = strLower(NativeString(h || ''));
-    s = strReplace(s, RE_BRACKETS, '');
-    s = strReplace(s, RE_TRAILING_DOT, '');
-    return s === '127.0.0.1' || s === 'localhost' || s === '::1' || strEndsWith(s, '.localhost');
-  };
   const isLiteralLoopback = (h) => {
     let s = strLower(strTrim(NativeString(h || '')));
     s = strReplace(s, RE_BRACKETS, '');
@@ -668,6 +662,13 @@ export function createWsGuardInitScript({
     if (!b) return false;
     for (let i = 0; i < 15; i += 1) { if (b[i] !== 0) return false; }
     return b[15] === 1;
+  };
+  const isLoopback = (h) => {
+    if (isLiteralLoopback(h)) return true;
+    let s = strLower(strTrim(NativeString(h || '')));
+    s = strReplace(s, RE_BRACKETS, '');
+    s = strReplace(s, RE_TRAILING_DOT, '');
+    return s === 'localhost' || strEndsWith(s, '.localhost');
   };
   const coerceProtocols = (protocols) => {
     if (protocols === undefined) return undefined;

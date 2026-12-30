@@ -130,6 +130,9 @@ export class BotViews {
   #shieldCrashCount = 0
   #shieldLastCrashAt = 0
   #shieldDisabledUntil = 0
+  #shieldCooldownTimer = null
+  #shieldCrashWindowMs
+  #cdpCommandTimeoutMs
   #focusWindow = null
   #onWindowFocus = () => this.#focusShieldIfNeeded()
   #covered = false
@@ -153,6 +156,8 @@ export class BotViews {
     window, WebContentsView, guests, origin, devTools = false, onChange = () => {}, onInputShortcut = () => false, onProxyLogin = () => null, statePath,
     maxLiveViews = MAX_LIVE_VIEWS, idleMs = IDLE_EVICT_MS, maxTabsPerBot = MAX_TABS_PER_BOT,
     persistDebounceMs = PERSIST_DEBOUNCE_MS,
+    shieldCrashWindowMs = SHIELD_CRASH_WINDOW_MS,
+    cdpCommandTimeoutMs = 20_000,
   }) {
     this.#window = window
     this.#WebContentsView = WebContentsView
@@ -163,6 +168,8 @@ export class BotViews {
     this.#onInputShortcut = onInputShortcut
     this.#onProxyLogin = onProxyLogin
     this.#statePath = statePath
+    this.#shieldCrashWindowMs = Math.max(10, Number(shieldCrashWindowMs) || SHIELD_CRASH_WINDOW_MS)
+    this.#cdpCommandTimeoutMs = Math.max(50, Number(cdpCommandTimeoutMs) || 20_000)
     this.#maxLiveViews = maxLiveViews
     this.#idleMs = idleMs
     this.#maxTabsPerBot = maxTabsPerBot
@@ -1073,6 +1080,7 @@ export class BotViews {
    */
   release() {
     this.#detachShield()
+    this.#clearShieldCooldownTimer()
     this.#unbindFocusWindow()
     const survivingBots = new Set()
     for (const [tabId, entry] of [...this.#views]) {
@@ -1233,6 +1241,7 @@ export class BotViews {
 
   dispose() {
     this.#disposed = true
+    this.#clearShieldCooldownTimer()
     this.#detachShield()
     this.#unbindFocusWindow()
     this.#locked.clear()
@@ -1367,7 +1376,7 @@ export class BotViews {
     contents.on?.('render-process-gone', () => {
       if (this.#shieldView !== view || this.#disposed) return
       const now = Date.now()
-      if (now - this.#shieldLastCrashAt > SHIELD_CRASH_WINDOW_MS) {
+      if (now - this.#shieldLastCrashAt > this.#shieldCrashWindowMs) {
         this.#shieldCrashCount = 0
       }
       this.#shieldLastCrashAt = now
@@ -1379,7 +1388,13 @@ export class BotViews {
       if (this.#shieldCrashCount <= SHIELD_MAX_CRASHES) {
         this.#syncShield()
       } else {
-        this.#shieldDisabledUntil = now + SHIELD_CRASH_WINDOW_MS
+        this.#shieldDisabledUntil = now + this.#shieldCrashWindowMs
+        this.#clearShieldCooldownTimer()
+        this.#shieldCooldownTimer = setTimeout(() => {
+          this.#shieldCooldownTimer = null
+          if (!this.#disposed) this.#syncShield()
+        }, this.#shieldCrashWindowMs)
+        this.#shieldCooldownTimer.unref?.()
       }
     })
     contents.on?.('before-input-event', (event, input) => {
@@ -1402,6 +1417,13 @@ export class BotViews {
     this.#shieldVisible = false
     this.#shieldBounds = null
     return view
+  }
+
+  #clearShieldCooldownTimer() {
+    if (this.#shieldCooldownTimer !== null) {
+      clearTimeout(this.#shieldCooldownTimer)
+      this.#shieldCooldownTimer = null
+    }
   }
 
   #detachShield() {
@@ -1455,6 +1477,7 @@ export class BotViews {
       if (this.#shieldAttached || this.#shieldVisible) this.#detachShield()
       if (this.#locked.size === 0) {
         this.#unbindFocusWindow()
+        this.#clearShieldCooldownTimer()
         this.#shieldCrashCount = 0
         this.#shieldDisabledUntil = 0
       }
@@ -1466,6 +1489,7 @@ export class BotViews {
         if (this.#shieldAttached || this.#shieldVisible) this.#detachShield()
         return
       }
+      this.#clearShieldCooldownTimer()
       this.#shieldDisabledUntil = 0
       this.#shieldCrashCount = 0
     }
@@ -2056,6 +2080,19 @@ export class BotViews {
     }
     const pending = []
     let draining = false
+    let activeDrainSessionId = null
+    const sessionQueues = new Map()
+    const inflightAborts = new Map()
+    const abortSessionCommands = (sid, reason = 'CDP session closed') => {
+      sessionQueues.delete(sid)
+      const aborters = inflightAborts.get(sid)
+      if (!aborters) return
+      inflightAborts.delete(sid)
+      const err = reason instanceof Error ? reason : new Error(String(reason))
+      for (const fn of [...aborters]) {
+        try { fn(err) } catch {}
+      }
+    }
     const dropEntrySessions = (entry, { releaseDebugger = true } = {}) => {
       const had = entry.sessions.delete(socket)
       if (had) entry.lastAttachedAt = Date.now()
@@ -2064,6 +2101,7 @@ export class BotViews {
       for (const [sessionId, route] of [...sessions]) {
         if (route.entry === entry) {
           sessions.delete(sessionId)
+          abortSessionCommands(sessionId, 'Browser tab is closed')
           removed = true
         }
       }
@@ -2091,6 +2129,8 @@ export class BotViews {
       if (ending) return ending
       clientState.closed = true
       pending.length = 0
+      sessionQueues.clear()
+      for (const sid of [...inflightAborts.keys()]) abortSessionCommands(sid, 'CDP socket closed')
       const nativeRoutes = new Map()
       const affected = new Set()
       for (const route of sessions.values()) {
@@ -2152,6 +2192,11 @@ export class BotViews {
       'Browser.setDownloadBehavior',
       'Page.setDownloadBehavior',
       'Runtime.runIfWaitingForDebugger',
+      'Target.closeTarget',
+      'Target.detachFromTarget',
+      'Target.getTargets',
+      'Target.getTargetInfo',
+      'Target.activateTarget',
     ])
     const handleMessage = async raw => {
       if (!isActive()) return
@@ -2231,6 +2276,7 @@ export class BotViews {
                   }
                 }
               }
+              for (const id of removed) abortSessionCommands(id, 'Target session detached')
               await detachNativeRoute(route)
             } else {
               dropEntrySessions(route.entry)
@@ -2257,7 +2303,31 @@ export class BotViews {
           if (!route.nativeId && route.entry.mainFrameId !== undefined && nativeParams.frameId === route.entry.tabId) {
             nativeParams.frameId = route.entry.mainFrameId
           }
-          const result = await contents.debugger.sendCommand(method, nativeParams, route.nativeId)
+          const result = await new Promise((resolve, reject) => {
+            let settled = false
+            const aborters = inflightAborts.get(sessionId) ?? new Set()
+            const cleanup = () => {
+              clearTimeout(timer)
+              aborters.delete(onAbort)
+              if (aborters.size === 0) inflightAborts.delete(sessionId)
+            }
+            const onAbort = (reason) => {
+              if (settled) return
+              settled = true
+              cleanup()
+              reject(reason instanceof Error ? reason : new Error(String(reason || 'CDP session closed')))
+            }
+            const timer = setTimeout(() => {
+              onAbort(new Error(`CDP command ${method} timed out after ${this.#cdpCommandTimeoutMs}ms`))
+            }, this.#cdpCommandTimeoutMs)
+            timer.unref?.()
+            aborters.add(onAbort)
+            inflightAborts.set(sessionId, aborters)
+            Promise.resolve(contents.debugger.sendCommand(method, nativeParams, route.nativeId)).then(
+              val => { if (!settled) { settled = true; cleanup(); resolve(val) } },
+              err => { if (!settled) { settled = true; cleanup(); reject(err) } },
+            )
+          })
           if (!isActive() || sessions.get(sessionId) !== route) return
           if (method === 'Target.attachToTarget'
             && typeof result?.sessionId === 'string'
@@ -2291,12 +2361,37 @@ export class BotViews {
       draining = true
       try {
         while (pending.length > 0 && isActive()) {
-          const nextRaw = pending.shift()
-          try { await handleMessage(nextRaw) } catch {}
+          const item = pending.shift()
+          activeDrainSessionId = item.sessionId
+          try { await handleMessage(item.raw) } catch {} finally {
+            activeDrainSessionId = null
+          }
         }
       } finally {
+        activeDrainSessionId = null
         draining = false
       }
+    }
+    const enqueueSession = (sid, raw) => {
+      let q = sessionQueues.get(sid)
+      if (!q) {
+        q = { items: [], draining: false }
+        sessionQueues.set(sid, q)
+      }
+      q.items.push(raw)
+      if (q.draining) return
+      q.draining = true
+      void (async () => {
+        try {
+          while (q.items.length > 0 && isActive() && sessions.has(sid)) {
+            const nextRaw = q.items.shift()
+            try { await handleMessage(nextRaw) } catch {}
+          }
+        } finally {
+          q.draining = false
+          if (q.items.length === 0 && sessionQueues.get(sid) === q) sessionQueues.delete(sid)
+        }
+      })()
     }
     socket.on('message', raw => {
       if (!isActive()) return
@@ -2307,16 +2402,20 @@ export class BotViews {
         return
       }
       const parsedMethod = typeof parsedMsg?.method === 'string' ? parsedMsg.method : ''
-      const isChildDetach = parsedMethod === 'Target.detachFromTarget'
-        && typeof parsedMsg?.params?.sessionId === 'string'
-        && Boolean(sessions.get(parsedMsg.params.sessionId)?.nativeId)
-      const isChildCommand = typeof parsedMsg?.sessionId === 'string'
-        && Boolean(sessions.get(parsedMsg.sessionId)?.nativeId)
-      if (OUT_OF_BAND_METHODS.has(parsedMethod) || isChildDetach || isChildCommand) {
+      const parsedSessionId = typeof parsedMsg?.sessionId === 'string' ? parsedMsg.sessionId : null
+      const isChildCommand = Boolean(parsedSessionId && sessions.get(parsedSessionId)?.nativeId)
+      if (OUT_OF_BAND_METHODS.has(parsedMethod) || isChildCommand) {
         void handleMessage(raw).catch(() => {})
         return
       }
-      pending.push(raw)
+      // Isolate healthy tabs from another tab's hung root command while preserving strict per-tab FIFO
+      // and keeping browser-level Target.attachToTarget/Target.createTarget behind drain().
+      if (parsedSessionId && sessions.has(parsedSessionId)
+        && (sessionQueues.has(parsedSessionId) || (draining && activeDrainSessionId !== null && parsedSessionId !== activeDrainSessionId))) {
+        enqueueSession(parsedSessionId, raw)
+        return
+      }
+      pending.push({ raw, sessionId: parsedSessionId })
       void drain()
     })
     socket.on('close', () => { void end() })

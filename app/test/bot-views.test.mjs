@@ -2669,3 +2669,75 @@ test('BotViews.create rolls back cleanly when autoAttach debugger.attach throws'
   )
   assert.equal(views.at(-1).webContents.closedCount, 1, 'failed create() must close the leaked webContents')
 })
+
+test('R24 regression: hung root tab does not deadlock healthy tabs, Target.closeTarget, or bounded timeout, and shield recovers after cooldown', async t => {
+  // 1. P1: Hung root command on Tab 1 must NOT block healthy Tab 2 or Target.closeTarget,
+  // and bounded cdpCommandTimeoutMs unblocks queued browser-level commands if Tab is not closed.
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 120, shieldCrashWindowMs: 50 })
+  t.after(() => manager.dispose())
+  const tab1 = manager.create('a', { tabId: 'T-HUNG', url: 'https://hung.example/' })
+  const tab2 = manager.create('a', { tabId: 'T-OK2', url: 'https://healthy.example/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const att1 = await request(socket, 1, 'Target.attachToTarget', { targetId: tab1.tabId, flatten: true })
+  const att2 = await request(socket, 2, 'Target.attachToTarget', { targetId: tab2.tabId, flatten: true })
+  const sid1 = att1.result.sessionId
+  const sid2 = att2.result.sessionId
+
+  // Make Tab 1 hang forever on Runtime.evaluate.
+  const dbg1 = views[0].webContents.debugger
+  const origSend1 = dbg1.sendCommand.bind(dbg1)
+  let hungStarted
+  const hungStartedP = new Promise(resolve => { hungStarted = resolve })
+  dbg1.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      hungStarted()
+      return new Promise(() => {})
+    }
+    return origSend1(method, params, childSid)
+  }
+
+  const replies = new Map()
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+  })
+
+  // Start hung command on Tab 1, wait until it enters debugger.sendCommand inside drain().
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'while(1){}' }, sessionId: sid1 }))
+  await hungStartedP
+
+  // Healthy Tab 2 MUST complete immediately without waiting behind Tab 1.
+  const tab2Frame = await request(socket, 11, 'Page.getFrameTree', {}, sid2)
+  assert.equal(tab2Frame.error, undefined, 'healthy Tab 2 must not deadlock behind hung Tab 1')
+
+  // Queue browser-level Target.createTarget behind drain(), then close hung Tab 1 out-of-band:
+  // Target.closeTarget must complete immediately, abort Tab 1's hung command, and unblock createTarget.
+  socket.send(JSON.stringify({ id: 12, method: 'Target.createTarget', params: { url: 'https://after-close.example/' } }))
+  const closedRes = await request(socket, 13, 'Target.closeTarget', { targetId: tab1.tabId })
+  assert.equal(closedRes.result?.success, true, 'Target.closeTarget must execute out-of-band on hung Tab 1')
+  await waitUntil(() => replies.has(12), 'Target.createTarget must unblock immediately once hung Tab 1 closes')
+  assert.equal(replies.get(12).error, undefined)
+
+  // Bounded cdpCommandTimeoutMs also unblocks drain() if a hung tab is never closed.
+  const tab3Id = replies.get(12).result.targetId
+  const att3 = await request(socket, 14, 'Target.attachToTarget', { targetId: tab3Id, flatten: true })
+  const tab3View = views.find(v => v.webContents.closedCount === 0 && v !== views[1])
+  tab3View.webContents.debugger.sendCommand = () => new Promise(() => {})
+  socket.send(JSON.stringify({ id: 15, method: 'Runtime.evaluate', params: { expression: 'hang()' }, sessionId: att3.result.sessionId }))
+  socket.send(JSON.stringify({ id: 16, method: 'Target.createTarget', params: { url: 'https://after-timeout.example/' } }))
+  await waitUntil(() => replies.has(15) && replies.has(16), 'bounded cdpCommandTimeoutMs must fail hung command and unblock queued createTarget')
+  assert.match(replies.get(15).error?.message ?? '', /timed out/)
+  assert.equal(replies.get(16).error, undefined)
+
+  // 2. P2 #3: Input shield automatically re-mounts via cooldown timer after crash circuit breaker expires.
+  manager.place(tab2.tabId, { left: 0, top: 0, width: 520, height: 340 }, true)
+  assert.equal(manager.setLocked('a', true), true)
+  const shield = views.at(-1)
+  for (let i = 0; i < 4; i += 1) {
+    shield.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  }
+  const countAtTrip = views.length
+  // Without calling place/setLocked/etc., wait past the 50ms cooldown window -> timer must re-mount shield!
+  await waitUntil(() => views.length > countAtTrip, 'shield cooldown timer must automatically re-mount input shield')
+})

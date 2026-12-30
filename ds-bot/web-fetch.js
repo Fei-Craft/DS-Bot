@@ -1288,6 +1288,16 @@ export function createNativeCdpBrowserFetch({
       transport = new CdpTransport({ defaultTimeoutMs: Math.max(2_000, timeoutMs) })
       await transport.connect(spawned.wsUrl, { signal: deadline.signal })
       const gateway = new CdpGateway(transport, { allowCookieReads: false, allowExtensionTargets: false })
+      let domLoadedResolve = null
+      const domLoaded = new Promise(resolve => { domLoadedResolve = resolve })
+      const latchBlockedRedirect = (host) => {
+        blockedRedirectHost ||= host
+        domLoadedResolve?.()
+      }
+      const latchUnsupportedContentType = (ct) => {
+        unsupportedContentType ||= ct
+        domLoadedResolve?.()
+      }
 
       const validateRequestUrl = async (reqUrl, isDocument, { allowWebSocket = false } = {}) => {
         if (reqUrl === 'about:blank') return true
@@ -1304,22 +1314,22 @@ export function createNativeCdpBrowserFetch({
         if (parsed.username.length > 0 || parsed.password.length > 0) return false
         if (!policy.initialPrivateLiteral) {
           if (!policy.isTargetHostAllowed(parsed.hostname)) {
-            if (isDocument) blockedRedirectHost ||= parsed.hostname
+            if (isDocument) latchBlockedRedirect(parsed.hostname)
             return false
           }
           try {
             const records = await raceWithSignal(resolveHostAddresses(parsed.hostname, lookup), deadline.signal)
             if (pacOnly && (!Array.isArray(records) || records.length === 0)) {
-              if (isDocument) blockedRedirectHost ||= parsed.hostname
+              if (isDocument) latchBlockedRedirect(parsed.hostname)
               return false
             }
             if (!policy.areResolvedRecordsAllowed(parsed.hostname, records)) {
-              if (isDocument) blockedRedirectHost ||= parsed.hostname
+              if (isDocument) latchBlockedRedirect(parsed.hostname)
               return false
             }
           } catch {
             if (deadline.signal.aborted || pacOnly) {
-              if (pacOnly && isDocument) blockedRedirectHost ||= parsed.hostname
+              if (pacOnly && isDocument) latchBlockedRedirect(parsed.hostname)
               return false
             }
           }
@@ -1457,12 +1467,15 @@ export function createNativeCdpBrowserFetch({
 
       let latestStatus
       let latestContentType = ''
-      let inflightNetwork = 0
+      // Track in-flight requests by requestId so HTTP 3xx redirect hops (which re-emit
+      // Network.requestWillBeSent with the same requestId but only one loadingFinished)
+      // never double-count and stall the 2.5s idle settle wait.
+      const inflightRequests = new Set()
       let idleResolve = null
       let idleTimer = null
       const bumpIdle = () => {
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
-        if (inflightNetwork <= 0 && idleResolve) {
+        if (inflightRequests.size === 0 && idleResolve) {
           idleTimer = setTimeout(() => { idleResolve?.(); idleResolve = null }, 350)
           idleTimer.unref?.()
         }
@@ -1470,17 +1483,17 @@ export function createNativeCdpBrowserFetch({
 
       gateway.on('Network.requestWillBeSent', (evt) => {
         if (evt.sessionId !== mainSessionId) return
-        inflightNetwork += 1
+        if (evt.requestId) inflightRequests.add(evt.requestId)
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
       })
       gateway.on('Network.loadingFinished', (evt) => {
         if (evt.sessionId !== mainSessionId) return
-        inflightNetwork = Math.max(0, inflightNetwork - 1)
+        if (evt.requestId) inflightRequests.delete(evt.requestId)
         bumpIdle()
       })
       gateway.on('Network.loadingFailed', (evt) => {
         if (evt.sessionId !== mainSessionId) return
-        inflightNetwork = Math.max(0, inflightNetwork - 1)
+        if (evt.requestId) inflightRequests.delete(evt.requestId)
         bumpIdle()
       })
       gateway.on('Network.responseReceived', (evt) => {
@@ -1500,7 +1513,7 @@ export function createNativeCdpBrowserFetch({
           let reqHost = ''
           try { reqHost = new URL(res.url || '').hostname } catch {}
           if (!policy.isConnectedIpAllowed(reqHost, res.remoteIPAddress)) {
-            blockedRedirectHost ||= res.remoteIPAddress
+            latchBlockedRedirect(res.remoteIPAddress)
             void transport.send('Page.stopLoading', {}, { sessionId: mainSessionId }).catch(() => {})
             return
           }
@@ -1513,12 +1526,11 @@ export function createNativeCdpBrowserFetch({
         const ct = ctKey ? String(headers[ctKey] ?? '') : ''
         latestContentType = ct
         if (ct && classifyContentType(ct) === undefined && !BLOCKED_STATUSES.has(status)) {
-          unsupportedContentType = ct
+          latchUnsupportedContentType(ct)
+          void transport.send('Page.stopLoading', {}, { sessionId: mainSessionId }).catch(() => {})
         }
       })
 
-      let domLoadedResolve
-      const domLoaded = new Promise(resolve => { domLoadedResolve = resolve })
       gateway.on('Page.domContentEventFired', (evt) => {
         if (evt.sessionId === mainSessionId) domLoadedResolve?.()
       })
@@ -1528,20 +1540,22 @@ export function createNativeCdpBrowserFetch({
       if (navRes?.errorText && !blockedRedirectHost) {
         throw new WebError(`browser navigation failed: ${navRes.errorText}`, 'WEB_PROVIDER_ERROR')
       }
-      let domWaitTimer = null
-      try {
-        await raceWithSignal(
-          Promise.race([
-            domLoaded,
-            new Promise(r => {
-              domWaitTimer = setTimeout(r, navTimeout)
-              domWaitTimer.unref?.()
-            }),
-          ]),
-          deadline.signal,
-        ).catch(() => {})
-      } finally {
-        if (domWaitTimer) { clearTimeout(domWaitTimer); domWaitTimer = null }
+      if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
+        let domWaitTimer = null
+        try {
+          await raceWithSignal(
+            Promise.race([
+              domLoaded,
+              new Promise(r => {
+                domWaitTimer = setTimeout(r, navTimeout)
+                domWaitTimer.unref?.()
+              }),
+            ]),
+            deadline.signal,
+          ).catch(() => {})
+        } finally {
+          if (domWaitTimer) { clearTimeout(domWaitTimer); domWaitTimer = null }
+        }
       }
       if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
         let idleWaitTimer = null
