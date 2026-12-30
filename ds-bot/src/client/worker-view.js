@@ -6,14 +6,15 @@ import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { ApprovalCard } from './member-status.js'
 import { ModelMenu } from './model-menu.js'
-import { workerModelLabel } from './work-mode.js'
+import { workerEffort } from '../shared/worker-effort.js'
+import { workerEffortLabel, workerModelLabel } from './work-mode.js'
 import { keepDraftText, readDraftText } from './draft-keep.js'
 import { newSendRequestId } from './send-request.js'
 import { NEW_WORKER } from './side-model.js'
 import { elapsedLabel, relativeShort } from './text.js'
 import { hostText, mdLabels, t } from './i18n.js'
 import { isImeComposing, sendsOnEnter, submitModeForKey } from './enter-key.js'
-import { Collapse } from './motion.js'
+import { Collapse, SPRING_SLIDE, spring } from './motion.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
 import { useCardAction } from './ui/deep-view-blocks.js'
 import { isWorkerPending } from './transcript-compaction.js'
@@ -223,12 +224,12 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
   }
   // Holds only what the user chose; `effort: null` is the model's own level.
   const [choice, setChoice] = useState({})
-  const { defaultModel, defaultEffort, profiles = [] } = roster.prefs?.workerConfig ?? {}
+  const config = roster.prefs?.workerConfig
+  const { defaultModel, profiles = [] } = config ?? {}
   const profile = profiles.find(({ id }) => id === choice.profile)
   const primary = bot.model ?? bot.appliedModel
   const model = profile?.model ?? choice.model ?? bot.workerModel ?? defaultModel ?? primary
-  const effort = choice.effort !== undefined ? choice.effort
-    : profile?.effort ?? (model === defaultModel ? defaultEffort : undefined) ?? (model === primary ? bot.effort : undefined)
+  const effort = choice.effort !== undefined ? choice.effort : workerEffort({ profile, model, primary, bot, config })
   // A repeat after a lost answer must find the Worker it already started.
   const request = useRef({})
   const { busy, error, run } = useCardAction(async () => {
@@ -293,7 +294,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
     if (body.current && pinned.current) body.current.scrollTop = body.current.scrollHeight
   }, [lines, worker.updatedAt, doing, approval, visible])
   const profile = roster.prefs?.workerConfig?.profiles?.find(entry => entry.id === worker.profile)?.name
-  const effort = worker.effort && (roster.models?.find(({ ref }) => ref === worker.model)?.reasoning?.efforts?.find(({ id }) => id === worker.effort)?.name ?? worker.effort)
+  const effort = workerEffortLabel(worker.model, worker.effort, roster)
   const time = pending
     ? tone === 'live' && Number.isFinite(worker.startedAt) ? h(Elapsed, { at: worker.startedAt }) : null
     : Number.isFinite(worker.startedAt) && Number.isFinite(worker.finishedAt)
@@ -368,7 +369,7 @@ export const WORKER_CSS = `
 .bt-wk-fold{display:inline-flex;align-items:center;gap:2px;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer}
 .bt-wk-fold:hover{color:var(--bt-ink)}
 .bt-wk-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
-.bt-wk-fold-chev{display:inline-flex;transition:rotate .16s ease}
+.bt-wk-fold-chev{display:inline-flex;transition:${spring(SPRING_SLIDE, 'rotate')}}
 .bt-wk-fold[aria-expanded=true] .bt-wk-fold-chev{rotate:90deg}
 .bt-wk-steps{list-style:none;display:flex;flex-direction:column;gap:6px;margin:0;padding:0}
 .bt-wk-steps li{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
