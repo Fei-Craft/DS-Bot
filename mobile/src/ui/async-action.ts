@@ -22,6 +22,12 @@ function fallbackUnmountedAlert(message: string) {
   Alert.alert(t('Not saved'), message)
 }
 
+/**
+ * Binds a single-lane async action controller (`busy`, `error`, `retry`, and
+ * shared feedback toast ownership). Call `useAsyncAction()` once per
+ * independent mutation/load lane so unrelated concurrent actions do not clear
+ * or supersede each other's error state.
+ */
 export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   const { call } = useTeam()
   const feedback = useActionFeedback()

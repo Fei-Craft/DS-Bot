@@ -1238,11 +1238,13 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const saveAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
-  const save = () => { if (!name.trim() || !value) return; const next = value; setValue(''); void run('secret-set', { name: name.trim(), value: next }, () => setName('')) }
+  const error = saveAction.error ?? deleteAction.error
+  const save = () => { if (!name.trim() || !value) return; const next = value; setValue(''); void saveAction.run('secret-set', { name: name.trim(), value: next }, () => setName('')) }
   return (
     <Page>
       <TopBar title={t('Secrets')} onBack={() => navigation.goBack()} />
@@ -1255,14 +1257,14 @@ export function Secrets({ navigation }: any) {
                 <Text style={[typeScale.settingsRow, { color: p.ink }]}>{secret.name}</Text>
                 {secret.scope !== undefined ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{secret.scope === 'all' ? t('All Bots') : (Array.isArray(secret.scope) ? secret.scope : [secret.scope]).map(id => botOf(team, id)?.name ?? id).join(', ')}</Text> : null}
               </View>
-              <IconButton label={t('Delete {name}?', { name: secret.name })} onPress={() => confirmDanger(t('Delete {name}?', { name: secret.name }), t('Delete'), () => void run('secret-delete', { name: secret.name }))} style={styles.rowEnd}><TrashIcon /></IconButton>
+              <IconButton label={t('Delete {name}?', { name: secret.name })} onPress={() => confirmDanger(t('Delete {name}?', { name: secret.name }), t('Delete'), () => void deleteAction.run('secret-delete', { name: secret.name }))} style={styles.rowEnd}><TrashIcon /></IconButton>
             </View>
           ))}
           {secrets.length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
         </Section>
         <Section label={t('Add')}>
-          <InputRow label={t('Name')} value={name} onChangeText={setName} placeholder="GITHUB_TOKEN" autoCapitalize="characters" autoCorrect={false} />
-          <InputRow label={t('Value')} value={value} onChangeText={setValue} placeholder={t('Paste or type the key')} autoCapitalize="none" autoCorrect={false} secureTextEntry />
+          <InputRow label={t('Name')} value={name} onChangeText={(next) => { saveAction.clearError(); setName(next) }} placeholder="GITHUB_TOKEN" autoCapitalize="characters" autoCorrect={false} />
+          <InputRow label={t('Value')} value={value} onChangeText={(next) => { saveAction.clearError(); setValue(next) }} placeholder={t('Paste or type the key')} autoCapitalize="none" autoCorrect={false} secureTextEntry />
         </Section>
         <View style={styles.cta}><Button wide variant="primary" label={t('Save')} disabled={!name.trim() || !value} onPress={save} /></View>
       </PageScroll>

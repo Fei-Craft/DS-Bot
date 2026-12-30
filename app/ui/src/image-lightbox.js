@@ -178,18 +178,20 @@ async function copyImageSourceInternal(src) {
       nativeError = err
     }
   }
+  let clipError = null
   if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem === 'function' && resolved.blob) {
     try {
       const pngBlob = resolved.blob.type === 'image/png' ? resolved.blob : await convertBlobToPng(resolved.blob)
       const type = pngBlob?.type || 'image/png'
       await navigator.clipboard.write([new ClipboardItem({ [type]: pngBlob })])
       return { ok: true, noted: false }
-    } catch {
-      // Fall through to report native bridge error if one occurred.
+    } catch (err) {
+      clipError = err
     }
   }
-  if (nativeError !== null) {
-    noteClientError('image-copy', nativeError)
+  const reportedError = nativeError !== null ? nativeError : clipError
+  if (reportedError !== null) {
+    noteClientError('image-copy', reportedError)
     return { ok: false, noted: true }
   }
   return { ok: false, noted: false }
@@ -368,8 +370,8 @@ export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = f
 export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName, onClose }) {
   const [fullSrc, setFullSrc] = useState(null)
   const [copyState, setCopyState] = useState('idle')
-  const [saving, setSaving] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
+  const savingRef = useRef(false)
   const ownedFullUrlRef = useRef(null)
   const copyTimerRef = useRef(0)
   const openGenRef = useRef(0)
@@ -487,8 +489,8 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   const handleSave = async (event) => {
     if (typeof window !== 'undefined' && typeof window.dsBotApp?.saveImage === 'function') {
       event.preventDefault()
-      if (saving) return
-      setSaving(true)
+      if (savingRef.current) return
+      savingRef.current = true
       let alreadyNoted = false
       try {
         await runImageAction(async () => {
@@ -502,7 +504,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
           note: () => !alreadyNoted,
         })
       } finally {
-        setSaving(false)
+        savingRef.current = false
       }
     }
   }

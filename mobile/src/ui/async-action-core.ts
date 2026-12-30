@@ -108,6 +108,13 @@ export interface AsyncActionController {
   isDisposed: () => boolean
 }
 
+/**
+ * Creates a single-lane async action controller with one error slot and one
+ * feedback `ownerId`. Use separate controllers for independent concurrent
+ * actions whose errors or feedback banners should not supersede each other;
+ * `dedupe: false` is intended for overlapping invocations within the same lane
+ * (such as reloads or sequential form-field edits).
+ */
 export function createAsyncActionController(options: {
   ownerId: string
   feedback?: FeedbackStore | null

@@ -661,4 +661,130 @@ test('ImageLightbox handleCopy settling after close/reopen does not flash stale 
   }
 })
 
+test('ImageLightbox handleSave deduplicates synchronous double-clicks with savingRef', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  let saveCalls = 0
+  let resolveSave
+  window.dsBotApp = {
+    saveImage: () => {
+      saveCalls += 1
+      return new Promise((resolve) => { resolveSave = resolve })
+    },
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const saveLink = document.body.querySelector('.dsb-lightbox-save')
+    assert.ok(saveLink, 'save link should render inside lightbox')
+
+    // Trigger two synchronous clicks before React can re-render.
+    await React.act(async () => {
+      clickEl(saveLink)
+      clickEl(saveLink)
+    })
+    assert.equal(saveCalls, 1, 'synchronous double-click must only invoke saveImage once')
+
+    await React.act(async () => {
+      resolveSave({ ok: true })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // After the first save finishes, a subsequent click should be allowed again.
+    await React.act(async () => {
+      clickEl(saveLink)
+    })
+    assert.equal(saveCalls, 2, 'subsequent save click after settlement should invoke saveImage again')
+    await React.act(async () => {
+      resolveSave({ ok: true })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    clearClientErrors()
+  }
+})
+
+test('copyImageSourceInternal captures browser clipboard error into diagnostics when native bridge is unavailable', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  const prevClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const prevClipboardItem = globalThis.ClipboardItem
+
+  window.dsBotApp = null
+  globalThis.ClipboardItem = class ClipboardItem { constructor(data) { this.data = data } }
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      write: async () => {
+        const err = new Error('Write permission denied')
+        err.name = 'NotAllowedError'
+        throw err
+      },
+    },
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const copyBtn = document.body.querySelector('.dsb-lightbox-copy')
+    assert.ok(copyBtn, 'copy button should render inside lightbox')
+
+    await React.act(async () => {
+      clickEl(copyBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert" when browser clipboard fails')
+    assert.match(alert.textContent, /Copy failed/)
+
+    const errors = clientErrors()
+    assert.equal(errors.length, 1, 'browser clipboard failure should be logged once without duplicate fallback entry')
+    assert.match(errors[0].text, /image-copy:.*Write permission denied/, 'diagnostics must retain underlying browser clipboard error message')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard)
+    else delete navigator.clipboard
+    globalThis.ClipboardItem = prevClipboardItem
+    clearClientErrors()
+  }
+})
+
+
 
