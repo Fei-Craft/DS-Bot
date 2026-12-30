@@ -86,6 +86,13 @@ test('a host that crashed between its clear commit and the purge rebuilds from t
   }
   const lines = await second.rt.searchOwnChat('b1', CANARY)
   assert.deepEqual(lines.lines, [])
+  // The load hooks purge fire-and-forget: the final pending-file rewrite is queued
+  // behind the FTS rebuild, so wait for the queue to drain instead of racing it.
+  const fileDeadline = Date.now() + 15_000
+  while (existsSync(join(home, 'chat-index-purge.json'))) {
+    if (Date.now() >= fileDeadline) break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
   assert.equal(existsSync(join(home, 'chat-index-purge.json')), false)
 })
 
