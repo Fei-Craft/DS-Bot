@@ -2234,7 +2234,7 @@ function findCommittedIndexByAnchor(rows, anchor, sessionId) {
   if (rowKey && (!rowSession || rowSession === sessionId)) {
     const baseKey = baseTurnTailKey(rowKey)
     const idx = rows.findIndex(row => row.key === rowKey || row.key === baseKey)
-    if (idx >= 0 || anchor.kind === 'vrow') return idx
+    if (idx >= 0) return idx
   }
   const msgKey = anchor.kind === 'msg' ? anchor.key : anchor.msgKey
   const msgSession = anchor.kind === 'msg' ? anchor.session : anchor.msgSession
@@ -3606,10 +3606,12 @@ export function SessionTranscript({
   useLayoutEffect(() => {
     flushDeferState()
   }, [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing, classicDeferring, flushDeferState])
-  const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
-    () => scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
-    [displayCommitted, classic, showThinking],
+  const ungroupedMeta = useMemo(
+    () => classicSplit ? null : scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
+    [classicSplit, displayCommitted, classic, showThinking],
   )
+  // Classic's projected timeline includes the steps inside folded processes.
+  const pendingPrevTime = classicLive ? classicLive.endTime : ungroupedMeta.prevTime
   const finalAssistantKeyByTurn = useMemo(() => {
     if (!classic) return null
     const map = new Map()
@@ -3718,8 +3720,8 @@ export function SessionTranscript({
   const liveElements = classic || rowParts.live.length === 0 ? [] : renderTranscriptRows({
     ...rowProps,
     rows: rowParts.live,
-    initialSpeakers: committedSpeakers,
-    initialPrevWasUser: committedLastWasUser,
+    initialSpeakers: ungroupedMeta.speakers,
+    initialPrevWasUser: ungroupedMeta.prevWasUser,
     wrapVirtualRow: virtualActive ? 'live' : null,
   })
   const topSpacer = virtualSpacer('top', virtualLayout?.topPx ?? 0, rowGapPx)
@@ -3768,8 +3770,8 @@ export function SessionTranscript({
       thinkingAt: undefined,
       rows: pendingRows,
       omitRowKey: true,
-      initialPrevTime: committedLastTime,
-    })), [baseRowProps, pendingRows, committedLastTime])
+      initialPrevTime: pendingPrevTime,
+    })), [baseRowProps, pendingRows, pendingPrevTime])
   const projected = [...topSpacer, ...historyElements, ...pendingInboxElements]
 
   const feedbackDialog = feedbackEnabled ? h(ClassicFeedbackDialog, {

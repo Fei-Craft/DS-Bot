@@ -4381,10 +4381,28 @@ test('Classic keeps its page anchor when a live turn takes the transcript below 
     rows: prepareClassicTranscript(committed, undefined, () => true).settled,
   }
   const next = prepareClassicTranscript(committed, 2, () => true)
+  const row = {
+    dataset: { btVrow: 'assistant:2' },
+    hasAttribute: name => name === 'data-bt-vrow',
+    getBoundingClientRect: () => ({ top: -25, bottom: 75, height: 100 }),
+  }
+  const flow = { firstElementChild: row }
+  const node = {
+    scrollTop: 500, clientHeight: 400, querySelector: () => flow,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
+  }
   const anchor = { rowKey: 'assistant:2', rowViewportTop: -25 }
-  const page = next.planPage(previous, { ...previous, virtualActive: false }, anchor)
+  const page = next.planPage(previous, { ...previous, virtualActive: false }, anchor, { current: node }, captureViewportAnchor)
   assert.equal(page?.position?.index, 1)
   assert.equal(page.position.rowViewportTop, -25)
+  page.setSnapshot(page.capture())
+  // Removing the virtual spacer moves the same reply down by 80px.
+  const reply = {
+    dataset: { btClassicRow: 'assistant:2' }, contains: () => false,
+    getBoundingClientRect: () => ({ top: 555 - node.scrollTop, height: 100 }),
+  }
+  assert.ok(page.restore(node, { children: [reply] }, (el, drift) => { el.scrollTop += drift }))
+  assert.equal(reply.getBoundingClientRect().top, -25)
   assert.equal(next.planPage(previous, previous, anchor), null)
 })
 
