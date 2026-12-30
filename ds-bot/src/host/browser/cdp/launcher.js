@@ -10,7 +10,7 @@ import { resolveBrowserLaunchCandidates } from '../executable.js'
 import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from '../proxy.js'
 import { hostResolvesToMetadata, isMetadataBrowserHost, safeBrowserRequestUrl } from '../url-safety.js'
 import { BROWSER_ERROR_CODES, BrowserEngineError, redactSensitiveText } from './errors.js'
-import { CdpTransport } from './transport.js'
+import { CdpTransport, SESSION_SETUP_WAIT_MS } from './transport.js'
 import { CdpGateway } from './gateway.js'
 
 const LAUNCH_TIMEOUT_MS = 20_000
@@ -758,6 +758,7 @@ export function createWsGuardInitScript({
           let state = 0;
           let real = null;
           let closedEarly = false;
+          let closeDispatched = false;
           let pendingBinaryType = 'blob';
           let onopen = null;
           let onmessage = null;
@@ -779,12 +780,28 @@ export function createWsGuardInitScript({
             if (typeof listener === 'function') return fnCall(listener, proxy, ev);
             if (listener && typeof listener.handleEvent === 'function') return fnCall(listener.handleEvent, listener, ev);
           };
+          const dispatchSyntheticClose = (code, reason) => {
+            if (closeDispatched) return;
+            closeDispatched = true;
+            state = 3;
+            nativeSetTimeout(() => {
+              const ev = retargetEvent(new WinCloseEvent('close', { code, reason, wasClean: true }));
+              try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
+              const listenersCopy = arrSlice(listenerEntries);
+              listenerEntries.length = 0;
+              for (let i = 0; i < listenersCopy.length; i += 1) {
+                const p = listenersCopy[i];
+                if (p.type !== 'close') continue;
+                try { p.wrapped(ev); } catch {}
+              }
+            }, 0);
+          };
           ObjectDefineProperties(proxy, {
-            readyState: { get() { return real ? (wReadyState ? wReadyState(real) : real.readyState) : state; }, enumerable: true },
-            url: { get() { return real ? (wUrl ? wUrl(real) : real.url) : normalizedHref; }, enumerable: true },
-            protocol: { get() { return real ? (wProtocol ? wProtocol(real) : real.protocol) : ''; }, enumerable: true },
-            extensions: { get() { return real ? (wExtensions ? wExtensions(real) : real.extensions) : ''; }, enumerable: true },
-            bufferedAmount: { get() { return real ? (wBufferedAmount ? wBufferedAmount(real) : real.bufferedAmount) : 0; }, enumerable: true },
+            readyState: { get() { return real ? (wReadyState ? wReadyState(real) : real.readyState) : state; }, enumerable: true, configurable: true },
+            url: { get() { return real ? (wUrl ? wUrl(real) : real.url) : normalizedHref; }, enumerable: true, configurable: true },
+            protocol: { get() { return real ? (wProtocol ? wProtocol(real) : real.protocol) : ''; }, enumerable: true, configurable: true },
+            extensions: { get() { return real ? (wExtensions ? wExtensions(real) : real.extensions) : ''; }, enumerable: true, configurable: true },
+            bufferedAmount: { get() { return real ? (wBufferedAmount ? wBufferedAmount(real) : real.bufferedAmount) : 0; }, enumerable: true, configurable: true },
             binaryType: {
               get() { return real ? (wGetBinaryType ? wGetBinaryType(real) : real.binaryType) : pendingBinaryType; },
               set(v) {
@@ -797,11 +814,12 @@ export function createWsGuardInitScript({
                 }
               },
               enumerable: true,
+              configurable: true,
             },
-            onopen: { get() { return onopen; }, set(v) { onopen = typeof v === 'function' ? v : null; }, enumerable: true },
-            onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
-            onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
-            onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
+            onopen: { get() { return onopen; }, set(v) { onopen = typeof v === 'function' ? v : null; }, enumerable: true, configurable: true },
+            onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true, configurable: true },
+            onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true, configurable: true },
+            onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true, configurable: true },
             send: {
               value(d) {
                 if (!real) {
@@ -811,9 +829,23 @@ export function createWsGuardInitScript({
                 }
                 wSend(real, d);
               },
+              writable: true,
               enumerable: true,
+              configurable: true,
             },
-            close: { value(code, reason) { closedEarly = true; if (real) wClose(real, code, reason); else state = 3; }, enumerable: true },
+            close: {
+              value(code, reason) {
+                closedEarly = true;
+                if (real) {
+                  wClose(real, code, reason);
+                } else {
+                  dispatchSyntheticClose(typeof code === 'number' ? code : 1000, typeof reason === 'string' ? reason : '');
+                }
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            },
             addEventListener: {
               value(type, listener, options) {
                 if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
@@ -829,7 +861,9 @@ export function createWsGuardInitScript({
                   else real.addEventListener(type, entry.wrapped, options);
                 }
               },
+              writable: true,
               enumerable: true,
+              configurable: true,
             },
             removeEventListener: {
               value(type, listener, options) {
@@ -845,11 +879,15 @@ export function createWsGuardInitScript({
                   }
                 }
               },
+              writable: true,
               enumerable: true,
+              configurable: true,
             },
             dispatchEvent: {
               value(e) { return real ? (wDispE ? wDispE(real, e) : real.dispatchEvent(e)) : false; },
+              writable: true,
               enumerable: true,
+              configurable: true,
             },
           });
 
@@ -879,18 +917,7 @@ export function createWsGuardInitScript({
           };
 
           const block = () => {
-            state = 3;
-            nativeSetTimeout(() => {
-              const ev = retargetEvent(new WinCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true }));
-              try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
-              const listenersCopy = arrSlice(listenerEntries);
-              listenerEntries.length = 0;
-              for (let i = 0; i < listenersCopy.length; i += 1) {
-                const p = listenersCopy[i];
-                if (p.type !== 'close') continue;
-                try { p.wrapped(ev); } catch {}
-              }
-            }, 0);
+            dispatchSyntheticClose(1008, 'Blocked');
           };
 
           const locInfo = readWinLoc();
@@ -963,9 +990,9 @@ export function createWsGuardInitScript({
           };
           const streamProxy = ObjectCreate(GuardedWebSocketStream.prototype);
           ObjectDefineProperties(streamProxy, {
-            url: { get() { return real ? (wssUrl ? wssUrl(real) : real.url) : normalizedHref; }, enumerable: true },
-            opened: { get() { return openedPromise; }, enumerable: true },
-            closed: { get() { return closedPromise; }, enumerable: true },
+            url: { get() { return real ? (wssUrl ? wssUrl(real) : real.url) : normalizedHref; }, enumerable: true, configurable: true },
+            opened: { get() { return openedPromise; }, enumerable: true, configurable: true },
+            closed: { get() { return closedPromise; }, enumerable: true, configurable: true },
             close: {
               value(closeInfo) {
                 closedEarly = true;
@@ -978,7 +1005,9 @@ export function createWsGuardInitScript({
                   rejectClosed(err);
                 }
               },
+              writable: true,
               enumerable: true,
+              configurable: true,
             },
           });
           const locInfo = readWinLoc();
@@ -1005,6 +1034,7 @@ export function createWsGuardInitScript({
         const winLengthGet = winLenDesc && typeof winLenDesc.get === 'function'
           ? uncurry(winLenDesc.get)
           : getterOf(getProtoOf(targetWin), 'length');
+        const seenChildFrames = typeof WeakSet === 'function' ? new WeakSet() : null;
         const guardChildFrames = () => {
           try {
             const len = winLengthGet ? winLengthGet(targetWin) : targetWin.length;
@@ -1012,7 +1042,10 @@ export function createWsGuardInitScript({
               for (let i = 0; i < len; i += 1) {
                 try {
                   const child = targetWin[i];
-                  if (child && child !== targetWin) installOnWindow(child, false);
+                  if (!child || child === targetWin) continue;
+                  if (seenChildFrames && seenChildFrames.has(child)) continue;
+                  if (seenChildFrames) seenChildFrames.add(child);
+                  installOnWindow(child, false);
                 } catch {}
               }
             }
@@ -1186,8 +1219,13 @@ export const WS_GUARD_INIT_SCRIPT = createWsGuardInitScript()
  * SharedWorkers, and ServiceWorkers) and falls back to per-session Fetch + worker guards.
  */
 export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false, hasGuardProxy = !pacOnly } = {}) {
-  const guardNonce = randomBytes(16).toString('hex')
-  const wsGuardScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy, guardNonce })
+  // Only inject the JS WebSocket/DOM init-script shim when no local IP-pinned TCP guardProxy
+  // sits in front (pacOnly mode). When guardProxy is active, all non-loopback WS/WSS traffic
+  // (including link-local 169.254.0.0/16 & fe80::/10 via <-loopback>) is blocked at TCP CONNECT
+  // time without wrapping native WebSocket or hot DOM mutators.
+  const needsJsWsGuard = !hasGuardProxy
+  const guardNonce = needsJsWsGuard ? randomBytes(16).toString('hex') : ''
+  const wsGuardScript = needsJsWsGuard ? createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce }) : null
   let browserFetchEnabled = false
 
   const isAllowed = async (rawUrl, { navigation = false } = {}) => {
@@ -1210,7 +1248,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     if (reqUrl.includes(WS_GUARD_PATH)) {
       try { parsedGuardUrl = new URL(reqUrl) } catch {}
     }
-    if (parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
+    if (wsGuardScript && parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
       const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
       const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
       let verdict = computeWsGuardBlockToken(guardNonce, targetWsUrl, reqId)
@@ -1266,33 +1304,36 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
   gateway.on('Network.webSocketCreated', onWebSocketCreated)
 
   gateway.setNavigationGuard(async (_record, sessionId) => {
-    const addScript = gateway.transport.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: wsGuardScript,
-    }, { sessionId })
-    const cmds = [pacOnly ? addScript : addScript.catch(() => {})]
+    const cmds = []
+    if (wsGuardScript) {
+      const addScript = gateway.transport.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: wsGuardScript,
+      }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+      cmds.push(pacOnly ? addScript : addScript.catch(() => {}))
+    }
     if (!browserFetchEnabled) {
       const enableFetch = gateway.transport.send('Fetch.enable', {
         patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-      }, { sessionId })
+      }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
       cmds.push(pacOnly ? enableFetch : enableFetch.catch(() => {}))
     }
-    await Promise.all(cmds)
+    if (cmds.length > 0) await Promise.all(cmds)
   })
 
-  if (pacOnly) {
+  if (pacOnly && wsGuardScript) {
     // In pac-only proxy mode there is no local TCP guardProxy, so guard Dedicated Workers,
     // SharedWorkers, and ServiceWorkers before their first JS line runs (fail-closed: never
     // swallow wsGuardScript or per-session Fetch.enable errors when browserFetchEnabled is false).
     gateway.setWorkerGuard(async (_info, workerSessionId) => {
       const cmds = [
-        gateway.transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
-        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }),
+        gateway.transport.send('Network.enable', {}, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
       ]
       if (!browserFetchEnabled) {
         cmds.push(
           gateway.transport.send('Fetch.enable', {
             patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-          }, { sessionId: workerSessionId }),
+          }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
         )
       }
       await Promise.all(cmds)
@@ -1303,7 +1344,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     try {
       await gateway.transport.send('Fetch.enable', {
         patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-      })
+      }, { timeoutMs: SESSION_SETUP_WAIT_MS })
       browserFetchEnabled = true
     } catch {
       browserFetchEnabled = false

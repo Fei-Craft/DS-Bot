@@ -3088,3 +3088,83 @@ test('R19 regression: 3-arg Document.prototype.open WS guard, GuardedWebSocket t
     'nested OOPIF owners must scroll top-down from root to leaf',
   )
 })
+
+test('R20 regression: hasGuardProxy skips JS WS shim injection, GuardedWebSocket allows strict-mode wrapping & fires close on early close()', async () => {
+  // 1. P1: installCdpNavigationGuard with hasGuardProxy: true must NOT inject Page.addScriptToEvaluateOnNewDocument.
+  const sentMethods = []
+  const trProxy = new EventEmitter()
+  trProxy.closed = false
+  trProxy.isSessionFresh = () => true
+  trProxy.forgetSession = () => {}
+  trProxy.rejectSessionPending = () => {}
+  trProxy.send = async (method) => {
+    sentMethods.push(method)
+    if (method === 'Target.attachToTarget') return { sessionId: 's-gp' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-gp', loaderId: 'L1', url: 'https://r20.example/' }, childFrames: [] } }
+    return {}
+  }
+  const gwProxy = new CdpGateway(trProxy)
+  const disposeGp = installCdpNavigationGuard(gwProxy, { pacOnly: false, hasGuardProxy: true })
+  await disposeGp.enableBrowserFetch()
+  await gwProxy.attachPage('t-gp', { url: 'https://r20.example/' })
+  assert.equal(
+    sentMethods.includes('Page.addScriptToEvaluateOnNewDocument'),
+    false,
+    'hasGuardProxy mode must not inject JS WebSocket/DOM init-script shim onto pages',
+  )
+  disposeGp()
+
+  // 2. P1 (pacOnly mode): GuardedWebSocket own methods are writable/configurable in strict mode,
+  // and calling ws.close() before preflight resolves fires synthetic CloseEvent instead of hanging.
+  const guardNonce = 'r20-ws-guard-nonce'
+  const initScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce })
+  class FakeCloseEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.code = init.code ?? 1000
+      this.reason = init.reason ?? ''
+      this.wasClean = Boolean(init.wasClean)
+    }
+  }
+  class FakeWS {
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  let releasePreflight = null
+  const sandbox = {
+    WebSocket: FakeWS,
+    CloseEvent: FakeCloseEvent,
+    Response: class { async text() { return '' } },
+    URL,
+    DOMException,
+    location: { href: 'https://r20.example/', protocol: 'https:', origin: 'https://r20.example' },
+    fetch: () => new Promise(resolve => { releasePreflight = resolve }),
+    setTimeout,
+    encodeURIComponent,
+  }
+  sandbox.window = sandbox
+  sandbox.globalThis = sandbox
+  runInNewContext(initScript, sandbox)
+  const res = runInNewContext(`
+    'use strict';
+    const ws = new WebSocket('wss://r20.example/early');
+    ws.send = () => 'strict-override-ok';
+    const overridden = ws.send();
+    let closeInfo = null;
+    const closedP = new Promise(resolve => {
+      ws.addEventListener('close', (ev) => {
+        closeInfo = { code: ev.code, reason: ev.reason, sameTarget: ev.target === ws, readyState: ws.readyState };
+        resolve(closeInfo);
+      });
+    });
+    ws.close(1000, 'user-cancel');
+    ({ overridden, closedP });
+  `, sandbox)
+  assert.equal(res.overridden, 'strict-override-ok', 'strict-mode assignment to ws.send must succeed on GuardedWebSocket')
+  const closeInfo = await res.closedP
+  assert.deepEqual({ ...closeInfo }, { code: 1000, reason: 'user-cancel', sameTarget: true, readyState: 3 })
+  releasePreflight?.({ text: async () => '' })
+})

@@ -1078,25 +1078,25 @@ export class CdpGateway extends EventEmitter {
               }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
             ]
             let guardFailed = false
+            const abortUnguardedPage = () => {
+              if (guardFailed) return
+              guardFailed = true
+              this.#cleanupTarget(info.targetId)
+              void this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {})
+              void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {})
+            }
             if (typeof this.#onNavigationGuard === 'function') {
-              cmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { guardFailed = true }))
+              cmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { abortUnguardedPage() }))
             }
             if (waiting) {
               cmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
             }
             await Promise.all(cmds)
-            if (guardFailed) {
-              // Fail-closed: if a mandatory guard (e.g. pacOnly Fetch.enable/wsGuard) failed,
-              // tear down and close the target rather than leaving it running unguarded.
-              this.#cleanupTarget(info.targetId)
-              await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
-                timeoutMs: SESSION_SETUP_WAIT_MS,
-              }).catch(() => {})
-              await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-                timeoutMs: SESSION_SETUP_WAIT_MS,
-              }).catch(() => {})
-              return record
-            }
+            if (guardFailed) return record
             if (!waiting && this.#pageSessions.get(info.targetId) === record) {
               await this.refreshFrameTree(info.targetId).catch(() => {})
               const hasNonBlankPending = typeof info.pendingUrl === 'string'
@@ -1137,8 +1137,20 @@ export class CdpGateway extends EventEmitter {
           url: info.url || '',
         })
         // Pipeline nested-worker Target.setAutoAttach + guard setup + resume in strict order;
-        // fail-closed by terminating and detaching the worker if its mandatory guard fails.
+        // fail-closed by preemptively terminating and detaching the worker immediately on guard failure.
         let workerGuardFailed = false
+        const abortUnguardedWorker = () => {
+          if (workerGuardFailed) return
+          workerGuardFailed = true
+          this.#workerSessions.delete(childSessionId)
+          void this.#transport.send('Runtime.terminateExecution', {}, {
+            sessionId: childSessionId,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+          void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+        }
         const workerCmds = [
           this.#transport.send('Target.setAutoAttach', {
             autoAttach: true,
@@ -1146,7 +1158,7 @@ export class CdpGateway extends EventEmitter {
             flatten: true,
             filter: [{}],
           }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-          this.#onWorkerGuard(info, childSessionId).catch(() => { workerGuardFailed = true }),
+          this.#onWorkerGuard(info, childSessionId).catch(() => { abortUnguardedWorker() }),
         ]
         if (waiting) {
           workerCmds.push(
@@ -1157,16 +1169,6 @@ export class CdpGateway extends EventEmitter {
           )
         }
         await Promise.all(workerCmds)
-        if (workerGuardFailed) {
-          this.#workerSessions.delete(childSessionId)
-          await this.#transport.send('Runtime.terminateExecution', {}, {
-            sessionId: childSessionId,
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {})
-          await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {})
-        }
         return
       }
       await resumeAndDetach()
@@ -1215,21 +1217,23 @@ export class CdpGateway extends EventEmitter {
       }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
     ]
     let oopifGuardFailed = false
+    const abortUnguardedOopif = () => {
+      if (oopifGuardFailed) return
+      oopifGuardFailed = true
+      record.childSessions.delete(childSessionId)
+      this.#sessionToTarget.delete(childSessionId)
+      void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+        timeoutMs: SESSION_SETUP_WAIT_MS,
+      }).catch(() => {})
+    }
     if (typeof this.#onNavigationGuard === 'function') {
-      oopifCmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { oopifGuardFailed = true }))
+      oopifCmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { abortUnguardedOopif() }))
     }
     if (waiting) {
       oopifCmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
     }
     await Promise.all(oopifCmds)
-    if (oopifGuardFailed) {
-      record.childSessions.delete(childSessionId)
-      this.#sessionToTarget.delete(childSessionId)
-      await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-        timeoutMs: SESSION_SETUP_WAIT_MS,
-      }).catch(() => {})
-      return
-    }
+    if (oopifGuardFailed) return
     const tree = await this.#transport.send('Page.getFrameTree', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => null)
     const oopifFrame = tree?.frameTree?.frame
     if (oopifFrame?.id) {

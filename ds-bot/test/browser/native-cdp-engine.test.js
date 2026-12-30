@@ -588,6 +588,34 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       </body></html>`)
       return
     }
+    if (pathname === '/strict-ws-compat') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Strict WS Compat</title></head><body>
+        <p id="strict-out">pending</p>
+        <script>
+          'use strict';
+          (async () => {
+            const ws = new WebSocket('ws://127.0.0.1:${port}/bin');
+            const origSend = ws.send;
+            let wrappedCalled = false;
+            ws.send = function(data) { wrappedCalled = true; return WebSocket.prototype.send.call(this, data); };
+            await new Promise(resolve => { ws.onopen = resolve; });
+            ws.send('ping');
+            ws.close();
+            const probeBlock = (u) => new Promise(resolve => {
+              const s = new WebSocket(u);
+              s.onopen = () => { s.close(); resolve('open'); };
+              s.onclose = () => resolve('blocked');
+              s.onerror = () => {};
+            });
+            const b1 = await probeBlock('ws://169.254.169.254/ws');
+            const b2 = await probeBlock('ws://rebind-meta.example/ws');
+            document.getElementById('strict-out').textContent = wrappedCalled + '|' + b1 + '|' + b2;
+          })();
+        </script>
+      </body></html>`)
+      return
+    }
     if (pathname === '/fetch-csp-ws') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -704,12 +732,14 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
     ...browserOptions,
   })
 
-  await session.open(`http://127.0.0.1:${port}/`)
-  const snap = await session.snapshotText({
-    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|wss-blocked|c=1',
+  // With guardProxy active (hasGuardProxy: true), native WebSocket stays unwrapped so strict-mode
+  // wrappers (Zone.js/Sentry) and WebSocket.prototype.send.call work while guardProxy blocks metadata WS at TCP layer.
+  await session.open(`http://127.0.0.1:${port}/strict-ws-compat`)
+  const strictSnap = await session.snapshotText({
+    waitFor: 'true|blocked|blocked',
     waitMs: 5_000,
   })
-  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|wss-blocked\|c=1/)
+  assert.match(strictSnap, /true\|blocked\|blocked/)
 
   await session.open(`http://127.0.0.1:${port}/base-set-ws/page`)
   const baseSnap = await session.snapshotText({
@@ -726,7 +756,7 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   })
   assert.match(cspSnap, /true:arraybuffer:true:true:BIN_WS_HYDRATED\|blocked/)
 
-  // pac-only mode (no guardProxy): browser-level Fetch.enable + worker pre-execution guard blocks Worker HTTP & WS SSRF.
+  // pac-only mode (no guardProxy): WS_GUARD_INIT_SCRIPT resists tampering + browser-level Fetch.enable + worker guard.
   pacSession = await openBotBrowser({
     botId: 'ws-pac',
     profileRoot: dirPac,
@@ -735,6 +765,13 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
     detectSystemProxy: async () => ({ kind: 'pac-only' }),
     ...browserOptions,
   })
+  await pacSession.open(`http://127.0.0.1:${port}/`)
+  const snap = await pacSession.snapshotText({
+    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|wss-blocked|c=1',
+    waitMs: 5_000,
+  })
+  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|wss-blocked\|c=1/)
+
   await pacSession.open(`http://127.0.0.1:${port}/pac-worker`)
   const pacSnap = await pacSession.snapshotText({
     waitFor: 'fetch-blocked|ws-close:1008|ws-close:1008|ws-close:1008|fetch-blocked|nested-ws:1008',
@@ -898,6 +935,17 @@ test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter pay
       </body></html>`)
       return
     }
+    if (pathname === '/r20-controls') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>R20 Controls</title></head><body>
+        <label>Due Date <input id="in-date" type="date" onchange="document.getElementById('val-out').textContent=this.value+'|'+document.getElementById('in-color').value+'|'+document.getElementById('in-range').value" /></label>
+        <label>Theme Color <input id="in-color" type="color" value="#000000" onchange="document.getElementById('val-out').textContent=document.getElementById('in-date').value+'|'+this.value+'|'+document.getElementById('in-range').value" /></label>
+        <label>Volume <input id="in-range" type="range" min="0" max="100" value="10" onchange="document.getElementById('val-out').textContent=document.getElementById('in-date').value+'|'+document.getElementById('in-color').value+'|'+this.value" /></label>
+        <p id="val-out">init</p>
+        <p id="badge-text">#4937 e2e tests passed [DONE]</p>
+      </body></html>`)
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(`<!doctype html><html><head><title>Merchant Checkout</title></head><body>
       <h1>Merchant Page</h1>
@@ -1016,6 +1064,20 @@ test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter pay
   const retryAfterSpaNav = await session.click(spaDelRef, { confirm: true })
   assert.match(retryAfterSpaNav, /Nothing was deleted yet/, 'SPA query change must invalidate armed delete confirmation')
   assert.doesNotMatch(retryAfterSpaNav, /DELETED:\?id=202/, 'must NOT delete item-202 without fresh confirmation')
+
+  // R20 P2 #1 & P2 #3: session.waitFor treats plain text starting with #, e<digit>, or [ as visible text,
+  // and ActionDispatcher.fill supports native HTML5 date/color/range inputs cleanly.
+  await session.open(`http://127.0.0.1:${mainPort}/r20-controls`)
+  const waitedHash = await session.waitFor('#4937', { timeoutMs: 3_000 })
+  assert.match(waitedHash, /#4937/)
+  const waitedE2e = await session.waitFor('e2e tests passed', { timeoutMs: 3_000 })
+  assert.match(waitedE2e, /e2e tests passed/)
+  const waitedBracket = await session.waitFor('[DONE]', { timeoutMs: 3_000 })
+  assert.match(waitedBracket, /\[DONE\]/)
+  await session.fill('loc=css:#in-date', '2026-12-30')
+  await session.fill('loc=css:#in-color', '#336699')
+  const afterControls = await session.fill('loc=css:#in-range', '75')
+  assert.match(afterControls, /2026-12-30\|#336699\|75/, 'HTML5 date/color/range inputs must set native values and fire change')
 
   // P2 #3: web-fetch Tier 2B about:blank / chrome-error final URL yields fallback-eligible WEB_PROVIDER_ERROR
   // so createAutoFetchProvider preserves the Tier 1 response instead of throwing WEB_INVALID_URL.

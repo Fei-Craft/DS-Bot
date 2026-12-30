@@ -1392,7 +1392,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     const prev = lastSnapshots.get(target)
     if (allowDiff && inScriptDepth === 0 && !searchQuery && requestedStart === 0 && !scroll && !waitFor && !waitMs
       && (!isNative || effectiveScope !== 'subtree')
-      && prev && prev.url === currentUrl && yaml.length > DIFF_MIN_CHARS && prev.yaml.length > DIFF_MIN_CHARS) {
+      && prev && prev.url === currentUrl && prev.scope === effectiveScope && yaml.length > DIFF_MIN_CHARS && prev.yaml.length > DIFF_MIN_CHARS) {
       const diff = buildIncrementalDiff(prev.yaml, yaml)
       if (diff !== null) {
         usedDiff = true
@@ -1433,7 +1433,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       }
     }
     if (updateRefs && !searchQuery && requestedStart === 0 && inScriptDepth === 0 && effectiveScope !== 'subtree') {
-      lastSnapshots.set(target, { url: currentUrl, yaml })
+      lastSnapshots.set(target, { url: currentUrl, yaml, scope: effectiveScope })
     } else if (inScriptDepth > 0) {
       lastSnapshots.delete(target)
     }
@@ -2336,8 +2336,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const target = activePage()
       if (!target) throw new Error('The browser has no open tabs.')
       const timeoutMs = Number.isFinite(Number(options?.timeoutMs)) ? Math.min(30_000, Math.max(100, Number(options.timeoutMs))) : 5_000
-      if (isNative && typeof targetOrText === 'string' && /^(?:@|e\d+|loc=|xpath=|[#.[\]])/i.test(targetOrText.trim())) {
-        await target.waitFor(targetOrText.trim(), { timeoutMs, signal: options?.signal })
+      const trimmed = typeof targetOrText === 'string' ? targetOrText.trim() : ''
+      const isExplicitElementTarget = Boolean(
+        trimmed && (parseRefToken(trimmed) !== null || /^(?:loc=|xpath=)/i.test(trimmed)),
+      )
+      if (isNative && isExplicitElementTarget) {
+        await target.waitFor(trimmed, { timeoutMs, signal: options?.signal })
         return snapshotText()
       }
       return snapshotText({ waitFor: String(targetOrText ?? ''), waitMs: timeoutMs, signal: options?.signal })

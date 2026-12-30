@@ -22,12 +22,15 @@ const KEY_DEFINITIONS = Object.freeze({
   ' ': { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
 })
 
-const CLEAR_AND_FOCUS_FN = `function() {
+const CLEAR_AND_FOCUS_FN = `function(directText) {
   const el = this;
   if (!el || !el.isConnected) return { ok: false, reason: 'detached' };
   const tag = (el.tagName || '').toLowerCase();
-  const isTextInput = tag === 'textarea' || (tag === 'input' && !['checkbox','radio','file','submit','button','reset','image','range','color'].includes((el.type || 'text').toLowerCase()));
-  const isEditable = isTextInput || Boolean(el.isContentEditable);
+  const inputType = tag === 'input' ? (el.type || 'text').toLowerCase() : '';
+  const DIRECT_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
+  const isDirectValueInput = tag === 'input' && DIRECT_VALUE_TYPES.has(inputType);
+  const isTextInput = tag === 'textarea' || (tag === 'input' && !isDirectValueInput && !['checkbox','radio','file','submit','button','reset','image'].includes(inputType));
+  const isEditable = isTextInput || isDirectValueInput || Boolean(el.isContentEditable);
   if (!isEditable) return { ok: false, reason: 'not-editable', tag };
 
   const composedParent = (node) => {
@@ -55,7 +58,7 @@ const CLEAR_AND_FOCUS_FN = `function() {
     }
     cur = composedParent(cur);
   }
-  if ((isTextInput && el.readOnly === true) || (el.getAttribute && el.getAttribute('aria-readonly') === 'true')) {
+  if (((isTextInput || isDirectValueInput) && el.readOnly === true) || (el.getAttribute && el.getAttribute('aria-readonly') === 'true')) {
     return { ok: false, reason: 'readonly', detail: 'readonly' };
   }
   const style = window.getComputedStyle(el);
@@ -76,6 +79,15 @@ const CLEAR_AND_FOCUS_FN = `function() {
   el.focus();
   if (!isFocused()) {
     return { ok: false, reason: 'focus-rejected', detail: 'target did not retain focus' };
+  }
+  if (isDirectValueInput) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const val = String(directText ?? '');
+    if (setter) setter.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, directValueApplied: true, tag };
   }
   if (isTextInput) {
     if (el.value !== '') {
@@ -330,18 +342,19 @@ export class ActionDispatcher {
   async fill(targetId, resolved, text) {
     await this.#resolver.scrollTargetIntoView(resolved)
 
+    const str = String(text ?? '')
     const prepOutcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       CLEAR_AND_FOCUS_FN,
-      [],
+      [str],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
     ))
     if (prepOutcome.interruptedByDialog) return { ok: true, interruptedByDialog: true }
     const prep = prepOutcome.result
     if (!prep?.ok) return prep ?? { ok: false, reason: 'not-editable' }
+    if (prep.directValueApplied) return { ok: true }
 
-    const str = String(text ?? '')
     if (str.length > 0) {
       const inserted = await this.#raceWithDialog(
         targetId,
