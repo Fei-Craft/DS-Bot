@@ -2733,9 +2733,8 @@ test('R24 regression: hung root tab does not deadlock healthy tabs, Target.close
   // 2. P2 #3: Input shield automatically re-mounts via cooldown timer after crash circuit breaker expires.
   manager.place(tab2.tabId, { left: 0, top: 0, width: 520, height: 340 }, true)
   assert.equal(manager.setLocked('a', true), true)
-  const shield = views.at(-1)
   for (let i = 0; i < 4; i += 1) {
-    shield.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+    views.at(-1).webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
   }
   const countAtTrip = views.length
   // Without calling place/setLocked/etc., wait past the 50ms cooldown window -> timer must re-mount shield!

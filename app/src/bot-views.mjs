@@ -1392,7 +1392,11 @@ export class BotViews {
         this.#clearShieldCooldownTimer()
         this.#shieldCooldownTimer = setTimeout(() => {
           this.#shieldCooldownTimer = null
-          if (!this.#disposed) this.#syncShield()
+          if (this.#disposed) return
+          // Reset cooldown state explicitly so 1ms libuv timer jitter never skips recovery.
+          this.#shieldDisabledUntil = 0
+          this.#shieldCrashCount = 0
+          this.#syncShield()
         }, this.#shieldCrashWindowMs)
         this.#shieldCooldownTimer.unref?.()
       }
