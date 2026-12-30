@@ -91,8 +91,14 @@ const textOf = result => result.results[0].result.content
   .join('\n')
 
 test('CodeModeRegistry runs QuickJS-ng WASM end-to-end without DSH ptcRuntime and emits native ptc-dispatch events', async t => {
-  const { register, run, events } = await bootV2(t, { mode: 'script' })
+  const { ctx, register, run, events } = await bootV2(t, { mode: 'script' })
+  const nested = []
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.parent) nested.push(exec)
+    return next()
+  })
   register('read', {
+    description: 'Read a local file',
     parameters: { path: { type: 'string', required: true } },
     output: { schema: { type: 'object', additionalProperties: true }, render: () => [{ type: 'text', text: 'read' }] },
     execute: async ({ path }) => ({
@@ -123,11 +129,22 @@ test('CodeModeRegistry runs QuickJS-ng WASM end-to-end without DSH ptcRuntime an
   assert.match(body, /"firstTitle":"Fix bug"/)
   assert.match(body, /\[Script completed · .* · 2 calls/)
 
+  // DSH auto-review inspects the binding schema before each nested tool executes.
+  assert.deepEqual(nested.map(exec => exec.name).sort(), ['mcp__github__list_issues', 'read'])
+  for (const { name, schema, definition } of nested) {
+    assert.deepEqual(schema, { name, description: definition.description, parameters: definition.parameters })
+    assert.notEqual(schema.parameters, definition.parameters)
+    assert.notEqual(schema.parameters.properties, definition.parameters.properties)
+    assert.ok(Object.isFrozen(schema))
+    assert.ok(Object.isFrozen(schema.parameters.properties))
+  }
+
   // Native DSH subcall events emitted for UI / turns.js / resume.js compatibility.
   const starts = events.filter(e => e.type === 'tool/ptc-dispatch-start')
   const ends = events.filter(e => e.type === 'tool/ptc-dispatch')
   assert.equal(starts.length, 2)
   assert.equal(ends.length, 2)
+  for (const event of [...starts, ...ends]) assert.equal('schema' in event.data, false)
   assert.deepEqual(starts.map(e => e.data.name).sort(), ['mcp__github__list_issues', 'read'])
 })
 

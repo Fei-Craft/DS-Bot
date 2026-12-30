@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { parseScriptCall, ScriptCallError } from './code-mode/parser.js'
@@ -128,6 +128,12 @@ function formatFailureMessage(err, statementAt) {
     message += `\n  after ${err.settled.label} (call #${err.settled.ordinal}) settled`
   }
   return message
+}
+
+function freezeBindingSchema(value) {
+  if (value === null || typeof value !== 'object') return value
+  for (const child of Object.values(value)) freezeBindingSchema(child)
+  return Object.freeze(value)
 }
 
 function cloneToolArgs(args) {
@@ -798,9 +804,12 @@ export class CodeModeRegistry extends NativeToolRegistry {
         let snapshot
         try {
         const admittedMap = self.bindings(exec.agent, exec.toolStep)
-        const admittedSchemas = [...admittedMap.values()]
+        const admittedDefs = [...admittedMap.values()]
+        // Auto-review needs the schema bound to this script. Detach before freezing
+        // so the registry's live definitions remain untouched.
+        const admittedSchemas = admittedDefs.map(def => freezeBindingSchema(projectToolSchema(def, true)))
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas, self.config.mode)
+        const bindings = buildBindings(admittedDefs, self.config.mode)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
@@ -932,6 +941,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
             parent: { token: exec.token, host: exec.host },
             rootCallId,
             name: toolName,
+            schema: schemaByName.get(toolName),
             arguments: nestedArgs,
             ...(agent === undefined ? {} : { agent }),
             toolStep: exec.toolStep,
