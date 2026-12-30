@@ -174,7 +174,12 @@ handling, so they do not mix in one model list.
   change: no confirmation, no new part.
 - Model menus list only the Bot's own kind: a Bot on DS Bot models never sees a
   local agent, and a local agent Bot sees only its CLI's models. The team
-  default model and the first-model card list DS Bot models only.
+  default model and model recovery cards list DS Bot models only.
+- While the first Main Bot is waiting for its initial model, its chat offers
+  separate Model API and Local agent tabs. If a CLI is already listed and no
+  API model is usable, the local tab opens first. Only an explicit confirmation
+  connects the selected CLI's default model and releases the greeting. This
+  does not change the team default or import the CLI's earlier chats.
 - Listing the team state, the models, or the local agents starts no CLI. A
   local agent Bot's own model menu, or picking a CLI's card when creating a
   Bot, asks that one CLI for its models once; later looks read that answer
@@ -226,5 +231,6 @@ handling, so they do not mix in one model list.
 
 ## Changes
 
+- 2026-12-30: Offer local agents alongside the API setup path for the first Main Bot.
 - 2026-11-25: Unified local-agent context management under `ContextRuntime` and `context-pack.js`: formal `runtime-lost` part switches, reached-vs-unreached handoff note backoff, `epoch` post-compaction memory/instruction redelivery, instruction dedup, MCP `list_changed` SSE + parallel call batching, local CLI foreground-to-background move, capability-detected Codex/Claude session `fork`, and `state.localAgents.sessions` lifecycle cleanup.
 - 2026-11-22: Correct the engine badge description to product logos with fallback glyphs (#1009), corrected against the dev code.

@@ -580,6 +580,9 @@ var init_zh = __esm({
       "Switch": "切换",
       "Back to DS Bot": "返回 DS Bot",
       "{model} is not available anymore. Pick another model for me.": "{model} 已经不可用了。给我换一个模型吧。",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "你好，我是 {name}。请选择本地 Agent 或模型 API。",
+      "Connect {name} to {agent}?": "将 {name} 连接到 {agent}？",
+      "This Bot will use the agent’s sign-in, default model and tools.": "这个 Bot 将使用该 Agent 的登录账号、默认模型和工具。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "你好，我是 {name}。我还没有可用的模型。你想怎么配置？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "你好，我是 {name}。先给我选一个模型吧，以后可以在我的详情里换。",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "你好，我是 {name}。开始之前，我需要一个 {provider} API key。",
@@ -5226,6 +5229,9 @@ var init_ja = __esm({
       "Switch": "切り替え",
       "Back to DS Bot": "DS Bot に戻る",
       "{model} is not available anymore. Pick another model for me.": "{model} は現在利用できません。別のモデルを選んでください。",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "こんにちは、{name} です。ローカルエージェントかモデル API を選んでください。",
+      "Connect {name} to {agent}?": "{name} を {agent} に接続しますか？",
+      "This Bot will use the agent’s sign-in, default model and tools.": "この Bot はエージェントのログイン情報、デフォルトモデル、ツールを使用します。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "こんにちは、{name} です。まだモデルが設定されていません。どのように設定しますか？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "こんにちは、{name} です。まずは使用するモデルを選んでください。後から詳細画面で変更できます。",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "こんにちは、{name} です。始めるには {provider} の API キーが必要です。",
@@ -10137,6 +10143,9 @@ var init_ko = __esm({
       "Switch": "전환",
       "Back to DS Bot": "DS Bot로 돌아가기",
       "{model} is not available anymore. Pick another model for me.": "{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "안녕하세요, {name}입니다. 로컬 에이전트 또는 모델 API를 선택하세요.",
+      "Connect {name} to {agent}?": "{name}을(를) {agent}에 연결할까요?",
+      "This Bot will use the agent’s sign-in, default model and tools.": "이 Bot은 에이전트의 로그인 계정, 기본 모델 및 도구를 사용합니다.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "안녕하세요, {name}입니다. 시작하려면 {provider} API 키가 필요합니다.",
@@ -15091,6 +15100,9 @@ var init_es = __esm({
       "Switch": "Cambiar",
       "Back to DS Bot": "Volver a DS Bot",
       "{model} is not available anymore. Pick another model for me.": "{model} ya no está disponible. Elige otro modelo para mí.",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "Hola, soy {name}. Elige un agente local o una API de modelo.",
+      "Connect {name} to {agent}?": "¿Conectar {name} a {agent}?",
+      "This Bot will use the agent’s sign-in, default model and tools.": "Este Bot usará la sesión, el modelo predeterminado y las herramientas del agente.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Hola, soy {name}. Necesito una clave API de {provider} antes de empezar.",
@@ -20043,6 +20055,9 @@ var init_fr = __esm({
       "Switch": "Basculer",
       "Back to DS Bot": "Retour à DS Bot",
       "{model} is not available anymore. Pick another model for me.": "{model} n’est plus disponible. Choisissez-moi un autre modèle.",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "Bonjour, je suis {name}. Choisissez un agent local ou une API de modèle.",
+      "Connect {name} to {agent}?": "Connecter {name} à {agent} ?",
+      "This Bot will use the agent’s sign-in, default model and tools.": "Ce Bot utilisera le compte connecté, le modèle par défaut et les outils de cet agent.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Bonjour, je suis {name}. Je n’ai pas encore de modèle. Comment souhaitez-vous en configurer un ?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Bonjour, je suis {name}. Choisissez-moi d’abord un modèle. Vous pourrez le modifier plus tard dans mes détails.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Bonjour, je suis {name}. J’ai besoin d’une clé API {provider} avant de pouvoir commencer.",
@@ -24954,6 +24969,9 @@ var init_de = __esm({
       "Switch": "Wechseln",
       "Back to DS Bot": "Zurück zu DS Bot",
       "{model} is not available anymore. Pick another model for me.": "{model} ist nicht mehr verfügbar. Wähle bitte ein anderes Modell für mich aus.",
+      "Hi, I'm {name}. Choose a local agent or a model API.": "Hallo, ich bin {name}. Wähle einen lokalen Agenten oder eine Modell-API.",
+      "Connect {name} to {agent}?": "{name} mit {agent} verbinden?",
+      "This Bot will use the agent’s sign-in, default model and tools.": "Dieser Bot nutzt die Anmeldung, das Standardmodell und die Werkzeuge des Agenten.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hallo, ich bin {name}. Ich habe noch kein Modell. Wie möchtest du eines einrichten?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hallo, ich bin {name}. Wähle zuerst ein Modell für mich aus. Du kannst es später in meinen Details ändern.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Hallo, ich bin {name}. Ich benötige einen {provider}-API-Schlüssel, bevor ich loslegen kann.",
@@ -75304,10 +75322,15 @@ var engineSwitchPatch = (bot, target) => ({
   changeEngine: true,
   ...avatarAfter(bot, target)
 });
-function runModeNotes({ bot, roster, target, agent }) {
-  const groups = (roster.rooms ?? []).filter((room2) => room2.members?.includes(bot.id)).length;
-  const notes = [groups === 0 ? t("Its own chat starts a new part with a handoff before the next turn.") : t("Its own chat and {count} group chats each start a new part with a handoff before the next turn.", { count: groups })];
-  notes.push(t("Earlier messages stay readable. Its memory and instructions stay the same."));
+function runModeNotes({ bot, roster, target, agent, firstRun = false }) {
+  const notes = [];
+  if (firstRun) {
+    notes.push(t("This Bot will use the agent’s sign-in, default model and tools."));
+  } else {
+    const groups = (roster.rooms ?? []).filter((room2) => room2.members?.includes(bot.id)).length;
+    notes.push(groups === 0 ? t("Its own chat starts a new part with a handoff before the next turn.") : t("Its own chat and {count} group chats each start a new part with a handoff before the next turn.", { count: groups }));
+    notes.push(t("Earlier messages stay readable. Its memory and instructions stay the same."));
+  }
   if (!isLocalRoute(target)) return notes;
   if ((bot.capabilities ?? []).length > 0) notes.push(t("Its shared MCP servers and skills do not reach a local agent."));
   if (agent?.signedIn === false) notes.push(t("{agent} is not signed in. Sign in first, or its turns fail.", { agent: agent.name }));
@@ -75610,11 +75633,11 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
     );
   });
 }
-var RunModeSwitch = ({ mode, setMode }) => (0, import_react52.createElement)(
+var RunModeSwitch = ({ mode, setMode, disabled = false }) => (0, import_react52.createElement)(
   Segmented,
   { label: t("Engine"), value: mode },
-  (0, import_react52.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Model API")),
-  (0, import_react52.createElement)("button", { type: "button", "aria-pressed": mode === "local", onClick: () => setMode("local") }, t("Local agent"))
+  (0, import_react52.createElement)("button", { type: "button", disabled, "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Model API")),
+  (0, import_react52.createElement)("button", { type: "button", disabled, "aria-pressed": mode === "local", onClick: () => setMode("local") }, t("Local agent"))
 );
 var ReadingModels = () => (0, import_react52.createElement)(
   "span",
@@ -75630,22 +75653,23 @@ function describeTarget(target, roster, agent) {
   const providerLabel3 = agent?.name ?? served?.providerName ?? provider;
   return { name, provider: providerLabel3 };
 }
-function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact: compact2 = false, onConfirm, onCancel }) {
+function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact: compact2 = false, firstRun = false, onConfirm, onCancel }) {
   if (!target) return null;
   const local = isLocalRoute(target);
   const info = describeTarget(target, roster, agent);
+  const title = firstRun ? t("Connect {name} to {agent}?", { name: bot.name, agent: info.provider }) : t("Change what {name} runs on?", { name: bot.name });
   const summary = [info.provider, info.name].filter(Boolean).join(" · ");
   return (0, import_react52.createElement)(
     "div",
     {
       className: "bt-runmode-confirm",
       role: "group",
-      "aria-label": t("Change what {name} runs on?", { name: bot.name })
+      "aria-label": title
     },
     compact2 ? (0, import_react52.createElement)(
       "div",
       { className: "bt-runmode-head" },
-      (0, import_react52.createElement)("div", { className: "bt-runmode-title" }, t("Change what {name} runs on?", { name: bot.name })),
+      (0, import_react52.createElement)("div", { className: "bt-runmode-title" }, title),
       summary ? (0, import_react52.createElement)(
         "div",
         { className: "bt-runmode-target" },
@@ -75659,15 +75683,15 @@ function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact
       (0, import_react52.createElement)(
         "div",
         { className: "bt-runmode-heading" },
-        (0, import_react52.createElement)("div", { className: "bt-runmode-title" }, t("Change what {name} runs on?", { name: bot.name })),
+        (0, import_react52.createElement)("div", { className: "bt-runmode-title" }, title),
         summary ? (0, import_react52.createElement)("div", { className: "bt-runmode-target" }, summary) : null
       )
     ),
-    (0, import_react52.createElement)("ul", { className: "bt-runmode-notes" }, runModeNotes({ bot, roster, target, agent }).map((note) => (0, import_react52.createElement)("li", { key: note }, note))),
+    (0, import_react52.createElement)("ul", { className: "bt-runmode-notes" }, runModeNotes({ bot, roster, target, agent, firstRun }).map((note) => (0, import_react52.createElement)("li", { key: note }, note))),
     (0, import_react52.createElement)(
       "div",
       { className: "bt-runmode-actions" },
-      (0, import_react52.createElement)("button", { type: "button", className: "bt-send bt-runmode-go", disabled: busy, onClick: onConfirm }, busy ? t("Switching…") : t("Change and start a new part")),
+      (0, import_react52.createElement)("button", { type: "button", className: "bt-send bt-runmode-go", disabled: busy, onClick: onConfirm }, busy ? t("Switching…") : firstRun ? t("Connect") : t("Change and start a new part")),
       (0, import_react52.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onCancel }, t("Cancel"))
     )
   );
@@ -76381,6 +76405,59 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
     )
   );
 }
+function FirstBotSetup({ bot, roster, actions, keyFor, hasModels, saving, modelError, children }) {
+  const [mode, setMode] = (0, import_react53.useState)(() => !hasModels && roster.models?.some((model) => isLocalRoute(model.ref)) ? "local" : "model");
+  const [agent, setAgent] = (0, import_react53.useState)(null);
+  const local = mode === "local";
+  const agents = useLocalAgents(local);
+  const target = agent ? `${agent.route}/default` : void 0;
+  const fresh = !bot.lastAt && !bot.latestTurn && !bot.parts?.length && !roster.rooms?.some((room2) => room2.members?.includes(bot.id));
+  const { busy, error, run: run2, setError } = useCardAction(
+    () => actions.updateBot(bot.id, engineSwitchPatch(bot, target)),
+    { keepBusyOnSuccess: true }
+  );
+  const choose = (next) => {
+    if (next === mode) return;
+    setAgent(null);
+    setError("");
+    setMode(next);
+  };
+  const title = t("Hi, I'm {name}. Choose a local agent or a model API.", { name: bot.name });
+  const icon4 = (0, import_react53.createElement)(BotMark, { bot, size: 22 });
+  const modeSwitch = (disabled) => (0, import_react53.createElement)(RunModeSwitch, { mode, setMode: choose, disabled });
+  if (!local && keyFor) {
+    return (0, import_react53.createElement)(ModelKeyCard, { key: keyFor.provider, model: keyFor, actions, icon: icon4, title, modeSwitch });
+  }
+  return (0, import_react53.createElement)(
+    DeepView,
+    {
+      wide: true,
+      className: "bt-model-choice",
+      icon: icon4,
+      title,
+      busy: busy || saving,
+      error: local ? error : modelError
+    },
+    modeSwitch(busy || saving),
+    !local ? children : agent ? (0, import_react53.createElement)(EngineSwitchConfirm, {
+      bot,
+      roster,
+      target,
+      agent,
+      busy,
+      firstRun: fresh,
+      onConfirm: () => void run2(),
+      onCancel: () => {
+        setAgent(null);
+        setError("");
+      }
+    }) : (0, import_react53.createElement)(
+      "div",
+      { className: "bt-model-choice-groups" },
+      (0, import_react53.createElement)(CliList, { ...agents, actions, onPick: setAgent })
+    )
+  );
+}
 function ModelChoiceTail({ ctx }) {
   const { sessionId, actions, use } = ctx;
   const roster = use.roster((value) => value);
@@ -76408,7 +76485,8 @@ function ModelChoiceTail({ ctx }) {
     }).finally(() => setBusy(""));
   };
   const text = lost ? t("{model} is not available anymore. Pick another model for me.", { model: bot.model.split("/").slice(1).join("/") }) : keyFor ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider }) : usable.length === 0 ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name }) : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name });
-  if (keyFor) {
+  const firstRun = bot.id === roster.mainBotId && bot.waiting && !bot.model && !bot.appliedModel && !ctx.readOnly && typeof actions.updateBot === "function";
+  if (keyFor && !firstRun) {
     return (0, import_react53.createElement)(
       "div",
       { className: "bt-q-inline" },
@@ -76455,6 +76533,22 @@ function ModelChoiceTail({ ctx }) {
       ) : null
     })
   );
+  if (firstRun) {
+    return (0, import_react53.createElement)(
+      "div",
+      { className: "bt-q-inline" },
+      (0, import_react53.createElement)(FirstBotSetup, {
+        key: bot.id,
+        bot,
+        roster,
+        actions,
+        keyFor,
+        hasModels: usable.length > 0,
+        saving: busy !== "",
+        modelError: error
+      }, body)
+    );
+  }
   return (0, import_react53.createElement)(
     "div",
     { className: "bt-q-inline" },
@@ -76469,7 +76563,7 @@ function ModelChoiceTail({ ctx }) {
   );
 }
 var DEEPSEEK_KEYS_URL = "https://platform.deepseek.com/api_keys";
-function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = null }) {
+function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = null, title, modeSwitch }) {
   const [value, setValue] = (0, import_react53.useState)("");
   const label = t("{provider} API key", { provider: model.providerName ?? model.provider });
   const { busy, error, run: run2 } = useCardAction(
@@ -76491,8 +76585,9 @@ function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = nu
       ariaLabel: label,
       busy,
       icon: icon4 ?? (0, import_react53.createElement)(KeyIcon),
-      title: label,
+      title: title ?? label,
       detail,
+      wide: Boolean(modeSwitch),
       error,
       footer: (0, import_react53.createElement)(DeepViewActions, {
         start: actions.openModels ? (0, import_react53.createElement)("button", { type: "button", className: "bt-q-btn", onClick: actions.openModels }, t("Another provider")) : null,
@@ -76501,6 +76596,7 @@ function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = nu
         ]
       })
     },
+    modeSwitch?.(busy),
     (0, import_react53.createElement)(DeepViewFields, {
       busy,
       onSubmit: save,

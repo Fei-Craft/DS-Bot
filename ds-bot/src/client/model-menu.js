@@ -8,7 +8,7 @@ import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, Segmented, spring, stepMenuFocus,
 import { t } from './i18n.js'
 import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
-import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
+import { AgentLogo, CliList, EngineSwitchConfirm, LocalAgentMenuList, RunModeSwitch, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
 import { Slider } from './ui/slider.js'
 import { DeepView } from './ui/deep-view.js'
@@ -614,6 +614,49 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = f
       hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
 }
 
+// The first Main Bot already exists, but its greeting is held until the user
+// chooses an engine. Show installed agents first when no API model is usable.
+// This only selects a tab, never a CLI, and later catalog updates cannot move it.
+function FirstBotSetup({ bot, roster, actions, keyFor, hasModels, saving, modelError, children }) {
+  const [mode, setMode] = useState(() => !hasModels && roster.models?.some(model => isLocalRoute(model.ref)) ? 'local' : 'model')
+  const [agent, setAgent] = useState(null)
+  const local = mode === 'local'
+  const agents = useLocalAgents(local)
+  const target = agent ? `${agent.route}/default` : undefined
+  // A missing key can keep the greeting pending even after the user has written.
+  const fresh = !bot.lastAt && !bot.latestTurn && !bot.parts?.length
+    && !roster.rooms?.some(room => room.members?.includes(bot.id))
+  const { busy, error, run, setError } = useCardAction(
+    () => actions.updateBot(bot.id, engineSwitchPatch(bot, target)),
+    { keepBusyOnSuccess: true },
+  )
+  const choose = (next) => {
+    if (next === mode) return
+    setAgent(null)
+    setError('')
+    setMode(next)
+  }
+  const title = t("Hi, I'm {name}. Choose a local agent or a model API.", { name: bot.name })
+  const icon = h(BotMark, { bot, size: 22 })
+  const modeSwitch = disabled => h(RunModeSwitch, { mode, setMode: choose, disabled })
+  if (!local && keyFor) {
+    return h(ModelKeyCard, { key: keyFor.provider, model: keyFor, actions, icon, title, modeSwitch })
+  }
+  return h(DeepView, {
+    wide: true, className: 'bt-model-choice', icon, title,
+    busy: busy || saving, error: local ? error : modelError,
+  },
+  modeSwitch(busy || saving),
+  !local ? children : agent
+    ? h(EngineSwitchConfirm, {
+        bot, roster, target, agent, busy, firstRun: fresh,
+        onConfirm: () => void run(),
+        onCancel: () => { setAgent(null); setError('') },
+      })
+    : h('div', { className: 'bt-model-choice-groups' },
+        h(CliList, { ...agents, actions, onPick: setAgent })))
+}
+
 // The card a Bot's chat opens on while the Bot has no model, or has one that is no
 // longer served. The first Main Bot greets the user only after a pick.
 export function ModelChoiceTail({ ctx }) {
@@ -651,7 +694,9 @@ export function ModelChoiceTail({ ctx }) {
         ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name })
         : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name })
 
-  if (keyFor) {
+  const firstRun = bot.id === roster.mainBotId && bot.waiting && !bot.model && !bot.appliedModel
+    && !ctx.readOnly && typeof actions.updateBot === 'function'
+  if (keyFor && !firstRun) {
     return h('div', { className: 'bt-q-inline' },
       h(ModelKeyCard, {
         key: keyFor.provider,
@@ -699,6 +744,14 @@ export function ModelChoiceTail({ ctx }) {
             : null,
         }))
 
+  if (firstRun) {
+    return h('div', { className: 'bt-q-inline' },
+      h(FirstBotSetup, {
+        key: bot.id, bot, roster, actions, keyFor, hasModels: usable.length > 0,
+        saving: busy !== '', modelError: error,
+      }, body))
+  }
+
   return h('div', { className: 'bt-q-inline' },
     h(DeepView, {
       wide: true,
@@ -714,7 +767,7 @@ const DEEPSEEK_KEYS_URL = 'https://platform.deepseek.com/api_keys'
 
 // The provider's API key, saved through the host; once it is set, the provider's
 // models become the choices. `onSaved` runs once the host took the key.
-export function ModelKeyCard({ model, actions, onSaved, icon = null, detail = null }) {
+export function ModelKeyCard({ model, actions, onSaved, icon = null, detail = null, title, modeSwitch }) {
   const [value, setValue] = useState('')
   const label = t('{provider} API key', { provider: model.providerName ?? model.provider })
   const { busy, error, run } = useCardAction(
@@ -729,8 +782,9 @@ export function ModelKeyCard({ model, actions, onSaved, icon = null, detail = nu
     ariaLabel: label,
     busy,
     icon: icon ?? h(KeyIcon),
-    title: label,
+    title: title ?? label,
     detail,
+    wide: Boolean(modeSwitch),
     error,
     footer: h(DeepViewActions, {
       start: actions.openModels
@@ -741,6 +795,7 @@ export function ModelKeyCard({ model, actions, onSaved, icon = null, detail = nu
       ],
     }),
   },
+  modeSwitch?.(busy),
   h(DeepViewFields, {
     busy,
     onSubmit: save,

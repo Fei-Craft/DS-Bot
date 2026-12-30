@@ -45,13 +45,13 @@ function nodes(tree, match) {
 }
 
 // `harness`: the window has Settings and DSH's onboarding editors to send the user to.
-function dock(models, { model, ready = true, harness = true } = {}) {
+function dock(models, { model, ready = true, harness = true, waiting, mainBotId, appliedModel, readOnly } = {}) {
   const picked = []
-  const bot = { id: 'chief', name: 'Chief', model }
-  const roster = { ready, byId: { chief: bot }, models, defaultModel: models[0]?.ref }
+  const bot = { id: 'chief', name: 'Chief', model, waiting, appliedModel }
+  const roster = { ready, mainBotId, byId: { chief: bot }, models, defaultModel: models[0]?.ref }
   const tree = ModelChoiceTail({
     ctx: makeTailContext({
-      sessionId: bot.id,
+      sessionId: bot.id, readOnly,
       hooks: { useRoster: select => select(roster) },
       actions: {
         updateBot: (id, patch) => { picked.push([id, patch.model]); return Promise.resolve() },
@@ -75,6 +75,18 @@ const models = [
   { ref: 'local/flash', provider: 'local', providerName: 'Ollama', name: 'DeepSeek Flash' },
   { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'DeepSeek Pro' },
 ]
+
+test('only the waiting first Main Bot offers an engine choice, independent of API availability', () => {
+  const first = { waiting: true, mainBotId: 'chief' }
+  const setup = (list, overrides) => nodes(dock(list, { ...first, ...overrides }).tree,
+    node => node.type?.name === 'FirstBotSetup')
+  assert.equal(setup([])[0].props.hasModels, false)
+  assert.equal(setup(models)[0].props.hasModels, true)
+  for (const other of [
+    { mainBotId: 'other' }, { waiting: false }, { readOnly: true },
+    { appliedModel: 'old/model' }, { model: 'gone/model' }, { model: 'local-codex-cli/default' },
+  ]) assert.equal(setup(models, other).length, 0)
+})
 
 test('the first model choice shows provider groups and keeps each model route', () => {
   const { tree, picked } = dock(models)
