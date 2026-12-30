@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -394,6 +394,11 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
       expandedEventGroups.delete(groupKey)
     }
   }
+
+  // Restoring the virtual window remounts the disclosure after the jump ends.
+  useLayoutEffect(() => {
+    if (reveal && open) persistOpen(true)
+  }, [groupKey, reveal, open])
 
   const toggle = () => {
     const next = !open

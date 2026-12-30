@@ -86869,6 +86869,7 @@ function foldRoomProgress(rows2, rowKey, isUnread = () => false) {
   const eligible = /* @__PURE__ */ new WeakMap();
   const checkpoints = /* @__PURE__ */ new Set();
   const collect = (row) => {
+    if (row.kind === "relay" && row.reply?.kind === "done" && row.reply.changes !== void 0) checkpoints.add(row);
     if (row.kind === "post" && (row.presented?.length || row.files?.length || row.images?.length || row.file || row.changes || row.claims || hasLink(row.text))) checkpoints.add(row);
     const key = roomProgressKey(row);
     if (key === null) return;
@@ -87308,6 +87309,9 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       expandedEventGroups.delete(groupKey);
     }
   };
+  (0, import_react73.useLayoutEffect)(() => {
+    if (reveal && open) persistOpen(true);
+  }, [groupKey, reveal, open]);
   const toggle = () => {
     const next = !open;
     if (next) {
@@ -89556,8 +89560,9 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     if (!silent) setView((current2) => ({ ...current2, loading: true, failed: false }));
     actions.earlier(sessionId, cursor, typeof renderDeliverables === "function").then(async (page) => {
       if (mine !== generation.current) return;
+      let progressFolding2;
       if (GroupMessage.preload && Array.isArray(page?.items) && page.items.some((item) => item?.kind === "post")) {
-        await GroupMessage.preload();
+        progressFolding2 = await GroupMessage.preload();
         if (mine !== generation.current) return;
       }
       busy.current = false;
@@ -89571,6 +89576,8 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
       setView((current2) => ({
         sessionId,
         pages: mergeEarlierPage(replace ? [] : current2.pages, page, partIndex),
+        // A failed preload (null) already retried. Keep that result across non-post pages.
+        progressFolding: progressFolding2 === void 0 && !replace ? current2.progressFolding : progressFolding2,
         cursor: page.cursor,
         loading: false,
         failed: false,
@@ -89729,7 +89736,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
       { ref: top, className: "bt-earlier-top" },
       view.loading ? (0, import_react76.createElement)(Shimmer, null, t("Loading earlier messages…")) : view.failed ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Couldn’t load earlier messages · Retry")) : view.cursor ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Load earlier")) : null
     ),
-    (0, import_react76.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    (0, import_react76.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, progressFolding: view.progressFolding }),
     hasContent ? (0, import_react76.createElement)(PartLine, { time: view.startedAt }) : null
   );
 }

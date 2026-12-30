@@ -124,6 +124,7 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   const checkpoints = new Set()
   const collect = row => {
     // Keep later updates below visible deliverables, including unmarked posts.
+    if (row.kind === 'relay' && row.reply?.kind === 'done' && row.reply.changes !== undefined) checkpoints.add(row)
     if (row.kind === 'post' && (row.presented?.length || row.files?.length || row.images?.length
       || row.file || row.changes || row.claims || hasLink(row.text))) checkpoints.add(row)
     const key = roomProgressKey(row)

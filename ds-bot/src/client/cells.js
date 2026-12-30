@@ -970,8 +970,9 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then(async (page) => {
       if (mine !== generation.current) return
       // A cold desktop post would otherwise mount at zero height during prepend restoration.
+      let progressFolding
       if (GroupMessage.preload && Array.isArray(page?.items) && page.items.some(item => item?.kind === 'post')) {
-        await GroupMessage.preload()
+        progressFolding = await GroupMessage.preload()
         if (mine !== generation.current) return
       }
       busy.current = false
@@ -988,6 +989,8 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
       setView(current => ({
         sessionId,
         pages: mergeEarlierPage(replace ? [] : current.pages, page, partIndex),
+        // A failed preload (null) already retried. Keep that result across non-post pages.
+        progressFolding: progressFolding === undefined && !replace ? current.progressFolding : progressFolding,
         cursor: page.cursor,
         loading: false,
         failed: false,
@@ -1148,7 +1151,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
       view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
         : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))
           : view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Load earlier')) : null),
-    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, progressFolding: view.progressFolding }),
     hasContent ? h(PartLine, { time: view.startedAt }) : null)
 }
 
