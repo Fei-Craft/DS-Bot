@@ -1328,3 +1328,178 @@ test('TeamProvider DSH auth changes do not mark cloud account unknown or wipe dr
   }
 })
 
+test('TeamProvider account switch wipes all hosts and outbox immediately without late wipe when rawCall hangs', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const hostA: SavedComputer = {
+    server: 'https://relay.dsbot.app',
+    hostDeviceId: 'host-acct-a',
+    hostKey: 'k-a',
+    name: 'Host A',
+  }
+  const chatA = `${hostA.hostDeviceId}:bot:chief`
+  const chatB = 'host-acct-b:bot:chief'
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-a' } }
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: hostA, identity, children: null })
+  commitEffects(runtime)
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  const fileA = makeItem('acct-a-file')
+  const fileB = makeItem('acct-b-file')
+  const outboxA = makeItem('acct-a-outbox')
+  const unsubA = subscribeDraftAttachments(chatA, () => {})
+  const unsubB = subscribeDraftAttachments(chatB, () => {})
+  enqueueDraftAttachments(chatA, [fileA], {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-acct-a-1', kind: 'file', size: 512 }),
+    abortFn: async () => {},
+  })
+  enqueueDraftAttachments(chatA, [outboxA], {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-acct-a-out', kind: 'file', size: 512 }),
+    abortFn: async () => {},
+  })
+  enqueueDraftAttachments(chatB, [fileB], {
+    call: async () => { throw new Error('offline') },
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-acct-b-1', kind: 'file', size: 512 }),
+    abortFn: async () => { throw new Error('offline') },
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 15))
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(taken.length, 2)
+  // Re-enqueue a draft on chatA so both draft entries and inflightOutbox are present on hostA.
+  const draftA2 = makeItem('acct-a-draft-2')
+  enqueueDraftAttachments(chatA, [draftA2], {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-acct-a-2', kind: 'file', size: 512 }),
+    abortFn: async () => {},
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 15))
+  await abortHostStagedAttachment(hostA.hostDeviceId, { id: 'queued-pending-a' })
+  draftsForChat(chatA).set('question:s1:q1/custom', 'draft-a')
+  draftsForChat(chatB).set('question:s2:q2/custom', 'draft-b')
+  keepDraftText(chatA, 'text-a')
+  keepDraftText(chatB, 'text-b')
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  const resolvers: Array<() => void> = []
+  const abortedIds: string[] = []
+  try {
+    // Switch to account B with a hung rawCall that does NOT settle until manually resolved.
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-b' } }
+    const genBefore = hostTeardownGeneration(hostA.hostDeviceId)
+    const closePromise = latestHooks?.onBeforeClose?.(hostA.hostDeviceId, (endpoint, payload) => {
+      if (endpoint === 'stage-upload-abort') {
+        const id = (payload as { id?: string } | undefined)?.id
+        if (id) abortedIds.push(id)
+      }
+      return new Promise(resolve => {
+        resolvers.push(() => resolve({}))
+      })
+    }, 'cloud-auth', { authSource: 'cloud', usesCloudAuth: true })
+
+    // Allow hydrateLastCloudAccount + loadCloudSession microtasks to resolve while rawCall is still hung.
+    await new Promise<void>(resolve => setTimeout(resolve, 15))
+
+    // All hosts' drafts, attachments, and outbox MUST ALREADY be wiped while rawCall is still pending.
+    assert.equal(clearOutboxCalls, 1, 'outbox must be cleared immediately on account switch without waiting for rawCall')
+    assert.equal(hostTeardownGeneration(hostA.hostDeviceId) > genBefore, true, 'globalTeardownGeneration must bump immediately')
+    assert.equal(draftAttachmentsOf(chatA).length, 0, 'active host drafts must be cleared immediately')
+    assert.equal(draftAttachmentsOf(chatB).length, 0, 'other host drafts must be cleared immediately')
+    assert.equal(hostOutboxAttachmentCount(hostA.hostDeviceId), 0, 'outbox attachments must be cleared immediately')
+    assert.equal(draftA2.cleaned, true, 'active host local file must be cleaned immediately')
+    assert.equal(fileB.cleaned, true, 'other host local file must be cleaned immediately')
+    assert.equal(outboxA.cleaned, true, 'outbox local file must be cleaned immediately')
+    assert.equal(hasChatDrafts(chatA), false)
+    assert.equal(hasChatDrafts(chatB), false)
+    assert.equal(draftTextOf(chatA), '')
+    assert.equal(draftTextOf(chatB), '')
+    assert.equal(pendingHostAbortCount('host-acct-b') >= 1, true, 'other host aborts must be queued pending')
+    assert.equal(abortedIds.includes('queued-pending-a'), true, 'pre-existing pending aborts on hostA must flush via rawCall')
+
+    // Simulate new account B session creating fresh drafts & attachments BEFORE the old hung rawCall settles.
+    const genAfterWipe = hostTeardownGeneration(hostA.hostDeviceId)
+    const newSessionFile = makeItem('user-b-fresh-file')
+    enqueueDraftAttachments(chatA, [newSessionFile], {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 1024 * 1024,
+      maxFileBytes: 1024 * 1024,
+      uploadFn: async () => ({ id: 'staged-user-b-fresh', kind: 'file', size: 512 }),
+      abortFn: async () => {},
+    })
+    keepDraftText(chatA, 'user-b-draft')
+    await new Promise<void>(resolve => setTimeout(resolve, 15))
+
+    // Now settle all hung rawCall RPCs from the old session and await onBeforeClose.
+    for (const resolve of resolvers) resolve()
+    await closePromise
+
+    // Late settlement of old rawCall must NOT wipe user B's newly created drafts or re-trigger clearOutbox!
+    assert.equal(clearOutboxCalls, 1, 'late settlement must not trigger clearOutbox a second time')
+    assert.equal(hostTeardownGeneration(hostA.hostDeviceId), genAfterWipe, 'late settlement must not bump teardown generation again')
+    assert.equal(draftAttachmentsOf(chatA).length, 1, 'new session attachment must survive late old-session settlement')
+    assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-user-b-fresh')
+    assert.equal(newSessionFile.cleaned, false)
+    assert.equal(draftTextOf(chatA), 'user-b-draft')
+  } finally {
+    unsubA()
+    unsubB()
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+

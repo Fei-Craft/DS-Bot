@@ -13,6 +13,7 @@ import {
   inboxRowDraftKey,
   keepDrafts,
   keepHostDrafts,
+  migrateDraftPrefix,
   retainChatDrafts,
   subscribeChatDrafts,
   subscribeDraftEntry,
@@ -396,5 +397,41 @@ test('keepHostDrafts with inboxOnly + includeTailFallback prunes settled :tail f
   assert.match(viewSrc, /localExpectedRef[\s\S]*?Object\.is\(current, localExpectedRef\.current\)[\s\S]*?setCustomDraft\(initialChoiceCustomDraft\(current, declaredValues, multi\)\)/)
 
   clearAllChatDrafts()
+})
+
+test('migrateDraftPrefix preserves keyless pending view drafts when upgrading from :tail to inline :rowKey', () => {
+  const drafts = new Map<string, unknown>([
+    ['view:s1:tail', new Map([['choice', 'opt-a']])],
+    ['view:s1:tail/form', { note: 'typed before inline row arrived' }],
+    ['view:s2:tail', new Map([['choice', 'other-session']])],
+  ])
+  let migratedRootNotifies = 0
+  let migratedFormNotifies = 0
+  const unsubRoot = subscribeDraftEntry(drafts, 'view:s1:row-42', () => { migratedRootNotifies += 1 })
+  const unsubForm = subscribeDraftEntry(drafts, 'view:s1:row-42/form', () => { migratedFormNotifies += 1 })
+  try {
+    migrateDraftPrefix(drafts, 'view:s1:tail', 'view:s1:row-42')
+    keepDrafts(drafts, 'view:', ['view:s1:row-42', 'view:s2:tail'])
+
+    assert.equal(drafts.has('view:s1:tail'), false, 'old :tail root key must be removed')
+    assert.equal(drafts.has('view:s1:tail/form'), false, 'old :tail subkey must be removed')
+    assert.deepEqual(drafts.get('view:s1:row-42'), new Map([['choice', 'opt-a']]))
+    assert.deepEqual(drafts.get('view:s1:row-42/form'), { note: 'typed before inline row arrived' })
+    assert.equal(migratedRootNotifies, 1, 'destination root subscriber must be notified on migration')
+    assert.equal(migratedFormNotifies, 1, 'destination form subscriber must be notified on migration')
+    assert.equal(drafts.has('view:s2:tail'), true, 'unrelated session :tail draft must remain untouched')
+  } finally {
+    unsubRoot()
+    unsubForm()
+  }
+
+  // Must not overwrite an already-populated destination draft.
+  drafts.set('view:s1:tail', new Map([['choice', 'stale']]))
+  migrateDraftPrefix(drafts, 'view:s1:tail', 'view:s1:row-42')
+  assert.deepEqual(drafts.get('view:s1:row-42'), new Map([['choice', 'opt-a']]))
+  assert.equal(drafts.has('view:s1:tail'), false)
+
+  const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
+  assert.match(chatSrc, /for \(const \{ from, to \} of keylessInlineMigrations\) \{\s*migrateDraftPrefix\(drafts, from, to\)\s*\}\s*keepDrafts\(drafts, 'view:', waitingViewKeys\)/)
 })
 

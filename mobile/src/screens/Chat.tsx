@@ -31,7 +31,7 @@ import { PendingTailCard } from './chat/pending-cards.tsx'
 import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
-import { DraftProvider, keepDrafts, useChatDrafts, viewDraftKey } from './chat/draft-state.ts'
+import { DraftProvider, keepDrafts, migrateDraftPrefix, useChatDrafts, viewDraftIdentity, viewDraftKey } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
@@ -1122,12 +1122,32 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
     return keys
   }, [inlineViews, tailViews])
+  const keylessInlineMigrations = useMemo(() => {
+    const tailKeySet = new Set<string>()
+    for (const entry of tailViews) {
+      const key = viewDraftKey(entry.sessionId, entry.view, 'tail')
+      if (key !== undefined) tailKeySet.add(key)
+    }
+    const migrations: { from: string; to: string }[] = []
+    for (const entry of inlineViews) {
+      if (viewDraftIdentity(entry.view) !== undefined) continue
+      const from = viewDraftKey(entry.sessionId, undefined, 'tail')
+      const to = viewDraftKey(entry.sessionId, entry.view, entry.rowKey)
+      if (from !== undefined && to !== undefined && from !== to && !tailKeySet.has(from)) {
+        migrations.push({ from, to })
+      }
+    }
+    return migrations
+  }, [inlineViews, tailViews])
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
   const viewsSig = waitingViewKeys.join()
   const teamReady = team !== null
   useEffect(() => {
     if (!teamReady || archived) return
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
+    for (const { from, to } of keylessInlineMigrations) {
+      migrateDraftPrefix(drafts, from, to)
+    }
     keepDrafts(drafts, 'view:', waitingViewKeys)
   }, [teamReady, archived, drafts, questionsSig, viewsSig])
 

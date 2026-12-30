@@ -2344,4 +2344,18 @@ test('abortHostStagedAttachments aborts remote staged entries without double-cou
   clearPendingHostAborts()
 })
 
+test('Composer.enqueueItems checks hostTeardownGeneration instead of mountedRef after awaiting host abort flush', () => {
+  const composerSrc = readFileSync(new URL('./composer.tsx', import.meta.url), 'utf8')
+  assert.match(
+    composerSrc,
+    /const teardownGen = hostTeardownGeneration\(hostId\)\s*if \(hasPendingOrInflightHostAborts\(hostId\)\) \{\s*await flushAndAwaitHostAborts\(hostId, transportRef\.current\.call\)\s*if \(hostTeardownGeneration\(hostId\) !== teardownGen\) \{/,
+    'enqueueItems must guard post-flush admission with hostTeardownGeneration(hostId) so switching chats on the same host does not drop picked attachments',
+  )
+  assert.match(
+    composerSrc,
+    /if \(error !== null && mountedRef\.current\) setPickError\(error\)/,
+    'enqueueItems must guard setPickError with mountedRef.current when Composer unmounted during abort flush',
+  )
+})
+
 

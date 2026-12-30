@@ -8,7 +8,7 @@ import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
 import { isOfficialRelayUrl } from './cloud-auth-core.ts'
 import { onDshAuthChange } from './dsh-auth.ts'
-import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
+import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushAndAwaitHostAborts, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
@@ -200,9 +200,9 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
           clearAllChatDrafts()
           clearAllDraftText()
           if (rawCall !== undefined) {
-            return clearHostDraftAttachments(hostId, rawCall)
-              .then(() => flushPendingHostAborts(hostId, rawCall))
-              .then(() => clearAllDraftAttachments(undefined, undefined, { clearOutbox: true }))
+            const clearAllPromise = clearAllDraftAttachments(rawCall, undefined, { clearOutbox: true, callHostId: hostId })
+            const flushPromise = flushAndAwaitHostAborts(hostId, rawCall)
+            return Promise.allSettled([clearAllPromise, flushPromise]).then(() => {})
           }
           return clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
         }).catch(() => {})

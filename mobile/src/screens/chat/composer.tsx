@@ -32,6 +32,7 @@ import {
   enqueueDraftAttachments,
   flushAndAwaitHostAborts,
   hasPendingOrInflightHostAborts,
+  hostTeardownGeneration,
   removeDraftAttachment,
   retryDraftAttachment,
   subscribeDraftAttachments,
@@ -158,9 +159,10 @@ export function Composer({
       return
     }
     const hostId = hostIdOfChatKey(chatKey)
+    const teardownGen = hostTeardownGeneration(hostId)
     if (hasPendingOrInflightHostAborts(hostId)) {
       await flushAndAwaitHostAborts(hostId, transportRef.current.call)
-      if (!mountedRef.current) {
+      if (hostTeardownGeneration(hostId) !== teardownGen) {
         for (const item of items) item.cleanup?.()
         return
       }
@@ -173,7 +175,7 @@ export function Composer({
       maxFileBytes,
       translate: t,
     })
-    if (error !== null) setPickError(error)
+    if (error !== null && mountedRef.current) setPickError(error)
   }, [canAttachFiles, canAttachImages, chatKey, maxFileBytes, maxImageBytes])
 
   // Web remote: clipboard paste (Cmd/Ctrl+V screenshots & files) and drag-and-drop.

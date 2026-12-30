@@ -272,6 +272,22 @@ export function clearDrafts(drafts: Drafts | null, prefix: string | undefined): 
   }
 }
 
+// Migrates a draft entry (and any nested `/...` subkeys) from one prefix to another,
+// preserving existing values at the destination prefix if already populated.
+export function migrateDraftPrefix(drafts: Drafts, fromPrefix: string, toPrefix: string): void {
+  if (fromPrefix === toPrefix) return
+  for (const [key, value] of [...drafts.entries()]) {
+    if (!under(key, fromPrefix)) continue
+    const nextKey = `${toPrefix}${key.slice(fromPrefix.length)}`
+    drafts.delete(key)
+    notifyDraftEntry(drafts, key)
+    if (!drafts.has(nextKey)) {
+      drafts.set(nextKey, value)
+      notifyDraftEntry(drafts, nextKey)
+    }
+  }
+}
+
 // Drops the drafts of one kind whose request is no longer waiting.
 export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): void {
   for (const key of [...drafts.keys()]) {
