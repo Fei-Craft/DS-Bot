@@ -17,7 +17,8 @@ export const MENU_EXIT_MS = 120
 
 // A menu that opens under its trigger, or above when the window has no room below.
 // A click outside, Escape, or scrolling the page or a trigger ancestor closes it.
-export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
+// `room` is the height below that is enough to stay there when there is more above.
+export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss, room = 260) {
   const [anchor, setAnchor] = useState(null)
   const [place, setPlace] = useState(null)
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
@@ -65,10 +66,10 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
     const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8))
     const below = viewBottom() - rect.bottom
     const originX = align === 'left' ? 'left' : 'right'
-    setPlace(below >= 260 || below >= rect.top
+    setPlace(below >= room || below >= rect.top
       ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, '--bt-origin': `top ${originX}` }
       : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, '--bt-origin': `bottom ${originX}` })
-  }, [anchor, tick, minWidth, align])
+  }, [anchor, tick, minWidth, align, room])
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close }
 }
 
