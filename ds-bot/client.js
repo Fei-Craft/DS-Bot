@@ -135282,9 +135282,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const [openExtraPod, setOpenExtraPod] = (0, import_react142.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
-  (0, import_react142.useEffect)(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
-  }, [openExtraPod, sessionId]);
   const extraVisible = {
     learning: showLearning,
     todo: showTodos,
@@ -135295,11 +135292,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   };
   const extraOpen = Boolean(extraVisible[activeExtraPod]);
   (0, import_react142.useEffect)(() => {
-    if (activeExtraPod !== null && !extraOpen) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, showPartPause]);
-  (0, import_react142.useEffect)(() => {
-    if (externalPodOpen) setOpenExtraPod(null);
-  }, [externalPodOpen]);
+    if (openExtraPod !== null && (openExtraPod.sessionId !== sessionId || externalPodOpen || !extraOpen)) setOpenExtraPod(null);
+  }, [openExtraPod, sessionId, externalPodOpen, extraOpen]);
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id;
     if (next !== null) {
