@@ -384,11 +384,19 @@ export function formatUsd(amount, { compact = false } = {}) {
   return '<$0.0001'
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const isValidIsoDate = (value) => {
+  if (!ISO_DATE_RE.test(value)) return false
+  const ms = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value
+}
+
 export function normalizeUsagePricingEntry(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const local = raw.local === true
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim().length <= 32
-    ? raw.updatedAt.trim()
+  const rawUpdatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt.trim() : ''
+  const updatedAt = isValidIsoDate(rawUpdatedAt)
+    ? rawUpdatedAt
     : new Date().toISOString().slice(0, 10)
   if (local) {
     const referenceModel = typeof raw.referenceModel === 'string' && raw.referenceModel.trim() !== '' && raw.referenceModel.trim().length <= 256

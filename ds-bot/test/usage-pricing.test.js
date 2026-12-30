@@ -312,3 +312,14 @@ test('matchDefaultPricing separates Claude Haiku 4.5 / 4 from Claude 3.5 Haiku',
   assert.equal(cost45.cost, 6)
   assert.equal(cost35.cost, 4.8)
 })
+
+test('normalizeUsagePricingEntry validates updatedAt as a YYYY-MM-DD ISO calendar date', () => {
+  const today = new Date().toISOString().slice(0, 10)
+  const valid = normalizeUsagePricingEntry({ input: 1, output: 2, updatedAt: '2026-08-15' })
+  assert.equal(valid.updatedAt, '2026-08-15')
+
+  for (const bad of ['zzz', '2026/08/15', '2026-02-31', '9999-99-99', '']) {
+    const cleaned = normalizeUsagePricingEntry({ input: 1, output: 2, updatedAt: bad })
+    assert.equal(cleaned.updatedAt, today, `invalid updatedAt "${bad}" should fall back to today`)
+  }
+})

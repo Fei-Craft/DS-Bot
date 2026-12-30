@@ -2,9 +2,7 @@
 
 export const ZH = {
   '{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.': '{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。',
-  'DS Bot models': 'DS Bot 模型',
   'Profile id': '预设 ID',
-  'Choose a model or local agent': '选择模型或本地 Agent',
   'When should Router pick this profile?': '什么时候用它',
   'Use lowercase letters, digits, "-" or "_" for profile id.': '预设 ID 仅支持小写字母、数字、"-" 或 "_"。',
   'A profile with that id already exists.': '已存在相同 ID 的预设。',

@@ -3749,3 +3749,177 @@ test('sessionUsage ignores unclosed openTurnStart on idle/sealed sessions, isola
     assert.deepEqual(cols, ['slot', 'provider', 'model'])
   }
 })
+
+test('subagent turn/end incrementally syncs spend, emits usage-updated with ownerSessionId, and triggers daily budget alerts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-subagent-sync-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const alerts = []
+  const updates = []
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-parent': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [header('anthropic', 'claude-sonnet-4')],
+      },
+      'bot-sub-1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        origin: 'subagent',
+        parentSessionId: 'bot-parent',
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          // 1M input ($3) + 200k output ($3) = $6 > $5 daily budget
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      config: { usageTurnSyncDelayMs: 5, usageUpdateDebounceMs: 0 },
+      load: async () => {},
+      publishFeed: (event, payload) => {
+        if (event === 'usage-budget-alert') alerts.push(payload)
+        if (event === 'usage-updated') updates.push(payload)
+      },
+    },
+  })
+  host.rt.state.bots = { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-parent' } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+
+  // Emit turn/end on the subagent without calling usageView() or sessionUsage() first.
+  const onEvent = host.ctx.listeners.get('session/event').at(-1)
+  assert.equal(typeof onEvent, 'function')
+  onEvent({
+    id: 'bot-sub-1',
+    origin: 'subagent',
+    header: { origin: 'subagent', parentSession: 'bot-parent' },
+  }, { type: 'turn/end', time: nowMs })
+
+  for (let i = 0; i < 40 && alerts.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.equal(alerts.length, 1, 'subagent turn/end must trigger real-time daily budget alert')
+  assert.equal(alerts[0].level, 'exceeded')
+  assert.ok(alerts[0].usedUsd >= 5.9)
+  assert.ok(
+    updates.some(u => u.sessionId === 'bot-sub-1' && u.ownerSessionId === 'bot-parent'),
+    'subagent turn/end must emit usage-updated resolved to parent ownerSessionId',
+  )
+})
+
+test('sessionUsage excludeAgents inherits deleted Classic DSH Agent ownership from SQLite owners for unjournaled subagents', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-deleted-agent-sub-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const sessions = {
+    'agent-del-parent': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs - 2_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), nowMs - 2_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rtExtra: { load: async () => {} },
+  })
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Removed', sessions: ['agent-del-parent'] } }
+  t.after(() => host.ctx.dispose())
+
+  // First usageView journals agent-del-parent as agent:a1 in SQLite owners.
+  await host.rt.usageView({ timeZone: 'UTC' })
+
+  // Remove the Classic DSH Agent from state.agents, and add an unjournaled subagent child in listed.
+  delete host.rt.state.agents.a1
+  sessions['agent-del-child'] = {
+    revision: '1:1:100:1000:1000',
+    updatedAt: nowMs,
+    origin: 'subagent',
+    parentSessionId: 'agent-del-parent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), nowMs - 500),
+    ],
+  }
+
+  const res = await host.rt.sessionUsage('agent-del-child', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(res.calls, 0, 'unjournaled subagent of deleted Classic DSH Agent must be excluded')
+  assert.equal(res.totalTokens, 0)
+  assert.equal(res.dailyBudget.usedTokens, 0, 'deleted agent parent and unjournaled child must be excluded from dailyBudget')
+})
+
+test('read-only host scan does not persist or broadcast usageBudgetAlert, and resetBudgetAlert({ evaluate: true }) re-evaluates existing spend', async (t) => {
+  // 1) Read-only host must not write usageBudgetAlert, call save, or broadcast alert on scan().
+  const roHome = mkdtempSync(join(tmpdir(), 'ds-bot-usage-ro-budget-'))
+  t.after(() => rmSync(roHome, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const roAlerts = []
+  let roSaves = 0
+  const roHost = startWithPersistence(roHome, {
+    sessions: {
+      'bot-ro': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      readOnly: () => 'secondary',
+      save: async () => { roSaves += 1 },
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') roAlerts.push(payload) },
+    },
+  })
+  roHost.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => roHost.ctx.dispose())
+
+  await roHost.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(roAlerts.length, 0, 'read-only host must not broadcast usage-budget-alert')
+  assert.equal(roSaves, 0, 'read-only host must not call rt.save() for budget alerts')
+  assert.equal(roHost.rt.state.prefs.usageBudgetAlert, undefined, 'read-only host must not mutate usageBudgetAlert')
+
+  // 2) Lowering budget via resetBudgetAlert({ evaluate: true }) immediately evaluates today's existing spend.
+  const rwHome = mkdtempSync(join(tmpdir(), 'ds-bot-usage-reeval-budget-'))
+  t.after(() => rmSync(rwHome, { recursive: true, force: true, maxRetries: 5 }))
+  const rwAlerts = []
+  const rwHost = startWithPersistence(rwHome, {
+    sessions: {
+      'bot-rw': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          // $6 spend today
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') rwAlerts.push(payload) },
+    },
+  })
+  rwHost.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 20, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => rwHost.ctx.dispose())
+
+  await rwHost.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(rwAlerts.length, 0, 'initial $20 budget should not alert for $6 spend')
+
+  // Lower daily budget to $4 and trigger resetBudgetAlert({ evaluate: true }) as setPrefs does.
+  rwHost.rt.state.prefs.usageBudget = { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' }
+  rwHost.rt.resetBudgetAlert({ evaluate: true })
+  for (let i = 0; i < 30 && rwAlerts.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(rwAlerts.length, 1, 'lowering budget below existing daily spend must emit alert immediately')
+  assert.equal(rwAlerts[0].level, 'exceeded')
+  assert.equal(rwAlerts[0].limit, 4)
+})
+

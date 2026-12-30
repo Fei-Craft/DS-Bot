@@ -1026,7 +1026,7 @@ export function install(rt) {
   const turnSyncDelayMs = rt.config?.usageTurnSyncDelayMs ?? TURN_SYNC_DELAY_MS
   const turnSyncTimers = new Map()
   const turnSyncing = new Set()
-  const turnSyncPending = new Set()
+  const turnSyncPending = new Map()
   let turnSyncAbort = new AbortController()
   // Active metered streams that already observed a usage chunk before finalizing.
   const activeMeters = new Set()
@@ -2175,10 +2175,11 @@ export function install(rt) {
     return lastBudgetAlertState
   }
 
-  const resetBudgetAlert = () => {
+  const resetBudgetAlert = ({ evaluate = false } = {}) => {
     lastBudgetAlertState = null
     lastBudgetAlert = null
     if (state.prefs && typeof state.prefs === 'object') delete state.prefs.usageBudgetAlert
+    if (evaluate) scheduleBudgetEvaluation()
   }
 
   const currentBudgetAlert = () => {
@@ -2256,7 +2257,7 @@ export function install(rt) {
     const prev = storedBudgetAlertState()
     const prevSameDay = prev?.day === todayKey
     const prevLevel = prevSameDay ? prev.level : null
-    const shouldEmit = emit && excludeSessions === undefined && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
+    const shouldEmit = emit && rt.readOnly?.() === undefined && excludeSessions === undefined && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
     if (shouldEmit) {
       const alertPayload = {
         day: todayKey,
@@ -2299,7 +2300,7 @@ export function install(rt) {
     }
   }
 
-  function resolveConversationOwnerSessionId(sessionId) {
+  function resolveConversationOwnerSessionId(sessionId, fallbackParentId = undefined) {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
     const liveSessions = optionalService('sessions')
     const listedParents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
@@ -2307,7 +2308,9 @@ export function install(rt) {
     const visited = new Set([cur])
     for (let depth = 0; depth < 32; depth += 1) {
       const liveParent = liveSessions?.get?.(cur)?.header?.parentSession
-      const parent = (typeof liveParent === 'string' && liveParent !== '') ? liveParent : listedParents.get(cur)
+      const parent = (typeof liveParent === 'string' && liveParent !== '')
+        ? liveParent
+        : listedParents.get(cur) ?? (cur === sessionId && typeof fallbackParentId === 'string' && fallbackParentId !== '' ? fallbackParentId : undefined)
       if (!parent || visited.has(parent)) break
       visited.add(parent)
       cur = parent
@@ -2327,10 +2330,10 @@ export function install(rt) {
     return cur !== sessionId ? cur : undefined
   }
 
-  function scheduleUsageUpdated(sessionId) {
+  function scheduleUsageUpdated(sessionId, fallbackParentId = undefined) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const emitUpdate = () => {
-      const ownerSessionId = resolveConversationOwnerSessionId(sessionId)
+      const ownerSessionId = resolveConversationOwnerSessionId(sessionId, fallbackParentId)
       const payload = ownerSessionId && ownerSessionId !== sessionId ? { sessionId, ownerSessionId } : { sessionId }
       try { rt.publishFeed?.('usage-updated', payload) } catch { /* non-blocking */ }
     }
@@ -2349,29 +2352,29 @@ export function install(rt) {
   }
 
   function scheduleBudgetEvaluation() {
-    if (disposed) return
+    if (disposed || rt.readOnly?.() !== undefined) return
     if (state.prefs?.usageBudget?.enabled !== true) return
     if (budgetCheckPending) return
     budgetCheckPending = true
     queueMicrotask(() => {
       budgetCheckPending = false
-      if (disposed) return
+      if (disposed || rt.readOnly?.() !== undefined) return
       try {
         if (ledger !== undefined) {
           computeDailyBudget(ledger, { emit: true })
           return
         }
         void openLedger().then((opened) => {
-          if (disposed || opened !== ledger) return
+          if (disposed || rt.readOnly?.() !== undefined || opened !== ledger) return
           try { computeDailyBudget(opened, { emit: true }) } catch { /* non-blocking */ }
         }, () => {})
       } catch { /* never block or abort active model turns */ }
     })
   }
 
-  function scheduleBudgetCheck(sessionId) {
+  function scheduleBudgetCheck(sessionId, fallbackParentId = undefined) {
     if (disposed) return
-    scheduleUsageUpdated(sessionId)
+    scheduleUsageUpdated(sessionId, fallbackParentId)
     scheduleBudgetEvaluation()
   }
 
@@ -2745,8 +2748,8 @@ export function install(rt) {
       if (!excludeAgents) return undefined
       const excluded = new Set()
       const snapshot = ownershipSnapshot()
-      const live = snapshot.owners
       const stored = book?.owners?.() ?? new Map()
+      const live = liveOwnersWithStored(snapshot, stored)
       for (const [sid, entry] of live) {
         if (typeof entry?.owner === 'string' && entry.owner.startsWith('agent:')) excluded.add(sid)
       }
@@ -3097,14 +3100,14 @@ export function install(rt) {
 
   // Incrementally sync each completed turn into usage.sqlite so live views and
   // diagnostics are not skewed by real-time `memory` rows waiting on a manual scan.
-  const scheduleTurnSync = (sessionId) => {
+  const scheduleTurnSync = (sessionId, address = { kind: 'session', sessionId }) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
       || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
     if (!hasReader) return
     if (unreadable.has(sessionId)) return
     if (turnSyncing.has(sessionId)) {
-      turnSyncPending.add(sessionId)
+      turnSyncPending.set(sessionId, address)
       return
     }
     const existing = turnSyncTimers.get(sessionId)
@@ -3113,7 +3116,7 @@ export function install(rt) {
       turnSyncTimers.delete(sessionId)
       if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || unreadable.has(sessionId)) return
       if (turnSyncing.has(sessionId)) {
-        turnSyncPending.add(sessionId)
+        turnSyncPending.set(sessionId, address)
         return
       }
       turnSyncing.add(sessionId)
@@ -3126,7 +3129,7 @@ export function install(rt) {
         const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
         const gen = sessionGenOf(sessionId)
         let conflicted = false
-        await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal, undefined, (entry) => {
+        await scanSession(book, address, undefined, undefined, signal, undefined, (entry) => {
           if (disposed || book !== ledger) return
           if (sessionGenOf(entry.session) !== gen) {
             conflicted = true
@@ -3135,13 +3138,17 @@ export function install(rt) {
           book.commit(entry.session, entry)
           bumpSessionGen(entry.session)
         })
-        if (conflicted && !disposed) turnSyncPending.add(sessionId)
-        scheduleBudgetCheck(sessionId)
+        if (conflicted && !disposed) turnSyncPending.set(sessionId, address)
+        scheduleBudgetCheck(sessionId, address.kind === 'subagent' ? address.parentSessionId : undefined)
       } catch {
         // Transient read/lock race while the session flushes; the next turn or full scan catches up.
       } finally {
         turnSyncing.delete(sessionId)
-        if (!disposed && turnSyncPending.delete(sessionId)) scheduleTurnSync(sessionId)
+        const pendingAddress = turnSyncPending.get(sessionId)
+        if (!disposed && pendingAddress !== undefined) {
+          turnSyncPending.delete(sessionId)
+          scheduleTurnSync(sessionId, pendingAddress)
+        }
       }
     }
     const timer = setTimeout(() => { void run() }, turnSyncDelayMs)
@@ -3159,7 +3166,15 @@ export function install(rt) {
     // clock cannot strand a send stamped in the future.
     if (event?.type === 'step/end' || event?.type === 'turn/end') {
       prefixTracker.settleSentRequests(session.id, event.time)
-      if (session.origin !== 'subagent' && session.header?.origin !== 'subagent') {
+      const isSubagent = session.origin === 'subagent' || session.header?.origin === 'subagent'
+      if (isSubagent) {
+        const parentSessionId = (typeof session.header?.parentSession === 'string' && session.header.parentSession !== '')
+          ? session.header.parentSession
+          : (typeof session.parentSessionId === 'string' && session.parentSessionId !== '' ? session.parentSessionId : undefined)
+        if (parentSessionId !== undefined) {
+          scheduleTurnSync(session.id, { kind: 'subagent', parentSessionId, childSessionId: session.id, mode: 'unknown' })
+        }
+      } else {
         scheduleTurnSync(session.id)
       }
     }

@@ -2,9 +2,7 @@
 
 export const DE = {
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} Byte, {lines} nicht leere Zeilen, davon {distinct} verschieden.",
-  "DS Bot models": "DS Bot-Modelle",
   "Profile id": "Profil-ID",
-  "Choose a model or local agent": "Modell oder lokalen Agenten wählen",
   "When should Router pick this profile?": 'Wann verwenden',
   "Use lowercase letters, digits, \"-\" or \"_\" for profile id.": "Verwende Kleinbuchstaben, Ziffern, \"-\" oder \"_\" für die Profil-ID.",
   "A profile with that id already exists.": "Ein Profil mit dieser ID existiert bereits.",
