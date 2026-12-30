@@ -28,7 +28,7 @@ test('every kind of page becomes a tab of one shape', () => {
     ['ws:fixed', 'Fixed', false, true],
     ['app:app1', 'App', true, true],
   ])
-  assert.equal(new Set(tabs.map(tab => Object.keys(tab).filter(key => key !== 'favicon' && key !== 'icon' && key !== 'workerTone').sort().join())).size, 1)
+  assert.equal(new Set(tabs.map(tab => Object.keys(tab).filter(key => key !== 'favicon' && key !== 'icon' && key !== 'worker').sort().join())).size, 1)
   for (const tab of tabs) { tab.select(); tab.close() }
   assert.deepEqual(calls, [
     ['browser-activate', 'b1', 't1'], ['view', 'browser'], ['browser-close', 'b1', 't1'],
