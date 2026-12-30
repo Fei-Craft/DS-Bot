@@ -238,6 +238,21 @@ export function createRoomReports(rt, deps) {
     return projectReport(updated)
   }
 
+  const foregroundMetaFor = (botId, bot = rt.botOf(botId)) => {
+    const capKind = rt.localAgentCapability?.(botId)?.executionKind
+    const modelRef = bot?.model ?? bot?.appliedModel ?? rt.cachedDefault?.()
+    return {
+      sessionId: rt.chatOf?.(botId) ?? botId,
+      workspaceDir: bot?.workDir ?? rt.teamFolder?.(),
+      executionKind: (capKind === 'local_cli'
+        || rt.localAgentBadge?.(modelRef) !== undefined
+        || rt.isLocalAgentRef?.(modelRef) === true)
+        ? 'local_cli'
+        : (capKind ?? 'dsh'),
+      privacyScoped: isPrivateBot(bot),
+    }
+  }
+
   const resolveCallerParentWork = (handle, senderId, { parentWorkId, fromTaskId, fromRoomId } = {}) => {
     if (typeof parentWorkId === 'string' && parentWorkId !== '') {
       const explicit = handle.getWork(parentWorkId)
@@ -256,9 +271,7 @@ export function createRoomReports(rt, deps) {
     const bot = rt.botOf(senderId)
     return handle.ensureForegroundWork({
       botId: senderId,
-      sessionId: rt.chatOf?.(senderId),
-      workspaceDir: bot?.workDir,
-      privacyScoped: isPrivateBot(bot),
+      ...foregroundMetaFor(senderId, bot),
     }).work
   }
 
@@ -1020,13 +1033,7 @@ export function createRoomReports(rt, deps) {
         // roster field), the workspace falls back to the team folder, and the execution-kind
         // probe consults the cached default model too, so a default local-CLI bot never
         // downgrades to `execution_kind='dsh'`.
-        reparentForegroundMeta: revalidatedBot === undefined ? undefined : {
-          sessionId: rt.chatOf?.(report.botId) ?? report.botId,
-          workspaceDir: revalidatedBot.workDir ?? rt.teamFolder?.(),
-          executionKind: rt.localAgentCapability?.(report.botId)?.executionKind
-            ?? ((rt.localAgentBadge?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) !== undefined || rt.isLocalAgentRef?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) === true) ? 'local_cli' : 'dsh'),
-          privacyScoped: isPrivateBot(revalidatedBot),
-        },
+        reparentForegroundMeta: revalidatedBot === undefined ? undefined : foregroundMetaFor(report.botId, revalidatedBot),
       })
       if (settled.alreadyTerminal) return
       const kickIds = new Set(settled.wokenParents ?? [])
@@ -1064,7 +1071,9 @@ export function createRoomReports(rt, deps) {
         if (!writeLease.isStillValid()) return
         const parentWork = liveHandle.getWork(parentId)
         // Group-managed `room_work` (`originKind === 'group'`) is orchestrated exclusively
-        // by `groups.js`; `dsh-adapter.js` always yields it back to `waiting` (`deferred`).
+        // by `groups.js` (`room_call` and `room_caller` are the only wakeable group parent
+        // kinds — `room_chain` is excluded by `resolveCallerParentWork` and `room_report` is
+        // a child tracker); `dsh-adapter.js` always yields it back to `waiting` (`deferred`).
         // Route its wake straight into `groups.js` while keeping non-group callers on `kickScheduler`.
         if (parentWork?.kind === 'room_work' && parentWork.originKind === 'group' && typeof wakeGroupReportParent === 'function') {
           await wakeGroupReportParent(parentId, { writeLease }).catch(error => rt.warn('ds-bot: waking group report parent %s for %s failed: %s', parentId, report.name, error))

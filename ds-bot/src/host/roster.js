@@ -112,6 +112,43 @@ export function install(rt) {
           }
         }
 
+        // Pre-pass: ensure deterministic `fg:<botId>` exists for every live owner whose work in
+        // `candidateIds` still holds unread cross-group reports BEFORE any `stopWork({ cascadeChildren: true })`
+        // runs, so Set iteration order can never let a parent cascade archive a child's unread report.
+        for (const workId of candidateIds) {
+          const current = db.getWork(workId)
+          if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
+          if (
+            current.kind === 'foreground'
+            || typeof current.botId !== 'string' || current.botId === ''
+            || current.botId === deletingBotId
+          ) continue
+          const ownerBot = rt.botOf?.(current.botId)
+          if (ownerBot === undefined) continue
+          const existingFg = db.getWork(`fg:${current.botId}`)
+          if (existingFg !== undefined && TERMINAL_COORD_STATUSES.has(existingFg.status)) continue
+          const hasUnreadReport = db.listInbox(workId, { unreadOnly: true, includeNotes: false })
+            .some(msg => msg.kind === 'result' && (
+              msg.payload?.role === 'report'
+              || msg.payload?.callMeta?.kind === 'room_report'
+              || msg.payload?.workMeta?.kind === 'room_report'
+            ))
+          if (!hasUnreadReport) continue
+          const capKind = rt.localAgentCapability?.(current.botId)?.executionKind
+          const modelRef = ownerBot.model ?? ownerBot.appliedModel ?? rt.cachedDefault?.()
+          db.ensureForegroundWork({
+            botId: current.botId,
+            sessionId: rt.chatOf?.(current.botId) ?? current.botId,
+            workspaceDir: ownerBot.workDir ?? rt.teamFolder?.(),
+            executionKind: (capKind === 'local_cli'
+              || rt.localAgentBadge?.(modelRef) !== undefined
+              || rt.isLocalAgentRef?.(modelRef) === true)
+              ? 'local_cli'
+              : (capKind ?? 'dsh'),
+            privacyScoped: ownerBot.private === true || ownerBot.privacy === true,
+          })
+        }
+
         for (const workId of candidateIds) {
           const current = db.getWork(workId)
           if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue

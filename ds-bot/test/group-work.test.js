@@ -7441,6 +7441,24 @@ test('lateRoomFailure wakes its caller with completed sibling results and reconc
   const stopPosts = host.agentOf('r1').calls.splice(0)
   assert.equal(stopPosts.length, 2, 'reconcileStoppedRoomTask must wake every completed caller')
   assert.deepEqual(stopPosts.map(m => m.source.askedBy).sort(), ['a', 'd'])
+  assert.equal(activeRoomWorks('r1').some(w => w.meta?.kind === 'room_call'), false, 'all child room_call works must be settled')
+  assert.deepEqual(
+    activeRoomWorks('r1').map(w => w.status),
+    ['waiting', 'waiting'],
+    'top-level room_caller works stay waiting until their wake turns durably deliver',
+  )
+  for (let i = 0; i < stopPosts.length; i += 1) {
+    const post = stopPosts[i]
+    const targetSid = post.source.askedBy === 'a' ? 'ga' : 'gd'
+    const expectedText = post.source.askedBy === 'a' ? /WRITER-FOR-CHIEF/ : /WRITER-FOR-REV/
+    const beforeCalls = host.agentOf(targetSid).calls.length
+    const wakeRound = host.round(`c-rec-wake-${i}`, post)
+    await settle(() => host.agentOf(targetSid).calls.length === beforeCalls + 1)
+    assert.match(text(host.agentOf(targetSid).calls.at(-1)), expectedText)
+    host.begin(targetSid)
+    host.finish(targetSid, '收到。')
+    await waitRound(wakeRound)
+  }
   assert.deepEqual(activeRoomWorks('r1'), [])
 })
 
