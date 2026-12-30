@@ -144,12 +144,17 @@ for (const { file, symlink, target } of entries) {
   }
   const lines = text.split('\n')
   lines.forEach((line, index) => {
+    // On Windows, NTFS normalizes symlink targets to backslashes (e.g. `\home\alice\notes.md`,
+    // `..\spec\internal.md`), so also scan the slash-normalized form for symlink targets without
+    // duplicating overlapping matches.
+    const altLine = symlink && line.includes('\\') ? line.replaceAll('\\', '/') : null
+    const variants = altLine !== null ? [line, altLine] : [line]
     let lineExtra = null
-    const getExtra = () => (lineExtra ??= extraMatchInfo(line))
+    const getExtra = () => (lineExtra ??= extraMatchInfo(line, altLine))
     for (const rule of TEXT_RULES) {
       if (rule.files && !rule.files.test(file)) continue
       if (rule.notFiles && rule.notFiles.test(file)) continue
-      if (rule.unless && rule.unless.test(line)) continue
+      if (rule.unless && variants.some(v => rule.unless.test(v))) continue
       const legacy = LEGACY_FILES.test(file) || /legacy|旧版/i.test(line)
       if (rule.legacyOk && legacy) continue
       if (rule.onlyLegacy && !legacy) continue
@@ -163,20 +168,25 @@ for (const { file, symlink, target } of entries) {
         }
         continue
       }
-      rule.re.lastIndex = 0
-      for (const match of line.matchAll(rule.re)) {
-        if (rule.secret && PLACEHOLDER.test(match[0])) continue
-        const mStart = match.index
-        const mEnd = mStart + match[0].length
-        const extraInfo = extra.length > 0 ? getExtra() : { ranges: [], zeroWidthCount: 0 }
-        const redactLine = extraInfo.zeroWidthCount > 0
-        const overlapsExtra = redactLine || hasRangeOverlap(extraInfo.ranges, mStart, mEnd)
-        const shown = (rule.redact || isScanExtraFile || redactLine || (rule.secret && overlapsExtra))
-          ? `<redacted> (${match[0].length} chars)`
-          : rule.secret
-            ? `${match[0].slice(0, 6)}… (${match[0].length} chars)`
-            : snippet(line, mStart, match[0].length, extraInfo.ranges)
-        add(rule.level, rule.id, file, index + 1, shown, rule.summary)
+      const matchedRanges = []
+      for (const variant of variants) {
+        rule.re.lastIndex = 0
+        for (const match of variant.matchAll(rule.re)) {
+          if (rule.secret && PLACEHOLDER.test(match[0])) continue
+          const mStart = match.index
+          const mEnd = mStart + match[0].length
+          if (hasRangeOverlap(matchedRanges, mStart, mEnd)) continue
+          matchedRanges.push([mStart, mEnd])
+          const extraInfo = extra.length > 0 ? getExtra() : { ranges: [], zeroWidthCount: 0 }
+          const redactLine = extraInfo.zeroWidthCount > 0
+          const overlapsExtra = redactLine || hasRangeOverlap(extraInfo.ranges, mStart, mEnd)
+          const shown = (rule.redact || isScanExtraFile || redactLine || (rule.secret && overlapsExtra))
+            ? `<redacted> (${match[0].length} chars)`
+            : rule.secret
+              ? `${match[0].slice(0, 6)}… (${match[0].length} chars)`
+              : snippet(variant, mStart, match[0].length, extraInfo.ranges)
+          add(rule.level, rule.id, file, index + 1, shown, rule.summary)
+        }
       }
     }
   })
@@ -286,16 +296,23 @@ function report() {
   process.exit(byLevel(MUST).length > 0 ? 1 : 0)
 }
 
-function extraMatchInfo(line) {
+function extraMatchInfo(line, altLine = null) {
   if (!extra.length) return { ranges: [], zeroWidthCount: 0 }
   const raw = []
   let zeroWidthCount = 0
+  const candidates = altLine !== null ? [line, altLine] : [line]
   for (const re of extra) {
-    re.lastIndex = 0
-    for (const m of line.matchAll(re)) {
-      if (m[0].length === 0) zeroWidthCount += 1
-      else raw.push([m.index, m.index + m[0].length])
+    let reZeroWidth = 0
+    for (const candidate of candidates) {
+      re.lastIndex = 0
+      let candidateZeroWidth = 0
+      for (const m of candidate.matchAll(re)) {
+        if (m[0].length === 0) candidateZeroWidth += 1
+        else raw.push([m.index, m.index + m[0].length])
+      }
+      if (candidateZeroWidth > reZeroWidth) reZeroWidth = candidateZeroWidth
     }
+    zeroWidthCount += reZeroWidth
   }
   if (raw.length <= 1) return { ranges: raw, zeroWidthCount }
   raw.sort((a, b) => a[0] - b[0] || b[1] - a[1])

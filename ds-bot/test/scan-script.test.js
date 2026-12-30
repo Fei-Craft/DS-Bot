@@ -367,6 +367,10 @@ test('scan.mjs --symlinks-file flags forbidden symlink paths and target text wit
     { path: 'scripts/run', target: 'nonexistent-target' },
     { path: 'docs/notes.md', target: ['', 'home', 'alice', 'notes.md'].join('/') },
     { path: 'docs/internal.md', target: '../spec/internal.md' },
+    { path: 'docs/win-notes.md', target: ['', 'home', 'alice', 'notes.md'].join('\\') },
+    { path: 'docs/win-internal.md', target: ['..', 'spec', 'internal.md'].join('\\') },
+    { path: 'docs/win-users.md', target: ['C:', 'Users', 'alice', 'notes.md'].join('\\') },
+    { path: 'docs/win-users-bare.md', target: ['C:', 'Users', 'alice'].join('\\') },
   ]))
 
   const outDir = tempDir('ds-bot-scan-out-')
@@ -385,6 +389,10 @@ test('scan.mjs --symlinks-file flags forbidden symlink paths and target text wit
   assert.deepEqual(mustFixIds(findings, 'scripts/run'), [], 'benign symlink path must not trigger findings')
   assert.ok(mustFixIds(findings, 'docs/notes.md').includes('personal-path'), 'symlink target personal path in --symlinks-file must be flagged')
   assert.ok(mustFixIds(findings, 'docs/internal.md').includes('not-public-path-in-docs'), 'symlink target non-public path in --symlinks-file must be flagged')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-notes.md'), ['personal-path'], 'Windows backslash-normalized POSIX personal path target must be flagged once')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-internal.md'), ['not-public-path-in-docs'], 'Windows backslash-normalized non-public path target in docs must be flagged once')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-users.md'), ['personal-path'], 'Windows C:\\Users\\... symlink target must be flagged once without duplication')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-users-bare.md'), ['personal-path'], 'Windows C:\\Users\\alice symlink target without trailing slash must be flagged once')
 
   // Missing argument value, invalid JSON, or nonexistent --symlinks-file must fail closed with exit code 2.
   const badJsonFile = join(work, 'bad-symlinks.json')
