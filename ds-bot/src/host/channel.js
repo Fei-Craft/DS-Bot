@@ -667,6 +667,7 @@ export function install(rt) {
     learningEnabled: rt.learningEnabled?.() === true,
     learningAvailable: rt.learningAvailable?.() === true,
     codeModeAvailable: typeof rt.codeModeFor === 'function',
+    codeModeDefault: typeof rt.codeModeFor === 'function' && rt.codeModeDefault !== false,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -1253,6 +1254,11 @@ export function install(rt) {
         if (defaultBotPreset === null || defaultBotPreset === undefined) delete state.prefs.defaultBotPreset
         else state.prefs.defaultBotPreset = defaultBotPreset
       }
+    }
+    if (body.defaultWorkMode !== undefined) {
+      if (body.defaultWorkMode === 'router') state.prefs.defaultWorkMode = 'router'
+      else if (body.defaultWorkMode === 'direct' || body.defaultWorkMode === null) delete state.prefs.defaultWorkMode
+      else throw invalid('Unknown Bot work mode')
     }
     if (body.thinking !== undefined) {
       // A value this version does not know is ignored, not refused: the toggle

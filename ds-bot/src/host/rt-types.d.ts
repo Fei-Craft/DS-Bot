@@ -427,6 +427,8 @@ export interface HostRuntime {
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
   /** @owner src/host/bot-code-mode.js */
+  codeModeDefault: any
+  /** @owner src/host/bot-code-mode.js */
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any
@@ -1918,6 +1920,8 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
+  /** @owner src/host/roster.js */
+  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
