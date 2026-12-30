@@ -15,7 +15,7 @@ const NO_WORK = { bots: {}, approvals: [] }
 
 const CACHED_PREF_KEYS = [
   'theme', 'accent', 'motion', 'layout', 'effects',
-  'width', 'flatWidth', 'thinking', 'defaultBotModel', 'defaultBotPreset', 'enterToSend', 'runningEnter', 'settingsExpanded',
+  'width', 'flatWidth', 'thinking', 'defaultBotModel', 'defaultBotPreset', 'defaultWorkMode', 'enterToSend', 'runningEnter', 'settingsExpanded',
 ]
 
 export function readSavedPrefs(storage = globalThis.localStorage) {
@@ -73,6 +73,9 @@ export function createTeamStore({
     task: null,
     fileTabs: readFileTabs(storage),
     fileTab: null,
+    // The Worker Sessions open as panel tabs, by subject, and the one on show.
+    workerTabs: {},
+    worker: null,
     draft: null,
     taskDeck: null,
     newChat: null,
@@ -104,6 +107,52 @@ export function createTeamStore({
     messageJump: null,
     ...(extraUi ?? {}),
   })
+  // What the right panel held when it closed, per Bot, group or session. Every way of
+  // closing and opening it goes through `ui.set`, so none of them can lose the tabs:
+  // whichever opener brings the panel back, its workspace tabs come back with it.
+  const closedPanels = new Map()
+  const panelOwner = (id) => {
+    const snap = roster.getSnapshot()
+    return snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
+  }
+  const stripPeek = (panel, clearCollapsed = true) => (
+    panel && (panel.peek != null || (clearCollapsed && (panel.peekFrom != null || panel.collapsedPreviewTabs?.length > 0)))
+      ? {
+        ...panel,
+        peek: null,
+        ...(clearCollapsed ? { peekFrom: null, collapsedPreviewTabs: [] } : {}),
+      }
+      : panel
+  )
+  {
+    const set = ui.set
+    ui.set = next => set((state) => {
+      const to = typeof next === 'function' ? next(state) : next
+      if (state.details && !to.details) {
+        const { view, side, worker, fileTab, rightPanel } = state
+        closedPanels.set(panelOwner(state.details), { view, side, worker, fileTab, rightPanel: stripPeek(rightPanel) })
+      } else if (!state.details && to.details) {
+        const owner = panelOwner(to.details)
+        const held = stripPeek(closedPanels.get(owner)?.rightPanel)
+        closedPanels.delete(owner)
+        if (held && !to.rightPanel) return { ...to, rightPanel: held }
+      } else if (state.details && to.details) {
+        if (panelOwner(state.details) !== panelOwner(to.details)) {
+          closedPanels.delete(panelOwner(to.details))
+        }
+        if (to.view !== 'workspace' && to.rightPanel) {
+          const cleaned = stripPeek(to.rightPanel, to.view !== 'details')
+          if (cleaned !== to.rightPanel) return { ...to, rightPanel: cleaned }
+        }
+      }
+      return to
+    })
+  }
+  const closedPanel = id => closedPanels.get(panelOwner(id))
+  const keepClosedPanel = (id, rightPanel, from) => {
+    const { view, side, worker, fileTab } = from ?? closedPanel(id) ?? {}
+    closedPanels.set(panelOwner(id), { view, side, worker, fileTab, rightPanel: stripPeek(rightPanel) })
+  }
   {
     let last = ui.getSnapshot().fileTabs
     ui.subscribe(() => {
@@ -257,6 +306,8 @@ export function createTeamStore({
     savedPrefs,
     roster,
     ui,
+    closedPanel,
+    keepClosedPanel,
     activity,
     work,
     computer,
