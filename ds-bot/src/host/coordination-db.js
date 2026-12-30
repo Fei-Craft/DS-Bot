@@ -1116,7 +1116,8 @@ export function openCoordinationDb({
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
         }
-        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='workers_history'").get()) {
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='workers_history'").get()
+          || !conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_outputs'").get()) {
           schemaTransaction(() => conn.exec(WORKER_SCHEMA))
         }
         // Additive partial indexes for already-initialized v4 databases so periodic

@@ -1249,6 +1249,83 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     const shortDistinctReport = workerReceipt(shorterDistinctTurn, { status: 'completed', summary: 'Detailed summary covering all checked config files.' }, redact)
     assert.equal(shortDistinctReport.truncated, undefined, 'short post-report closing message must not spuriously trigger truncated flag')
 
+    // 3c. Post-report truncation detection: substantive distinct final reply (even if shorter
+    //     than worker_report.summary) triggers truncated:true, whereas a short single-line
+    //     closing acknowledgement (even if longer than a terse summary) does not.
+    const substantiveDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'sub-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-sub', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'A'.repeat(300) }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sub', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'B'.repeat(250) }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const subReport = workerReceipt(substantiveDistinctTurn, { status: 'completed', summary: 'A'.repeat(300) }, redact)
+    assert.equal(subReport.truncated, true, 'substantive distinct final reply omitted from summary must flag truncated')
+
+    const conciseAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'concise-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-ack', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Updated config.json.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-ack', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'All done, I have submitted the report above.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const ackReport = workerReceipt(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact)
+    assert.equal(ackReport.truncated, undefined, 'short single-line post-report ack must not false-positive as truncated')
+
+    const multilinePostTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'multi-post' } } },
+      { type: 'tool/call', data: { callId: 'rep-multi', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Summary.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-multi', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'key=alpha\nval=beta' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(multilinePostTurn, { status: 'completed', summary: 'Summary.' }, redact).truncated, true)
+
+    // 3d. Local Agent CLI Worker whose MCP-bridged worker_report leaves no DSH tool/call event
+    //     persists full redacted verbatim output atomically on settle so worker_inspect recovers
+    //     all 12,000+ chars (and never overwrites reports with a short CLI closing message), even
+    //     when session evidence is unavailable.
+    const cliAccepted = db.workers.accept({ ...brief, delivery: 'synthesize' }, 'cli-verbatim').worker
+    const cliLive = db.workers.change(cliAccepted, ['queued'], { sessionId: 'ws-cli-verbatim', status: 'running' })
+    rt.workerOwners.set('ws-cli-verbatim', cliLive)
+    const cliEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: cliLive.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: '▸ worker_report' }, { type: 'text', text: 'Done, reported.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const cliTrack = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+    const cliReportTool = rt.teamTools.find(t => t.name === 'worker_report')
+    await cliReportTool.execute({ status: 'completed', summary: fullOriginal }, { agent: { id: 'ws-cli-verbatim' } })
+    cliTrack({ id: 'ws-cli-verbatim', snapshotEvents: () => cliEvents }, cliEvents.at(-1))
+    await settle(() => Boolean(db.workers.get(cliLive.id)?.report))
+    const cliSettled = db.workers.get(cliLive.id)
+    assert.equal(cliSettled.candidate, undefined, 'settle clears w.candidate')
+    assert.equal(cliSettled.report.truncated, true)
+    assert.equal(cliSettled.report.summary.length, RECEIPT_SUMMARY_MAX)
+
+    const cliInspectTool = rt.teamTools.find(t => t.name === 'worker_inspect')
+    const cliPage1 = JSON.parse(await cliInspectTool.execute({ worker_id: cliLive.id, offset: 0, limit: 8000 }, { agent: { id: 'dm' }, callId: 'cli-i-1' }))
+    assert.equal(cliPage1.output_unavailable, undefined)
+    assert.ok(cliPage1.output.startsWith(head), 'persisted CLI report must not be overwritten by closing ack')
+    assert.equal(cliPage1.output.includes(marker), false)
+    let cliAssembled = cliPage1.output
+    let cliNext = cliPage1.next_offset
+    while (cliNext !== undefined) {
+      const page = JSON.parse(await cliInspectTool.execute({ worker_id: cliLive.id, offset: cliNext, limit: 8000 }, { agent: { id: 'dm' }, callId: 'cli-i-n' }))
+      cliAssembled += page.output
+      cliNext = page.has_more ? page.next_offset : undefined
+    }
+    assert.equal(cliAssembled, `${fullRedacted}\n\nDone, reported.`)
+
+    // 3e. Pre-upgrade truncated Worker lacking persisted output AND unreadable session evidence
+    //     signals output_unavailable: true explicitly instead of silently returning capped summary.
+    const legacyTruncated = db.workers.accept({ ...brief, delivery: 'direct' }, 'legacy-trunc').worker
+    const legacyLive = db.workers.change(legacyTruncated, ['queued'], { sessionId: 'ws-missing-evidence', status: 'running' })
+    db.workers.settle(legacyLive, { status: 'reported', summary: 'X'.repeat(RECEIPT_SUMMARY_MAX), truncated: true, fullChars: 9999, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const legacyInspect = JSON.parse(await cliInspectTool.execute({ worker_id: legacyLive.id }, { agent: { id: 'dm' }, callId: 'legacy-i' }))
+    assert.equal(legacyInspect.output_unavailable, true, 'fallback to capped summary on missing evidence must flag output_unavailable')
+    assert.equal(legacyInspect.output_length, RECEIPT_SUMMARY_MAX)
+
     // 4. Settle through real session/event trackWorkerTurn -> publish() and verify the Router
     //    wakeup explicitly flags truncation and instructs calling worker_inspect.
     const track = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')

@@ -191,10 +191,16 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
     }
   }
   const bestAnswer = stepAnswer.length >= lastAnswer.length ? stepAnswer : lastAnswer
+  const bestAnswerFromPostReport = bestAnswer === lastAnswer && stepAnswer.length < lastAnswer.length
+    && (lastReportIndex >= 0 || Boolean(preserve(candidate?.summary)))
   const reportTrim = reportText.trim()
   const answerTrim = bestAnswer.trim()
+  // A short single-line post-report message (e.g. "Done, reported.") is typically a
+  // turn-ending acknowledgement after worker_report returned "Report recorded. End the
+  // turn now." Retain it in workerFullOutput, but do not spuriously flag truncation on it.
+  const isShortSingleLinePostAck = bestAnswerFromPostReport && !answerTrim.includes('\n') && answerTrim.length <= 120
   let fullOutput
-  let hasLongerUnreportedAnswer = false
+  let hasUnreportedAnswer = false
   if (!reportText) {
     fullOutput = bestAnswer
   } else if (!bestAnswer) {
@@ -203,12 +209,12 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
     fullOutput = reportText
   } else if (answerTrim.includes(reportTrim)) {
     fullOutput = bestAnswer
-    hasLongerUnreportedAnswer = answerTrim.length > reportTrim.length
+    hasUnreportedAnswer = answerTrim.length > reportTrim.length
   } else {
     fullOutput = `${reportText}\n\n${bestAnswer}`
-    hasLongerUnreportedAnswer = answerTrim.length > reportTrim.length
+    hasUnreportedAnswer = !isShortSingleLinePostAck
   }
-  return { fullOutput, hasLongerUnreportedAnswer }
+  return { fullOutput, hasUnreportedAnswer }
 }
 
 export function workerFullOutput(turn, candidate, redact = value => value) {
@@ -230,7 +236,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
-  const { fullOutput, hasLongerUnreportedAnswer } = extractFullOutputParts(turn, candidate, redact)
+  const { fullOutput, hasUnreportedAnswer } = extractFullOutputParts(turn, candidate, redact)
   const finalRaw = normalize(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
   const summaryRaw = normalize(candidate?.summary) || finalRaw
   const summary = summaryRaw.slice(0, RECEIPT_SUMMARY_MAX)
@@ -274,7 +280,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
   const jobOverridesSummary = Boolean(job && !waiting)
   const fullChars = Math.max(summaryRaw.length, fullOutput.length)
   const truncated = !jobOverridesSummary && Boolean(summary)
-    && (summaryRaw.length > summary.length || (hasLongerUnreportedAnswer && fullOutput.trim().length > summary.length))
+    && (summaryRaw.length > summary.length || (hasUnreportedAnswer && fullOutput.trim().length > summary.length))
   return {
     status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
     ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),

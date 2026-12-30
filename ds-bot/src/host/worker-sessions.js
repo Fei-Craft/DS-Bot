@@ -115,7 +115,10 @@ export function install(rt) {
     }
     if (w.sessionId) owners.set(w.sessionId, w)
     for (const sid of w.previousSessions ?? []) {
-      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, status: 'retired' })
+      owners.set(sid, {
+        id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, status: 'retired',
+        ...(w.dropSchedules === true ? { dropSchedules: true } : {}),
+      })
     }
   }
   function index() {
@@ -320,13 +323,16 @@ export function install(rt) {
     return 'waiting'
   }
 
-  function finish(w, report, attempt = 0) {
+  function finish(w, report, attempt = 0, fullOutput = undefined) {
     if (!ownerActive(w)) return
     let settled
     try {
       const state = jobState(w, report)
       if (state === 'waiting') return
-      if (state === 'unavailable') report = unknown
+      if (state === 'unavailable') {
+        report = unknown
+        fullOutput = undefined
+      }
       // Display late results at the current conversation edge, not on a
       // request the user may have scrolled past. Keep the original provenance.
       const sessionId = !w.roomId && rt.chatOf(w.botId)
@@ -335,14 +341,14 @@ export function install(rt) {
         ? { sessionId, turn: Number.isInteger(turn) ? turn : null } : undefined
       // settle checks the run and Session in its transaction. A separate read
       // outside this guard could throw again on the retry timer.
-      settled = journal().settle(w, report, publish, anchor)
+      settled = journal().settle(w, report, publish, anchor, fullOutput)
     } catch (error) {
       // A storage outage must only retry the atomic receipt, never the execution.
       if (!ownerActive(w) || settlementRetries.has(w.runId)) return
       rt.warn('ds-bot: retrying worker receipt: %s', error.message)
       const timer = setTimeout(() => {
         settlementRetries.delete(w.runId)
-        finish(w, report, attempt + 1)
+        finish(w, report, attempt + 1, fullOutput)
       }, Math.min(30_000, 1000 * 2 ** attempt))
       timer.unref?.()
       settlementRetries.set(w.runId, timer)
@@ -388,13 +394,16 @@ export function install(rt) {
       }
     }
     let report
+    let fullOutput
     try {
-      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job })
+      const redactText = value => redact(w, value)
+      report = workerReceipt(turn, w.candidate, redactText, { answerOnly: w.answerOnly, job })
+      fullOutput = report.reported ? workerFullOutput(turn, w.candidate, redactText) : undefined
     } catch (error) {
       rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
       report = unknown
     }
-    finish(w, report)
+    finish(w, report, 0, fullOutput)
     return true
   }
   const unknown = { status: 'needs_verification', summary: 'Execution outcome unknown. Inspect before continuing; no automatic retry.' }
@@ -648,7 +657,7 @@ export function install(rt) {
     // and keep a failed cleanup invisible and retryable on the next adoption.
     const writable = () => !disposed && rt.readOnly() === undefined && rt.existingCoordDb()?.workers === ledger
     for (const w of retired) {
-      const keepSchedules = !dropSchedules && hasOwner(w)
+      const keepSchedules = !dropSchedules && w.dropSchedules !== true && hasOwner(w)
         && !rt.deletingBots?.has(w.botId)
         && !(w.roomId && rt.deletingRooms?.has(w.roomId))
       const sessions = [w.sessionId, ...(w.previousSessions ?? [])].filter(Boolean)
@@ -750,7 +759,7 @@ export function install(rt) {
         if (disposed || rt.readOnly() !== undefined || rt.existingCoordDb()?.workers !== ledger) throw new Error('Worker ownership changed')
         const latest = ledger.get(id)
         if (!latest) continue
-        const row = ledger.retire(latest)
+        const row = ledger.retire(latest, { dropSchedules })
         if (!row) continue
         remember(row)
         live.forget(row)
@@ -963,18 +972,29 @@ export function install(rt) {
     const limit = Math.min(rawLimit, INSPECT_MAX_LIMIT)
     let w = access(bot.id, args.worker_id, roomId)
     let full = ''
-    if (w.sessionId && typeof rt.readSessionEvidence === 'function') {
+    let outputUnavailable = false
+    const persistedOutput = !activeWorker(w) ? journal()?.readOutput?.(w.id, w.runId) : undefined
+    if (typeof persistedOutput === 'string' && persistedOutput.length > 0) {
+      full = redact(w, persistedOutput)
+    } else if (w.sessionId && typeof rt.readSessionEvidence === 'function') {
       const { sessionId, runId } = w
       const evidence = await rt.readSessionEvidence(sessionId).catch(() => undefined)
       const latest = access(bot.id, args.worker_id, roomId)
       if (latest.runId !== runId || latest.sessionId !== sessionId) throw new Error('Worker changed; check its status first')
       w = latest
-      const turn = evidence?.status === 'ok' && Array.isArray(evidence.events)
-        ? workerCurrentTurn(evidence.events, w.runId)
-        : undefined
-      if (turn) full = workerFullOutput(turn, w.candidate, value => redact(w, value))
+      if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+        const turn = workerCurrentTurn(evidence.events, w.runId)
+        if (turn) full = workerFullOutput(turn, w.candidate, value => redact(w, value))
+      } else if (w.report?.truncated === true) {
+        outputUnavailable = true
+      }
+    } else if (w.report?.truncated === true) {
+      outputUnavailable = true
     }
-    if (!full) full = redact(w, w.candidate?.summary ?? w.report?.summary ?? '')
+    if (!full) {
+      full = redact(w, w.candidate?.summary ?? w.report?.summary ?? '')
+      if (w.report?.truncated === true) outputUnavailable = true
+    }
     const slice = full.slice(offset, offset + limit)
     const hasMore = offset + slice.length < full.length
     return {
@@ -985,6 +1005,7 @@ export function install(rt) {
       output_offset: offset,
       has_more: hasMore,
       ...(hasMore ? { next_offset: offset + slice.length } : {}),
+      ...(outputUnavailable ? { output_unavailable: true } : {}),
     }
   })
   tool('worker_report', 'Report the result to the Router, then end this turn. Never claim unchecked success.', {

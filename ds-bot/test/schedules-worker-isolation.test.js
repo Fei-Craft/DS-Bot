@@ -640,4 +640,51 @@ test('retireWorkers and recoverWorkers migrate legacy Worker schedules before ar
   const crashArchiveIdx = ops.indexOf('archive:ws-crash-1')
   const crashRehomeIdx = ops.indexOf('rehome:t-crash-retired->m1')
   assert.ok(crashRehomeIdx >= 0 && crashArchiveIdx > crashRehomeIdx, 'recoverWorkers migrates legacy schedule strictly before archiving retired Worker')
+
+  // 3. dropSchedules: true is persisted on the retired Worker row so transient archive failure +
+  //    member re-join before retry NEVER re-homes dropped schedules back into the group.
+  schedule.tasks.set('t-rejoin-drop', {
+    record: { id: 't-rejoin-drop', kind: 'at', title: 'Dropped member worker task', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-rejoin-1' },
+    status: 'active',
+  })
+  const wRejoin = journal.accept({ botId: 'm1', roomId: 'g1', title: 'Removed member worker', model: 'm', workDir: home, input: ['x'], attachments: [] }, 'w-rejoin').worker
+  const wRejoinLive = journal.change(wRejoin, ['queued'], { status: 'completed', sessionId: 'ws-rejoin-1' })
+  rt.workerOwners.set('ws-rejoin-1', wRejoinLive)
+
+  let failRejoinArchive = true
+  const baseArchive = ctx.workspaceRegistry.archiveSession
+  ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'ws-rejoin-1' && failRejoinArchive) throw new Error('transient archive failure')
+    return baseArchive(sid)
+  }
+  await rt.retireWorkers('m1', 'g1', { dropSchedules: true })
+  assert.equal(journal.get(wRejoin.id)?.status, 'retired')
+  assert.equal(journal.get(wRejoin.id)?.dropSchedules, true, 'dropSchedules persists on retired row')
+
+  // Member is still (or again) in room g1; neither rehomeWorkerSchedules nor retirePendingWorkers may re-home t-rejoin-drop.
+  await rt.rehomeWorkerSchedules()
+  assert.deepEqual(schedule.tasks.get('t-rejoin-drop').target, { kind: 'session', sessionId: 'ws-rejoin-1' })
+
+  failRejoinArchive = false
+  await rt.retirePendingWorkers()
+  assert.deepEqual(schedule.tasks.get('t-rejoin-drop').target, { kind: 'session', sessionId: 'ws-rejoin-1' }, 'retry must not re-home dropSchedules worker')
+  assert.equal(journal.get(wRejoin.id), undefined)
+  assert.equal(rt.workerOwners.has('ws-rejoin-1'), false)
+
+  // 4. liveSessionForWorker skips Bots/rooms marked in deletingBots / deletingRooms during concurrent teardown.
+  schedule.tasks.set('t-deleting-bot', {
+    record: { id: 't-deleting-bot', kind: 'at', title: 'Deleting bot worker task', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-deleting-1' },
+    status: 'active',
+  })
+  rt.workerOwners.set('ws-deleting-1', { id: 'wk-del-1', botId: 'm1', sessionId: 'ws-deleting-1', status: 'completed' })
+  rt.deletingBots.add('m1')
+  try {
+    await rt.rehomeWorkerSchedules()
+    assert.deepEqual(schedule.tasks.get('t-deleting-bot').target, { kind: 'session', sessionId: 'ws-deleting-1' }, 'deleting Bot must not receive re-homed schedules')
+  } finally {
+    rt.deletingBots.delete('m1')
+    rt.workerOwners.delete('ws-deleting-1')
+  }
 })

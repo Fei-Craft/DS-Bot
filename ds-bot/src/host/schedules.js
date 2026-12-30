@@ -345,7 +345,8 @@ export function install(rt) {
   }
   const taskOwnerOf = (sessionId) => ownerOf(sessionId) ?? workerOwnerOf(sessionId)
   function liveSessionForWorker(worker) {
-    if (worker === undefined || rt.botOf(worker.botId) === undefined) return undefined
+    if (worker === undefined || worker.dropSchedules === true || rt.botOf(worker.botId) === undefined) return undefined
+    if (rt.deletingBots?.has(worker.botId) || (worker.roomId !== undefined && rt.deletingRooms?.has(worker.roomId))) return undefined
     if (worker.roomId !== undefined) {
       const room = rt.roomOf(worker.roomId)
       return room?.members.includes(worker.botId) ? room.sessions?.[worker.botId] : undefined
