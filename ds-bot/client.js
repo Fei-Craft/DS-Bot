@@ -18745,7 +18745,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .bt-set-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-set-field>.bt-input{background:var(--bt-main)}
-.bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
+.bt-set-field>:is(.bt-sel,.bt-model-trigger[data-wide]){width:100%;max-width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
 .bt-la-login-body{display:flex;flex-direction:column;gap:12px;min-height:0;overflow-y:auto;padding:16px 16px 4px}
 .bt-la-login-body>*{flex:none}
@@ -24189,7 +24189,7 @@ function HoverTip({
 var import_react21 = require("react");
 var import_react_dom5 = require("react-dom");
 var MENU_EXIT_MS2 = 120;
-function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
+function useAnchoredMenu(minWidth = 240, align = "right", onDismiss, room2 = 260) {
   const [anchor, setAnchor] = (0, import_react21.useState)(null);
   const [place, setPlace] = (0, import_react21.useState)(null);
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS2);
@@ -24243,8 +24243,8 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8));
     const below = viewBottom() - rect.bottom;
     const originX = align === "left" ? "left" : "right";
-    setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
-  }, [anchor, tick2, minWidth, align]);
+    setPlace(below >= room2 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
+  }, [anchor, tick2, minWidth, align, room2]);
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
@@ -47279,7 +47279,7 @@ function ModelMenu(props) {
   return props.inline ? (0, import_react53.createElement)(InlineModelMenu, props) : (0, import_react53.createElement)(PopupModelMenu, props);
 }
 function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, void 0, withEfforts ? 400 : void 0);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, presets });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -47340,7 +47340,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react53.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react53.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
         hasEfforts && manage ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
@@ -47434,7 +47434,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
     (0, import_react53.createElement)(
       Collapse,
       { open: hasEfforts },
-      hasEfforts ? (0, import_react53.createElement)("div", { className: "bt-model-effort" }, (0, import_react53.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null
+      hasEfforts ? (0, import_react53.createElement)("div", { className: "bt-model-effort" }, (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null
     )
   );
 }
@@ -52066,49 +52066,8 @@ function workerModelLabel(ref, roster) {
   const model = modelOf({ model: ref }, roster);
   return isLocalRoute(ref) && ref.endsWith("/default") ? model?.provider : model?.name;
 }
-function executorOptions(roster, localAgents, extraRefs = []) {
-  const seen = /* @__PURE__ */ new Set();
-  const dshOptions = [];
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || isLocalRoute(entry.ref) || seen.has(entry.ref)) continue;
-    seen.add(entry.ref);
-    dshOptions.push({
-      value: entry.ref,
-      label: entry.name ? `${entry.name} (${entry.providerName || entry.provider || "DSH"})` : entry.ref
-    });
-  }
-  const localOptions = [];
-  for (const agent of localAgents?.agents ?? []) {
-    if (!agent?.route) continue;
-    const ref = `${agent.route}/default`;
-    if (seen.has(ref)) continue;
-    seen.add(ref);
-    localOptions.push({
-      value: ref,
-      label: agent.name || agent.route
-    });
-  }
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || !isLocalRoute(entry.ref) || seen.has(entry.ref)) continue;
-    seen.add(entry.ref);
-    localOptions.push({
-      value: entry.ref,
-      label: workerModelLabel(entry.ref, roster) || entry.ref
-    });
-  }
-  const customOptions = [];
-  for (const ref of extraRefs) {
-    if (typeof ref !== "string" || ref === "" || seen.has(ref)) continue;
-    seen.add(ref);
-    customOptions.push({ value: ref, label: ref });
-  }
-  const groups = [
-    { value: "", label: t("Same model as Bot") }
-  ];
-  if (dshOptions.length > 0) groups.push({ group: t("DS Bot models"), options: dshOptions });
-  if (localOptions.length > 0) groups.push({ group: t("Local agents"), options: localOptions });
-  if (customOptions.length > 0) groups.push({ group: t("Saved"), options: customOptions });
-  return groups;
+function workerEffortLabel(ref, effort, roster) {
+  return effort && (roster.models?.find((model) => model.ref === ref)?.reasoning?.efforts?.find(({ id }) => id === effort)?.name ?? effort);
 }
 function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
   const [pending, setPending] = (0, import_react62.useState)();
@@ -88079,7 +88038,6 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
   const cfg = roster?.prefs?.workerConfig ?? {};
   const defaultWorkMode = roster?.prefs?.defaultWorkMode === "router" ? "router" : "direct";
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
-  const localAgents = useLocalAgents(true);
   const [editing, setEditing] = (0, import_react116.useState)(null);
   const [saving, setSaving] = (0, import_react116.useState)(false);
   const [pendingMode, setPendingMode] = (0, import_react116.useState)(null);
@@ -88167,35 +88125,30 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
       setSavingMode(false);
     }
   };
-  const options = (0, import_react116.useMemo)(
-    () => executorOptions(roster, localAgents, [cfg.defaultModel, ...profiles.map((p) => p.model)]),
-    [roster, localAgents, cfg.defaultModel, profiles]
-  );
-  const saveConfig = async (next) => {
-    if (readOnly || saving) return false;
-    const cleaned = {
-      ...next.defaultModel ? { defaultModel: next.defaultModel } : {},
-      ...next.defaultEffort ? { defaultEffort: next.defaultEffort } : {},
-      ...next.defaultPreset ? { defaultPreset: next.defaultPreset } : {},
-      ...Array.isArray(next.profiles) && next.profiles.length > 0 ? { profiles: next.profiles } : {}
-    };
+  const saves = (0, import_react116.useRef)({ waiting: 0, last: Promise.resolve() }).current;
+  const saveChange = (workerChange) => {
+    if (readOnly) return Promise.resolve(false);
+    saves.waiting += 1;
     setSaving(true);
-    try {
-      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }));
-    } finally {
-      setSaving(false);
-    }
+    const next = saves.last.then(() => run2(actions.setPrefs({ workerChange }))).finally(() => {
+      saves.waiting -= 1;
+      if (saves.waiting === 0) setSaving(false);
+    });
+    saves.last = next.catch(() => {
+    });
+    return next;
   };
   const close = () => setEditing(null);
   const form = (current2) => (0, import_react116.createElement)(ProfileForm2, {
     readOnly,
+    roster,
+    actions,
     key: current2?.id ?? "new",
     current: current2,
     profiles,
     saving,
     close,
-    options: options.filter((entry) => entry.value !== ""),
-    save: (next) => saveConfig({ ...cfg, profiles: next })
+    save: saveChange
   });
   return (0, import_react116.createElement)(
     SettingSection,
@@ -88291,18 +88244,21 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     ),
     (0, import_react116.createElement)(
       SettingRow,
-      { label: t("Worker model"), settingId: "worker-default-executor" },
-      (0, import_react116.createElement)(SelectMenu, {
-        label: t("Worker model"),
-        value: cfg.defaultModel ?? "",
-        options,
-        disabled: readOnly || saving,
-        onChange: (value) => void saveConfig({ ...cfg, defaultModel: value || void 0 })
+      { label: t("Worker model"), className: "bt-set-model", settingId: "worker-default-executor" },
+      (0, import_react116.createElement)(ExecutorMenu, {
+        name: t("Worker model"),
+        model: cfg.defaultModel,
+        effort: cfg.defaultEffort,
+        roster,
+        actions,
+        unsetLabel: t("Same model as Bot"),
+        disabled: readOnly,
+        pick: saveChange
       })
     ),
     ...profiles.map((profile) => editing === profile.id ? form(profile) : (0, import_react116.createElement)(
       SettingRow,
-      { key: profile.id, label: profile.name, hint: [workerModelLabel(profile.model, roster), profile.description].filter(Boolean).join(" · ") },
+      { key: profile.id, label: profile.name, hint: [workerModelLabel(profile.model, roster), workerEffortLabel(profile.model, profile.effort, roster), profile.description].filter(Boolean).join(" · ") },
       readOnly ? null : (0, import_react116.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
@@ -88314,12 +88270,33 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     readOnly ? null : editing === true ? form() : (0, import_react116.createElement)(AddRow, { label: t("Add profile"), disabled: saving, onClick: () => setEditing(true) })
   );
 }
-function ProfileForm2({ current: current2, profiles, options, readOnly, saving, save, close }) {
+function ExecutorMenu({ name, model, effort, roster, actions, disabled, unsetLabel, pick: pick2 }) {
+  const pickModel = (ref) => pick2({ model: ref || null });
+  return (0, import_react116.createElement)(ModelMenu, {
+    bot: { id: "worker-model", name, model, effort },
+    roster,
+    actions,
+    disabled,
+    unsetLabel,
+    wide: true,
+    allowEngineSwitch: true,
+    onPick: pickModel,
+    onStageEngineSwitch: (staged) => {
+      if (staged) pickModel(staged.target);
+    },
+    // The slider can still be sending a level of the model that was there before.
+    onPickEffort: (next) => model ? pick2({ model, effort: next ?? null }) : void 0
+  });
+}
+function ProfileForm2({ current: current2, profiles, roster, actions, readOnly, saving, save, close }) {
   const [draft, setDraft] = (0, import_react116.useState)({ id: "", name: "", model: "", description: "", ...current2 });
   const [error, setError] = (0, import_react116.useState)("");
   const set = (key) => (event) => setDraft({ ...draft, [key]: event.target.value });
-  const store = async (next) => {
-    if (await save(next) !== false) close();
+  const store = async (change) => {
+    try {
+      if (await save(change) !== false) close();
+    } catch {
+    }
   };
   const submit = () => {
     const id = draft.id.trim().toLowerCase();
@@ -88327,7 +88304,7 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
     if (!current2 && profiles.some((entry2) => entry2.id === id)) return setError(t("A profile with that id already exists."));
     if (!draft.model) return setError(t("Choose a model or local agent for this profile."));
     const entry = { ...draft, id, name: draft.name.trim() || id, description: draft.description.trim() };
-    return void store(current2 ? profiles.map((item) => item.id === id ? entry : item) : [...profiles, entry]);
+    return void store(current2 ? { edit: entry } : { add: entry });
   };
   return (0, import_react116.createElement)(
     "div",
@@ -88352,13 +88329,17 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
       "div",
       { className: "bt-set-field" },
       (0, import_react116.createElement)("span", null, t("Model")),
-      (0, import_react116.createElement)(SelectMenu, {
-        label: t("Model"),
-        value: draft.model,
-        placeholder: t("Choose a model or local agent"),
-        options,
-        disabled: saving,
-        onChange: (model) => setDraft({ ...draft, model })
+      (0, import_react116.createElement)(ExecutorMenu, {
+        name: draft.name.trim() || t("Model"),
+        model: draft.model || void 0,
+        effort: draft.effort,
+        roster,
+        actions,
+        disabled: saving || readOnly,
+        pick: ({ model, effort }) => setDraft((prev) => {
+          if (effort !== void 0) return prev.model === model ? { ...prev, effort: effort ?? void 0 } : prev;
+          return prev.model === model ? prev : { ...prev, model, effort: void 0 };
+        })
       })
     ),
     (0, import_react116.createElement)(
@@ -88375,7 +88356,7 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
         type: "button",
         className: "bt-soft bt-soft-sm bt-danger bt-wk-remove",
         disabled: saving || readOnly,
-        onClick: () => void store(profiles.filter((entry) => entry.id !== current2.id))
+        onClick: () => void store({ remove: current2.id })
       }, t("Remove")) : null,
       (0, import_react116.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
       (0, import_react116.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: saving || readOnly, onClick: submit }, t("Save"))
@@ -106176,6 +106157,13 @@ function atSources({ roster, sessions: sessions3, launched, iconFor }) {
   return [bots, chats];
 }
 
+// src/shared/worker-effort.js
+function workerEffort({ profile, model, primary, bot, config }) {
+  if (profile) return profile.effort;
+  if (model && model === config?.defaultModel) return config.defaultEffort;
+  return model && model === primary ? bot.effort : void 0;
+}
+
 // src/client/side-model.js
 init_i18n();
 var SIDE_SOURCE = "ds-bot-side";
@@ -106557,11 +106545,12 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
     keepDraftText({ chatId: draftKey, part: draftKey, text });
   };
   const [choice, setChoice] = (0, import_react143.useState)({});
-  const { defaultModel, defaultEffort, profiles = [] } = roster.prefs?.workerConfig ?? {};
+  const config = roster.prefs?.workerConfig;
+  const { defaultModel, profiles = [] } = config ?? {};
   const profile = profiles.find(({ id }) => id === choice.profile);
   const primary = bot.model ?? bot.appliedModel;
   const model = profile?.model ?? choice.model ?? bot.workerModel ?? defaultModel ?? primary;
-  const effort = choice.effort !== void 0 ? choice.effort : profile?.effort ?? (model === defaultModel ? defaultEffort : void 0) ?? (model === primary ? bot.effort : void 0);
+  const effort = choice.effort !== void 0 ? choice.effort : workerEffort({ profile, model, primary, bot, config });
   const request2 = (0, import_react143.useRef)({});
   const { busy, error, run: run2 } = useCardAction(async () => {
     const goal = draft.trim();
@@ -106651,7 +106640,7 @@ function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK, visib
     if (body.current && pinned.current) body.current.scrollTop = body.current.scrollHeight;
   }, [lines, worker.updatedAt, doing, approval, visible]);
   const profile = roster.prefs?.workerConfig?.profiles?.find((entry) => entry.id === worker.profile)?.name;
-  const effort = worker.effort && (roster.models?.find(({ ref }) => ref === worker.model)?.reasoning?.efforts?.find(({ id }) => id === worker.effort)?.name ?? worker.effort);
+  const effort = workerEffortLabel(worker.model, worker.effort, roster);
   const time = pending ? tone === "live" && Number.isFinite(worker.startedAt) ? (0, import_react143.createElement)(Elapsed, { at: worker.startedAt }) : null : Number.isFinite(worker.startedAt) && Number.isFinite(worker.finishedAt) ? (0, import_react143.createElement)("span", null, `· ${elapsedLabel(Math.max(1e3, worker.finishedAt - worker.startedAt))}`) : null;
   const settled = tone === "live" && lines ? endedSteps(lines) : lines;
   const story = worker.report && settled?.at(-1)?.role === "answer" && worker.report.summary?.includes(settled.at(-1).text) ? settled.slice(0, -1) : settled;
