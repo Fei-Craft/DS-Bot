@@ -543,3 +543,230 @@ test('IM observed pending claim survives 100+ newer unobserved claims and handle
   assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-lru'])
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
 })
+
+test('IM card confirmation never flushes or settles from another session of the same Bot', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-cross-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-cross')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  // Register a group member session, a worker session, and a task session for the same Bot.
+  rt.state.rooms.room1 = { id: 'room1', name: 'Ops', members: ['writer'], sessions: { writer: 'grp-writer' }, log: [], seq: 0 }
+  rt.groupOwners.set('grp-writer', { botId: 'writer', roomId: 'room1' })
+  rt.workerOwners.set('wrk-writer', { botId: 'writer' })
+  rt.chatOwners.set('tsk-writer', 'writer')
+  rt.taskOwners.set('tsk-writer', { botId: 'writer', taskId: 't1' })
+  t.after(() => {
+    rt.groupOwners.delete('grp-writer')
+    rt.workerOwners.delete('wrk-writer')
+    rt.chatOwners.delete('tsk-writer')
+    rt.taskOwners.delete('tsk-writer')
+    delete rt.state.rooms.room1
+  })
+
+  const flushedIds = []
+  let failWriterFlush = true
+  const originalFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = async (session) => {
+    const sid = typeof session === 'string' ? session : session?.id
+    flushedIds.push(sid)
+    return sid === 'writer' ? !failWriterFlush : true
+  }
+  t.after(() => { rt.ctx.sessions.flush = originalFlush })
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId),
+    error => error?.code === 'session/flush-failed',
+  )
+  assert.deepEqual(flushedIds, ['writer'])
+
+  // Pre-observed: same-Bot group/worker/task sessions must never match or flush.
+  for (const otherSid of ['grp-writer', 'wrk-writer', 'tsk-writer']) {
+    emit(otherSid, 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(wait.status, 'open', 'non-DM sessions of the same Bot must not observe or settle DM claim')
+  assert.deepEqual(flushedIds, ['writer'])
+
+  // Observe user/message on the actual DM session while its flush still fails.
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(wait.status, 'open')
+  assert.deepEqual(flushedIds, ['writer', 'writer'])
+
+  // Even after DM rotates to a newer part, once observed on `writer`, events on
+  // group/worker/task/newer-part must NOT flush those sessions or settle `writer`.
+  const prevOwner = rt.chatOwners.get('writer')
+  rt.chatOwners.delete('writer')
+  rt.pastOwners.set('writer', { botId: 'writer' })
+  rt.chatOwners.set('writer-next', 'writer')
+  t.after(() => {
+    rt.chatOwners.delete('writer-next')
+    rt.pastOwners.delete('writer')
+    if (prevOwner !== undefined) rt.chatOwners.set('writer', prevOwner)
+  })
+  for (const otherSid of ['grp-writer', 'wrk-writer', 'tsk-writer', 'writer-next']) {
+    emit(otherSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(wait.status, 'open', 'events on other sessions must not flush them or settle observed writer claim')
+  assert.ok(flushedIds.every(id => id === 'writer'), `expected only writer flushes, got ${JSON.stringify(flushedIds)}`)
+
+  // Explicit confirmImCardClaim passed a wrong session must still flush `writer`, never `grp-writer`.
+  const wrongConfirm = await rt.confirmImCardClaim(requestId, { session: { id: 'grp-writer' }, sessionId: 'grp-writer' })
+  assert.equal(wrongConfirm, false)
+  assert.equal(wait.status, 'open')
+  assert.ok(flushedIds.every(id => id === 'writer'), `wrong session arg must not be flushed: ${JSON.stringify(flushedIds)}`)
+
+  // Once `writer`'s own flush recovers, `writer`'s turn/end settles the claim.
+  failWriterFlush = false
+  emit('writer', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(wait.status, 'resolved')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-cross'])
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('concurrent rt.save() while IM answerQuestion is awaiting flush preserves card on disk and drops it on success', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-inflight-${asked.id}`
+
+  // 1) Failure before agent.followup restores card and forgets the in-flight claim.
+  const originalEnsure = rt.ensureCapabilities
+  rt.ensureCapabilities = async () => { throw new Error('capabilities boom') }
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId),
+    /capabilities boom/,
+  )
+  rt.ensureCapabilities = originalEnsure
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'rolled-back claim must not linger')
+
+  // 2) Concurrent rt.save() while flushReplySession is still pending keeps the card in state.json.
+  let flushEntered
+  const entered = new Promise(resolve => { flushEntered = resolve })
+  let finishFlush
+  const flushGate = new Promise(resolve => { finishFlush = resolve })
+  const originalFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = async () => {
+    flushEntered()
+    return flushGate
+  }
+  t.after(() => { rt.ctx.sessions.flush = originalFlush })
+
+  const pendingAnswer = rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId)
+  await entered
+  assert.equal(rt.state.questions.writer, undefined, 'card is claimed in memory while flush is pending')
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id,
+    'concurrent rt.save() before flush resolves must preserve the unconfirmed question on disk')
+
+  finishFlush(true)
+  assert.equal(await pendingAnswer, true)
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined,
+    'successful answerQuestion must clear the claim before rt.save() so state.json drops the card')
+})
+
+test('IM card claims enforce room liveness, missing flush fail-closed, and sessionId/cardId scoping on card close', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+
+  // P2-3: deleted room drops group-member card snapshot even while Bot still exists.
+  rt.state.rooms.roomDel = { id: 'roomDel', name: 'Temp', members: ['writer'], sessions: { writer: 'grp-del' }, log: [], seq: 0 }
+  rt.state.questions['grp-del'] = { id: 'q-grp-del', callId: 'c-grp', question: 'Group Q?', options: [{ label: 'Yes' }], askedAt: 1 }
+  await rt.save()
+  rt.groupOwners.set('grp-del', { botId: 'writer', roomId: 'roomDel' })
+  setFlushResult(false)
+  const grpReqId = 'im:telegram:c1:action:bot1:act-grp-del'
+  await assert.rejects(
+    () => rt.answerQuestion('grp-del', 'q-grp-del', { selected: ['Yes'] }, grpReqId),
+    error => error?.code === 'session/flush-failed',
+  )
+  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.['grp-del']?.id, 'q-grp-del')
+  delete rt.state.rooms.roomDel
+  await rt.save()
+  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.['grp-del'], undefined,
+    'deleted room must stop unconfirmedCardSnapshots from resurrecting group-member card')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-del'], undefined)
+
+  // P2-4 & P2-5: missing ctx.sessions.flush fails closed; offCardClosed requires matching sessionId & non-empty card.id.
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const reqId = `im:telegram:c1:action:bot1:act-p2-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-p2')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, reqId),
+    error => error?.code === 'session/flush-failed',
+  )
+
+  // P2-4: missing flush function must NOT confirm durability.
+  const savedFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = undefined
+  try {
+    const confirmedWithoutFlush = await rt.confirmImCardClaim(reqId, { sessionId: 'writer' })
+    assert.equal(confirmedWithoutFlush, false, 'missing ctx.sessions.flush must return false without settling')
+    assert.equal(wait.status, 'open')
+    assert.equal(resolvedWaits.length, 0)
+  } finally {
+    rt.ctx.sessions.flush = savedFlush
+  }
+  setFlushResult(true)
+  assert.equal(await rt.confirmImCardClaim(reqId, { sessionId: 'writer' }), true)
+  assert.equal(wait.status, 'resolved')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-p2'])
+
+  // P2-5: offCardClosed requires matching sessionId and non-empty card.id.
+  await ask('writer', 'call-p2-5')
+  const scoped = rt.state.questions.writer
+  const scopedReqId = `im:telegram:c1:action:bot1:act-p2-scope-${scoped.id}`
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', scoped.id, { selected: ['Lookout'] }, scopedReqId),
+    error => error?.code === 'session/flush-failed',
+  )
+  rt.closeCard('chief', { id: scoped.id, callId: 'c-other' }, 'dismissed')
+  rt.closeCard('writer', { id: '', callId: 'c-empty' }, 'dismissed')
+  rt.closeCard('writer', { callId: 'c-missing' }, 'dismissed')
+  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.writer?.id, scoped.id,
+    'mismatched sessionId or empty card.id close must not drop writer pending claim')
+  setFlushResult(true)
+  assert.equal(await rt.confirmImCardClaim(scopedReqId, { sessionId: 'writer' }), true,
+    'claim must still exist and settle after unrelated closeCard calls')
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+
+  // Matching sessionId + non-empty card.id closeCard DOES clear the pending claim.
+  await ask('writer', 'call-p2-5-match')
+  const matched = rt.state.questions.writer
+  const matchedReqId = `im:telegram:c1:action:bot1:act-p2-match-${matched.id}`
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', matched.id, { selected: ['Lookout'] }, matchedReqId),
+    error => error?.code === 'session/flush-failed',
+  )
+  rt.closeCard('writer', { id: matched.id, callId: matched.callId }, 'dismissed')
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  setFlushResult(true)
+  assert.equal(await rt.confirmImCardClaim(matchedReqId, { sessionId: 'writer' }), undefined)
+})

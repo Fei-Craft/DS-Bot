@@ -1048,3 +1048,62 @@ test('IM view flush failure keeps the claim without saving or settling until use
   const savedAfterConfirm = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(savedAfterConfirm.views['writer-now'], undefined, 'the confirmed IM answer persists the card deletion')
 })
+
+test('concurrent rt.save() while IM answerView is awaiting ensureCapabilities or flush preserves view on disk', async (t) => {
+  const { home, ctx, show, team, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'Pick', view: CHOICES }, 'call-view-inflight')
+  const pending = (await team()).views['writer-now']
+  const requestId = `im:telegram:c1:action:bot1:act-v-inflight-${pending.id}`
+
+  // 1) Park during ensureCapabilities (before resolveAgent / followup): concurrent rt.save() preserves view,
+  // and failure rolls back both state.views and the pending claim.
+  let ensureEntered
+  const enteredEnsure = new Promise(resolve => { ensureEntered = resolve })
+  let finishEnsure
+  const ensureGate = new Promise((resolve, reject) => { finishEnsure = { resolve, reject } })
+  const originalEnsure = rt.ensureCapabilities
+  rt.ensureCapabilities = async () => {
+    ensureEntered()
+    return ensureGate
+  }
+  t.after(() => { rt.ensureCapabilities = originalEnsure })
+
+  const failingAttempt = rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, requestId)
+  await enteredEnsure
+  assert.equal(rt.state.views['writer-now'], undefined, 'view is claimed in memory before ensureCapabilities resolves')
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id,
+    'concurrent rt.save() during ensureCapabilities must preserve the unconfirmed view on disk')
+
+  finishEnsure.reject(new Error('ensure failed'))
+  await assert.rejects(() => failingAttempt, /ensure failed/)
+  rt.ensureCapabilities = originalEnsure
+  assert.equal(rt.state.views['writer-now']?.id, pending.id, 'failed pre-followup attempt restores view in memory')
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'failed pre-followup attempt forgets claim')
+
+  // 2) Park during flushReplySession: concurrent rt.save() preserves view, then success drops it cleanly.
+  let flushEntered
+  const enteredFlush = new Promise(resolve => { flushEntered = resolve })
+  let finishFlush
+  const flushGate = new Promise(resolve => { finishFlush = resolve })
+  const originalFlush = ctx.sessions.flush
+  ctx.sessions.flush = async () => {
+    flushEntered()
+    return flushGate
+  }
+  t.after(() => { ctx.sessions.flush = originalFlush })
+
+  const succeedingAttempt = rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, requestId)
+  await enteredFlush
+  assert.equal(rt.state.views['writer-now'], undefined)
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id,
+    'concurrent rt.save() while flushReplySession is pending must preserve view on disk')
+
+  finishFlush(true)
+  assert.equal(await succeedingAttempt, true)
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined,
+    'successful answerView must clear claim before rt.save() so state.json drops the view')
+})
