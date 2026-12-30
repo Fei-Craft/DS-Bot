@@ -31,7 +31,7 @@ import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/clien
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
+import { NEW_PART_ALIASES, parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
@@ -146,6 +146,9 @@ let failedSendSeq = 0
 const SUBMIT_STEER_GUARD_MS = 250
 const liveWithdrawByChat = new Map()
 const liveDraftsByChat = new Map()
+const submittingNewPartByScope = new Map()
+const newPartScopeKey = (chatKey, sessionId) => `${chatKey}\0${sessionId}`
+const isSubmittingNewPart = (chatKey, sessionId) => (submittingNewPartByScope.get(newPartScopeKey(chatKey, sessionId)) ?? 0) > 0
 // Per-chat revision tracking ownership of the saved draft slot so a late unmounted send
 // failure never overwrites a newer draft written after switching chats. Values come from
 // one module-level sequence: evicting a chat's slot can never make a later revision reuse 1.
@@ -670,7 +673,6 @@ export const Composer = memo(function Composer({
   const hydratedTextEditSeqRef = useRef(0)
   const steeringRef = useRef(false)
   const submittingSideRef = useRef(false)
-  const submittingNewPartRef = useRef(false)
   const uploadPromisesRef = useRef(undefined)
   if (uploadPromisesRef.current === undefined) uploadPromisesRef.current = new Map()
   const uploadControllersRef = useRef(undefined)
@@ -1278,6 +1280,11 @@ export const Composer = memo(function Composer({
     }
     if (text === '' && quotes.length === 0 && lastSavedTextKeyRef.current === textKey) {
       keepDraftFiles({ chatId: draftScopeId, part: sessionId, files })
+      // Invalidate pending restores without writing empty text over another window's draft.
+      const previous = draftRevisions.get(draftScopeId)
+      if (previous && !sameDraftFiles(previous.files ?? [], files)) {
+        draftRevisions.set(draftScopeId, { ...previous, files, revision: nextDraftRevision() })
+      }
       return
     }
     lastSavedTextKeyRef.current = textKey
@@ -1916,6 +1923,7 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (trigger?.kind !== 'command') return
     if (isAgentChat) void ensureClassicCommandsRef.current()
+    else void import('../../../ds-bot/src/client/new-part-model.js').catch(() => {})
     void ensureClassicSkillsRef.current()
   }, [isAgentChat, sessionId, trigger?.kind])
 
@@ -1978,27 +1986,64 @@ export const Composer = memo(function Composer({
 
   // Unified `/new-part` execution shared by both `/` menu selection and `submit()` so menu picks
   // preserve trailing `@Bot` args, refuse attachments/quotes, and keep the draft when Bots are busy.
-  const executeNewPart = async (effectiveLine) => {
+  const executeNewPart = async (effectiveLine, { fromMenu = false } = {}) => {
     const rawLine = String(effectiveLine ?? '').trim()
     if (isAgentChat || parseNewPartLine(rawLine) === null) return false
     const stagedQuotes = (quotesRef.current ?? []).slice()
     const items = attachmentsRef.current.slice()
     if (disabled) return true
-    if (submittingNewPartRef.current) return true
-    submittingNewPartRef.current = true
+    const newPartScope = newPartScopeKey(chatKey, sessionId)
+    if ((submittingNewPartByScope.get(newPartScope) ?? 0) > 0) return true
+    submittingNewPartByScope.set(newPartScope, (submittingNewPartByScope.get(newPartScope) ?? 0) + 1)
     setError(null)
-    const originChatId = chatId
+    if (fromMenu) closeMenu()
+    noteTextEdit()
+    const originDraftId = draftScopeId
     const originChatKey = chatKey
     const originSessionId = sessionId
     const submitEditSeq = draftEditSeqRef.current
-    const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+    const originView = draftViewRef.current
+    const isOrigin = () => mountedRef.current && draftViewRef.current === originView
+      && chatKeyRef.current === originChatKey && sessionIdRef.current === originSessionId
+    const saveCommandDraft = value => originDraftId && writeDraft({
+      chatId: originDraftId, part: originSessionId, text: value, quotes: stagedQuotes, files: draftFilesOf(items),
+    })
+    const setCommandDraft = (value) => {
+      textRef.current = value
+      setText(value)
+      setCaret(value.length)
+      return saveCommandDraft(value)
+    }
+    lastSubmitAtRef.current = Date.now()
+    const clearedDraftRev = setCommandDraft('')
+    const restoreCommandDraft = (errMsg = null) => {
+      if (isOrigin()) {
+        if (textRef.current === '' && draftEditSeqRef.current === submitEditSeq) setCommandDraft(effectiveLine)
+        if (errMsg) setError(errMsg)
+        return
+      }
+      const live = liveDraftsByChat.get(originChatKey)
+      if (live) {
+        if (errMsg) live.noteError?.(errMsg)
+        if (originDraftId && draftRevision(originDraftId) === clearedDraftRev && live.isTextEmpty?.()) {
+          live.restoreCommand({ text: effectiveLine, quotes: stagedQuotes, items })
+        }
+        return
+      }
+      if (originDraftId && draftRevision(originDraftId) === clearedDraftRev) {
+        saveCommandDraft(effectiveLine)
+      }
+    }
     try {
       const { matchNewPartEnter, submitNewPart } = await import('../../../ds-bot/src/client/new-part-model.js')
       const claim = await matchNewPartEnter(rosterRef.current, originSessionId, rawLine, {
         attachments: items.length,
         quotes: stagedQuotes.length,
       })
-      if (claim === undefined) return false
+      if (claim === undefined) {
+        restoreCommandDraft()
+        return true
+      }
       await submitNewPart({
         roster: rosterRef.current,
         sessionId: originSessionId,
@@ -2007,42 +2052,30 @@ export const Composer = memo(function Composer({
         quotes: stagedQuotes.length,
         actions,
       })
-      const untouchedLive = mountedRef.current
-        && chatKeyRef.current === originChatKey
-        && draftEditSeqRef.current === submitEditSeq
-      if (untouchedLive) {
-        textRef.current = ''
-        setText('')
-        setCaret(0)
-        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-      } else if (originChatId && (draftRevision(originChatId) ?? 0) === startDraftRev) {
-        writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-      }
       return true
     } catch (failure) {
-      if (mountedRef.current && chatKeyRef.current === originChatKey) {
-        setError(hostText(failure?.message ?? String(failure)))
-      }
+      restoreCommandDraft(hostText(failure?.message ?? String(failure)))
       return true
     } finally {
-      submittingNewPartRef.current = false
+      const remaining = (submittingNewPartByScope.get(newPartScope) ?? 1) - 1
+      if (remaining > 0) submittingNewPartByScope.set(newPartScope, remaining)
+      else submittingNewPartByScope.delete(newPartScope)
     }
   }
 
   const selectMenuItem = (item, { via = 'click' } = {}) => {
     if (!item || !trigger) return
-    if (item.key === 'cmd:new-part') {
+    const newPart = item.key === 'cmd:new-part'
+    if (newPart && via !== 'tab') {
       const { text: effectiveText } = applyTriggerText(text, trigger, '/new-part')
-      setReferenceTrigger(null)
-      if (triggerKey) setDismissedKey(triggerKey)
-      void executeNewPart(effectiveText)
+      void executeNewPart(effectiveText, { fromMenu: true })
       return
     }
     noteTextEdit()
     setReferenceTrigger(null)
     setDismissedKey(null)
-    if (item.kind === 'insert') {
-      const replacement = item.isDirectory
+    if (newPart || item.kind === 'insert') {
+      const replacement = newPart ? '/new-part ' : item.isDirectory
         ? (via === 'enter' ? (item.enterInsertText ?? item.insertText) : (item.drillText ?? item.insertText))
         : item.insertText
       const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, replacement)
@@ -2092,9 +2125,18 @@ export const Composer = memo(function Composer({
     const rawText = textRef.current ?? ''
     const rawValue = rawText.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
+    if (isSubmittingNewPart(chatKey, sessionId)) return
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = (attachmentsRef.current ?? []).slice()
     if ((value === '' && items.length === 0) || disabled) return
+    // Direct sends only confirm a command prefix, never a description match or stale menu.
+    const highlighted = menuItems[clampedMenuIndex]
+    const prefix = trigger?.query.toLowerCase()
+    if (rawText === text && highlighted?.key === 'cmd:new-part' && prefix
+      && ('new-part'.startsWith(prefix) || NEW_PART_ALIASES.some(alias => alias.startsWith(prefix)))) {
+      selectMenuItem(highlighted, { via: 'click' })
+      return
+    }
     const uploadingItems = items.filter(item => item.status === 'uploading')
     if (uploadingItems.length > 0) {
       for (const item of uploadingItems) {
@@ -2163,7 +2205,7 @@ export const Composer = memo(function Composer({
     // `@Bot` targets in groups) before generic bare-command or plain-message dispatch so
     // `/new-part @Bot` executes cleanly and validation/busy refusals preserve the draft.
     if (!isAgentChat && parseNewPartLine(rawValue) !== null) {
-      if (await executeNewPart(rawValue)) return
+      if (await executeNewPart(rawText)) return
     }
     // In Bot & group chats, submitting a bare local slash command (e.g. `/goal`,
     // `/new-part`, `/scheduled-task`, `/details`, `/shortcuts`) executes its action directly
@@ -2615,6 +2657,21 @@ export const Composer = memo(function Composer({
       isEmpty: () => (textRef.current ?? '') === ''
         && (quotesRef.current ?? []).length === 0
         && (attachmentsRef.current ?? []).length === 0,
+      isTextEmpty: () => (textRef.current ?? '') === '',
+      restoreCommand({ text: nextText, quotes: submittedQuotes, items }) {
+        // An attachment may already be staged before the draft effect sees it.
+        const files = draftFilesOf(attachmentsRef.current ?? [])
+        const quotes = quotesRef.current ?? []
+        if (!sameDraftFiles(files, draftFilesOf(items)) || !sameDraftQuotesByContent(quotes, submittedQuotes)) return
+        textRef.current = nextText
+        setText(nextText)
+        setCaret(nextText.length)
+        const scopeId = draftScopeIdRef.current
+        if (scopeId) {
+          if (hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
+          writeDraft({ chatId: scopeId, part: sessionIdRef.current, text: nextText, quotes, files })
+        }
+      },
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
@@ -2935,6 +2992,13 @@ export const Composer = memo(function Composer({
       },
       onPaste,
       onKeyDown: (event) => {
+        const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+        const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+        const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
+        if (submitMode !== null && isSubmittingNewPart(chatKey, sessionId) && !isComposing(event)) {
+          event.preventDefault()
+          return
+        }
         if (menuItems.length > 0 && !isComposing(event)) {
           if (event.key === 'ArrowDown') {
             event.preventDefault()
@@ -2956,7 +3020,7 @@ export const Composer = memo(function Composer({
             selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
             return
           }
-          if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          if (plainEnter) {
             event.preventDefault()
             selectMenuItem(menuItems[clampedMenuIndex], { via: 'enter' })
             return
@@ -2975,9 +3039,6 @@ export const Composer = memo(function Composer({
           removeQuote(quotesRef.current.at(-1).id)
           return
         }
-        const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
-        const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
-        const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
           // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
           const canTriggerQueued = running
@@ -3073,6 +3134,7 @@ export const Composer = memo(function Composer({
       'data-blocked': sendBlocked ? '' : undefined,
       'aria-label': sendLabel,
       title: sendLabel,
+      onMouseDown: (event) => { if (event.button === 0) event.preventDefault() },
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
