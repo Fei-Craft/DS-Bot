@@ -896,7 +896,30 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
   assert.deepEqual(surfacedEvents, [{ targetId: created.targetId, isAgentCreated: true }])
   assert.equal(ctx.ledger.taskCreatedTargetIds().includes(created.targetId), true)
 
-  // 5. Explicit Target.targetDestroyed DOES mark page closed and remove it from context.pages().
+  // 5. Deferred tab destroyed before Target.createTarget finishes must NEVER reappear as a phantom open tab.
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.createTarget') {
+      const targetId = `t-doomed-${++seq}`
+      fakeTransport.emit('event', {
+        method: 'Target.attachedToTarget',
+        params: {
+          sessionId: `s-${targetId}`,
+          targetInfo: { targetId, type: 'page', url: params.url || 'about:blank' },
+          waitingForDebugger: false,
+        },
+      })
+      fakeTransport.emit('event', { method: 'Target.targetDestroyed', params: { targetId } })
+      return { targetId }
+    }
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}-${++seq}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', loaderId: 'l1', url: 'about:blank' } } }
+    return {}
+  }
+  const doomed = await ctx.newPage('about:blank', { openedBy: 'agent', createdInTask: true })
+  assert.equal(doomed.isClosed(), true, 'tab destroyed before createTarget finished must stay closed')
+  assert.equal(ctx.pages().some(p => p.targetId === doomed.targetId), false, 'destroyed deferred tab must not enter context.pages()')
+
+  // 6. Explicit Target.targetDestroyed DOES mark page closed and remove it from context.pages().
   fakeTransport.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't1' } })
   assert.equal(initialPage.isClosed(), true)
   assert.equal(ctx.pages().some(p => p.targetId === 't1'), false)
@@ -980,6 +1003,38 @@ test('SnapshotEngine recursively stitches nested depth-2 iframes and preserves u
   assert.match(snap.content, /Mid Action/u)
   assert.match(snap.content, /Depth2 Leaf Button/u, 'depth-2 nested iframe must be recursively stitched')
   assert.match(snap.content, /Unstitched Button/u, 'un-stitched owned iframe must not be silently dropped')
+
+  // Below-the-fold outer iframe + its depth-2 nested child must NOT leak into viewport-clipped snapshots.
+  const prevSend = fakeTransport.send
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Accessibility.getFullAXTree' && !params?.frameId) {
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Main' }, childIds: ['100', '2'] },
+          { nodeId: '100', role: { value: 'heading' }, name: { value: 'Visible Top Heading' }, backendDOMNodeId: 100, childIds: [] },
+          { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 200, childIds: [] },
+        ],
+      }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') {
+      return {
+        strings: ['block', 'visible', '1'],
+        documents: [{
+          nodes: { backendNodeId: [100, 200], nodeName: [], inputValue: { index: [], value: [] } },
+          layout: {
+            nodeIndex: [0, 1],
+            bounds: [[10, 10, 300, 40], [10, 2200, 300, 120]],
+            styles: [[0, 1, 2], [0, 1, 2]],
+          },
+        }],
+      }
+    }
+    return prevSend(method, params)
+  }
+  const vpSnap = await snapEngine.capture('t1', { scope: 'only_within_viewport', includeStableLocator: false })
+  assert.match(vpSnap.content, /Visible Top Heading/u)
+  assert.doesNotMatch(vpSnap.content, /Mid Action/u, 'offscreen outer iframe must stay clipped in viewport mode')
+  assert.doesNotMatch(vpSnap.content, /Depth2 Leaf Button/u, 'nested descendant of offscreen outer iframe must not leak as orphan in viewport mode')
 })
 
 test('WS_GUARD_INIT_SCRIPT resists URL.prototype & Function.prototype.call hijack, ServiceWorker spoof/replay, respects <base href>, and accepts Set subprotocols', async () => {

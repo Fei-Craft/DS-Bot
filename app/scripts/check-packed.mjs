@@ -414,7 +414,7 @@ function checkBrowserEngine(app) {
       const launcher = await import(pathToFileURL(join(dsBotDir, 'src/host/browser/cdp/launcher.js')).href)
       const context = await import(pathToFileURL(join(dsBotDir, 'src/host/browser/cdp/context.js')).href)
       assert.equal(typeof launcher.launchNativeBrowser, 'function')
-      assert.equal(typeof launcher.connectNativeBrowser, 'function')
+      assert.equal(typeof launcher.connectNativeCdp, 'function')
       assert.equal(typeof context.createCdpContext, 'function')
       console.log('check-packed: the browser plugins load the native CDP engine without playwright-core')
     })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -640,16 +640,20 @@ export class SnapshotEngine {
       return { ownerSessionId: null, ownerBackendNodeId: null }
     }
 
+    const mainFrameId = record.mainFrameId ?? targetId
     const [metrics, mainCapture, ...childCaptures] = await Promise.all([
       metricsPromise,
-      captureFrameSession(record.sessionId, record.mainFrameId ?? targetId, 'main'),
+      captureFrameSession(record.sessionId, mainFrameId, 'main'),
       ...oopifEntries.map(async child => {
         const cid = child.frameId || child.targetId
         const [cap, owner] = await Promise.all([
           captureFrameSession(child.sessionId, cid, 'oopif'),
           resolveFrameOwner(cid, child.parentSessionId || record.sessionId),
         ])
-        return { ...cap, ...owner }
+        const ownerFrameId = owner.ownerSessionId === record.sessionId
+          ? (record.frames.get(cid)?.parentId ?? mainFrameId)
+          : (oopifEntries.find(e => e.sessionId === owner.ownerSessionId)?.frameId ?? record.frames.get(cid)?.parentId ?? null)
+        return { ...cap, ...owner, parentFrameId: ownerFrameId }
       }),
       ...sameOriginFrames.map(async child => {
         const [axRes, owner] = await Promise.all([
@@ -665,6 +669,7 @@ export class SnapshotEngine {
           axNodes: axRes?.nodes ?? [],
           geometry: null, // populated from main DOMSnapshot below
           ...owner,
+          parentFrameId: child.parentId ?? mainFrameId,
         }
       }),
     ])
@@ -679,9 +684,11 @@ export class SnapshotEngine {
 
     const liveDocumentIds = new Set([mainCapture.documentId])
     const childCapturesByOwnerKey = new Map()
+    const parentFrameIdByFrameId = new Map()
     const unownedChildCaptures = []
     for (const oc of childCaptures) {
       liveDocumentIds.add(oc.documentId)
+      if (oc.frameId && oc.parentFrameId) parentFrameIdByFrameId.set(oc.frameId, oc.parentFrameId)
       if (oc.ownerSessionId && Number.isInteger(oc.ownerBackendNodeId)) {
         childCapturesByOwnerKey.set(`${oc.ownerSessionId}:${oc.ownerBackendNodeId}`, oc)
       } else {
@@ -748,13 +755,32 @@ export class SnapshotEngine {
             children: [orphan],
           })
         }
-        // Preserve any owned iframe trees that were not stitched into the host AX tree
-        // (unless intentionally clipped below the fold under only_within_viewport).
+        // Preserve any owned iframe trees that were not stitched into the host AX tree,
+        // while excluding captures clipped below the viewport (including their nested descendants).
+        const clippedFrameIds = new Set()
+        for (const ownerKey of clippedOwners) {
+          const clippedCap = childCapturesByOwnerKey.get(ownerKey)
+          if (clippedCap?.frameId) clippedFrameIds.add(clippedCap.frameId)
+        }
+        const hasClippedAncestor = (fid) => {
+          if (!clip || clippedFrameIds.size === 0 || !fid) return false
+          const seen = new Set()
+          let cur = fid
+          while (cur && !seen.has(cur)) {
+            if (clippedFrameIds.has(cur)) return true
+            seen.add(cur)
+            cur = parentFrameIdByFrameId.get(cur) ?? null
+          }
+          return false
+        }
         for (const [ownerKey, oc] of childCapturesByOwnerKey) {
-          if (stitchedOwners.has(ownerKey) || clippedOwners.has(ownerKey)) continue
+          if (stitchedOwners.has(ownerKey) || clippedOwners.has(ownerKey) || hasClippedAncestor(oc.frameId)) continue
           appendOrphan(oc)
         }
-        for (const oc of unownedChildCaptures) appendOrphan(oc)
+        for (const oc of unownedChildCaptures) {
+          if (hasClippedAncestor(oc.frameId)) continue
+          appendOrphan(oc)
+        }
       }
       return rootTree
     }

@@ -533,6 +533,7 @@ export class CdpContext extends EventEmitter {
   #agentNewPageMeta = new Map() // targetId -> { openedBy, createdInTask }
   #inFlightNewPages = 0
   #deferredAttached = [] // openerless pageAttached infos queued while newPage() awaits Target.createTarget
+  #destroyedTargets = new Set() // targetIds explicitly destroyed via Target.targetDestroyed (distinct from transient detach)
   #agentDrivingTargets = new Map() // targetId -> expiresAt timestamp (ms)
   #inFlightPopupTriggers = 0
   #lastPopupTriggerEndedAt = 0
@@ -642,6 +643,12 @@ export class CdpContext extends EventEmitter {
       this.#inFlightNewPages = Math.max(0, this.#inFlightNewPages - 1)
       this.#flushDeferredAttached()
     }
+    if (this.#destroyedTargets.has(record.targetId)) {
+      const closedPage = new CdpPage(this, record.targetId)
+      closedPage._markAgentCreated()
+      closedPage._markClosed()
+      return closedPage
+    }
     const page = this.#pages.get(record.targetId) ?? this.#surfacePage({ targetId: record.targetId, url, type: 'page' })
     page?._markAgentCreated()
     await this.#syncLedgerSingle(record.targetId, { url, openedBy, createdInTask, overrideProvenance: true }).catch(() => {})
@@ -750,7 +757,8 @@ export class CdpContext extends EventEmitter {
   }
 
   #surfacePage(info, existingPage = null) {
-    if (this.#closed || !info?.targetId || this.#pages.has(info.targetId)) return this.#pages.get(info?.targetId) ?? null
+    if (this.#closed || !info?.targetId || this.#destroyedTargets.has(info.targetId)) return null
+    if (this.#pages.has(info.targetId)) return this.#pages.get(info.targetId) ?? null
     const pending = this.#pendingPopups.get(info.targetId)
     if (pending) this.#pendingPopups.delete(info.targetId)
     const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
@@ -788,7 +796,7 @@ export class CdpContext extends EventEmitter {
     if (this.#inFlightNewPages > 0 || this.#deferredAttached.length === 0) return
     const queued = this.#deferredAttached.splice(0, this.#deferredAttached.length)
     for (const info of queued) {
-      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId) || this.#pendingPopups.has(info.targetId)) continue
+      if (this.#closed || !info?.targetId || this.#destroyedTargets.has(info.targetId) || this.#pages.has(info.targetId) || this.#pendingPopups.has(info.targetId)) continue
       this.#surfacePage(info)
     }
   }
@@ -851,6 +859,18 @@ export class CdpContext extends EventEmitter {
     })
 
     gw.on('targetDestroyed', ({ targetId }) => {
+      if (targetId) {
+        this.#destroyedTargets.add(targetId)
+        if (this.#destroyedTargets.size > 500) {
+          const oldest = this.#destroyedTargets.values().next().value
+          if (oldest !== undefined) this.#destroyedTargets.delete(oldest)
+        }
+        this.#agentCreatedTargets.delete(targetId)
+        this.#agentNewPageMeta.delete(targetId)
+        if (this.#deferredAttached.length > 0) {
+          this.#deferredAttached = this.#deferredAttached.filter(info => info?.targetId !== targetId)
+        }
+      }
       const pending = this.#pendingPopups.get(targetId)
       if (pending) {
         this.#pendingPopups.delete(targetId)
