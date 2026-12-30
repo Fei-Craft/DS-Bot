@@ -604,7 +604,7 @@ export function install(rt) {
   // nudging may simply not have seen the check. Without this, a parked goal goes silent
   // in a room where nobody else was told anything.
   function notifyMainGoalOutcome(room, goal, { by, fromOwnChat = false, skip = false, parked = false } = {}) {
-    if (skip) return
+    if (skip || !goal) return
     if (!isLiveRoom(room)) return
     if (!parked && goal.status !== 'complete' && goal.status !== 'stopped') return
     // A parked report waits on an await before it is sent, so the state it describes can move
@@ -678,6 +678,7 @@ export function install(rt) {
 
   const TX_STAGE_REFUSED = Symbol('goal-stage-refused')
   const TX_STAGE_SUPERSEDED = Symbol('goal-stage-superseded')
+  const TX_STOP_SUPERSEDED = Symbol('goal-stop-superseded')
   const TX_CONFLICT_RETRY = Symbol('goal-conflict-retry')
   const MAX_GOAL_TX_ATTEMPTS = 4
 
@@ -708,14 +709,22 @@ export function install(rt) {
   // Minimal test doubles whose rt.save ignores stage/beforeCommit/commit still
   // commit cleanly after rt.save({ required: true, ... }) resolves while never
   // mutating room on error or stale/deleted room.
-  async function commitGoalTransaction(room, mutate, { abortIfStale = false } = {}) {
+  async function commitGoalTransaction(room, mutate, { abortIfStale = false, expectedStopGen } = {}) {
     const maxAttempts = abortIfStale ? 1 : MAX_GOAL_TX_ATTEMPTS
+    const isStopGenStale = () => (
+      Number.isInteger(expectedStopGen)
+      && (rt.roomStopGenOf?.(room.id) ?? 0) !== expectedStopGen
+    )
+    const stoppedConcurrentlyOutcome = () => ({ error: 'The goal was stopped concurrently. Try again.', code: 'bot/stale' })
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (!isLiveRoom(room)) {
         return abortIfStale
           ? { outcome: { skip: true }, committed: false, superseded: true }
           : { outcome: { error: 'Unknown group chat' }, committed: false, superseded: false }
+      }
+      if (isStopGenStale()) {
+        return { outcome: stoppedConcurrentlyOutcome(), committed: false, superseded: true }
       }
       if (attempt > 0) {
         const readOnly = rt.readOnly?.()
@@ -746,6 +755,7 @@ export function install(rt) {
       let stagedPastRef = attemptPastRef
       let stagedFingerprint = attemptFingerprint
       let committed = false
+      let committedGoal
       let superseded = false
       let conflict = false
       let stageRefusedOutcome
@@ -766,6 +776,11 @@ export function install(rt) {
           }
           stageRefusedOutcome = { error: 'Unknown group chat' }
           throw Object.assign(new Error('goal room is no longer live'), { [TX_STAGE_REFUSED]: true, retryStage: true })
+        }
+        if (isStopGenStale()) {
+          superseded = true
+          stageRefusedOutcome = stoppedConcurrentlyOutcome()
+          throw Object.assign(new Error('goal stopped concurrently before stage'), { [TX_STOP_SUPERSEDED]: true, retryStage: true })
         }
         if (!matchesExpected(attemptGoalRef, attemptPastRef, attemptFingerprint)) {
           if (abortIfStale) {
@@ -812,6 +827,11 @@ export function install(rt) {
           stageRefusedOutcome = { error: 'Unknown group chat' }
           throw Object.assign(new Error('goal room is no longer live before commit'), { [TX_STAGE_REFUSED]: true, retryStage: true })
         }
+        if (isStopGenStale()) {
+          superseded = true
+          stageRefusedOutcome = stoppedConcurrentlyOutcome()
+          throw Object.assign(new Error('goal stopped concurrently before commit'), { [TX_STOP_SUPERSEDED]: true, retryStage: true })
+        }
         if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
           if (abortIfStale) {
             superseded = true
@@ -832,6 +852,11 @@ export function install(rt) {
           stageRefusedOutcome = { error: 'Unknown group chat' }
           return
         }
+        if (isStopGenStale()) {
+          superseded = true
+          stageRefusedOutcome = stoppedConcurrentlyOutcome()
+          return
+        }
         if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
           if (abortIfStale) {
             superseded = true
@@ -842,12 +867,20 @@ export function install(rt) {
         }
         committed = true
         applyNext()
+        committedGoal = room.goal
       }
 
       try {
         await rt.save({ required: true, stage, beforeCommit, commit, syncRename: true })
       } catch (error) {
         if (staged) activeRevert?.()
+        if (error?.[TX_STOP_SUPERSEDED] === true) {
+          return {
+            outcome: stageRefusedOutcome ?? stoppedConcurrentlyOutcome(),
+            committed: false,
+            superseded: true,
+          }
+        }
         if (error?.[TX_STAGE_SUPERSEDED] === true) {
           return { outcome: { ...currentOutcome, goal: room.goal }, committed: false, superseded: true }
         }
@@ -857,6 +890,14 @@ export function install(rt) {
         if (error?.[TX_CONFLICT_RETRY] === true) {
           continue
         }
+        const readOnly = rt.readOnly?.()
+        if (error?.code === 'bot/read-only' || readOnly !== undefined) {
+          return {
+            outcome: { error: readOnly ?? error?.message ?? 'Host is read-only', code: 'bot/read-only' },
+            committed: false,
+            superseded: false,
+          }
+        }
         throw error
       }
 
@@ -864,7 +905,11 @@ export function install(rt) {
         commit()
       }
       if (superseded) {
-        return { outcome: { ...currentOutcome, goal: room.goal }, committed: false, superseded: true }
+        return {
+          outcome: stageRefusedOutcome ?? { ...currentOutcome, goal: room.goal },
+          committed: false,
+          superseded: true,
+        }
       }
       if (stageRefusedOutcome !== undefined) {
         return { outcome: stageRefusedOutcome, committed: false, superseded: false }
@@ -873,7 +918,7 @@ export function install(rt) {
         continue
       }
       return {
-        outcome: { ...currentOutcome, goal: room.goal },
+        outcome: { ...currentOutcome, goal: committedGoal },
         committed: true,
         superseded: false,
       }
@@ -977,7 +1022,7 @@ export function install(rt) {
           const liveAdmin = shadow.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(shadow, bot.id))
           if (liveAdmin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
           return resumeGoal(shadow, 'user')
-        })
+        }, { expectedStopGen: entryStopGen })
         if (!tx.committed) {
           return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
         }
@@ -1097,7 +1142,7 @@ export function install(rt) {
         shadow.goal.revision += 1
         shadow.goal.updatedAt = Date.now()
         return { goal: shadow.goal }
-      }, { abortIfStale: true })
+      }, { abortIfStale: true, expectedStopGen: entryStopGen })
       return tx.committed ? { action: 'nudge', entryStopGen, goalId } : { action: 'none' }
     })
 
@@ -1385,7 +1430,10 @@ export function install(rt) {
           }
         }
 
-        const tx = await commitGoalTransaction(curRoom, mutate)
+        const entryStopGen = action === 'start' || action === 'resume'
+          ? (rt.roomStopGenOf?.(curRoom.id) ?? 0)
+          : undefined
+        const tx = await commitGoalTransaction(curRoom, mutate, entryStopGen === undefined ? undefined : { expectedStopGen: entryStopGen })
         if (!tx.committed) {
           if (tx.outcome?.code === 'bot/read-only') {
             throw Object.assign(new Error(tx.outcome.error), { code: 'bot/read-only' })
