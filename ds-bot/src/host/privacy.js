@@ -1295,7 +1295,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       indeterminateWildcard: hasExpr ? '/**' : undefined,
     }
   }
-  const allowBind = !text.includes('$(') && !text.includes('`') && !text.includes(':=') && !text.includes('((') && !/\$\{[A-Za-z_][A-Za-z0-9_]*=/.test(text) && !/\$\{[A-Za-z_][A-Za-z0-9_]*\[[^\]]*=/.test(text) && !/\$\{[A-Za-z_][A-Za-z0-9_]*:(?![-+=?])[^}]*=/.test(text)
+  const allowBind = !text.includes('$(') && !text.includes('`') && !text.includes('$[') && !/\$\{(?![A-Za-z_]\w*\})/.test(text)
   let states = [{ text: '', bound: null }]
   let indeterminate = false
   let lastIndetEnd = -1
@@ -1400,7 +1400,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, allowBind ? `psenv:${psVar[1].toLowerCase()}` : null)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, allowBind ? `psenv:${psVar[1]}` : null)
           litStart = end
         }
         i = end - 1
@@ -1427,7 +1427,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end, allowBind ? `win:${winVar[1].toLowerCase()}` : null)
+          appendChoices(resolveChoices(vals, winVar[0], end), end, allowBind ? `win:${winVar[1]}` : null)
           litStart = end
         }
         i = end - 1

@@ -149,3 +149,34 @@ test('NB1: ${arr[a=1]} index assignment falls back to unbound baseline path', as
   await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "\${arr[a=1]}$p$p/${F}"`), REFUSED_RE)
   await assert.doesNotReject(run('bash', 'x="abcdef"; cat "${x:1:2}"'))
 })
+
+test('P1-1: $env:A and $env:a exact-case keys do not collide when localVars holds distinct case entries', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('pwsh', `$env:a="${B}"; $env:A="/tmp/safe/"; if ($u) { $env:A="${R}/" }; Get-Content "$env:A$env:a/${F}"`), REFUSED_RE)
+})
+
+test('P1-1: %A% and %a% exact-case binding keys do not discard the second variable values', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('bash', `a="${B}"; A="/tmp/safe/"; if [ -n "$u" ]; then A="${R}/"; fi; cat "%A%%a%/${F}"`), REFUSED_RE)
+})
+
+test('P1-2: ${s:p++} and ${arr[p++]} mid-word increments fall back to unbound expansion', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('bash', `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; cat "$p\${s:p++}$p/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "\${arr[p++]}$p$p/${F}"`), REFUSED_RE)
+})
+
+test('P1-2: indexed slice, ${!ref} and $[...] arithmetic fall back to conservative unbound expansion', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "\${arr[0]:p=1}$p$p/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `ref="p"; p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; cat "\${!ref}$p$p/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "$[p=1]$p$p/${F}"`), REFUSED_RE)
+})
