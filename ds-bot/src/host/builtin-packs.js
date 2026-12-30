@@ -1,4 +1,5 @@
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 
 export const BUILTIN_PACKS = {
   'team-admin': {
@@ -48,7 +49,7 @@ export function install(rt) {
   // request's own Session id so per-Agent hooks cannot accumulate or strip
   // another Session's tools.
   rt.ctx.on('llm/stream', function filterBuiltinTools(options, next) {
-    if (rt.isCacheAffinityRewritten?.(options) || options.purpose === 'browser-task' || options.sessionId === undefined || !Array.isArray(options.tools) || options.tools.length === 0) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.purpose === 'browser-task' || options.sessionId === undefined || !Array.isArray(options.tools) || options.tools.length === 0) return next()
     const hidden = rt.hiddenSessionTools?.(options.sessionId) ?? rt.hiddenBuiltinTools(options.sessionId)
     const allowed = tool => !hidden.has(tool?.name) && rt.workerToolAllowed?.(options.sessionId, tool?.name) !== false
     if (options.tools.every(allowed)) return next()

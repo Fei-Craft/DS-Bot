@@ -388,6 +388,8 @@ test('the user starts a Worker on any model: once per request, with a card and w
     assert.equal(rt.startUserWorker('b', { goal: 'x', model: 'other/model', effort: 'max' }, 'k4').effort, 'max')
     assert.equal(rt.startUserWorker('b', { goal: 'x', effort: null }, 'k5').effort, undefined, 'null is the level of the model itself')
     assert.throws(() => rt.startUserWorker('b', { goal: ' ' }, 'k2'), /needs a goal/)
+    for (const model of ['bad-ref', 'other/', 'other/ ', 7]) assert.throws(() => rt.startUserWorker('b', { goal: 'x', model }, 'k6'), /Choose a Worker model/)
+    assert.equal(rt.startUserWorker('b', { goal: 'x', model: 'other/My Model' }, 'k7').model, 'other/My Model')
     assert.throws(() => rt.startUserWorker('nobody', { goal: 'x' }, 'k3'), /Unknown Bot/)
     const settle = () => {
       const w = db.workers.get(row.id)
