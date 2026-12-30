@@ -256,13 +256,19 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
       models.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model' })
         const logo = providerId ? h(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model', size: 13 }) : null
+        const isLocalAgent = entry.source === 'local-agent'
+        const isSubscription = entry.source === 'subscription'
         const right = !entry.priced
           ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced'))
           : entry.local
             ? h('span', { className: 'bt-spend-row-local' }, entry.avoidedCost > 0
                 ? `${formatUsd(0)} · ${t('saved {amount}', { amount: formatUsd(entry.avoidedCost) })}`
                 : `${formatUsd(0)} · ${t('Local')}`)
-            : h('span', { className: 'bt-spend-row-amt' }, formatUsd(entry.cost))
+            : isLocalAgent
+              ? h('span', { className: 'bt-spend-row-amt' }, t('Local agent'))
+              : isSubscription
+                ? h('span', { className: 'bt-spend-row-amt' }, t('Subscription'))
+                : h('span', { className: 'bt-spend-row-amt' }, formatUsd(entry.cost))
         return h('div', { key: entry.key, className: 'bt-spend-row' },
           h('span', { className: 'bt-spend-row-who' },
             h('span', { className: 'bt-spend-row-ico', 'data-local': entry.local ? '' : undefined, 'aria-hidden': true },

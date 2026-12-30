@@ -763,7 +763,7 @@ export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agen
   // or model). Normal browser callers pass `excludeAgents: true` into `usageView` whenever
   // `!allowBrowserAgents()` so full 52-week non-agent metadata is filtered at the source.
   const recomputeMeta = strippedAgents || focusInvalid || forceRecomputeMeta
-  if (recomputeMeta && ('dailyTotals' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
+  if (recomputeMeta && ('dailyTotals' in view || 'dailyCosts' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
     let nextMetaFocus = view.metaFocus ?? null
     if (typeof nextMetaFocus === 'string') {
       if (nextMetaFocus.startsWith('owner:')) {
@@ -803,6 +803,7 @@ export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agen
       }
     }
     if ('dailyTotals' in view) sanitized.dailyTotals = dailyTotals
+    if ('dailyCosts' in view) delete sanitized.dailyCosts
     if ('activeDays' in view) sanitized.activeDays = [...activeDays].sort()
     if ('modelTotals' in view) sanitized.modelTotals = modelTotals
     if ('firstHour' in view) sanitized.firstHour = firstHour

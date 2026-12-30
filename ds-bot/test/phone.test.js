@@ -2769,6 +2769,10 @@ test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and row
     firstHour: '2026-12-24 09',
     modelTotals: { 'anthropic/agent-only': 540, 'deepseek/chat': 835 },
     dailyTotals: { '2026-12-24': 150, '2026-12-25': 1225 },
+    dailyCosts: {
+      '2026-12-24': { tokens: 150, cost: 1.5, hasPriced: true, hasLocal: false, hasUnpriced: false },
+      '2026-12-25': { tokens: 1225, cost: 3.2, hasPriced: true, hasLocal: false, hasUnpriced: false },
+    },
     activeDays: ['2026-12-24', '2026-12-25'],
     metaFocus: 'owner:agent:a1',
     now: '2026-12-25 12',
@@ -2777,6 +2781,7 @@ test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and row
 
   // Unit check: sanitizeUsageForBrowser drops agent owners & rows, drops agent-only models/kinds,
   // remaps indices cleanly, recomputes dailyTotals/activeDays/modelTotals/firstHour from non-agent rows,
+  // strips unfiltered dailyCosts so clients fall back to filtered rows,
   // and clears metaFocus targeting a stripped agent owner or agent-only model.
   const sanitized = sanitizeUsageForBrowser(usageFixture)
   assert.deepEqual(sanitized.owners.map(o => o.key), ['m1', 'room:r1'])
@@ -2788,6 +2793,7 @@ test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and row
   ])
   assert.equal(sanitized.firstHour, '2026-12-25 10')
   assert.deepEqual({ ...sanitized.dailyTotals }, { '2026-12-25': 835 })
+  assert.equal(Object.hasOwn(sanitized, 'dailyCosts'), false, 'sanitizeUsageForBrowser must strip unfiltered dailyCosts when recomputing meta')
   assert.deepEqual(sanitized.activeDays, ['2026-12-25'])
   assert.deepEqual({ ...sanitized.modelTotals }, { 'deepseek/chat': 835 })
   assert.equal(sanitized.metaFocus, null)

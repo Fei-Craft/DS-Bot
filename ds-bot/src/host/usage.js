@@ -459,7 +459,7 @@ export function sqliteLedger(DatabaseSync, path) {
         if (version === LEDGER_VERSION) {
           // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index/table) so downgrades never drop metered calls.
           if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
-          if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot)')
+          if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model)')
           if (!hasRoomSessionsTable()) db.exec('CREATE TABLE IF NOT EXISTS room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID')
         } else {
           if (version === 2 || version === 3 || version === 4) {
@@ -2752,7 +2752,7 @@ export function install(rt) {
       }
       return excluded
     }
-    const emptySummary = () => ({
+    const emptySummary = (ledgerBook = undefined, excludedSessions = undefined) => ({
       sessionId: sessionId ?? '',
       calls: 0,
       turns: 0,
@@ -2765,11 +2765,11 @@ export function install(rt) {
       unpricedCount: 0,
       unpricedTokens: 0,
       models: [],
-      dailyBudget: computeDailyBudget(undefined, {
+      dailyBudget: computeDailyBudget(ledgerBook, {
         timeZone,
         emit: false,
         baseUrls,
-        ...(excludeAgents ? { excludeSessions: agentSessionsFor(undefined) } : {}),
+        ...(excludeAgents ? { excludeSessions: excludedSessions ?? agentSessionsFor(ledgerBook) } : {}),
       }),
     })
     if (disposed || typeof sessionId !== 'string' || sessionId === '' || signal?.aborted) {
@@ -2798,9 +2798,14 @@ export function install(rt) {
     const opened = ledger !== undefined ? ledger : await openLedger().catch(() => memoryLedger())
     if (disposed || signal?.aborted) return emptySummary()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    const excluded = excludeAgents ? agentSessionsFor(book) : undefined
+    if (excluded?.has(sessionId)) return emptySummary(book, excluded)
     const syncIncomplete = await syncConversationSessions(book, sessionId, signal)
     if (disposed || signal?.aborted) return emptySummary()
     const sessionIds = conversationSessionsOf(sessionId, book)
+    if (excluded && excluded.size > 0) {
+      for (const id of excluded) sessionIds.delete(id)
+    }
     const catalog = rt.cachedCatalog()
     const customPricing = state.prefs?.usagePricing ?? null
     const byModel = new Map()
@@ -2883,12 +2888,18 @@ export function install(rt) {
     let turns = 0
     let durationMs = 0
     const nowMs = Date.now()
+    const liveAgents = optionalService('agents')
+    const isSessionRunning = (id) => (
+      liveAgents?.get?.(id)?.status === 'running'
+      || rt.live?.get?.(id)?.turn !== undefined
+    )
     for (const id of sessionIds) {
-      const fold = book.mark(id)?.fold
+      const mark = book.mark(id)
+      const fold = mark?.fold
       if (!fold || typeof fold !== 'object') continue
       turns += count(fold.turns)
       durationMs += count(fold.durationMs)
-      if (Number.isFinite(fold.openTurnStart) && nowMs >= fold.openTurnStart) {
+      if (mark.sealed !== true && isSessionRunning(id) && Number.isFinite(fold.openTurnStart) && nowMs >= fold.openTurnStart) {
         durationMs += Math.round(nowMs - fold.openTurnStart)
       }
     }
@@ -2909,7 +2920,7 @@ export function install(rt) {
         timeZone,
         emit: false,
         baseUrls,
-        ...(excludeAgents ? { excludeSessions: agentSessionsFor(book) } : {}),
+        ...(excludeAgents ? { excludeSessions: excluded } : {}),
       }),
       ...(syncIncomplete ? { incomplete: true } : {}),
     }

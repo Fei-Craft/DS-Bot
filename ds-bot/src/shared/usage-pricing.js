@@ -285,7 +285,8 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
   if (isLocalAgentProvider(provider, meta)) {
     return {
       priced: true,
-      local: true,
+      local: false,
+      localAgent: true,
       billing: 'local-agent',
       source: 'local-agent',
       rates: ZERO_RATES,

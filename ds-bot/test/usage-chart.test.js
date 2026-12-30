@@ -828,3 +828,88 @@ test('Heat in Cost mode uses full-year view.dailyCosts instead of truncating to 
   const note = findAll(tree, n => n.props?.className === 'bt-us-head-note')[0]
   assert.equal(textOf(note), 'Active on 3 days in the last year', 'Cost heatmap must count all active days from full-year dailyCosts')
 })
+
+test('DailyBudgetCard preserves saved USD limit when toggled off after switching to Tokens, PricingModelRow renders Local agent badge, and refreshLoadedUsage ignores stale responses', async (t) => {
+  const prevWindow = globalThis.window
+  if (globalThis.window === undefined) {
+    globalThis.window = { addEventListener() {}, removeEventListener() {} }
+    t.after(() => {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    })
+  }
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const baseView = {
+    now: '2026-12-19 10',
+    owners: [{ key: 'bot:b1', kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [{ key: 'local-claude-code/claude-sonnet-4', provider: 'local-claude-code', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kinds: ['chat'],
+    rows: [['2026-12-19 09', 0, 0, 0, 100_000, 0, 0, 20_000, 1]],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 50, warnAt: 80, used: 2, usedUsd: 2, usedTokens: 120_000, unpricedTokens: 0, pct: 4, warned: false, exceeded: false },
+  }
+  const savedPatches = []
+  let usageCallCount = 0
+  let resolveStaleRefresh
+  const roster = {
+    byId: { b1: { id: 'b1', name: 'Ops' } },
+    roomsById: {},
+    prefs: {
+      usagePricing: null,
+      usageBudget: { enabled: true, unit: 'usd', limit: 50, warnAt: 80 },
+    },
+  }
+  const actions = {
+    usage: async () => {
+      usageCallCount += 1
+      if (usageCallCount === 2) {
+        // Second call is refreshLoadedUsage() triggered by saveBudget; hold it open until range switches.
+        return await new Promise((resolve) => { resolveStaleRefresh = resolve })
+      }
+      return { ...baseView, now: usageCallCount === 3 ? '2026-12-19 11' : baseView.now }
+    },
+    setPrefs: async (patch) => { savedPatches.push(patch) },
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, focusId: 'pricing', active: true }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  // Switch to Cost mode and verify Local agent badge (not Local endpoint) in the open Model pricing drawer.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree = draw()
+  const priceRow = findAll(tree, n => n.props?.className === 'bt-us-price-row')[0]
+  assert.match(textOf(priceRow), /Local agent/)
+  assert.doesNotMatch(textOf(priceRow), /Local endpoint/)
+
+  // In DailyBudgetCard: switch unit tab to Tokens, clear token limit input, then toggle OFF.
+  const budgetCard = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  findAll(budgetCard, n => n.type === 'button' && textOf(n) === 'Tokens')[0].props.onClick()
+  tree = draw()
+  const limitInput = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  const inputs = findAll(limitInput, n => n.type === 'input')
+  inputs[0].props.onChange({ target: { value: '' } })
+  tree = draw()
+  const switchBtn = findAll(findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0], n => n.props?.role === 'switch')[0]
+  switchBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(savedPatches.length, 1)
+  assert.deepEqual(
+    { enabled: savedPatches[0].usageBudget.enabled, unit: savedPatches[0].usageBudget.unit, limit: savedPatches[0].usageBudget.limit },
+    { enabled: false, unit: 'usd', limit: 50 },
+    'toggling DailyBudgetCard off after switching unit tab must preserve saved USD unit and limit',
+  )
+
+  // Now switch range to '30d' while refreshLoadedUsage() (call #2) is still pending, then resolve the stale refresh.
+  findAll(tree, n => n.type === 'button' && textOf(n) === '30 days')[0].props.onClick()
+  tree = draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw()
+  resolveStaleRefresh({ ...baseView, now: '2026-12-01 00', rows: [['2026-12-01 00', 0, 0, 0, 999_000, 0, 0, 0, 99]] })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw()
+  const stats = findAll(tree, n => n.props?.className === 'bt-us-stats')[0]
+  assert.match(textOf(stats), /Last 30 days/, 'stale refreshLoadedUsage response must not revert active 30d range')
+  assert.doesNotMatch(textOf(stats), /99/, 'stale refreshLoadedUsage payload must be ignored')
+})
+

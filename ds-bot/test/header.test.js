@@ -1030,6 +1030,37 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   assert.equal(textOf(headMeta), '2 turns · 2m 5s · 2 calls')
   const foot2 = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
   assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00 \(0%\)/)
+
+  // Local-agent CLI models render distinct 'Local agent' label without '(Local)' suffix or local share inflation.
+  const cliData = {
+    sessionId: 's-cli',
+    calls: 1,
+    turns: 1,
+    durationMs: 3_000,
+    totalTokens: 20_000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 0,
+    avoidedCost: 0,
+    unpricedCount: 0,
+    unpricedTokens: 0,
+    models: [
+      { key: 'local-claude-code/claude-sonnet-4', provider: 'local-claude-code', model: 'claude-sonnet-4', name: 'Claude Sonnet 4', calls: 1, tokens: 20_000, cost: 0, avoidedCost: 0, priced: true, local: false, source: 'local-agent', updatedAt: null },
+    ],
+    dailyBudget: null,
+  }
+  const actions3 = { sessionUsage: async () => cliData, openSettings: () => {} }
+  const draw3 = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-cli', roster: { prefs: {} }, actions: actions3 }))
+  draw3()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw3()
+  const pill3 = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.doesNotMatch(textOf(pill3), /% local/)
+  pill3.props.onClick()
+  tree = draw3()
+  const cliRow = findAll(tree, n => n.props?.className === 'bt-spend-row')[0]
+  assert.match(textOf(cliRow), /Local agent/)
+  assert.doesNotMatch(textOf(cliRow), /\(Local\)/)
   harness.unmount()
 })
 

@@ -217,12 +217,17 @@ test('matchDefaultPricing never mis-matches distinct model variants via broad pr
 
 test('resolveModelPricing exempts local agent CLIs, subscription plans, and custom LAN/loopback endpoints from cloud spend', () => {
   const cli = resolveModelPricing('local-claude-code/claude-sonnet-4', {})
-  assert.equal(cli.local, true)
+  assert.equal(cli.local, false)
+  assert.equal(cli.localAgent, true)
+  assert.equal(cli.billing, 'local-agent')
   assert.equal(cli.source, 'local-agent')
-  assert.equal(calculateTokenCost({ input: 1_000_000, output: 100_000 }, cli).cost, 0)
+  const cliCalc = calculateTokenCost({ input: 1_000_000, output: 100_000 }, cli)
+  assert.equal(cliCalc.cost, 0)
+  assert.equal(cliCalc.local, false)
 
   const codex = resolveModelPricing('codex/gpt-5', {})
-  assert.equal(codex.local, true)
+  assert.equal(codex.local, false)
+  assert.equal(codex.localAgent, true)
   assert.equal(codex.source, 'local-agent')
 
   const chatgptPlan = resolveModelPricing('openai-chatgpt/gpt-4o', {})

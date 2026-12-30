@@ -111728,7 +111728,8 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
   if (isLocalAgentProvider(provider, meta)) {
     return {
       priced: true,
-      local: true,
+      local: false,
+      localAgent: true,
       billing: "local-agent",
       source: "local-agent",
       rates: ZERO_RATES,
@@ -113752,7 +113753,9 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
       models2.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model" });
         const logo = providerId ? (0, import_react113.createElement)(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model", size: 13 }) : null;
-        const right = !entry.priced ? (0, import_react113.createElement)("span", { className: "bt-spend-badge-warn" }, t("Unpriced")) : entry.local ? (0, import_react113.createElement)("span", { className: "bt-spend-row-local" }, entry.avoidedCost > 0 ? `${formatUsd(0)} · ${t("saved {amount}", { amount: formatUsd(entry.avoidedCost) })}` : `${formatUsd(0)} · ${t("Local")}`) : (0, import_react113.createElement)("span", { className: "bt-spend-row-amt" }, formatUsd(entry.cost));
+        const isLocalAgent = entry.source === "local-agent";
+        const isSubscription = entry.source === "subscription";
+        const right = !entry.priced ? (0, import_react113.createElement)("span", { className: "bt-spend-badge-warn" }, t("Unpriced")) : entry.local ? (0, import_react113.createElement)("span", { className: "bt-spend-row-local" }, entry.avoidedCost > 0 ? `${formatUsd(0)} · ${t("saved {amount}", { amount: formatUsd(entry.avoidedCost) })}` : `${formatUsd(0)} · ${t("Local")}`) : isLocalAgent ? (0, import_react113.createElement)("span", { className: "bt-spend-row-amt" }, t("Local agent")) : isSubscription ? (0, import_react113.createElement)("span", { className: "bt-spend-row-amt" }, t("Subscription")) : (0, import_react113.createElement)("span", { className: "bt-spend-row-amt" }, formatUsd(entry.cost));
         return (0, import_react113.createElement)(
           "div",
           { key: entry.key, className: "bt-spend-row" },
@@ -114646,8 +114649,9 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     }
   };
   const isSubscription = resolved.subscription === true || resolved.source === "subscription";
-  const badge = !resolved.priced ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-warn" }, t("Unpriced")) : resolved.local ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : isSubscription ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Subscription")) : (0, import_react114.createElement)("span", { className: "bt-us-badge" }, resolved.source === "custom" ? t("Custom") : t("Default"));
-  if (isSubscription) {
+  const isLocalAgent = resolved.localAgent === true || resolved.source === "local-agent";
+  const badge = !resolved.priced ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-warn" }, t("Unpriced")) : resolved.local ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : isSubscription ? (0, import_react114.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Subscription")) : isLocalAgent ? (0, import_react114.createElement)("span", { className: "bt-us-badge" }, t("Local agent")) : (0, import_react114.createElement)("span", { className: "bt-us-badge" }, resolved.source === "custom" ? t("Custom") : t("Default"));
+  if (isSubscription || isLocalAgent) {
     return (0, import_react114.createElement)(
       "div",
       { className: "bt-us-price-row" },
@@ -114784,6 +114788,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     setDrafts((prev) => ({ ...prev, [unit]: value }));
   };
   const savedUnit = savedBudget?.unit === "tokens" ? "tokens" : "usd";
+  const savedConfiguredLimit = Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(savedUnit);
   const savedLimit = savedBudget?.enabled === true && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : status?.enabled && status.limit > 0 ? status.limit : 0;
   const savedWarn = savedBudget?.warnAt ?? status?.warnAt ?? DEFAULT_BUDGET_WARN_AT;
   const used = savedUnit === "tokens" ? status?.usedTokens ?? 0 : status?.usedUsd ?? 0;
@@ -114818,7 +114823,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
       setErr(t("Warning threshold must be between 1% and 100%."));
       return;
     }
-    const persistedLimit = Number.isFinite(roundedLimit) && roundedLimit > 0 ? roundedLimit : Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit);
+    const persistedLimit = Number.isFinite(roundedLimit) && roundedLimit > 0 ? roundedLimit : nextUnit === savedUnit && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit);
     const persistedWarn = validWarn ? warnVal : savedWarn;
     setSaving(true);
     try {
@@ -114840,6 +114845,10 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const toggle = (next) => {
     const prevEnabled = enabled;
     setEnabled(next);
+    if (!next) {
+      void persist(false, savedUnit, String(savedConfiguredLimit), String(savedWarn), () => setEnabled(prevEnabled));
+      return;
+    }
     void persist(next, unit, limitText, warnText, () => setEnabled(prevEnabled));
   };
   return (0, import_react114.createElement)(
@@ -114945,6 +114954,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   const colorConfirmed = (0, import_react114.useRef)(null);
   const colorTimer = (0, import_react114.useRef)(null);
   const unmounted = (0, import_react114.useRef)(false);
+  const loadSeq = (0, import_react114.useRef)(0);
   const actionsRef = (0, import_react114.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react114.useRef)(null);
@@ -114953,6 +114963,8 @@ function UsagePage({ roster, actions, focusId, active = true }) {
 ${span?.from ?? ""}
 ${span?.to ?? ""}
 ${normalizedFocusId ?? ""}`;
+  const activeQueryKeyRef = (0, import_react114.useRef)(queryKey);
+  activeQueryKeyRef.current = queryKey;
   const queryFailed = failed.key === queryKey && failed.message !== "";
   const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
@@ -115004,11 +115016,13 @@ ${normalizedFocusId ?? ""}`;
   const budgetConfig = localBudget ?? savedBudget;
   const refreshLoadedUsage = () => {
     if (typeof actionsRef.current?.usage !== "function") return;
+    const seq = loadSeq.current += 1;
     const queryRangeId = rangeId;
     const querySpan = span ? { from: span.from, to: span.to } : null;
     const queryFocusId = normalizedFocusId;
+    const reqKey = queryKey;
     void Promise.resolve(actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))).then((value) => {
-      if (!unmounted.current) {
+      if (!unmounted.current && loadSeq.current === seq && activeQueryKeyRef.current === reqKey) {
         (0, import_react114.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
       }
     }, () => {
@@ -115114,6 +115128,7 @@ ${normalizedFocusId ?? ""}`;
     flushModelColors();
   };
   (0, import_react114.useEffect)(() => {
+    loadSeq.current += 1;
     if (!active) {
       setLoading(false);
       return void 0;
@@ -115143,16 +115158,17 @@ ${normalizedFocusId ?? ""}`;
     const querySpan = span ? { from: span.from, to: span.to } : null;
     const queryFocusId = normalizedFocusId;
     const load = async () => {
+      const seq = loadSeq.current += 1;
       setLoading(true);
       try {
         const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId));
-        if (stopped) return;
+        if (stopped || loadSeq.current !== seq) return;
         (0, import_react114.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
         setFailed({ key: "", message: "" });
         setLoading(false);
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
-        if (stopped) return;
+        if (stopped || loadSeq.current !== seq) return;
         setFailed({ key: queryKey, message: failure?.message ?? String(failure) });
         setLoading(false);
         schedule(1e4);

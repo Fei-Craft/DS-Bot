@@ -768,14 +768,17 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     }
   }
   const isSubscription = resolved.subscription === true || resolved.source === 'subscription'
+  const isLocalAgent = resolved.localAgent === true || resolved.source === 'local-agent'
   const badge = !resolved.priced
     ? h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('Unpriced'))
     : resolved.local
       ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Local'))
       : isSubscription
         ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Subscription'))
-        : h('span', { className: 'bt-us-badge' }, resolved.source === 'custom' ? t('Custom') : t('Default'))
-  if (isSubscription) {
+        : isLocalAgent
+          ? h('span', { className: 'bt-us-badge' }, t('Local agent'))
+          : h('span', { className: 'bt-us-badge' }, resolved.source === 'custom' ? t('Custom') : t('Default'))
+  if (isSubscription || isLocalAgent) {
     return h('div', { className: 'bt-us-price-row' },
       h('div', { className: 'bt-us-price-head' },
         h('span', { className: 'bt-us-price-who' },
@@ -879,6 +882,9 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const setLimitText = (value) => { setDrafts(prev => ({ ...prev, [unit]: value })) }
   // Progress bar always reflects the persisted budget configuration rather than unsaved draft edits.
   const savedUnit = savedBudget?.unit === 'tokens' ? 'tokens' : 'usd'
+  const savedConfiguredLimit = Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0
+    ? savedBudget.limit
+    : defaultLimitFor(savedUnit)
   const savedLimit = savedBudget?.enabled === true && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0
     ? savedBudget.limit
     : (status?.enabled && status.limit > 0 ? status.limit : 0)
@@ -917,7 +923,9 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     }
     const persistedLimit = Number.isFinite(roundedLimit) && roundedLimit > 0
       ? roundedLimit
-      : (Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit))
+      : (nextUnit === savedUnit && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0
+        ? savedBudget.limit
+        : defaultLimitFor(nextUnit))
     const persistedWarn = validWarn ? warnVal : savedWarn
     setSaving(true)
     try {
@@ -939,6 +947,10 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const toggle = (next) => {
     const prevEnabled = enabled
     setEnabled(next)
+    if (!next) {
+      void persist(false, savedUnit, String(savedConfiguredLimit), String(savedWarn), () => setEnabled(prevEnabled))
+      return
+    }
     void persist(next, unit, limitText, warnText, () => setEnabled(prevEnabled))
   }
   return h('section', { className: 'bt-us-card bt-us-budget', style: { '--i': 0 } },
@@ -1031,11 +1043,14 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const colorConfirmed = useRef(null)
   const colorTimer = useRef(null)
   const unmounted = useRef(false)
+  const loadSeq = useRef(0)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const tabs = useRef(null)
   const normalizedFocusId = typeof focusId === 'string' && focusId !== '' ? focusId : null
   const queryKey = `${rangeId}\n${span?.from ?? ''}\n${span?.to ?? ''}\n${normalizedFocusId ?? ''}`
+  const activeQueryKeyRef = useRef(queryKey)
+  activeQueryKeyRef.current = queryKey
   const queryFailed = failed.key === queryKey && failed.message !== ''
   const error = (failed.key === null || failed.key === queryKey) ? failed.message : ''
   const readOnly = Boolean(roster?.readOnly)
@@ -1085,12 +1100,14 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const budgetConfig = localBudget ?? savedBudget
   const refreshLoadedUsage = () => {
     if (typeof actionsRef.current?.usage !== 'function') return
+    const seq = (loadSeq.current += 1)
     const queryRangeId = rangeId
     const querySpan = span ? { from: span.from, to: span.to } : null
     const queryFocusId = normalizedFocusId
+    const reqKey = queryKey
     void Promise.resolve(actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId)))
       .then((value) => {
-        if (!unmounted.current) {
+        if (!unmounted.current && loadSeq.current === seq && activeQueryKeyRef.current === reqKey) {
           startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
         }
       }, () => {})
@@ -1195,6 +1212,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     flushModelColors()
   }
   useEffect(() => {
+    loadSeq.current += 1
     if (!active) {
       setLoading(false)
       return undefined
@@ -1224,10 +1242,11 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     const querySpan = span ? { from: span.from, to: span.to } : null
     const queryFocusId = normalizedFocusId
     const load = async () => {
+      const seq = (loadSeq.current += 1)
       setLoading(true)
       try {
         const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))
-        if (stopped) return
+        if (stopped || loadSeq.current !== seq) return
         // A large render: as a transition it yields to the browser while it runs.
         startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
         setFailed({ key: '', message: '' })
@@ -1235,7 +1254,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
         // While older chats are still being read, totals catch up quickly.
         schedule(value.scanning ? 3000 : 20000)
       } catch (failure) {
-        if (stopped) return
+        if (stopped || loadSeq.current !== seq) return
         setFailed({ key: queryKey, message: failure?.message ?? String(failure) })
         setLoading(false)
         schedule(10000)

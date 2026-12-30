@@ -3634,3 +3634,101 @@ test('aborted sessionUsage handles flush failure without unhandledRejection and 
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(unhandled.length, 0, 'aborting sessionUsage followed by sync failure must never emit unhandledRejection')
 })
+
+test('sessionUsage ignores unclosed openTurnStart on idle/sealed sessions, isolates agent sessionIds under excludeAgents, and upgrades v5 call_slots_slot to 3 columns', async (t) => {
+  // 1) Existing v5 usage.sqlite without call_slots_slot gets upgraded with the 3-column (slot, provider, model) index.
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-review-fixes-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const dbPath = join(home, 'usage.sqlite')
+  const { DatabaseSync } = await import('node:sqlite')
+  {
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1);
+      CREATE INDEX calls_session ON calls (session);
+      CREATE TABLE call_slots (session TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session, provider, model, kind, slot)) WITHOUT ROWID;
+      CREATE TRIGGER calls_insert AFTER INSERT ON calls BEGIN
+        INSERT INTO call_slots VALUES (new.session, new.provider, new.model, new.kind, new.time / 900000, new.input, new.cache_read, new.cache_write, new.output, new.calls)
+        ON CONFLICT (session, provider, model, kind, slot) DO UPDATE SET
+          input = input + excluded.input, cache_read = cache_read + excluded.cache_read,
+          cache_write = cache_write + excluded.cache_write, output = output + excluded.output, calls = calls + excluded.calls;
+      END;
+      CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER);
+      CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+      CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
+      PRAGMA user_version = 5;
+    `)
+    legacy.close()
+  }
+
+  const nowMs = Date.now()
+  const staleStartMs = nowMs - 3_600_000 // 1 hour ago
+  const liveAgents = new Map()
+  const host = startWithPersistence(home, {
+    liveIds: new Set(['bot-running']),
+    sessions: {
+      'bot-idle': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs - 3_600_000,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          { type: 'turn/start', time: staleStartMs, data: {} },
+          message(1, 0, usage(10_000, 1_000), staleStartMs + 500),
+        ],
+      },
+      'bot-running': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          { type: 'turn/start', time: nowMs - 5_000, data: {} },
+          message(1, 0, usage(10_000, 1_000), nowMs - 4_000),
+        ],
+      },
+      'agent-s1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(200_000, 50_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: { load: async () => {} },
+  })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = name => (name === 'agents' ? { get: id => liveAgents.get(id) } : origGet(name))
+  host.rt.state.bots = {
+    b1: { id: 'b1', name: 'Ops', sessionId: 'bot-idle' },
+    b2: { id: 'b2', name: 'Live', sessionId: 'bot-running' },
+  }
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Classic', sessions: ['agent-s1'] } }
+  t.after(() => host.ctx.dispose())
+
+  // Idle/sealed session with unclosed turn/start must NOT inflate durationMs with wall-clock time.
+  const idleSummary = await host.rt.sessionUsage('bot-idle', { timeZone: 'UTC' })
+  assert.equal(idleSummary.calls, 1)
+  assert.equal(idleSummary.durationMs, 0, 'idle/sealed session with unclosed turn/start must not accumulate wall-clock durationMs')
+
+  // Unsealed idle session also ignores unclosed turn/start, while an actively running unsealed session counts it.
+  const unsealedIdle = await host.rt.sessionUsage('bot-running', { timeZone: 'UTC' })
+  assert.equal(unsealedIdle.durationMs, 0, 'non-running unsealed session must not accumulate wall-clock durationMs')
+  liveAgents.set('bot-running', { status: 'running' })
+  const runningSummary = await host.rt.sessionUsage('bot-running', { timeZone: 'UTC' })
+  assert.ok(runningSummary.durationMs >= 4_500, 'running unsealed session should include active turn elapsed durationMs')
+  liveAgents.delete('bot-running')
+
+  // 2) sessionUsage({ excludeAgents: true }) must return emptySummary for an isolated agent sessionId.
+  const agentLeaked = await host.rt.sessionUsage('agent-s1', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(agentLeaked.calls, 0, 'excludeAgents must isolate agent sessionId queries')
+  assert.equal(agentLeaked.totalTokens, 0)
+  assert.equal(agentLeaked.models.length, 0)
+
+  // Verify the upgraded v5 database created the 3-column (slot, provider, model) index.
+  {
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true })
+    const cols = verifyDb.prepare('PRAGMA index_info(call_slots_slot)').all().map(row => row.name)
+    verifyDb.close()
+    assert.deepEqual(cols, ['slot', 'provider', 'model'])
+  }
+})
