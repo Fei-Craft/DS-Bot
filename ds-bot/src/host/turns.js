@@ -1859,7 +1859,7 @@ export function install(rt) {
       || (liveTurn === undefined && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
   }
 
-  const subagentsForWork = (sessionId, workId, { turn, savedIds = [], excludedIds } = {}) => {
+  const subagentsForWork = (sessionId, workId, { turn, savedIds = [], excludedIds, adopted = false } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return []
     const map = subagentsByParent.get(sessionId)
     if (map === undefined) return []
@@ -1868,7 +1868,11 @@ export function install(rt) {
       if (excludedIds?.has(childId)) continue
       if (info?.workId === workId) {
         owned.push(childId)
-      } else if (info?.workId === undefined && (savedIds.includes(childId) || (turn !== undefined && info?.parentTurn === turn))) {
+      } else if (info?.workId === undefined && (
+        savedIds.includes(childId)
+        || (turn !== undefined && info?.parentTurn === turn)
+        || (adopted && info?.parentTurn === RECOVERED_TURN)
+      )) {
         owned.push(childId)
       }
     }

@@ -7380,14 +7380,16 @@ export function install(rt) {
 
   const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
     const saved = externalWaitSessions(work.meta?.externalWaits).find(record => record.sessionId === sessionId)
+    const adopted = turn !== undefined && rt.isAdoptedTurn?.(sessionId, turn) === true
     return {
       jobIds: rt.jobsForWork?.(sessionId, work.workId, {
         turn,
+        adopted,
         savedIds: Array.isArray(saved?.jobIds) ? saved.jobIds : [],
-        adopted: turn !== undefined && rt.isAdoptedTurn?.(sessionId, turn) === true,
       }) ?? [],
       subagentIds: rt.subagentsForWork?.(sessionId, work.workId, {
         turn,
+        adopted,
         savedIds: Array.isArray(saved?.subagentIds) ? saved.subagentIds : [],
         excludedIds: excludedSubagents,
       }) ?? [],

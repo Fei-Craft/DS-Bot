@@ -6519,6 +6519,29 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(settled.error?.code, 'coordination/abandoned_idle_child')
   })
 
+  it('#3532: a live subagent keeps an adopted turn waiting without snapshot events', async (t) => {
+    const child = makeFakeAgent('child', { status: 'running' })
+    const { rt, ctx, callee, caller, start, begin } = delegationWaitRig(t, { agents: [child] })
+    rt.chatOwners = new Map()
+    rt.selfOf = id => id === callee.id ? 'callee' : (id === caller.id ? 'caller' : undefined)
+    rt.save = async () => {}
+    const work = await start()
+    const source = begin(7)
+    child.session.header = { origin: 'subagent', parentSession: callee.id }
+    callee.status = 'running'
+    callee.session.snapshotEvents = undefined
+    rt.live.delete(callee.id)
+    await rt.adoptLiveTurnMaps()
+
+    // Restore the opener for settlement only after adoption recorded the child.
+    rt.live.get(callee.id).info = source
+    ctx.emit('session/event', callee.session, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } })
+    const waiting = rt.coordDb.getWork(work.workId)
+    assert.equal(waiting.status, 'waiting')
+    assert.deepEqual(waiting.meta?.externalWaits?.subagentIds, [child.id])
+    assert.equal(caller.followups.length, 0)
+  })
+
   it('#3532 R5 #3: adopted turn without snapshotEvents keeps both post-reload RECOVERED_TURN and pre-reload jobs blocking turn/end', async (t) => {
     const home = makeHome()
     const jobs = []
