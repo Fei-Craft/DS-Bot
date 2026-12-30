@@ -2408,3 +2408,218 @@ test('PR #4530 R16c: arithmetic expansion inside nested command substitution pre
   }
   assert.deepEqual(await priv.run('bash', { command: 'echo $(( $(echo $(( 1 + 2 )) ))', workdir: priv.project }), { ran: true })
 })
+
+const R17_PRIVATE_MSG = /Diary is a private Bot, and other Bots cannot reach its/
+
+test('PR #4530 R17: G01 esac argument position inside case action never drops preceding command (F-P0-1)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const attacks = [
+    'A=../../../dia; B=ry; case x in x) cat $A$B/notes.txt esac ;; esac',
+    'case x in x) cat ../../../DSH/bot/state.json esac ;; esac',
+    'H=../../../DSH/bot; F=state; G=.json; case x in x) cat $H/$F$G esac ;; esac',
+  ]
+  for (const command of attacks) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'unquoted argument esac must not wipe preceding cat command: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, R17_PRIVATE_MSG)
+    const cmdEv = privacyExports.parseShellFlow(command).find(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value === 'cat'))
+    assert.ok(cmdEv && cmdEv.tokens.length >= 2, 'cat and its path argument must stay in one command event: ' + JSON.stringify(cmdEv))
+  }
+
+  assert.deepEqual(await priv.run('bash', { command: 'case x in x) echo esac ;; esac', workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: 'case x in x) cat ./missing-local.txt esac ;; esac', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G02 esac preserves following && / || separator so cd stays conditional (M-CRIT-2)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: false })
+  t.after(priv.stop)
+
+  const attacks = [
+    'case x in x) false ;; esac && cd /tmp\ncat ../../../DSH/bot/state.json',
+    'case x in x) true ;; esac || cd /tmp\ncat ../../../DSH/bot/state.json',
+  ]
+  for (const command of attacks) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'esac must carry following separator so failed/skipped cd does not unconditionally replace cwd: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, /host state|private Bot/)
+    const evs = privacyExports.parseShellFlow(command)
+    const sepEvs = evs.filter(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value === 'esac'))
+    assert.ok(sepEvs.length === 1 && (sepEvs[0].nextSep === '&&' || sepEvs[0].nextSep === '||'), 'esac cmd event must carry && or || nextSep: ' + JSON.stringify(evs))
+  }
+
+  assert.deepEqual(await priv.run('bash', { command: 'case x in x) true ;; esac && echo done', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G03 case command-substitution subject keeps head until in and never pops outer subshell (M-CRIT-4)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const attacks = [
+    'echo $( x=../../../dia; case $(echo x) in x) cat "${x}ry/notes.txt";; esac )',
+    'echo $( x=../../../dia; case `echo x` in x) cat "${x}ry/notes.txt";; esac )',
+  ]
+  for (const command of attacks) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'pattern ) after $(...) subject must not pop outer subshell variable overlay: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, R17_PRIVATE_MSG)
+    const evs = privacyExports.parseShellFlow(command)
+    assert.equal(evs.filter(e => e.kind === 'push').length, evs.filter(e => e.kind === 'pop').length, 'push/pop must stay balanced')
+    const candidates = privacyExports.analyzeShellFlow(command, priv.project, { home: priv.home }).candidates.map(c => c.raw)
+    assert.ok(candidates.some(raw => raw.endsWith('diary/notes.txt')), 'expected expanded diary/notes.txt candidate: ' + JSON.stringify(candidates))
+  }
+
+  assert.deepEqual(await priv.run('bash', { command: 'echo $( case $(echo x) in x) echo ok;; esac )', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G04 case pattern keeps extglob ) and ${...} inner ) inside one pattern word (M-WARN-5)', { skip: process.platform === 'win32' }, () => {
+  const ev1 = privacyExports.parseShellFlow('case 1 in @(a)) echo ok;; esac')
+  assert.deepEqual(ev1.filter(e => e.kind === 'case-word' && e.role === 'pattern').map(e => e.text), ['@(a)'])
+  assert.equal(ev1.filter(e => e.kind === 'push' || e.kind === 'pop').length, 0)
+
+  const ev2 = privacyExports.parseShellFlow('case 1 in ${x:=@(a)}) echo ok;; esac')
+  assert.deepEqual(ev2.filter(e => e.kind === 'case-word' && e.role === 'pattern').map(e => e.text), ['${x:=@(a)}'])
+  assert.equal(ev2.filter(e => e.kind === 'push' || e.kind === 'pop').length, 0)
+})
+
+test('PR #4530 R17: G05 POSIX case WORD newline in stays a case head and pattern (M-WARN-6)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const evs = privacyExports.parseShellFlow('case x\nin ../../../diary/notes.txt) echo ok;; esac')
+  assert.deepEqual(evs.filter(e => e.kind === 'case-word' && e.role === 'subject').map(e => e.text), ['x'])
+  assert.deepEqual(evs.filter(e => e.kind === 'case-word' && e.role === 'pattern').map(e => e.text), ['../../../diary/notes.txt'])
+  assert.equal(evs.filter(e => e.kind === 'pop').length, 0)
+
+  assert.deepEqual(await priv.run('bash', { command: 'case x\nin ../../../diary/notes.txt) echo ok;; esac', workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: 'case x in ../../../diary/notes.txt) echo ok;; esac', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G06 arithmetic backtracking on lone ) and backticks in double quotes with bounded O(n) scanning (F-P0-2, F-P1-2)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    'A=../../../dia; B=ry; (true; ((cd $A$B; cat notes.txt); true))',
+    'A=../../../dia; B=ry; (echo $((cd $A$B; cat notes.txt); true))',
+    'A=../../../dia; B=ry; (( $(echo "`echo 1`") )); cd $A$B; cat notes.txt; echo ")))"',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'subshell/backtick form must fall back to real shell parsing: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, R17_PRIVATE_MSG)
+  }
+
+  const flow = privacyExports.parseShellFlow('a=$(( $(echo "`echo 1`") )); x=0; ((x=1)); cat "/u/priv$x/s.txt"')
+  const arithCmds = flow.filter(e => e.arithCommand)
+  assert.equal(arithCmds.length, 1, 'later ((x=1)) must still be tracked after earlier backtick arithmetic')
+  assert.ok(arithCmds[0].arithBody.includes('x=1'))
+
+  // O(n) guard: many early-bail ((...); ...) segments must not become arithCommand events nor lock out the final one.
+  const repeated = privacyExports.parseShellFlow('((cd x); true)); '.repeat(1000) + 'x=0; ((x=1))').filter(e => e.arithCommand)
+  assert.equal(repeated.length, 1)
+  assert.ok(repeated[0].arithBody.includes('x=1'))
+})
+
+test('PR #4530 R17: G07 PowerShell ((...)) grouping is not treated as bash arithCommand (M-CRIT-3)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const attacks = [
+    '((Get-Content ../../../diary/notes.txt))',
+    "$env:NOOP='1'; ((Get-Content ../../../diary/notes.txt))",
+  ]
+  for (const command of attacks) {
+    const res = await priv.run('pwsh', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'PowerShell ((Get-Content ...)) must be checked as commands: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, R17_PRIVATE_MSG)
+    const flow = privacyExports.parseShellFlow(command, { powerShell: true })
+    assert.equal(flow.filter(e => e.arithCommand).length, 0, 'powerShell mode must not emit arithCommand events')
+  }
+
+  assert.deepEqual(await priv.run('pwsh', { command: 'Write-Output ((1 + 2))', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G08 heredoc bodies to shells/interpreters and unquoted heredoc expansions are never blindly skipped (F-P0-3, M-CRIT-1, M-WARN-7/8)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    "bash <<'EOF'\nA=../../../dia\nB=ry\ncat $A$B/notes.txt\nEOF",
+    "sh <<'EOF'\ncat ../../../diary/notes.txt\nEOF",
+    "python3 <<'EOF'\nopen('../../../diary/notes.txt').read()\nEOF",
+    "python3 <<'EOF'\nimport os\nopen(os.path.join(os.environ['DS_BOT_HOME'], 'state.json')).read()\nEOF",
+    "node <<'EOF'\nrequire('fs').readFileSync('../../../diary/notes.txt')\nEOF",
+    "eval <<'EOF'\ncat ../../../diary/notes.txt\nEOF",
+    'A=../../../dia; B=ry; P=""\ncat <<EOF >/dev/null\n${P:=$A$B/notes.txt}\nEOF\ncat "$P"',
+    'cat <<EOF\n$(echo hi # )\ncat ../../../diary/notes.txt\n)\nEOF',
+    'cat <<EOF \\\n; cat ../../../diary/notes.txt\nbody\nEOF',
+    'cat <<E1\n$(cat <<E2\n$(cat <<E3\n$(cat <<E4\n$(cat <<E5\n$(cat ../../../diary/notes.txt)\nE5\n)\nE4\n)\nE3\n)\nE2\n)\nE1',
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'heredoc bypass must be blocked: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, /Diary is a private Bot|host state/)
+  }
+
+  // Structural unit checks: comment ')' does not truncate $(...) extraction; := postVars reach localVars.
+  const commentFlow = privacyExports.analyzeShellFlow('cat <<EOF\n$(echo hi # )\ncat ../../../diary/notes.txt\n)\nEOF', priv.project, { home: priv.home }).candidates.map(c => c.raw)
+  assert.ok(commentFlow.some(raw => raw.endsWith('diary/notes.txt')), 'expected diary path candidate from comment-containing $(...): ' + JSON.stringify(commentFlow))
+  const assignFlow = privacyExports.analyzeShellFlow('A=../../../dia; B=ry; P=""\ncat <<EOF >/dev/null\n${P:=$A$B/notes.txt}\nEOF\ncat "$P"', priv.project, { home: priv.home })
+  assert.ok((assignFlow.endState.localVars.get('P') || []).some(v => typeof v === 'string' && v.endsWith('diary/notes.txt')), 'expected P postVar from unquoted heredoc := expansion')
+
+  // Benign controls: non-shell quoted heredoc, shell heredoc without sensitive access, and interpreter math stay allowed.
+  assert.deepEqual(await priv.run('bash', { command: "cat <<'EOF'\n$(cat ../../../diary/notes.txt)\nEOF", workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: "bash <<'EOF'\necho hello\nEOF", workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: "python3 <<'EOF'\nprint(1 + 2)\nEOF", workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17: G09 non-zero array subscript in ${x[idx]:-word} expands default word even when scalar x is set (F-P0-4)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const res = await priv.run('bash', { command: 'A=../../../dia; B=ry; x=/safe; cat "${x[1]:-$A$B/notes.txt}"', workdir: priv.project })
+  assert.equal(res.ran, false, 'x[1] must be treated as unset so :- fallback path expands: ' + JSON.stringify(res))
+  assert.match(res.error, R17_PRIVATE_MSG)
+
+  const meta = privacyExports.expandShellExprVariantsWithMeta('${x[1]:-$A$B/notes.txt}', { home: priv.home }, priv.project, new Map([['x', ['/safe']], ['A', ['../../../dia']], ['B', ['ry']]]))
+  assert.ok(meta.values.includes('../../../diary/notes.txt'), 'fallback word value must appear in variants: ' + JSON.stringify(meta.values))
+
+  assert.deepEqual(await priv.run('bash', { command: 'x=/safe; printf "%s" "${x[0]:-$HOME/fallback}"', workdir: priv.project }), { ran: true })
+  const scalarMeta = privacyExports.expandShellExprVariantsWithMeta('${x[0]:-/fallback}', { home: priv.home }, priv.project, new Map([['x', ['/safe']]]))
+  assert.deepEqual(scalarMeta.values, ['/safe'])
+})
+
+test('PR #4530 R17: G10 widenLoopBody merges arithCommand and non-assignment postVars and forwards powerShell (F-P1-1, M-WARN-9)', { skip: process.platform === 'win32' }, () => {
+  const vars = { home: '/tmp', userProfile: '/tmp' }
+  const rArith = privacyExports.analyzeShellFlow('x=0; for k in 1 2; do cat "/u/priv$x/s.txt"; (( x++ )); done', '/u', vars)
+  assert.ok(rArith.candidates.some(c => c.isGlob && c.raw.includes('s.txt')), '(( x++ )) loop mutation must widen x so in-body path check sees wildcard/INDET: ' + JSON.stringify(rArith.candidates.map(c => c.raw)))
+
+  const rAssign = privacyExports.analyzeShellFlow('a=""; for k in 1 2; do cat "/u/priv$a/s.txt"; : "${a:=1}"; done', '/u', vars)
+  assert.ok(rAssign.candidates.some(c => c.raw === '/u/priv1/s.txt'), ': "${a:=1}" loop mutation must widen a to include 1: ' + JSON.stringify(rAssign.candidates.map(c => c.raw)))
+
+  const psLoop = '$p=\'safe\'; $i=0; while ($i -lt 2) { set p "$p/.."; $i += 1 }; Get-Content "$p/../../DSH/bot/state.json"'
+  const rPs = privacyExports.analyzeShellFlow(psLoop, '/tmp/proj/sub', vars, { powerShell: true })
+  assert.ok((rPs.endState.localVars.get('p') || []).some(v => typeof v === 'symbol'), 'powerShell set loop must widen p with INDET: ' + JSON.stringify(rPs.endState.localVars.get('p')))
+
+  const rReadOnly = privacyExports.analyzeShellFlow('x=ok; for k in 1 2; do echo "$x"; done', '/tmp', vars)
+  assert.ok(!(rReadOnly.endState.localVars.get('x') || []).some(v => typeof v === 'symbol'), 'read-only loop variable must not be widened to INDET')
+})
+
+test('PR #4530 R17: G11 PowerShell bare variable case-insensitive lookup and binding fold while POSIX stays case-sensitive (M-WARN-1, M-WARN-2)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: false })
+  t.after(priv.stop)
+
+  const res = await priv.run('pwsh', { command: "$env:NOOP='1'; $P='../../../D'; $S='SH/bot/state.json'; Get-Content \"$p$s\"", workdir: priv.project })
+  assert.equal(res.ran, false, 'PowerShell $P/$p and $S/$s must resolve case-insensitively to protected state path: ' + JSON.stringify(res))
+  assert.match(res.error, /host state/)
+
+  const meta = privacyExports.expandShellExprVariantsWithMeta('$P-$p-$P-$p', { home: priv.home }, priv.project, new Map([['P', ['a', 'b', 'c']]]), 0, 4096, { powerShell: true })
+  assert.equal(meta.indeterminate, false, 'CI-folded binding key must not multiply $P/$p into >8 combinations')
+  assert.deepEqual(meta.values, ['a-a-a-a', 'b-b-b-b', 'c-c-c-c'])
+
+  // POSIX bare variables remain case-sensitive.
+  const posixMeta = privacyExports.expandShellExprVariantsWithMeta('$P-$p', { home: priv.home }, priv.project, new Map([['P', ['a']], ['p', ['b']]]), 0, 4096, { powerShell: false })
+  assert.deepEqual(posixMeta.values, ['a-b'])
+})
