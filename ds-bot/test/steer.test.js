@@ -1703,6 +1703,10 @@ test('createRuntime with pre-existing live agent: steerShellExecute defers until
   })
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     ...TEAM,
+    bots: {
+      ...TEAM.bots,
+      a: { ...TEAM.bots.a, model: 'local-codex-cli/default', appliedModel: 'local-codex-cli/default' },
+    },
     prefs: { backgroundAfterSec: 0.05 },
   }))
 

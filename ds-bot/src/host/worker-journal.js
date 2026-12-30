@@ -6,7 +6,8 @@ import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
 
 const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
 const finished = `json_extract(body, '$.finishedAt')`
-const pending = `status IN ('queued', 'starting', 'running', 'stopping', 'needs_input', 'blocked')`
+export const PENDING_WORKER_STATUSES = Object.freeze(new Set(['queued', 'starting', 'running', 'stopping', 'needs_input', 'blocked']))
+const pending = `status IN (${[...PENDING_WORKER_STATUSES].map(status => `'${status}'`).join(', ')})`
 const pageSize = 25
 // One Bot can fill half of the team slots. A single synthesis can therefore
 // cover four waves without producing an unbounded prompt or process burst.

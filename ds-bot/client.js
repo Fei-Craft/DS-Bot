@@ -67,36 +67,11 @@ var init_zh = __esm({
       "Follow-up message": "继续追问…",
       "Needs you": "等你处理",
       "Not sent": "未发送",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "将开启新对话段。任务交给独立的工作会话执行，聊天随时可用。",
-      "Starts a fresh part. The Bot does the work in the chat again.": "将开启新对话段。Bot 恢复在聊天里直接执行。",
-      "Work mode": "工作模式",
-      "Default work mode": "默认工作模式",
       "Execution history": "执行记录",
       "Worker reported": "执行方自述",
-      "Work directly": "直接执行",
-      Router: "路由模式",
-      "New Bots only": "仅对新建 Bot 生效",
-      "Switch 1 Bot": "切换 1 个 Bot",
-      "Switch {count} Bots": "切换 {count} 个 Bot",
-      "Apply to 1 Bot": "应用到 1 个 Bot",
-      "Apply to {count} Bots": "应用到 {count} 个 Bot",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "当前有 1 个模型 Bot 处于直接执行模式，切换后会为其对话开启新段。",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "当前有 {count} 个模型 Bot 处于直接执行模式，切换后会为其对话开启新段。",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "当前有 1 个模型 Bot 处于路由模式，切换后会为其对话开启新段。",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "当前有 {count} 个模型 Bot 处于路由模式，切换后会为其对话开启新段。",
-      "1 model Bot still works directly.": "有 1 个模型 Bot 仍处于直接执行模式。",
-      "{count} model Bots still work directly.": "有 {count} 个模型 Bot 仍处于直接执行模式。",
-      "1 model Bot still runs in Router mode.": "有 1 个模型 Bot 仍处于路由模式。",
-      "{count} model Bots still run in Router mode.": "有 {count} 个模型 Bot 仍处于路由模式。",
-      "Switched 1 Bot.": "已切换 1 个 Bot。",
-      "Switched {count} Bots.": "已切换 {count} 个 Bot。",
-      "Stopped because a newer work mode change took over.": "已有新的工作模式变更接管，本次切换已中止。",
-      "Switched 1 Bot before a newer work mode change took over.": "已切换 1 个 Bot，随后被新的工作模式变更接管。",
-      "Switched {count} Bots before a newer work mode change took over.": "已切换 {count} 个 Bot，随后被新的工作模式变更接管。",
-      "Skipped {detail}": "已跳过：{detail}",
-      "Confirm the work mode change in Settings": "请在设置中确认切换工作模式",
-      "Finish or stop active Workers before changing work mode": "请先完成或停止进行中的工作会话，再切换工作模式",
-      "Work mode change already in progress": "工作模式正在切换中",
+      "Model Bots always run in Router mode": "模型 Bot 统一运行在路由模式",
+      "Finish or stop active Workers before switching to a local agent": "请先完成或停止进行中的工作会话，再切换为本地 Agent",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "该 Bot 运行在本地 Agent 上，无法启动工作会话",
       "Unknown Bot work mode": "未知的 Bot 工作模式",
       "Worker model": "执行模型",
       "Same model as Bot": "跟随 Bot 的模型",
@@ -4820,36 +4795,11 @@ var init_ja = __esm({
       "Follow-up message": "続けて依頼…",
       "Needs you": "あなたの対応待ち",
       "Not sent": "未送信",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "新しいパートを開始します。作業セッションがタスクを行い、チャットはいつでも使えます。",
-      "Starts a fresh part. The Bot does the work in the chat again.": "新しいパートを開始します。Bot は再びチャット内で作業します。",
-      "Work mode": "作業モード",
-      "Default work mode": "デフォルト作業モード",
       "Execution history": "実行履歴",
       "Worker reported": "セッションの自己報告",
-      "Work directly": "直接実行",
-      Router: "ルーター",
-      "New Bots only": "新規 Bot のみ",
-      "Switch 1 Bot": "1 件の Bot を切り替え",
-      "Switch {count} Bots": "{count} 件の Bot を切り替え",
-      "Apply to 1 Bot": "1 件の Bot に適用",
-      "Apply to {count} Bots": "{count} 件の Bot に適用",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "1 件のモデル Bot が現在直接実行モードです。切り替えるとチャットで新しいパートを開始します。",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "{count} 件のモデル Bot が現在直接実行モードです。切り替えるとチャットで新しいパートを開始します。",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "1 件のモデル Bot が現在ルーターモードです。切り替えるとチャットで新しいパートを開始します。",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "{count} 件のモデル Bot が現在ルーターモードです。切り替えるとチャットで新しいパートを開始します。",
-      "1 model Bot still works directly.": "1 件のモデル Bot が直接実行のままです。",
-      "{count} model Bots still work directly.": "{count} 件のモデル Bot が直接実行のままです。",
-      "1 model Bot still runs in Router mode.": "1 件のモデル Bot がルーターモードのままです。",
-      "{count} model Bots still run in Router mode.": "{count} 件のモデル Bot がルーターモードのままです。",
-      "Switched 1 Bot.": "1 件の Bot を切り替えました。",
-      "Switched {count} Bots.": "{count} 件の Bot を切り替えました。",
-      "Stopped because a newer work mode change took over.": "新しい作業モード変更が開始されたため中断しました。",
-      "Switched 1 Bot before a newer work mode change took over.": "1 件の Bot を切り替えた後、新しい作業モード変更に引き継がれました。",
-      "Switched {count} Bots before a newer work mode change took over.": "{count} 件の Bot を切り替えた後、新しい作業モード変更に引き継がれました。",
-      "Skipped {detail}": "スキップ：{detail}",
-      "Confirm the work mode change in Settings": "設定で作業モードの変更を確認してください",
-      "Finish or stop active Workers before changing work mode": "作業モードを切り替える前に、実行中の作業セッションを完了または停止してください",
-      "Work mode change already in progress": "作業モードの切り替えが進行中です",
+      "Model Bots always run in Router mode": "モデル Bot は常にルーターモードで動作します",
+      "Finish or stop active Workers before switching to a local agent": "ローカルエージェントに切り替える前に、実行中の作業セッションを完了または停止してください",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "この Bot はローカルエージェントで動作しているため、作業セッションを起動できません",
       "Unknown Bot work mode": "不明な Bot 作業モードです",
       "Worker model": "実行モデル",
       "Same model as Bot": "Bot と同じモデル",
@@ -9978,36 +9928,11 @@ var init_ko = __esm({
       "Follow-up message": "이어서 요청…",
       "Needs you": "내 확인 필요",
       "Not sent": "보내지 않음",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "새 파트를 시작합니다. 작업 세션이 일을 처리하고 채팅은 계속 쓸 수 있습니다.",
-      "Starts a fresh part. The Bot does the work in the chat again.": "새 파트를 시작합니다. Bot이 다시 채팅에서 직접 작업합니다.",
-      "Work mode": "작업 모드",
-      "Default work mode": "기본 작업 모드",
       "Execution history": "실행 기록",
       "Worker reported": "세션 자체 보고",
-      "Work directly": "직접 실행",
-      Router: "라우터",
-      "New Bots only": "새 Bot에만 적용",
-      "Switch 1 Bot": "Bot 1개 전환",
-      "Switch {count} Bots": "Bot {count}개 전환",
-      "Apply to 1 Bot": "Bot 1개에 적용",
-      "Apply to {count} Bots": "Bot {count}개에 적용",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "모델 Bot 1개가 현재 직접 실행 모드입니다. 전환하면 대화에서 새 파트를 시작합니다.",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "모델 Bot {count}개가 현재 직접 실행 모드입니다. 전환하면 대화에서 새 파트를 시작합니다.",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "모델 Bot 1개가 현재 라우터 모드입니다. 전환하면 대화에서 새 파트를 시작합니다.",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "모델 Bot {count}개가 현재 라우터 모드입니다. 전환하면 대화에서 새 파트를 시작합니다.",
-      "1 model Bot still works directly.": "모델 Bot 1개가 아직 직접 실행 모드입니다.",
-      "{count} model Bots still work directly.": "모델 Bot {count}개가 아직 직접 실행 모드입니다.",
-      "1 model Bot still runs in Router mode.": "모델 Bot 1개가 아직 라우터 모드입니다.",
-      "{count} model Bots still run in Router mode.": "모델 Bot {count}개가 아직 라우터 모드입니다.",
-      "Switched 1 Bot.": "Bot 1개를 전환했습니다.",
-      "Switched {count} Bots.": "Bot {count}개를 전환했습니다.",
-      "Stopped because a newer work mode change took over.": "새 작업 모드 변경이 시작되어 중단되었습니다.",
-      "Switched 1 Bot before a newer work mode change took over.": "Bot 1개를 전환한 뒤 새 작업 모드 변경으로 넘어갔습니다.",
-      "Switched {count} Bots before a newer work mode change took over.": "Bot {count}개를 전환한 뒤 새 작업 모드 변경으로 넘어갔습니다.",
-      "Skipped {detail}": "건너뜀: {detail}",
-      "Confirm the work mode change in Settings": "설정에서 작업 모드 전환을 확인하세요",
-      "Finish or stop active Workers before changing work mode": "작업 모드를 전환하기 전에 진행 중인 작업 세션을 완료하거나 중지하세요",
-      "Work mode change already in progress": "작업 모드 전환이 이미 진행 중입니다",
+      "Model Bots always run in Router mode": "모델 Bot은 항상 라우터 모드로 실행됩니다",
+      "Finish or stop active Workers before switching to a local agent": "로컬 에이전트로 전환하기 전에 진행 중인 작업 세션을 완료하거나 중지하세요",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "이 Bot은 로컬 에이전트로 실행되어 작업 세션을 시작할 수 없습니다",
       "Unknown Bot work mode": "알 수 없는 Bot 작업 모드입니다",
       "Worker model": "실행 모델",
       "Same model as Bot": "Bot과 같은 모델",
@@ -15181,36 +15106,11 @@ var init_es = __esm({
       "Follow-up message": "Seguir preguntando…",
       "Needs you": "Te necesita",
       "Not sent": "No enviado",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "Inicia una parte nueva. Las sesiones de trabajo hacen las tareas y el chat queda libre.",
-      "Starts a fresh part. The Bot does the work in the chat again.": "Inicia una parte nueva. El Bot vuelve a trabajar en el chat.",
-      "Work mode": "Modo de trabajo",
-      "Default work mode": "Modo de trabajo predeterminado",
       "Execution history": "Historial de ejecución",
       "Worker reported": "Según la sesión",
-      "Work directly": "Ejecución directa",
-      Router: "Enrutador",
-      "New Bots only": "Solo nuevos Bots",
-      "Switch 1 Bot": "Cambiar 1 Bot",
-      "Switch {count} Bots": "Cambiar {count} Bots",
-      "Apply to 1 Bot": "Aplicar a 1 Bot",
-      "Apply to {count} Bots": "Aplicar a {count} Bots",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "1 Bot de modelo usa actualmente ejecución directa. Cambiar inicia una parte nueva en sus chats.",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "{count} Bots de modelo usan actualmente ejecución directa. Cambiar inicia una parte nueva en sus chats.",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "1 Bot de modelo usa actualmente modo enrutador. Cambiar inicia una parte nueva en sus chats.",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "{count} Bots de modelo usan actualmente modo enrutador. Cambiar inicia una parte nueva en sus chats.",
-      "1 model Bot still works directly.": "1 Bot de modelo sigue en ejecución directa.",
-      "{count} model Bots still work directly.": "{count} Bots de modelo siguen en ejecución directa.",
-      "1 model Bot still runs in Router mode.": "1 Bot de modelo sigue en modo enrutador.",
-      "{count} model Bots still run in Router mode.": "{count} Bots de modelo siguen en modo enrutador.",
-      "Switched 1 Bot.": "Se cambió 1 Bot.",
-      "Switched {count} Bots.": "Se cambiaron {count} Bots.",
-      "Stopped because a newer work mode change took over.": "Detenido porque un cambio más reciente de modo de trabajo tomó el relevo.",
-      "Switched 1 Bot before a newer work mode change took over.": "Se cambió 1 Bot antes de que un cambio más reciente de modo de trabajo tomara el relevo.",
-      "Switched {count} Bots before a newer work mode change took over.": "Se cambiaron {count} Bots antes de que un cambio más reciente de modo de trabajo tomara el relevo.",
-      "Skipped {detail}": "Omitidos: {detail}",
-      "Confirm the work mode change in Settings": "Confirma el cambio de modo de trabajo en Ajustes",
-      "Finish or stop active Workers before changing work mode": "Termina o detén las sesiones de trabajo activas antes de cambiar el modo de trabajo",
-      "Work mode change already in progress": "Ya hay un cambio de modo de trabajo en curso",
+      "Model Bots always run in Router mode": "Los Bots de modelo siempre funcionan en modo Enrutador",
+      "Finish or stop active Workers before switching to a local agent": "Termina o detén las sesiones de trabajo activas antes de cambiar a un agente local",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "Este Bot usa un agente local y no puede ejecutar sesiones de trabajo",
       "Unknown Bot work mode": "Modo de trabajo de Bot desconocido",
       "Worker model": "Modelo de ejecución",
       "Same model as Bot": "Mismo modelo que el Bot",
@@ -20384,36 +20284,11 @@ var init_fr = __esm({
       "Follow-up message": "Poursuivre…",
       "Needs you": "À vous",
       "Not sent": "Non envoyé",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "Démarre une nouvelle partie. Les sessions de travail font les tâches et le chat reste libre.",
-      "Starts a fresh part. The Bot does the work in the chat again.": "Démarre une nouvelle partie. Le Bot travaille à nouveau dans le chat.",
-      "Work mode": "Mode de travail",
-      "Default work mode": "Mode de travail par défaut",
       "Execution history": "Historique d’exécution",
       "Worker reported": "Selon la session",
-      "Work directly": "Exécution directe",
-      Router: "Routeur",
-      "New Bots only": "Nouveaux Bots uniquement",
-      "Switch 1 Bot": "Basculer 1 Bot",
-      "Switch {count} Bots": "Basculer {count} Bots",
-      "Apply to 1 Bot": "Appliquer à 1 Bot",
-      "Apply to {count} Bots": "Appliquer à {count} Bots",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "1 Bot modèle fonctionne actuellement en exécution directe. Le changement démarre une nouvelle partie dans ses discussions.",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "{count} Bots modèle fonctionnent actuellement en exécution directe. Le changement démarre une nouvelle partie dans leurs discussions.",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "1 Bot modèle fonctionne actuellement en mode Routeur. Le changement démarre une nouvelle partie dans ses discussions.",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "{count} Bots modèle fonctionnent actuellement en mode Routeur. Le changement démarre une nouvelle partie dans leurs discussions.",
-      "1 model Bot still works directly.": "1 Bot modèle fonctionne encore en exécution directe.",
-      "{count} model Bots still work directly.": "{count} Bots modèle fonctionnent encore en exécution directe.",
-      "1 model Bot still runs in Router mode.": "1 Bot modèle fonctionne encore en mode Routeur.",
-      "{count} model Bots still run in Router mode.": "{count} Bots modèle fonctionnent encore en mode Routeur.",
-      "Switched 1 Bot.": "1 Bot basculé.",
-      "Switched {count} Bots.": "{count} Bots basculés.",
-      "Stopped because a newer work mode change took over.": "Interrompu car un changement de mode de travail plus récent a pris le relais.",
-      "Switched 1 Bot before a newer work mode change took over.": "1 Bot basculé avant qu’un changement de mode de travail plus récent prenne le relais.",
-      "Switched {count} Bots before a newer work mode change took over.": "{count} Bots basculés avant qu’un changement de mode de travail plus récent prenne le relais.",
-      "Skipped {detail}": "Ignoré : {detail}",
-      "Confirm the work mode change in Settings": "Confirmez le changement de mode de travail dans les réglages",
-      "Finish or stop active Workers before changing work mode": "Terminez ou arrêtez les sessions de travail actives avant de changer le mode de travail",
-      "Work mode change already in progress": "Changement de mode de travail déjà en cours",
+      "Model Bots always run in Router mode": "Les Bots modèle fonctionnent toujours en mode Routeur",
+      "Finish or stop active Workers before switching to a local agent": "Terminez ou arrêtez les sessions de travail actives avant de passer à un agent local",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "Ce Bot utilise un agent local et ne peut pas lancer de sessions de travail",
       "Unknown Bot work mode": "Mode de travail de Bot inconnu",
       "Worker model": "Modèle d’exécution",
       "Same model as Bot": "Même modèle que le Bot",
@@ -25542,36 +25417,11 @@ var init_de = __esm({
       "Follow-up message": "Nachfrage…",
       "Needs you": "Braucht dich",
       "Not sent": "Nicht gesendet",
-      "Starts a fresh part. The chat stays free while Worker Sessions do the work.": "Startet einen neuen Abschnitt. Arbeitssitzungen erledigen die Aufgaben, der Chat bleibt frei.",
-      "Starts a fresh part. The Bot does the work in the chat again.": "Startet einen neuen Abschnitt. Der Bot arbeitet wieder direkt im Chat.",
-      "Work mode": "Arbeitsmodus",
-      "Default work mode": "Standard-Arbeitsmodus",
       "Execution history": "Ausführungsverlauf",
       "Worker reported": "Eigenangabe",
-      "Work directly": "Direkt ausführen",
-      Router: "Router",
-      "New Bots only": "Nur neue Bots",
-      "Switch 1 Bot": "1 Bot umstellen",
-      "Switch {count} Bots": "{count} Bots umstellen",
-      "Apply to 1 Bot": "Auf 1 Bot anwenden",
-      "Apply to {count} Bots": "Auf {count} Bots anwenden",
-      "1 model Bot currently works directly. Switching starts a fresh part in its chats.": "1 Modell-Bot führt derzeit direkt aus. Beim Umstellen startet in seinen Chats ein neuer Abschnitt.",
-      "{count} model Bots currently work directly. Switching starts a fresh part in their chats.": "{count} Modell-Bots führen derzeit direkt aus. Beim Umstellen startet in ihren Chats ein neuer Abschnitt.",
-      "1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.": "1 Modell-Bot läuft derzeit im Router-Modus. Beim Umstellen startet in seinen Chats ein neuer Abschnitt.",
-      "{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.": "{count} Modell-Bots laufen derzeit im Router-Modus. Beim Umstellen startet in ihren Chats ein neuer Abschnitt.",
-      "1 model Bot still works directly.": "1 Modell-Bot führt noch direkt aus.",
-      "{count} model Bots still work directly.": "{count} Modell-Bots führen noch direkt aus.",
-      "1 model Bot still runs in Router mode.": "1 Modell-Bot läuft noch im Router-Modus.",
-      "{count} model Bots still run in Router mode.": "{count} Modell-Bots laufen noch im Router-Modus.",
-      "Switched 1 Bot.": "1 Bot umgestellt.",
-      "Switched {count} Bots.": "{count} Bots umgestellt.",
-      "Stopped because a newer work mode change took over.": "Gestoppt, da eine neuere Änderung des Arbeitsmodus übernommen hat.",
-      "Switched 1 Bot before a newer work mode change took over.": "1 Bot umgestellt, bevor eine neuere Änderung des Arbeitsmodus übernahm.",
-      "Switched {count} Bots before a newer work mode change took over.": "{count} Bots umgestellt, bevor eine neuere Änderung des Arbeitsmodus übernahm.",
-      "Skipped {detail}": "Übersprungen: {detail}",
-      "Confirm the work mode change in Settings": "Bestätige den Wechsel des Arbeitsmodus in den Einstellungen",
-      "Finish or stop active Workers before changing work mode": "Beende oder stoppe laufende Arbeitssitzungen vor dem Wechsel des Arbeitsmodus",
-      "Work mode change already in progress": "Wechsel des Arbeitsmodus läuft bereits",
+      "Model Bots always run in Router mode": "Modell-Bots laufen immer im Router-Modus",
+      "Finish or stop active Workers before switching to a local agent": "Beende oder stoppe laufende Arbeitssitzungen vor dem Wechsel zu einem lokalen Agenten",
+      "This Bot runs on a local agent and cannot run Worker Sessions": "Dieser Bot läuft auf einem lokalen Agenten und kann keine Arbeitssitzungen starten",
       "Unknown Bot work mode": "Unbekannter Bot-Arbeitsmodus",
       "Worker model": "Ausführungsmodell",
       "Same model as Bot": "Modell des Bots",
@@ -36450,7 +36300,6 @@ var CACHED_PREF_KEYS = [
   "thinking",
   "defaultBotModel",
   "defaultBotPreset",
-  "defaultWorkMode",
   "enterToSend",
   "runningEnter",
   "settingsExpanded"
@@ -44118,7 +43967,6 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteAvatar: (id) => call2("avatar-delete", { id }),
     createRoom: (members, options = {}) => after(call2("create-room", { members, ...options })),
     updateBot: (id, patch) => after(call2("update-bot", { id, ...patch })),
-    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call2("set-all-work-mode", { workMode, changeWorkMode })),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
       const worker = await after(call2("worker-start", { botId, ...order }));
@@ -48524,6 +48372,11 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-section .bt-model-trigger[data-wide]:hover,.bt-create-section .bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover)}
 .bt-create-section .bt-seg{width:100%}
 .bt-create-section .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
+.bt-create-adv{display:flex;flex-direction:column;padding-top:2px;border-top:.5px solid var(--bt-line)}
+.bt-create-adv-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 0 0;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;transition:color .14s ease}
+.bt-create-adv-toggle:hover,.bt-create-adv-toggle[aria-expanded=true]{color:var(--bt-ink)}
+.bt-create-adv-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
+.bt-create-adv-body{display:flex;flex-direction:column;gap:14px;padding-top:12px}
 .bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 @media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
 .bt-create-preview{display:flex;flex-direction:column;align-items:center;gap:10px}
@@ -82567,29 +82420,9 @@ function executorOptions(roster, localAgents, extraRefs = []) {
   if (customOptions.length > 0) groups.push({ group: t("Saved"), options: customOptions });
   return groups;
 }
-function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
-  const [pending, setPending] = (0, import_react62.useState)();
-  const [saving, setSaving] = (0, import_react62.useState)(false);
-  const router = mode === "router";
-  const pick2 = (workerModel) => change({ workerModel });
-  const confirm = async () => {
-    setSaving(true);
-    try {
-      await change({ workMode: pending, changeWorkMode: true });
-    } finally {
-      setSaving(false);
-      setPending(void 0);
-    }
-  };
-  const modes = (0, import_react62.createElement)(Choice, {
-    label: t("Work mode"),
-    className: existing ? "bt-wk-modes" : void 0,
-    value: pending ?? mode ?? "direct",
-    disabled: disabled || saving,
-    options: [["direct", "Work directly"], ["router", "Router"]],
-    pick: (workMode) => existing ? setPending(workMode === (mode ?? "direct") ? void 0 : workMode) : change({ workMode })
-  });
-  const models2 = router && !pending ? (0, import_react62.createElement)(ModelMenu, {
+function WorkerModelPicker({ model, actions, roster, disabled, onPick, portalRef, wide = false }) {
+  const teamDefault = roster.prefs?.workerConfig?.defaultModel;
+  return (0, import_react62.createElement)(ModelMenu, {
     bot: { id: "worker-model", name: t("Worker model"), model },
     roster,
     actions,
@@ -82597,43 +82430,13 @@ function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, e
     allowEngineSwitch: true,
     withEfforts: false,
     portalRef,
-    wide: !existing,
-    unsetLabel: roster.prefs?.workerConfig?.defaultModel ? workerModelLabel(roster.prefs.workerConfig.defaultModel, roster) : t("Same model as Bot"),
-    onPick: pick2,
+    wide,
+    unsetLabel: teamDefault ? workerModelLabel(teamDefault, roster) : t("Same model as Bot"),
+    onPick,
     onStageEngineSwitch: (staged) => {
-      if (staged) pick2(staged.target);
+      if (staged) onPick(staged.target);
     }
-  }) : null;
-  if (!existing) {
-    return (0, import_react62.createElement)(
-      import_react62.Fragment,
-      null,
-      (0, import_react62.createElement)("div", { className: "bt-field" }, (0, import_react62.createElement)("span", { className: "bt-field-label" }, t("Work mode")), modes),
-      models2 ? (0, import_react62.createElement)("div", { className: "bt-field" }, (0, import_react62.createElement)("span", { className: "bt-field-label" }, t("Worker model")), models2) : null
-    );
-  }
-  return (0, import_react62.createElement)(
-    import_react62.Fragment,
-    null,
-    (0, import_react62.createElement)("div", { className: "bt-set-row bt-bs-row", "data-work-mode": mode ?? "direct" }, modes),
-    pending ? (0, import_react62.createElement)(
-      "div",
-      { className: "bt-set-row bt-bs-row", "data-work-mode-confirm": pending },
-      (0, import_react62.createElement)("span", { className: "bt-set-copy" }, (0, import_react62.createElement)("span", { className: "bt-set-hint" }, pending === "router" ? t("Starts a fresh part. The chat stays free while Worker Sessions do the work.") : t("Starts a fresh part. The Bot does the work in the chat again."))),
-      (0, import_react62.createElement)(
-        "div",
-        { className: "bt-actions" },
-        (0, import_react62.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setPending(void 0) }, t("Cancel")),
-        (0, import_react62.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: disabled || saving, onClick: confirm }, t("Confirm"))
-      )
-    ) : null,
-    models2 ? (0, import_react62.createElement)(
-      "div",
-      { className: "bt-set-row bt-bs-row" },
-      (0, import_react62.createElement)("span", { className: "bt-set-copy" }, (0, import_react62.createElement)("span", { className: "bt-bs-label" }, t("Worker model"))),
-      models2
-    ) : null
-  );
+  });
 }
 
 // src/client/approval-settings.js
@@ -82714,7 +82517,7 @@ function modelHint(bot, roster) {
   if (bot.appliedModel && bot.appliedModel === bot.model) return "";
   return t("Applies from the next message.");
 }
-function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingCard, disabled = false, hint, drawer = false }) {
+function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingCard, disabled = false, hint, drawer = false, onWorkerModel }) {
   const [staged, setStaged] = (0, import_react65.useState)(null);
   const [confirming, setConfirming] = (0, import_react65.useState)(false);
   const confirmGenRef = (0, import_react65.useRef)(0);
@@ -82745,7 +82548,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
     actions,
     run: run2,
     disabled: disabled || confirming,
-    allowEngineSwitch: bot.workMode !== "router",
+    allowEngineSwitch: true,
     onStageEngineSwitch: (next) => {
       if (!confirming) setStaged(next ?? null);
     }
@@ -82786,7 +82589,23 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
           onCancel: () => setStaged(null)
         })
       ) : null
-    )
+    ),
+    !currentEngine && !open && typeof onWorkerModel === "function" ? (0, import_react65.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row", "data-worker-model-row": "" },
+      (0, import_react65.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react65.createElement)("span", { className: "bt-bs-label" }, t("Worker model"))
+      ),
+      (0, import_react65.createElement)(WorkerModelPicker, {
+        model: bot.workerModel,
+        actions,
+        roster,
+        disabled: disabled || confirming,
+        onPick: onWorkerModel
+      })
+    ) : null
   );
 }
 function ShapeRing({ shape, size }) {
@@ -82949,6 +82768,25 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const [confirming, setConfirming] = (0, import_react65.useState)(false);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [savingPreset, setSavingPreset] = (0, import_react65.useState)(false);
+  const [advancedOpen, setAdvancedOpen] = (0, import_react65.useState)(false);
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react65.useState)(false);
+  const presetHasError = Boolean(presetError || presetState(bot.agentPreset, presets, dsBotDefault).error);
+  (0, import_react65.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [bot.id, presetHasError]);
+  (0, import_react65.useEffect)(() => {
+    setAdvancedOpen(false);
+  }, [bot.id]);
+  const showAdvanced = advancedOpen || presetHasError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (presetHasError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   const closeEditor = (0, import_react65.useCallback)(() => setEditing(false), []);
   (0, import_react65.useEffect)(() => {
     if (!confirming) return void 0;
@@ -83011,39 +82849,17 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react65.createElement)(Row, { label: t("Name") }, (0, import_react65.createElement)(InlineText, { label: t("Name"), value: bot.name, placeholder: "Bob", required: true, maxLength: 40, disabled: readOnly, onSave: (name) => save({ name }) })),
       (0, import_react65.createElement)(Row, { label: t("Label") }, (0, import_react65.createElement)(InlineText, { label: t("Label"), value: bot.role, placeholder: t("Research, admin…"), maxLength: 24, disabled: readOnly, onSave: (role) => save({ role }) }))
     ),
-    (0, import_react65.createElement)(RunModeCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly, hint: modelNote, drawer }),
-    !botEngineOf(bot) ? (0, import_react65.createElement)(
-      SettingCard,
-      { title: t("Work mode") },
-      (0, import_react65.createElement)(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })
-    ) : null,
-    !botEngineOf(bot) ? (0, import_react65.createElement)(
-      SettingCard,
-      { title: t("Agent preset") },
-      (0, import_react65.createElement)(
-        "div",
-        { className: "bt-set-row bt-bs-row" },
-        (0, import_react65.createElement)(
-          "span",
-          { className: "bt-set-copy" },
-          (0, import_react65.createElement)("span", { className: "bt-bs-label" }, t("Agent preset")),
-          (0, import_react65.createElement)("span", {
-            className: "bt-set-hint",
-            "data-error": presetError || presetState(bot.agentPreset, presets, dsBotDefault).error || void 0,
-            role: presetError || presetState(bot.agentPreset, presets, dsBotDefault).error ? "alert" : void 0
-          }, presetHint(bot, presets, presetError, dsBotDefault))
-        ),
-        (0, import_react65.createElement)(AgentPresetMenu, {
-          value: bot.agentPreset,
-          presets,
-          dsBotDefault,
-          error: presetError,
-          onRefresh: refreshPresets,
-          disabled: readOnly || savingPreset,
-          onPick: savePreset
-        })
-      )
-    ) : null,
+    (0, import_react65.createElement)(RunModeCard, {
+      bot,
+      roster,
+      actions,
+      run: run2,
+      Card: SettingCard,
+      disabled: readOnly,
+      hint: modelNote,
+      drawer,
+      onWorkerModel: !botEngineOf(bot) ? ((workerModel) => save({ workerModel })) : void 0
+    }),
     (0, import_react65.createElement)(BotConnectors, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react65.createElement)(
       SettingCard,
@@ -83127,6 +82943,49 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react65.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned })) }),
       isMainBot2 ? null : (0, import_react65.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden })) })
     ),
+    !botEngineOf(bot) ? (0, import_react65.createElement)(
+      SettingCard,
+      null,
+      (0, import_react65.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-set-row bt-bs-row bt-set-collapse",
+          "aria-expanded": showAdvanced,
+          "data-bot-advanced": "",
+          onClick: toggleAdvanced
+        },
+        (0, import_react65.createElement)(
+          "span",
+          { className: "bt-set-copy" },
+          (0, import_react65.createElement)("span", { className: "bt-set-collapse-title" }, t("Advanced"))
+        ),
+        (0, import_react65.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": showAdvanced || void 0 }, (0, import_react65.createElement)(ChevronDownIcon))
+      ),
+      (0, import_react65.createElement)(Collapse, { open: showAdvanced }, showAdvanced ? (0, import_react65.createElement)(
+        "div",
+        { className: "bt-set-row bt-bs-row" },
+        (0, import_react65.createElement)(
+          "span",
+          { className: "bt-set-copy" },
+          (0, import_react65.createElement)("span", { className: "bt-bs-label" }, t("Agent preset")),
+          (0, import_react65.createElement)("span", {
+            className: "bt-set-hint",
+            "data-error": presetHasError || void 0,
+            role: presetHasError ? "alert" : void 0
+          }, presetHint(bot, presets, presetError, dsBotDefault))
+        ),
+        (0, import_react65.createElement)(AgentPresetMenu, {
+          value: bot.agentPreset,
+          presets,
+          dsBotDefault,
+          error: presetError,
+          onRefresh: refreshPresets,
+          disabled: readOnly || savingPreset,
+          onPick: savePreset
+        })
+      ) : null)
+    ) : null,
     (0, import_react65.createElement)(
       SettingCard,
       { title: t("Manage") },
@@ -94844,7 +94703,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
     groups.push([[t("Sign in to DeepSeek"), SignInIcon, () => actions.signIn()]]);
   }
   const confirmLabel = confirm === "cloud" ? t("Sign out") : accountT("signOut");
-  const confirmText2 = confirm === "cloud" ? t("Sign out of your DS Bot account?") : accountT(confirm === "running" ? "signOutRunningDescription" : confirm === "unknown" ? "signOutUnknownDescription" : "signOutDescription");
+  const confirmText = confirm === "cloud" ? t("Sign out of your DS Bot account?") : accountT(confirm === "running" ? "signOutRunningDescription" : confirm === "unknown" ? "signOutUnknownDescription" : "signOutDescription");
   return (0, import_react79.createElement)(
     import_react79.Fragment,
     null,
@@ -94859,7 +94718,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
       confirm !== null ? (0, import_react79.createElement)(
         Dialog,
         { variant: "inline", role: "alertdialog", label: confirmLabel, className: "bt-confirm", dismiss: "none" },
-        (0, import_react79.createElement)("p", { className: "bt-confirm-text" }, confirmText2),
+        (0, import_react79.createElement)("p", { className: "bt-confirm-text" }, confirmText),
         signOutError !== "" ? (0, import_react79.createElement)("p", { className: "bt-confirm-error", role: "alert" }, signOutError) : null,
         (0, import_react79.createElement)(
           "div",
@@ -101683,9 +101542,9 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [library, setLibrary] = (0, import_react93.useState)(false);
   const [name, setName] = (0, import_react93.useState)(start?.name ?? "");
   const [mode, setMode] = (0, import_react93.useState)("model");
-  const defaultWorkMode = roster.prefs?.defaultWorkMode === "router" ? "router" : "direct";
-  const [routing, setRouting] = (0, import_react93.useState)({});
-  const workMode = routing.workMode ?? defaultWorkMode;
+  const [workerModel, setWorkerModel] = (0, import_react93.useState)(void 0);
+  const [advancedOpen, setAdvancedOpen] = (0, import_react93.useState)(false);
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react93.useState)(false);
   const [model, setModel] = (0, import_react93.useState)(() => startModel(roster));
   const [agentModel, setAgentModel] = (0, import_react93.useState)("");
   const [ownLook, setOwnLook] = (0, import_react93.useState)(false);
@@ -101727,8 +101586,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
-      const workPatch = local ? null : routing.workMode !== void 0 ? routing.workMode === "router" ? { workMode: "router", ...routing.workerModel ? { workerModel: routing.workerModel } : {} } : { workMode: "direct" } : workMode === "router" && routing.workerModel ? { workMode: "router", workerModel: routing.workerModel } : null;
-      const bot = await actions.createBot(workPatch ? { ...payload, ...workPatch } : payload);
+      const bot = await actions.createBot(!local && workerModel ? { ...payload, workerModel } : payload);
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -101756,6 +101614,19 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
+  (0, import_react93.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [createPresetError]);
+  const showAdvanced = advancedOpen || createPresetError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (createPresetError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
@@ -101896,21 +101767,38 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
         !chosen ? (0, import_react93.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
       ) : null,
-      !local ? (0, import_react93.createElement)(WorkMode, {
-        mode: workMode,
-        model: routing.workerModel,
-        actions,
-        roster,
-        portalRef,
-        disabled: busy,
-        change: (patch) => setRouting((prev) => ({ ...prev, ...patch }))
-      }) : null,
       !local ? (0, import_react93.createElement)(
         "div",
-        { className: "bt-field" },
-        (0, import_react93.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
-        (0, import_react93.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-        createPresetNote ? (0, import_react93.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+        { className: "bt-create-adv" },
+        (0, import_react93.createElement)(
+          "button",
+          {
+            type: "button",
+            className: "bt-create-adv-toggle",
+            "aria-expanded": showAdvanced,
+            "data-create-advanced": "",
+            onClick: toggleAdvanced
+          },
+          (0, import_react93.createElement)("span", null, t("Advanced")),
+          (0, import_react93.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": showAdvanced || void 0 }, (0, import_react93.createElement)(ChevronDownIcon))
+        ),
+        (0, import_react93.createElement)(Collapse, { open: showAdvanced }, showAdvanced ? (0, import_react93.createElement)(
+          "div",
+          { className: "bt-create-adv-body" },
+          (0, import_react93.createElement)(
+            "div",
+            { className: "bt-field" },
+            (0, import_react93.createElement)("span", { className: "bt-field-label" }, t("Worker model")),
+            (0, import_react93.createElement)(WorkerModelPicker, { model: workerModel, actions, roster, portalRef, wide: true, disabled: busy, onPick: (ref) => setWorkerModel(ref || void 0) })
+          ),
+          (0, import_react93.createElement)(
+            "div",
+            { className: "bt-field" },
+            (0, import_react93.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
+            (0, import_react93.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+            createPresetNote ? (0, import_react93.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+          )
+        ) : null)
       ) : null
     ),
     error ? (0, import_react93.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
@@ -118493,126 +118381,12 @@ function VoiceSettingsPage({ roster, actions, run: run2, Section: Section2, Row:
 var import_react116 = require("react");
 init_i18n();
 var PROFILE_ID_RE2 = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-var workModeOf = (bot) => bot?.workMode === "router" ? "router" : "direct";
-var isSwitchableTo = (bot, targetMode) => {
-  if (botEngineOf(bot)) return false;
-  if (targetMode === "router" && !(bot?.model ?? bot?.appliedModel)) return false;
-  return workModeOf(bot) !== targetMode;
-};
-function confirmText(mode, count) {
-  if (mode === "router") {
-    return count === 1 ? t("1 model Bot currently works directly. Switching starts a fresh part in its chats.") : t("{count} model Bots currently work directly. Switching starts a fresh part in their chats.", { count });
-  }
-  return count === 1 ? t("1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.") : t("{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.", { count });
-}
-function mismatchText(mode, count) {
-  if (mode === "router") {
-    return count === 1 ? t("1 model Bot still works directly.") : t("{count} model Bots still work directly.", { count });
-  }
-  return count === 1 ? t("1 model Bot still runs in Router mode.") : t("{count} model Bots still run in Router mode.", { count });
-}
-var switchLabel = (count) => count === 1 ? t("Switch 1 Bot") : t("Switch {count} Bots", { count });
-var applyLabel = (count) => count === 1 ? t("Apply to 1 Bot") : t("Apply to {count} Bots", { count });
-var switchedText = (count) => count === 1 ? t("Switched 1 Bot.") : t("Switched {count} Bots.", { count });
-var supersededText = (count) => count > 0 ? count === 1 ? t("Switched 1 Bot before a newer work mode change took over.") : t("Switched {count} Bots before a newer work mode change took over.", { count }) : t("Stopped because a newer work mode change took over.");
-function skippedText(skipped) {
-  const names2 = skipped.map((item) => item.name);
-  const reasons = [...new Set(skipped.map((item) => hostText(item.reason || "")).filter(Boolean))];
-  const detail = reasons.length === 1 ? `${names2.join(", ")} — ${reasons[0]}` : skipped.map((item) => item.reason ? `${item.name} (${hostText(item.reason)})` : item.name).join(", ");
-  return t("Skipped {detail}", { detail });
-}
 function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) {
   const cfg = roster?.prefs?.workerConfig ?? {};
-  const defaultWorkMode = roster?.prefs?.defaultWorkMode === "router" ? "router" : "direct";
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
   const localAgents = useLocalAgents(true);
   const [editing, setEditing] = (0, import_react116.useState)(null);
   const [saving, setSaving] = (0, import_react116.useState)(false);
-  const [pendingMode, setPendingMode] = (0, import_react116.useState)(null);
-  const [savingMode, setSavingMode] = (0, import_react116.useState)(false);
-  const [modeError, setModeError] = (0, import_react116.useState)("");
-  const [modeResult, setModeResult] = (0, import_react116.useState)(null);
-  const lastPending = (0, import_react116.useRef)(null);
-  const lastPendingCount = (0, import_react116.useRef)(0);
-  const activePendingRef = (0, import_react116.useRef)(null);
-  const bots = (0, import_react116.useMemo)(() => roster?.bots ?? [], [roster?.bots]);
-  const differing = (0, import_react116.useMemo)(
-    () => bots.filter((bot) => isSwitchableTo(bot, defaultWorkMode)),
-    [bots, defaultWorkMode]
-  );
-  const pendingDiffering = (0, import_react116.useMemo)(
-    () => pendingMode ? bots.filter((bot) => isSwitchableTo(bot, pendingMode.mode)) : [],
-    [bots, pendingMode]
-  );
-  const activePending = !pendingMode ? null : savingMode ? pendingMode : pendingMode.changeDefault ? pendingMode.mode === defaultWorkMode ? null : pendingMode : pendingMode.mode === defaultWorkMode && pendingDiffering.length > 0 ? pendingMode : null;
-  activePendingRef.current = activePending;
-  (0, import_react116.useEffect)(() => {
-    if (!savingMode && pendingMode && !activePending) setPendingMode(null);
-  }, [savingMode, pendingMode, activePending]);
-  const confirmOpen = Boolean(activePending);
-  if (confirmOpen) {
-    lastPending.current = activePending;
-    lastPendingCount.current = pendingDiffering.length;
-  }
-  const shownPending = confirmOpen ? activePending : lastPending.current;
-  const shownCount = confirmOpen ? pendingDiffering.length : lastPendingCount.current;
-  const stagedMode = confirmOpen && (activePending.changeDefault || savingMode) ? activePending.mode : defaultWorkMode;
-  const saveDefaultOnly = async (targetMode) => {
-    if (readOnly || savingMode) return false;
-    setSavingMode(true);
-    setModeError("");
-    try {
-      await actions.setPrefs({ defaultWorkMode: targetMode });
-      setPendingMode(null);
-      return true;
-    } catch (failure) {
-      setModeError(failure?.message ?? String(failure));
-      return false;
-    } finally {
-      setSavingMode(false);
-    }
-  };
-  const pickWorkMode = (nextMode) => {
-    if (readOnly || savingMode) return;
-    setModeError("");
-    setModeResult(null);
-    if (nextMode === defaultWorkMode) {
-      setPendingMode(null);
-      return;
-    }
-    const toSwitch = bots.filter((bot) => isSwitchableTo(bot, nextMode));
-    if (toSwitch.length === 0 || typeof actions?.setAllWorkMode !== "function") {
-      setPendingMode(null);
-      void saveDefaultOnly(nextMode);
-      return;
-    }
-    setPendingMode({ mode: nextMode, changeDefault: true });
-  };
-  const switchExisting = async (target) => {
-    if (readOnly || savingMode || !target || activePendingRef.current?.mode !== target.mode) return;
-    setSavingMode(true);
-    setModeError("");
-    try {
-      if (target.changeDefault) {
-        await actions.setPrefs({ defaultWorkMode: target.mode });
-        setPendingMode({ mode: target.mode, changeDefault: false });
-      }
-      if (typeof actions?.setAllWorkMode === "function" && bots.some((bot) => isSwitchableTo(bot, target.mode))) {
-        const res = await actions.setAllWorkMode(target.mode, { changeWorkMode: true });
-        setModeResult({
-          switched: Array.isArray(res?.switched) ? res.switched : [],
-          skipped: Array.isArray(res?.skipped) ? res.skipped : [],
-          unchanged: res?.unchanged ?? 0,
-          superseded: res?.superseded === true
-        });
-      }
-      setPendingMode(null);
-    } catch (failure) {
-      setModeError(failure?.message ?? String(failure));
-    } finally {
-      setSavingMode(false);
-    }
-  };
   const options = (0, import_react116.useMemo)(
     () => executorOptions(roster, localAgents, [cfg.defaultModel, ...profiles.map((p) => p.model)]),
     [roster, localAgents, cfg.defaultModel, profiles]
@@ -118646,95 +118420,6 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
   return (0, import_react116.createElement)(
     SettingSection,
     { title: t("Workers"), settingId: "worker-routing" },
-    (0, import_react116.createElement)(
-      "div",
-      { className: "bt-wk-mode-block", "data-default-work-mode": defaultWorkMode },
-      (0, import_react116.createElement)(
-        SettingRow,
-        { label: t("Work mode"), settingId: "default-work-mode" },
-        (0, import_react116.createElement)(Choice, {
-          label: t("Work mode"),
-          value: stagedMode,
-          options: [["direct", "Work directly"], ["router", "Router"]],
-          disabled: readOnly || savingMode,
-          pick: pickWorkMode
-        })
-      ),
-      !confirmOpen && !readOnly && differing.length > 0 && typeof actions?.setAllWorkMode === "function" ? (0, import_react116.createElement)(
-        "div",
-        { className: "bt-wk-mode-sync", "data-work-mode-sync": differing.length },
-        (0, import_react116.createElement)("span", { className: "bt-set-hint" }, mismatchText(defaultWorkMode, differing.length)),
-        (0, import_react116.createElement)("button", {
-          type: "button",
-          className: "bt-soft bt-soft-sm",
-          disabled: savingMode,
-          onClick: () => {
-            setModeError("");
-            setModeResult(null);
-            setPendingMode({ mode: defaultWorkMode, changeDefault: false });
-          }
-        }, applyLabel(differing.length))
-      ) : null,
-      !confirmOpen && modeResult && (modeResult.superseded || modeResult.switched.length > 0 || modeResult.skipped.length > 0) ? (0, import_react116.createElement)(
-        "div",
-        { className: "bt-wk-mode-feedback", "data-work-mode-result": "" },
-        modeResult.superseded ? (0, import_react116.createElement)("div", { className: "bt-set-hint", role: "status" }, supersededText(modeResult.switched.length)) : modeResult.switched.length > 0 ? (0, import_react116.createElement)("div", { className: "bt-set-hint", role: "status" }, switchedText(modeResult.switched.length)) : null,
-        modeResult.skipped.length > 0 ? (0, import_react116.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, skippedText(modeResult.skipped)) : null
-      ) : null,
-      !confirmOpen && modeError ? (0, import_react116.createElement)(
-        "div",
-        { className: "bt-wk-mode-feedback" },
-        (0, import_react116.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, hostText(modeError))
-      ) : null,
-      (0, import_react116.createElement)(
-        Collapse,
-        { open: confirmOpen },
-        shownPending ? (0, import_react116.createElement)(
-          "div",
-          { className: "bt-runmode bt-wk-mode-confirm-wrap", "data-global-work-mode-confirm": shownPending.mode },
-          (0, import_react116.createElement)(
-            "div",
-            { className: "bt-runmode-confirm", role: "group", "aria-label": t("Work mode") },
-            shownCount > 0 ? (0, import_react116.createElement)("div", { className: "bt-runmode-note bt-set-hint" }, confirmText(shownPending.mode, shownCount)) : null,
-            confirmOpen && modeError ? (0, import_react116.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, hostText(modeError)) : null,
-            (0, import_react116.createElement)(
-              "div",
-              { className: "bt-runmode-actions" },
-              (0, import_react116.createElement)("button", {
-                type: "button",
-                className: "bt-soft bt-soft-sm",
-                disabled: savingMode || !confirmOpen,
-                onClick: () => {
-                  setPendingMode(null);
-                  setModeError("");
-                }
-              }, t("Cancel")),
-              shownPending.changeDefault && shownCount > 0 ? (0, import_react116.createElement)("button", {
-                type: "button",
-                className: "bt-soft bt-soft-sm",
-                disabled: readOnly || savingMode || !confirmOpen,
-                onClick: () => {
-                  if (activePendingRef.current?.mode === shownPending.mode) void saveDefaultOnly(shownPending.mode);
-                }
-              }, t("New Bots only")) : null,
-              shownCount > 0 ? (0, import_react116.createElement)("button", {
-                type: "button",
-                className: "bt-send bt-soft-sm",
-                disabled: readOnly || savingMode || !confirmOpen,
-                onClick: () => void switchExisting(shownPending)
-              }, savingMode ? t("Switching…") : switchLabel(shownCount)) : shownPending.changeDefault ? (0, import_react116.createElement)("button", {
-                type: "button",
-                className: "bt-send bt-soft-sm",
-                disabled: readOnly || savingMode || !confirmOpen,
-                onClick: () => {
-                  if (activePendingRef.current?.mode === shownPending.mode) void saveDefaultOnly(shownPending.mode);
-                }
-              }, t("Save")) : null
-            )
-          )
-        ) : null
-      )
-    ),
     (0, import_react116.createElement)(
       SettingRow,
       { label: t("Worker model"), settingId: "worker-default-executor" },
@@ -119420,9 +119105,27 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react118.useState)(() => Boolean(openAdvanced));
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react118.useState)(false);
+  const hasPresetError = Boolean(presetError);
   (0, import_react118.useEffect)(() => {
-    if (openAdvanced) setAdvancedOpen(true);
+    if (openAdvanced) {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
   }, [openAdvanced]);
+  (0, import_react118.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [hasPresetError]);
+  const showAdvanced = advancedOpen || hasPresetError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (hasPresetError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? (0, import_react118.createElement)(
@@ -119448,21 +119151,6 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }))
         }),
         prefs.defaultBotModel ? (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotModel: null })) }, t("Reset")) : null
-      ),
-      (0, import_react118.createElement)(
-        SettingRow,
-        { label: t("Agent preset"), className: "bt-set-model", settingId: "default-agent-preset" },
-        (0, import_react118.createElement)(AgentPresetMenu, {
-          value: prefs.defaultBotPreset,
-          presets,
-          dsBotDefault,
-          error: presetError,
-          onRefresh: refreshPresets,
-          onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset })),
-          wide: true,
-          disabled: readOnly
-        }),
-        prefs.defaultBotPreset ? (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null })) }, t("Reset")) : null
       ),
       ...newBotDsh.map((id) => dshItem(dsh, id))
     ),
@@ -119531,17 +119219,32 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         {
           type: "button",
           className: "bt-set-row bt-set-collapse",
-          "aria-expanded": advancedOpen,
-          onClick: () => setAdvancedOpen((open) => !open)
+          "aria-expanded": showAdvanced,
+          onClick: toggleAdvanced
         },
         (0, import_react118.createElement)(
           "span",
           { className: "bt-set-copy" },
           (0, import_react118.createElement)("span", { className: "bt-set-collapse-title" }, t("Advanced"))
         ),
-        (0, import_react118.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": advancedOpen || void 0 }, (0, import_react118.createElement)(ChevronDownIcon))
+        (0, import_react118.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": showAdvanced || void 0 }, (0, import_react118.createElement)(ChevronDownIcon))
       ),
-      (0, import_react118.createElement)(Collapse, { open: advancedOpen }, advancedOpen ? [
+      (0, import_react118.createElement)(Collapse, { open: showAdvanced }, showAdvanced ? [
+        (0, import_react118.createElement)(
+          SettingRow,
+          { key: "default-agent-preset", label: t("Agent preset"), className: "bt-set-model", settingId: "default-agent-preset" },
+          (0, import_react118.createElement)(AgentPresetMenu, {
+            value: prefs.defaultBotPreset,
+            presets,
+            dsBotDefault,
+            error: presetError,
+            onRefresh: refreshPresets,
+            onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset })),
+            wide: true,
+            disabled: readOnly
+          }),
+          prefs.defaultBotPreset ? (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null })) }, t("Reset")) : null
+        ),
         (0, import_react118.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
@@ -121953,13 +121656,6 @@ var SETTINGS_LOOK_CSS = `
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
 .bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
-/* Global Work mode block inside Worker routing. */
-.bt-wk-mode-block{display:flex;flex-direction:column}
-.bt-wk-mode-block:has(>.bt-wk-mode-sync,>.bt-wk-mode-feedback)>.bt-set-row{min-height:40px;padding-bottom:4px}
-.bt-wk-mode-sync{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:0 16px 12px}
-.bt-wk-mode-sync>.bt-set-hint{flex:1 1 180px;min-width:0}
-.bt-wk-mode-feedback{display:flex;flex-direction:column;gap:4px;padding:0 16px 12px}
-.bt-runmode.bt-wk-mode-confirm-wrap{padding:0 16px 12px}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px;font-weight:500}
 /* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
@@ -121982,9 +121678,8 @@ var SEARCH_ENTRIES = [
   // General
   { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
   { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
-  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "default-agent-preset", expandAdvanced: true, keywords: "new bots team default preset agent advanced 新建 默认预设 预设 角色 高级" },
   { id: "worker-routing", label: "Workers", group: "General", page: "general", icon: "general", settingId: "worker-routing", keywords: "router worker model executor profile routing worker 路由配置 执行器 执行模型 预设 工作会话" },
-  { id: "default-work-mode", label: "Work mode", group: "General", section: "Workers", page: "general", icon: "general", settingId: "default-work-mode", keywords: "work mode direct router default global all bots 工作模式 直接执行 路由模式 全局 默认" },
   { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
@@ -122555,7 +122250,6 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   }
   pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded !== false }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
-  pref("default-work-mode", "Default work mode", "New Bots", { kind: "choice", value: prefs.defaultWorkMode === "router" ? "router" : "direct", options: [["direct", t("Work directly")], ["router", t("Router")]] }, (defaultWorkMode) => ({ defaultWorkMode }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
   if (roster.memoryReviewAvailable === true) {
@@ -134599,7 +134293,7 @@ function workerSummary({ status, report }) {
   if (label) return t(label);
   return report && ["stopped", "needs_verification"].includes(status) ? hostText(report.summary) : report?.summary;
 }
-var canStartWorker = (bot, roster) => bot?.workMode === "router" && !roster.readOnly;
+var canStartWorker = (bot, roster) => Boolean(bot && !botEngineOf(bot)) && !roster.readOnly;
 var asksUser = (worker) => isWorkerWaiting(worker) && worker.report?.askRouter !== true;
 var approvalOf = (approvals, worker) => approvals?.find((entry) => entry.workerId === worker.id);
 var GROUPS2 = ["Needs you", "In progress", "Finished"];
@@ -137135,7 +136829,7 @@ function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK, visib
       worker.report ? (0, import_react143.createElement)(Result, { worker, bot, sessionId: owner?.sessionId ?? owner?.id, actions }) : null,
       worker.pending ? (0, import_react143.createElement)("div", { className: "bt-wk-note" }, `${t("Queued")} · ${worker.pending}`) : null
     ),
-    !roster.readOnly && bot?.workMode === "router" && worker.status !== "stopping" ? (0, import_react143.createElement)(Continue, { key: worker.id, worker, roster, actions }) : null
+    !roster.readOnly && Boolean(bot && !botEngineOf(bot)) && worker.status !== "stopping" ? (0, import_react143.createElement)(Continue, { key: worker.id, worker, roster, actions }) : null
   );
 }
 var WORKER_CSS = `
@@ -137191,7 +136885,6 @@ var WORKER_CSS = `
 .bt-wk-note{font-size:12px;line-height:17px;color:var(--bt-ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-wk-by{margin-right:6px;color:var(--bt-ink-3)}
 .bt-icon-btn.bt-wk-open{margin:-4px -8px -4px 0}
-.bt-wk-modes{width:100%}
 .bt-wk-remove{margin-inline-end:auto}
 .bt-wk-card{display:flex;flex-direction:column;gap:8px;margin-top:2px;color:var(--bt-ink)}
 @media (prefers-reduced-motion:reduce){.bt-wk-fold-chev{transition:none}}
@@ -142663,7 +142356,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   const part = owner ? currentPart(owner) : sessionId;
   const isMainBot2 = isMainOf(roster, owner?.id);
   const room2 = roster.roomsById[sessionId];
-  const hasWorkersTab = Boolean(owner?.workMode === "router" || (owner ?? room2)?.workers?.length);
+  const hasWorkersTab = Boolean(owner && !botEngineOf(owner) || (owner ?? room2)?.workers?.length);
   const [tab, setTab] = (0, import_react160.useState)(
     startTab === "workers" && hasWorkersTab ? "workers" : startTab === "computer" && owner && roster.computer?.enabled === true ? "computer" : startTab === "browser" && owner ? "browser" : "details"
   );
@@ -142824,7 +142517,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           "div",
           { key: "model", className: "bt-drawer-model" },
           (0, import_react160.createElement)("div", { className: "bt-section-title" }, t("Model")),
-          (0, import_react160.createElement)(ModelMenu, { bot, roster, actions, run: run2, wide: true, inline: true, allowEngineSwitch: bot.workMode !== "router", disabled: Boolean(roster.readOnly) }),
+          (0, import_react160.createElement)(ModelMenu, { bot, roster, actions, run: run2, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : (0, import_react160.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react160.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),

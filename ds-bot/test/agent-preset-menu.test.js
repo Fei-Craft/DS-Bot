@@ -20,11 +20,18 @@ const { outputFiles } = await build({
 // state of the anchored menu. With `menusOpen` the fake state hands that place out,
 // so the test draws the menu as it looks when it is open.
 let menusOpen = false
+let stateSlots = []
+let stateCursor = 0
+const resetStates = () => { stateSlots = []; stateCursor = 0 }
+const beginRender = () => { stateCursor = 0 }
 const react = {
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
   useState: (initial) => {
-    const value = menusOpen && initial === null ? { left: 8, top: 40, width: 240 } : (typeof initial === 'function' ? initial() : initial)
-    return [value, () => {}]
+    const slot = stateCursor++
+    if (!(slot in stateSlots)) {
+      stateSlots[slot] = menusOpen && initial === null ? { left: 8, top: 40, width: 240 } : (typeof initial === 'function' ? initial() : initial)
+    }
+    return [stateSlots[slot], next => { stateSlots[slot] = typeof next === 'function' ? next(stateSlots[slot]) : next }]
   },
   useEffect() {}, useLayoutEffect() {}, useMemo: make => make(), useCallback: fn => fn,
   useRef: current => ({ current }), useId: () => 'id', Fragment: Symbol('Fragment'),
@@ -53,9 +60,18 @@ function walk(node, found = []) {
 const bot = { id: 'b', name: 'Writer', role: 'Writer', instructions: '', agentPreset: 'ptc' }
 const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false }
 
-// The Bot's settings, drawn with the directory the window has.
-function settings(actions = {}) {
-  return walk(BotSettingsForm({ bot, roster, actions, run: fn => fn }))
+// The Bot's settings, drawn with the directory the window has, with Advanced expanded.
+function settings(actions = {}, targetBot = bot) {
+  resetStates()
+  beginRender()
+  const initial = walk(BotSettingsForm({ bot: targetBot, roster, actions, run: fn => fn }))
+  const adv = initial.find(node => node.type === 'button' && node.props?.['data-bot-advanced'] === '')
+  if (adv?.props?.onClick) {
+    adv.props.onClick()
+    beginRender()
+    return walk(BotSettingsForm({ bot: targetBot, roster, actions, run: fn => fn }))
+  }
+  return initial
 }
 // The row that holds the Agent preset, found by its label.
 function presetRow(tree) {
@@ -65,6 +81,8 @@ function presetRow(tree) {
 const hint = tree => walk(presetRow(tree)).find(node => node.props?.className === 'bt-set-hint')?.props?.children?.[0]
 // The picker itself, drawn on its own.
 function menu(props = {}) {
+  resetStates()
+  beginRender()
   return walk(AgentPresetMenu({ value: 'ptc', onPick: () => {}, onRefresh: () => {}, ...props }))
 }
 const trigger = tree => tree.find(node => String(node.props?.className ?? '').includes('bt-preset-trigger'))
@@ -81,7 +99,7 @@ test('the trigger and the Bot hint read one directory', () => {
 
 test('the default follows the directory and dsBotDefault metadata, and the hint says the same', () => {
   const plain = { ...bot, agentPreset: undefined }
-  const plainSettings = () => walk(BotSettingsForm({ bot: plain, roster, actions: {}, run: fn => fn }))
+  const plainSettings = () => settings({}, plain)
   assert.equal(triggerName(menu({ value: undefined, presets: [{ id: 'standard', name: 'Standard' }] })), 'DS Bot default (Standard)')
   assert.equal(presetHint(plain, [{ id: 'standard', name: 'Standard' }], ''), 'The standard agent preset')
   assert.equal(triggerName(menu({ value: undefined, presets: [{ id: 'ptc', name: 'PTC' }] })), 'DSH default')
@@ -120,6 +138,8 @@ test('the Bot settings give the picker and the hint the same directory', () => {
 })
 
 test('local agent settings do not offer a DSH Agent preset', () => {
+  resetStates()
+  beginRender()
   const tree = walk(BotSettingsForm({ bot: { ...bot, engine: 'codex' }, roster, actions: {}, run: fn => fn }))
   assert.equal(tree.some(node => node.type === AgentPresetMenu), false)
 })
@@ -128,6 +148,8 @@ test('the menu opens into the document, with the failure and the retry inside it
   menusOpen = true
   try {
     portals.length = 0
+    resetStates()
+    beginRender()
     walk(AgentPresetMenu({ value: 'ptc', presets: [{ id: 'ptc', name: 'PTC' }], error: 'Could not reach DSH.', onPick: () => {}, onRefresh: () => {} }))
     assert.equal(portals.length, 1)
     const portal = portals[0]
@@ -142,6 +164,8 @@ test('the menu opens into the document, with the failure and the retry inside it
 
     // Without a failure the container is still the document.
     portals.length = 0
+    resetStates()
+    beginRender()
     walk(AgentPresetMenu({ value: 'ptc', presets: [{ id: 'ptc', name: 'PTC' }], onPick: () => {}, onRefresh: () => {} }))
     assert.equal(portals.length, 1)
     assert.equal(portals[0].container, documentFixture.body)

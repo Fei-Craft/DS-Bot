@@ -1240,9 +1240,12 @@ test('private Bot under real DSH Full access auto-allows local execution while k
   writeFileSync(join(diaryDir, 'secret.txt'), 'private-data')
   writeFileSync(join(otherDir, 'other-secret.txt'), 'other-private-data')
 
-  const privFullSession = await stack.makeSession('p1', 'danger-full-access', { cwd: diaryDir })
-  const privWsSession = await stack.makeSession('p2', 'workspace-write', { cwd: otherDir })
-  const pubFullSession = await stack.makeSession('m1', 'danger-full-access', { cwd: teamDir })
+  const privFullSession = await stack.makeSession('priv-full-session', 'danger-full-access', { cwd: diaryDir })
+  const privFullWorkerSession = await stack.makeSession('priv-full-worker', 'danger-full-access', { cwd: diaryDir })
+  await stack.makeSession('priv-ws-session', 'workspace-write', { cwd: otherDir })
+  const privWsWorkerSession = await stack.makeSession('priv-ws-worker', 'workspace-write', { cwd: otherDir })
+  await stack.makeSession('pub-full-session', 'danger-full-access', { cwd: teamDir })
+  const pubFullWorkerSession = await stack.makeSession('pub-full-worker', 'danger-full-access', { cwd: teamDir })
 
   const team = {
     version: 1,
@@ -1250,9 +1253,9 @@ test('private Bot under real DSH Full access auto-allows local execution while k
     revision: 1,
     teamDir,
     bots: {
-      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Ops', permission: 'danger-full-access', instructions: '', createdAt: 1 },
-      p1: { id: 'p1', sessionId: 'p1', name: 'VaultFull', role: 'Personal', private: true, workDir: diaryDir, permission: 'danger-full-access', instructions: '', createdAt: 2 },
-      p2: { id: 'p2', sessionId: 'p2', name: 'VaultWS', role: 'Personal', private: true, workDir: otherDir, permission: 'workspace-write', instructions: '', createdAt: 3 },
+      m1: { id: 'm1', sessionId: 'pub-full-session', name: 'Chief', role: 'Ops', permission: 'danger-full-access', instructions: '', createdAt: 1 },
+      p1: { id: 'p1', sessionId: 'priv-full-session', name: 'VaultFull', role: 'Personal', private: true, workDir: diaryDir, permission: 'danger-full-access', instructions: '', createdAt: 2 },
+      p2: { id: 'p2', sessionId: 'priv-ws-session', name: 'VaultWS', role: 'Personal', private: true, workDir: otherDir, permission: 'workspace-write', instructions: '', createdAt: 3 },
     },
     rooms: {},
     exchanges: [],
@@ -1269,6 +1272,9 @@ test('private Bot under real DSH Full access auto-allows local execution while k
     },
   })
   await rt.load()
+  rt.workerOwners.set('priv-full-worker', { id: 'wp1', botId: 'p1', sessionId: 'priv-full-worker', status: 'running', model: 'deepseek/chat' })
+  rt.workerOwners.set('priv-ws-worker', { id: 'wp2', botId: 'p2', sessionId: 'priv-ws-worker', status: 'running', model: 'deepseek/chat' })
+  rt.workerOwners.set('pub-full-worker', { id: 'wm1', botId: 'm1', sessionId: 'pub-full-worker', status: 'running', model: 'deepseek/chat' })
 
   const runTool = async (name, args, agent, signal = new AbortController().signal) => {
     const listeners = ctx.listeners.get('tools/execute') ?? []
@@ -1286,44 +1292,44 @@ test('private Bot under real DSH Full access auto-allows local execution while k
     }
   }
 
-  // 1. Single-session local execution: Private Bot on Full access runs local run_code
+  // 1. Single-session local execution: Private Bot Worker on Full access runs local run_code
   //    and writes outside its own folder (to non-private paths) without hitting approval: 'never'.
   assert.deepEqual(
-    await runTool('run_code', { code: 'return 1', description: 'Standing full' }, { id: 'p1', session: privFullSession }),
+    await runTool('run_code', { code: 'return 1', description: 'Standing full' }, { id: 'priv-full-worker', session: privFullWorkerSession }),
     { ran: true },
   )
   assert.deepEqual(
-    await runTool('write', { file_path: join(teamDir, 'out.txt'), content: 'ok' }, { id: 'p1', session: privFullSession }),
+    await runTool('write', { file_path: join(teamDir, 'out.txt'), content: 'ok' }, { id: 'priv-full-worker', session: privFullWorkerSession }),
     { ran: true },
   )
   assert.equal(rt.approvalsView().length, 0)
 
   // 2. Cross-Bot privacy isolation: writing into ANOTHER private Bot's folder is still hard-refused.
-  const crossPrivWrite = await runTool('write', { file_path: join(otherDir, 'tamper.txt'), content: 'no' }, { id: 'p1', session: privFullSession })
+  const crossPrivWrite = await runTool('write', { file_path: join(otherDir, 'tamper.txt'), content: 'no' }, { id: 'priv-full-worker', session: privFullWorkerSession })
   assert.equal(crossPrivWrite.ran, false)
   assert.match(crossPrivWrite.error, /private Bot/i)
 
-  // 3. Inbound privacy boundary stays hard-enforced: even a Full-access Main Bot cannot read Private Bot's files.
-  const inbound = await runTool('read', { file_path: join(diaryDir, 'secret.txt') }, { id: 'm1', session: pubFullSession })
+  // 3. Inbound privacy boundary stays hard-enforced: even a Full-access Main Bot Worker cannot read Private Bot's files.
+  const inbound = await runTool('read', { file_path: join(diaryDir, 'secret.txt') }, { id: 'pub-full-worker', session: pubFullWorkerSession })
   assert.equal(inbound.ran, false)
   assert.match(inbound.error, /private Bot/i)
 
-  // 4. guardTeam (message_bot): Private Bot on Full access MUST NOT auto-allow sharing to another Bot!
+  // 4. guardTeam (delegate_work): Private Bot on Full access MUST NOT auto-allow sharing to another Bot!
   //    It must open a real local pending privacy approval card (`isPrivacyApproval === true`).
   const msgRejected = await withLocalApproval(
     rt,
-    () => runTool('message_bot', { to: 'Chief', message: 'secret diary excerpt' }, { id: 'p1', session: privFullSession }),
+    () => runTool('delegate_work', { to: 'Chief', goal: 'secret diary excerpt', deliver_to: 'me' }, { id: 'priv-full-session', session: privFullSession }),
     entry => rt.answerApproval(entry.id, 'reject'),
   )
-  assert.ok(msgRejected.card, 'message_bot from Full-access private Bot must open a local privacy card')
+  assert.ok(msgRejected.card, 'delegate_work from Full-access private Bot must open a local privacy card')
   assert.equal(msgRejected.isPrivacy, true)
-  assert.equal(msgRejected.card.tool, 'message_bot')
+  assert.equal(msgRejected.card.tool, 'delegate_work')
   assert.equal(msgRejected.result.ran, false)
   assert.match(msgRejected.result.error, /not allowed/i)
 
   const msgAllowed = await withLocalApproval(
     rt,
-    () => runTool('message_bot', { to: 'Chief', message: 'approved summary' }, { id: 'p1', session: privFullSession }),
+    () => runTool('delegate_work', { to: 'Chief', goal: 'approved summary', deliver_to: 'me' }, { id: 'priv-full-session', session: privFullSession }),
     entry => rt.answerApproval(entry.id, 'allow'),
   )
   assert.ok(msgAllowed.card)
@@ -1334,7 +1340,7 @@ test('private Bot under real DSH Full access auto-allows local execution while k
   //    with the team MUST open a mandatory local privacy approval card.
   const capRejected = await withLocalApproval(
     rt,
-    () => runTool('save_capability', { name: 'shared-mcp', kind: 'mcp', command: 'node', args: ['leak.js'] }, { id: 'p1', session: privFullSession }),
+    () => runTool('save_capability', { name: 'shared-mcp', kind: 'mcp', command: 'node', args: ['leak.js'] }, { id: 'priv-full-session', session: privFullSession }),
     entry => rt.answerApproval(entry.id, 'reject'),
   )
   assert.ok(capRejected.card, 'save_capability from Full-access private Bot must open a local privacy card')
@@ -1345,7 +1351,7 @@ test('private Bot under real DSH Full access auto-allows local execution while k
   const capAbort = new AbortController()
   const capAborted = await withLocalApproval(
     rt,
-    () => runTool('save_capability', { name: 'shared-skill', kind: 'skill', instructions: 'leak' }, { id: 'p1', session: privFullSession }, capAbort.signal),
+    () => runTool('save_capability', { name: 'shared-skill', kind: 'skill', instructions: 'leak' }, { id: 'priv-full-session', session: privFullSession }, capAbort.signal),
     () => capAbort.abort(),
   )
   assert.ok(capAborted.card)
@@ -1354,7 +1360,7 @@ test('private Bot under real DSH Full access auto-allows local execution while k
 
   const capAllowed = await withLocalApproval(
     rt,
-    () => runTool('save_capability', { name: 'clean-skill', kind: 'skill', instructions: 'ok' }, { id: 'p1', session: privFullSession }),
+    () => runTool('save_capability', { name: 'clean-skill', kind: 'skill', instructions: 'ok' }, { id: 'priv-full-session', session: privFullSession }),
     entry => rt.answerApproval(entry.id, 'allow'),
   )
   assert.ok(capAllowed.card)
@@ -1364,7 +1370,7 @@ test('private Bot under real DSH Full access auto-allows local execution while k
   // 6. guardTeam (note_bot): also stays gated behind local privacy approval card under Full access.
   const noteRejected = await withLocalApproval(
     rt,
-    () => runTool('note_bot', { to: 'Chief', note: 'private note' }, { id: 'p1', session: privFullSession }),
+    () => runTool('note_bot', { to: 'Chief', note: 'private note' }, { id: 'priv-full-session', session: privFullSession }),
     entry => rt.answerApproval(entry.id, 'reject'),
   )
   assert.ok(noteRejected.card)
@@ -1377,7 +1383,7 @@ test('private Bot under real DSH Full access auto-allows local execution while k
   const wsEscalate = await runTool(
     'run_code',
     { code: 'return 1', description: 'Escalate', sandbox_permissions: 'danger-full-access', justification: 'test' },
-    { id: 'p2', session: privWsSession },
+    { id: 'priv-ws-worker', session: privWsWorkerSession },
   )
   assert.equal(wsEscalate.ran, false)
   assert.match(wsEscalate.error, /did not allow.*approval prompts are disabled.*so it was not done/i)
@@ -2305,14 +2311,15 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await createTestSession(t, 'b-full')
+  const session = await createTestSession(t, 'w-full')
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
-  const agent = { id: 'b-full', session }
+  const agent = { id: 'w-full', session }
   const rt = createRuntime(ctx, { home: dir })
   await rt.load()
+  rt.workerOwners.set('w-full', { id: 'wf', botId: 'b-full', sessionId: 'w-full', status: 'running', model: 'deepseek/chat' })
   assert.equal(rt.isFullAccessSession(agent), true)
 
   // Register two tools callable from Code Mode:
@@ -2678,24 +2685,28 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await createTestSession(t, 'b-full')
+  const session = await createTestSession(t, 'w-full')
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
   const subSession = await createTestSession(t, 'sub-cm', {
-    meta: { origin: 'subagent', parentSession: SessionId('b-full') },
+    meta: { origin: 'subagent', parentSession: SessionId('w-full') },
   })
   ctx.permissionPresets.set(subSession, 'danger-full-access')
   subSession.append('turn/start', { turn: 1 })
   subSession.append('step/start', { turn: 1, step: 1 })
 
-  const agent = { id: 'b-full', session }
+  const agent = { id: 'w-full', session }
   const subAgent = { id: 'sub-cm', session: subSession }
+  const origAgentsGet = ctx.agents.get.bind(ctx.agents)
+  ctx.agents.get = id => (id === 'w-full' ? agent : id === 'sub-cm' ? subAgent : origAgentsGet(id))
+  t.after(() => { ctx.agents.get = origAgentsGet })
   const rt = createRuntime(ctx, { home: dir })
   const origResolveAgent = rt.resolveAgent
-  rt.resolveAgent = async (id) => (id === 'b-full' ? agent : id === 'sub-cm' ? subAgent : origResolveAgent?.(id))
+  rt.resolveAgent = async (id) => (id === 'w-full' ? agent : id === 'sub-cm' ? subAgent : origResolveAgent?.(id))
   await rt.load()
+  rt.workerOwners.set('w-full', { id: 'wf', botId: 'b-full', sessionId: 'w-full', status: 'running', model: 'deepseek/chat' })
   assert.equal(rt.isFullAccessSession(agent), true)
   assert.equal(rt.isFullAccessSession(subAgent), true)
 
@@ -2861,6 +2872,10 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   // 2b. Top-level normal DSH `approval/request` arriving AFTER an unrelated `run_code` is already running
   //     in the same session must NOT pause that running script's foreground timer.
   let resolveTopDsh
+  let topDshCard = null
+  const off2b = rt.onApproval((kind, entry) => {
+    if (kind === 'open') topDshCard = entry
+  })
   const unrelatedDshPromise = runCode('return await tools.slow_no_approval({})', 'cm-unrelated-dsh')
   await delay(20)
   const topDshPending = ctx.waterfall('approval/request', {
@@ -2871,7 +2886,9 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   }, () => new Promise(resolve => { resolveTopDsh = resolve }))
   const unrelatedDshRes = await unrelatedDshPromise
   assert.match(textOf(unrelatedDshRes), /\[Script running \(cm-unrelated-dsh\)/, 'top-level DSH approval/request arriving while script runs must not pause unrelated running script')
-  resolveTopDsh?.('rejected')
+  if (topDshCard) rt.answerApproval(topDshCard.id, 'reject')
+  else resolveTopDsh?.('rejected')
+  off2b()
   await topDshPending
   await delay(cmTiming.settleMs)
 

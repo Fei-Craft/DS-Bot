@@ -1601,6 +1601,13 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
     meta: { cwd: home },
   })
 
+  const rt = createRuntime(root, { home, memoryReview: false, events: { disableTimers: true } })
+  t.after(async () => {
+    await rt.ledger?.flush?.()
+  })
+  const origLocalCap = rt.localAgentCapability
+  rt.localAgentCapability = id => (id === 'b' ? { ...origLocalCap?.(id), isLocalAgent: true, executionKind: 'dsh' } : origLocalCap?.(id))
+  await rt.load()
   let executor
   const fiber = root.plugin({
     name: 'test-p1-bg-work-owner',
@@ -1618,12 +1625,6 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
     executor?.disposeSync?.()
     await fiber.dispose()
   })
-
-  const rt = createRuntime(root, { home, memoryReview: false, events: { disableTimers: true } })
-  t.after(async () => {
-    await rt.ledger?.flush?.()
-  })
-  await rt.load()
   const origRunningJobs = rt.runningJobs
   rt.runningJobs = sid => (sid === 'b' && bgJobRunning ? [{ id: 'bg-ptc-job', status: 'running' }] : (origRunningJobs?.(sid) ?? []))
   root.on('ds-bot/ptc-dispatch', payload => inProcessDispatches.push(payload))
@@ -1639,8 +1640,15 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
   const workId = w1?.workId
   assert.ok(workId, 'tracked #W1 work must exist')
 
-  // Wait for Turn 1 on Writer (real DSH agent) to complete cleanly (`step/end`, `turn/end`).
-  await agentB.whenIdle()
+  // Wait for Turn 1 on Writer (real DSH agent) to start and complete cleanly (`step/end`, `turn/end`).
+  const waitTurn1 = Date.now() + 5_000
+  while (
+    (agentB.session.snapshotEvents().every(e => e.type !== 'turn/end') || rt.coordDb.getWork(workId).status === 'running')
+    && Date.now() < waitTurn1
+  ) {
+    await agentB.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
   assert.equal(rt.coordDb.getWork(workId).status, 'waiting', '#W1 must stay waiting on background job')
   assert.equal(rt.activeWorkIdOf('b'), undefined, 'active work claim must be cleared after Turn 1 closes')
 

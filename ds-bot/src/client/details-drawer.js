@@ -8,6 +8,7 @@ import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
+import { botEngineOf } from '../shared/agent-routes.js'
 import { BotSettingsForm, InlineText } from './bot-settings.js'
 import { GroupSettingsForm, GroupTodos, ROOM_MODES, roomSubtitle, shownMode } from './group-settings.js'
 import { ModelMenu, modelOf } from './model-menu.js'
@@ -270,7 +271,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   const part = owner ? currentPart(owner) : sessionId
   const isMainBot = isMainOf(roster, owner?.id)
   const room = roster.roomsById[sessionId]
-  const hasWorkersTab = Boolean(owner?.workMode === 'router' || (owner ?? room)?.workers?.length)
+  const hasWorkersTab = Boolean((owner && !botEngineOf(owner)) || (owner ?? room)?.workers?.length)
   const [tab, setTab] = useState(
     startTab === 'workers' && hasWorkersTab ? 'workers'
       : startTab === 'computer' && owner && roster.computer?.enabled === true ? 'computer'
@@ -407,7 +408,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         h(RunStats, { key: 'stats', bot, part, running, actions }),
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
-          h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true, allowEngineSwitch: bot.workMode !== 'router', disabled: Boolean(roster.readOnly) }),
+          h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),

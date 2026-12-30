@@ -14,7 +14,8 @@ import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-journal.js'
-import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { compactResult, detachedScriptsOf, workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 import { isWorkerResultSource } from '../src/shared/worker-source.js'
@@ -1878,5 +1879,367 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     await adapter.dispose()
     await ctx.fiber.dispose()
     db.close()
+  }
+})
+
+test('retireWorkers calls releaseSession while workerOwners still maps the retired session so Code Mode cleans worker-<id> logs', async (t) => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  ctx.provide('workspaceRegistry', { archiveSession: async () => {} })
+  const w = begin(db, 'retire-order', 'ws-retire')
+  db.workers.settle(w, done, () => {})
+  const releases = []
+  const rt = runtime(ctx, db, {
+    onAdopted: index => { index() },
+    releaseSession(sid, meta) {
+      releases.push({
+        sid,
+        reason: meta?.reason,
+        ownerAtRelease: rt.workerOwners.get(sid)?.id ?? null,
+      })
+    },
+  })
+  const retiredSids = await rt.retireWorkers(bot.id)
+  assert.deepEqual(retiredSids, ['ws-retire'])
+  assert.deepEqual(releases, [
+    { sid: 'ws-retire', reason: 'worker-retired', ownerAtRelease: w.id },
+  ])
+  assert.equal(rt.workerOwners.has('ws-retire'), false, 'workerOwners entry must be deleted after releaseSession completes')
+})
+
+test('detached Code Mode script holds Worker open past turn/end, stops on stopWorker, propagates post-turn failure/success, and marks restart-orphaned scripts needs_verification', async (t) => {
+  const runningResult = callId => ({
+    type: 'tool/result',
+    data: {
+      message: {
+        toolCallId: callId,
+        toolName: 'run_code',
+        content: [{ type: 'text', text: `[Script still running]\n${JSON.stringify({ toolCallId: callId, status: 'running' })}` }],
+      },
+    },
+  })
+  const makeTurnEvents = (runId, callId, extra = []) => [
+    { type: 'user/message', data: { source: { idempotencyKey: runId } } },
+    { type: 'tool/call', data: { callId, name: 'run_code', arguments: '{}' } },
+    runningResult(callId),
+    ...extra,
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+
+  // 1. Unit contract: restart-orphaned detached script (no in-memory outcome) => needs_verification;
+  //    in-turn wait_for_script terminal collection removes it from detachedScriptsOf.
+  const orphanEvents = makeTurnEvents('r-orphan', 'call-orphan')
+  const orphanTurn = workerTurn(orphanEvents, 'r-orphan')
+  assert.deepEqual([...detachedScriptsOf(orphanTurn)], ['call-orphan'])
+  assert.equal(workerJobOutcome(orphanTurn, orphanEvents, () => undefined)?.status, 'needs_verification')
+
+  const collectedEvents = makeTurnEvents('r-collected', 'call-col', [
+    { type: 'tool/call', data: { callId: 'w-col', name: 'wait_for_script', arguments: JSON.stringify({ toolCallId: 'call-col', action: 'wait' }) } },
+    { type: 'tool/result', data: { message: { toolCallId: 'w-col', toolName: 'wait_for_script', content: [{ type: 'text', text: 'done\n[Script completed · 0.1 s]' }] } } },
+  ])
+  assert.deepEqual([...detachedScriptsOf(workerTurn(collectedEvents, 'r-collected'))], [])
+
+  // 1b. Answer-only Worker with NO visible answer or report whose detached script prints text
+  //     (even text that is a substring of the fallback warning, like "No result")
+  //     must remain `needs_verification` with `reported: false` AND still include the labeled output.
+  for (const text of ['Downloaded the input', 'No result']) {
+    const silentEvents = makeTurnEvents('r-silent', 'call-silent')
+    const silentTurn = workerTurn(silentEvents, 'r-silent')
+    const silentOutcome = cid => (cid === 'call-silent' ? { status: 'completed', output: text } : undefined)
+    const silentJob = workerJobOutcome(silentTurn, silentEvents, silentOutcome)
+    assert.equal(silentJob, undefined)
+    const silentReceipt = workerReceipt(silentTurn, undefined, v => v, { answerOnly: true, job: silentJob, scriptOutcome: silentOutcome })
+    assert.equal(silentReceipt.status, 'needs_verification', 'script output alone cannot mark answer-only work completed')
+    assert.equal(silentReceipt.reported, false, 'script output alone must not mark Worker self-reported')
+    assert.match(silentReceipt.summary, /No result was returned/)
+    assert.ok(silentReceipt.summary.includes(`Background script output:\n${text}`), `expected labeled script output for "${text}", got: ${silentReceipt.summary}`)
+  }
+
+  // 1c. Decision request (`worker_ask_router`) + long detached script error (>1200 chars):
+  //     decision context stays intact at the start of both persisted `report.gap` and `compactResult(w).gap`,
+  //     while diagnostics stay in bounded `report.scriptError` / `compactResult(w).script_error`,
+  //     and group receipts (`receiptText`) surface BOTH the decision context and the script error without duplicating non-waiting errors.
+  const askEvents = makeTurnEvents('r-ask', 'call-ask')
+  const askTurn = workerTurn(askEvents, 'r-ask')
+  const hugeError = `Upstream timeout: ${'E'.repeat(1500)}`
+  const askOutcome = cid => (cid === 'call-ask' ? { status: 'failed', error: hugeError, logPath: '/tmp/ask.log' } : undefined)
+  const askJob = workerJobOutcome(askTurn, askEvents, askOutcome)
+  assert.equal(askJob?.status, 'failed')
+  const askReceipt = workerReceipt(
+    askTurn,
+    { status: 'blocked', askRouter: true, summary: 'Use cached dataset?', gap: 'Cached dataset is from yesterday' },
+    v => v,
+    { job: askJob, scriptOutcome: askOutcome },
+  )
+  assert.equal(askReceipt.status, 'blocked')
+  assert.equal(askReceipt.askRouter, true)
+  assert.equal(askReceipt.reported, true)
+  assert.ok(askReceipt.gap.startsWith('Cached dataset is from yesterday'), `expected decision context first in gap, got: ${askReceipt.gap}`)
+  assert.match(askReceipt.gap, /A background script failed/)
+  assert.ok(askReceipt.scriptError.startsWith('Upstream timeout:'))
+  assert.ok(askReceipt.scriptError.length <= 600)
+  const compactAsk = compactResult({ id: 'wrk-ask', title: 'Lookup', revision: 1, status: 'blocked', report: askReceipt })
+  assert.match(compactAsk.gap, /^Cached dataset is from yesterday/, 'decision context must survive compact Router receipt')
+  assert.match(compactAsk.script_error, /^Upstream timeout:/, 'compact Router receipt preserves bounded script diagnostics separately')
+  {
+    const groupCtx = new Context()
+    const groupDb = openCoordinationDb({ path: ':memory:' })
+    const groupPosts = []
+    try {
+      const room = { id: 'r-ask', members: [bot.id] }
+      const groupRt = runtime(groupCtx, groupDb, {
+        roomOf: id => (id === room.id ? room : undefined),
+        postWorkerReceipt: async (_room, _bot, _runId, text) => { groupPosts.push(text) },
+      })
+      const { worker: askWorker } = groupDb.workers.accept({ ...brief, title: 'Lookup', roomId: room.id }, 'group-ask')
+      groupDb.workers.settle(askWorker, askReceipt, assert.fail)
+      const failReceipt = workerReceipt(askTurn, undefined, v => v, { job: askJob, scriptOutcome: askOutcome })
+      const { worker: failWorker } = groupDb.workers.accept({ ...brief, title: 'Batch', roomId: room.id }, 'group-fail')
+      groupDb.workers.settle(failWorker, failReceipt, assert.fail)
+      await groupRt.recoverWorkers()
+      assert.equal(groupPosts.length, 2)
+      const askPost = groupPosts.find(text => text.includes('Use cached dataset?'))
+      assert.ok(askPost, 'group question receipt should be posted')
+      assert.match(askPost, /Cached dataset is from yesterday/)
+      assert.match(askPost, /Background script error: Upstream timeout:/)
+      const failPost = groupPosts.find(text => text.includes('Batch (failed)'))
+      assert.ok(failPost, 'non-waiting failed group receipt should be posted')
+      assert.equal(failPost.includes('Background script error:'), false, 'non-waiting receipt already includes script error in gap')
+    } finally {
+      await groupCtx.fiber.dispose()
+      groupDb.close()
+    }
+  }
+
+  // 1d. Scheduled-check flags must never bypass privateTools / TASK_HIDDEN_GLOBAL_TOOLS / commands on Worker sessions.
+  {
+    const checkCtx = new Context()
+    const checkDb = openCoordinationDb({ path: ':memory:' })
+    try {
+      const w = begin(checkDb, 'check-guard', 'ws-guard')
+      const checkRt = runtime(checkCtx, checkDb, {
+        onAdopted: index => { index() },
+        inScheduledCheck: () => true,
+      })
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'delegate_work', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'delegate_work', { executing: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'schedule_create', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'worker_start', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'worker_report', { forScheduledCheck: true }), true)
+    } finally {
+      await checkCtx.fiber.dispose()
+      checkDb.close()
+    }
+  }
+
+  // 1e. Mid-turn background script completion delivered via `code-mode` completion notice:
+  //     - removed from `detachedScriptsOf(turn)` (so post-turn job outcome does NOT overwrite summary)
+  //     - recovered mid-turn failure settles as `partial` with `errors: 1`, `reported: true`, and intact Worker summary
+  //     - mid-turn success does NOT duplicate raw stdout into the Worker's concise summary
+  {
+    const midFailEvents = makeTurnEvents('r-mid-fail', 'call-mid-fail', [
+      {
+        seq: 11,
+        type: 'user/message',
+        data: {
+          content: [{ type: 'text', text: '[Background script call-mid-fail failed]\nError: transient 502' }],
+          source: { kind: 'code-mode', internal: true, backgroundScriptComplete: true, toolCallId: 'call-mid-fail', scriptStatus: 'failed' },
+        },
+      },
+    ])
+    const midFailTurn = workerTurn(midFailEvents, 'r-mid-fail')
+    assert.deepEqual([...detachedScriptsOf(midFailTurn)], [], 'in-turn completion notice collects detached script')
+    const failOutcome = cid => (cid === 'call-mid-fail' ? { status: 'failed', error: 'transient 502', logPath: '/tmp/mid-fail.log' } : undefined)
+    assert.equal(workerJobOutcome(midFailTurn, midFailEvents, failOutcome), undefined, 'collected mid-turn script must not trigger post-turn job failure')
+    const midFailReceipt = workerReceipt(
+      midFailTurn,
+      { status: 'completed', summary: 'Recovered via fallback API' },
+      v => v,
+      { job: undefined, scriptOutcome: failOutcome },
+    )
+    assert.equal(midFailReceipt.status, 'partial', 'recovered mid-turn script failure settles as partial like wait_for_script')
+    assert.equal(midFailReceipt.errors, 1)
+    assert.equal(midFailReceipt.reported, true)
+    assert.equal(midFailReceipt.summary, 'Recovered via fallback API', 'Worker summary must stay intact')
+    assert.equal(midFailReceipt.artifacts, '`/tmp/mid-fail.log`', 'mid-turn failed script log path stays in artifacts')
+
+    const midOkEvents = makeTurnEvents('r-mid-ok', 'call-mid-ok', [
+      {
+        seq: 12,
+        type: 'user/message',
+        data: {
+          content: [{ type: 'text', text: '[Background script call-mid-ok completed]\nRAW_STDOUT_HUGE_DUMP' }],
+          source: { kind: 'code-mode', internal: true, backgroundScriptComplete: true, toolCallId: 'call-mid-ok', scriptStatus: 'completed' },
+        },
+      },
+    ])
+    const midOkTurn = workerTurn(midOkEvents, 'r-mid-ok')
+    assert.deepEqual([...detachedScriptsOf(midOkTurn)], [])
+    const okOutcome = cid => (cid === 'call-mid-ok' ? { status: 'completed', output: 'RAW_STDOUT_HUGE_DUMP', logPath: '/tmp/mid-ok.log' } : undefined)
+    const midOkReceipt = workerReceipt(
+      midOkTurn,
+      { status: 'completed', summary: 'Analyzed 42 rows.' },
+      v => v,
+      { job: undefined, scriptOutcome: okOutcome },
+    )
+    assert.equal(midOkReceipt.status, 'reported')
+    assert.equal(midOkReceipt.reported, true)
+    assert.equal(midOkReceipt.summary, 'Analyzed 42 rows.', 'already-consumed mid-turn stdout must not be duplicated into receipt summary')
+    assert.equal(midOkReceipt.artifacts, '`/tmp/mid-ok.log`', 'mid-turn completed script log path stays in artifacts')
+
+    // Mid-turn completed script where Worker ends WITHOUT any conclusion still retains
+    // both the saved script output (in fallback summary) and its log artifact, while staying unverified.
+    const midSilentReceipt = workerReceipt(
+      midOkTurn,
+      undefined,
+      v => v,
+      { answerOnly: true, job: undefined, scriptOutcome: okOutcome },
+    )
+    assert.equal(midSilentReceipt.status, 'needs_verification')
+    assert.equal(midSilentReceipt.reported, false)
+    assert.match(midSilentReceipt.summary, /No result was returned/)
+    assert.match(midSilentReceipt.summary, /Background script output:\nRAW_STDOUT_HUGE_DUMP/)
+    assert.equal(midSilentReceipt.artifacts, '`/tmp/mid-ok.log`')
+  }
+
+  // 1f. Throwing `runningCodeModeScripts` must NOT silently treat scripts as empty and settle early.
+  {
+    const errCtx = new Context()
+    const errDb = openCoordinationDb({ path: ':memory:' })
+    try {
+      const sid = 'ws-script-err'
+      const w = begin(errDb, 'script-err', sid)
+      errDb.workers.change(w, ['running'], { candidate: done, answerOnly: true })
+      const events = makeTurnEvents(w.runId, 'call-err-probe')
+      runtime(errCtx, errDb, {
+        onAdopted: index => { index() },
+        runningCodeModeScripts: () => { throw new Error('script registry temporarily unavailable') },
+        resolveAgent: async () => ({ status: 'idle', cancel() {}, whenIdle: async () => {} }),
+        readSessionEvidence: async () => ({ status: 'ok', events }),
+      })
+      errCtx.emit('session/event', { id: sid, snapshotEvents: () => events }, events.at(-1))
+      await delay(30)
+      assert.equal(errDb.workers.get(w.id).status, 'running', 'throwing runningCodeModeScripts must keep Worker open instead of settling early')
+      assert.equal(errDb.workers.get(w.id).report, undefined)
+    } finally {
+      await errCtx.fiber.dispose()
+      errDb.close()
+    }
+  }
+
+  // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
+  for (const mode of ['fail', 'succeed', 'stop']) {
+    const ctx = new Context()
+    const db = openCoordinationDb({ path: ':memory:' })
+    t.after(async () => { await ctx.fiber.dispose(); db.close() })
+    const sid = `ws-bg-${mode}`
+    const callId = `call-${mode}`
+    const w = begin(db, `bg-${mode}`, sid)
+    db.workers.change(w, ['running'], { candidate: done, answerOnly: true })
+    const events = makeTurnEvents(w.runId, callId)
+    const gate = Promise.withResolvers()
+    const outcomes = new Map()
+    let manager
+    let stopped = false
+    const logPath = `/tmp/script-logs/${sid}/${callId}.log`
+    const rt = runtime(ctx, db, {
+      onAdopted: index => { index() },
+      redactSecrets: value => String(value).replaceAll('sk-secret-token', '[redacted]'),
+      runningCodeModeScripts: id => manager.runningRuns(id),
+      stopCodeModeScripts: async id => manager.stopRunning(id, 'Worker stopped'),
+      codeModeScriptOutcome: (_id, cid) => outcomes.get(cid),
+      resolveAgent: async () => ({ status: 'idle', cancel() {}, whenIdle: async () => {} }),
+      stopSessionJobs: async () => {},
+      readSessionEvidence: async () => ({ status: 'ok', events }),
+    })
+    manager = new ScriptRunManager({
+      foregroundWaitMs: 50,
+      onRunSettled: ({ toolCallId, status, error, closingLine, logPath: settledLogPath, willNotifyBackground }) => {
+        outcomes.set(toolCallId, {
+          ...(outcomes.get(toolCallId) ?? {}),
+          status,
+          ...(error !== undefined ? { error } : {}),
+          closingLine,
+          ...(settledLogPath ? { logPath: settledLogPath } : {}),
+        })
+        if (!willNotifyBackground) rt.onWorkerScriptSettled(sid)
+      },
+      onBackgroundComplete: ({ toolCallId, status, blocks, closingLine, error, logPath: bgLogPath }) => {
+        const rawOutput = (blocks ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+        const output = rawOutput ? rt.redactSecrets(rawOutput) : ''
+        outcomes.set(toolCallId, {
+          ...(outcomes.get(toolCallId) ?? {}),
+          status,
+          ...(error !== undefined ? { error } : {}),
+          closingLine,
+          ...(output ? { output } : {}),
+          ...(bgLogPath ? { logPath: bgLogPath } : {}),
+        })
+        rt.onWorkerScriptSettled(sid)
+      },
+    })
+    t.after(() => manager.disposeAll())
+
+    const fakeLedger = {
+      hasLog: true,
+      logPath,
+      buffered: [],
+      drainBufferedBlocks({ running } = {}) {
+        if (running) return []
+        return this.buffered.splice(0)
+      },
+      formatClosingLine({ status }) { return `[Script ${status}]` },
+      close() {},
+    }
+
+    await manager.startRun({
+      sessionId: sid,
+      toolCallId: callId,
+      startInBackground: true,
+      ledger: fakeLedger,
+      executeFn: async ({ runSignal }) => {
+        await new Promise((resolve) => {
+          if (runSignal.aborted) { stopped = true; resolve(); return }
+          runSignal.addEventListener('abort', () => { stopped = true; resolve() }, { once: true })
+          gate.promise.then(resolve)
+        })
+        if (runSignal.aborted) return { status: 'cancelled' }
+        if (mode === 'fail') return { status: 'failed', error: new Error('script boom sk-secret-token') }
+        fakeLedger.buffered.push({ type: 'text', text: 'Total revenue: $12,345 (token sk-secret-token)' })
+        return { status: 'completed' }
+      },
+    })
+
+    // Turn ends while script is STILL running -> Worker must stay running (not prematurely settled).
+    const session = { id: sid, snapshotEvents: () => events }
+    ctx.emit('session/event', session, events.at(-1))
+    await delay(30)
+    assert.equal(db.workers.get(w.id).status, 'running', `${mode}: Worker must stay running while background script runs`)
+    assert.equal(db.workers.get(w.id).report, undefined)
+
+    if (mode === 'stop') {
+      await rt.stopWorker(bot.id, w.id)
+      assert.equal(stopped, true, 'stopWorker must abort running Code Mode script')
+      assert.equal(manager.runningRuns(sid).length, 0)
+      assert.equal(db.workers.get(w.id).status, 'stopped')
+    } else {
+      gate.resolve()
+      await settle(() => db.workers.get(w.id).report !== undefined, 5000, `${mode}: Worker did not settle after background script finished`)
+      const finalRow = db.workers.get(w.id)
+      if (mode === 'fail') {
+        assert.equal(finalRow.status, 'failed', 'post-turn background script failure must fail the Worker')
+        assert.match(finalRow.report.summary, /background script failed/i)
+        assert.match(finalRow.report.gap, /script boom \[redacted\]/)
+        assert.doesNotMatch(finalRow.report.gap, /sk-secret-token/)
+        assert.ok(finalRow.report.artifacts.includes(`\`${logPath}\``), 'failed script receipt preserves log path')
+      } else {
+        assert.equal(finalRow.status, 'completed', 'post-turn background script completion settles cleanly')
+        assert.match(finalRow.report.summary, /Drafted\./)
+        assert.match(finalRow.report.summary, /Total revenue: \$12,345/)
+        assert.doesNotMatch(finalRow.report.summary, /sk-secret-token/, 'post-turn script output must be redacted')
+        assert.ok(finalRow.report.artifacts.includes(`\`${logPath}\``), 'completed script receipt preserves log path')
+      }
+    }
   }
 })

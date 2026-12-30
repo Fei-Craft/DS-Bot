@@ -2263,3 +2263,45 @@ test('real DSH SessionPool respects warm idle local-agent CLI keepalive, never p
   assert.deepEqual(expired.evicted, [sidWarm])
   assert.equal(root.agents.get(sidWarm), undefined)
 })
+
+test('real DSH SessionController: idle sweep does not evict a session while detached Code Mode scripts or active Workers are still running', async (t) => {
+  const { root, rt, seenPrompts } = await createRealDshHost(t, {
+    idleUnloadMs: 60_000,
+    sessionIdleSweepMs: 60_000,
+  })
+  await rt.load()
+
+  const bot = await rt.createBot({ name: 'BgScriptBot', role: 'Analyst', model: 'pool-test/m1' })
+  const sid = rt.chatOf(bot.id)
+  await waitKickoffs(root, rt, seenPrompts, [sid])
+  assert.ok(root.agents.get(sid) !== undefined, 'session is live before sweep')
+
+  // 1. Detached Code Mode script still running after the agent returned to idle blocks idle eviction.
+  const origRunningScripts = rt.runningCodeModeScripts
+  let scriptsRunning = [{ sessionId: sid, toolCallId: 'call-long', status: 'running' }]
+  rt.runningCodeModeScripts = id => (id === sid ? scriptsRunning : [])
+  try {
+    const blockedByScript = await rt.evictIdleSessions({ idleUnloadMs: 0 })
+    assert.deepEqual(blockedByScript.evicted, [], 'running detached Code Mode script must block idle eviction')
+    assert.ok(root.agents.get(sid) !== undefined, 'agent stays resident while detached script runs')
+  } finally {
+    scriptsRunning = []
+    rt.runningCodeModeScripts = origRunningScripts
+  }
+
+  // 2. An active Worker status (`running`) also blocks idle eviction even when the agent is idle awaiting settlement.
+  rt.workerOwners.set(sid, { id: 'wrk-busy', botId: bot.id, sessionId: sid, status: 'running', model: 'pool-test/m1' })
+  try {
+    const blockedByWorker = await rt.evictIdleSessions({ idleUnloadMs: 0 })
+    assert.deepEqual(blockedByWorker.evicted, [], 'running Worker status must block idle eviction')
+    assert.ok(root.agents.get(sid) !== undefined)
+  } finally {
+    rt.workerOwners.set(sid, { id: 'wrk-busy', botId: bot.id, sessionId: sid, status: 'completed', model: 'pool-test/m1' })
+  }
+
+  // 3. Once neither detached scripts nor active Workers remain, idle eviction unloads cleanly.
+  const evicted = await rt.evictIdleSessions({ idleUnloadMs: 0 })
+  assert.deepEqual(evicted.evicted, [sid], 'settled Worker with no detached scripts evicts normally')
+  assert.equal(root.agents.get(sid), undefined)
+  rt.workerOwners.delete(sid)
+})

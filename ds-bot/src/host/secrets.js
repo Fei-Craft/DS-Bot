@@ -1129,7 +1129,7 @@ export function install(rt) {
   const groupAnswerText = (status, botId, request, { issueRef = true } = {}) => status === 'canceled'
     ? 'The user canceled your private request. Do not ask again unless the user brings it up; carry on without it or explain what is blocked without naming the key.'
     : issueRef
-      ? groupKeyReady('The key you requested privately is ready.', { botId, roomId: request?.roomId, name: request?.name })
+      ? groupKeyReady('The key you requested privately is ready.', { botId, roomId: request?.roomId, name: request?.name, sessionId: request?.sessionId })
       : 'The key you requested privately is ready. If your vault reference is unavailable, refresh it with list_secrets or request_secret.'
 
   const groupAnswerWait = (db, request) => db?.listWaits({ kind: 'secret', targetId: `secret:${request.id}`, limit: 1 })[0]
@@ -1353,9 +1353,12 @@ export function install(rt) {
       'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
     ].join(' ')
   }
-  const routerVaultNotice = 'Group vault commands require Direct mode. Do not pass keys or vault references to Workers.'
-  const groupKeyReady = (lead, { botId, roomId, name } = {}) => {
-    if (rt.botOf(botId)?.workMode === 'router') return `${lead} ${routerVaultNotice}`
+  const routerVaultNotice = 'Group vault commands are not available in Router mode. Neither you nor a Worker can run vault_shell here; do not pass keys or vault references to Workers.'
+  const groupKeyReady = (lead, { botId, roomId, name, sessionId } = {}) => {
+    const isRouterGroup = sessionId !== undefined
+      ? rt.isRouterPrimarySession?.(sessionId) === true
+      : rt.isRouterBot?.(rt.botOf(botId)) === true
+    if (isRouterGroup) return `${lead} ${routerVaultNotice}`
     if (botId !== undefined && roomId !== undefined && name !== undefined
       && canUse(secrets.get(name), botId)
       && shellSecretEnvStatus(botId, { group: true }) === 'available') {
@@ -2572,7 +2575,7 @@ export function install(rt) {
       const secret = delivery === 'vault' ? secrets.get(name) : undefined
       const authorized = delivery === 'vault' && canUse(secret, bot.id)
       if (authorized && !rotate) {
-        if (roomId !== undefined) return groupKeyReady('The key you requested is already available.', { botId: bot.id, roomId, name })
+        if (roomId !== undefined) return groupKeyReady('The key you requested is already available.', { botId: bot.id, roomId, name, sessionId: id })
         const status = shellSecretEnvStatus(bot.id, { group: isGroupExecution(exec) })
         if (status !== 'available') {
           return `${name} is already saved and you may use it, but ${shellEnvUnavailableGuidance(status)}. You cannot see the value; never print it.`

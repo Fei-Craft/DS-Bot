@@ -192,9 +192,11 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     const scopeListener = ctx.listeners.get('system-prompt/assemble')
       ?.find(fn => /scopeTeamTools/.test(String(fn)))
     assert.ok(scopeListener, 'scopeTeamTools listener must be registered')
+    await rt.load()
+    rt.workerOwners.set('w-m1', { id: 'wm1', sessionId: 'w-m1', botId: 'm1', status: 'running', model: 'deepseek/chat' })
     const agent = {
-      id: 'm1',
-      session: { id: 'm1', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] },
+      id: 'w-m1',
+      session: { id: 'w-m1', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] },
       ctx: {
         tools: { register: () => () => {}, restrict: () => () => {} },
         effect: fn => (typeof fn === 'function' ? fn() : undefined),
@@ -207,14 +209,13 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     const firstAssembly = {
       tools: [
         { name: 'custom_tail_tool' },
-        { name: 'create_bot' },
         { name: 'alpha_shared_tool' },
         { name: 'read' },
       ],
       sections: [],
     }
     const firstOut = await scopeListener(firstAssembly, { agent }, async () => firstAssembly)
-    assert.deepEqual(firstOut.tools.map(tool => tool.name), ['read', 'alpha_shared_tool', 'create_bot', 'custom_tail_tool'])
+    assert.deepEqual(firstOut.tools.map(tool => tool.name), ['read', 'alpha_shared_tool', 'custom_tail_tool'])
 
     // Equal-count replacement: remove alpha_shared_tool and add beta_shared_tool.
     rt.removeTeamTool('alpha_shared_tool')
@@ -224,7 +225,6 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     const secondAssembly = {
       tools: [
         { name: 'custom_tail_tool' },
-        { name: 'create_bot' },
         { name: 'beta_shared_tool' },
         { name: 'alpha_shared_tool' },
         { name: 'read' },
@@ -232,11 +232,11 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
       sections: [],
     }
     const secondOut = await scopeListener(secondAssembly, { agent }, async () => secondAssembly)
-    // beta_shared_tool is now a Bucket 2 team tool (before Main-only create_bot in Bucket 3),
-    // while removed alpha_shared_tool drops to tail Bucket 4 after create_bot.
+    // beta_shared_tool is now a Bucket 2 team tool (before tail tools),
+    // while removed alpha_shared_tool drops to tail Bucket 4 after beta_shared_tool.
     assert.deepEqual(
       secondOut.tools.map(tool => tool.name),
-      ['read', 'beta_shared_tool', 'create_bot', 'custom_tail_tool', 'alpha_shared_tool'],
+      ['read', 'beta_shared_tool', 'custom_tail_tool', 'alpha_shared_tool'],
     )
   })
 
@@ -308,8 +308,10 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
 
     const rt = createRuntime(root, { home, mcpToolLoading: 'eager', browserExecutablePath: process.execPath })
     await rt.load()
+    rt.workerOwners.set('w-bot-a', { id: 'wa', sessionId: 'w-bot-a', botId: 'bot-a', status: 'running', model: 'order-test/test-model' })
+    rt.workerOwners.set('w-bot-b', { id: 'wb', sessionId: 'w-bot-b', botId: 'bot-b', status: 'running', model: 'order-test/test-model' })
 
-    const agentA = { id: 'bot-a', session: { id: 'bot-a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] } }
+    const agentA = { id: 'w-bot-a', session: { id: 'w-bot-a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] } }
 
     // 1. Real DSH SystemPrompt.assemble() keeps `tools` provider-owned and sorts them
     // lexicographically (ignoring waterfall edits), proving `system-prompt/assemble` alone
@@ -346,44 +348,48 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     }
 
     // 2. Sending the real assembled tools through `root.llm.stream` reorders them by stability
-    // bucket (and preserves that order across `chatgpt.js` cache-affinity sessionId rewriting).
-    const outA = await runStream({ sessionId: 'bot-a', tools: assembledA.tools })
-    assert.notEqual(outA.sessionId, 'bot-a', 'cacheAffinitySession must still rewrite sessionId after tool ordering')
-    assert.equal(rt.isCacheAffinityRewritten(outA), true)
+    // bucket (and Router primary DM preserves cache-affinity sessionId rewriting after tool ordering).
+    const outRouterA = await runStream({
+      sessionId: 'bot-a',
+      tools: [{ name: 'show_view', parameters: dummyParams }, { name: 'list_bots', parameters: dummyParams }],
+    })
+    assert.notEqual(outRouterA.sessionId, 'bot-a', 'cacheAffinitySession must still rewrite sessionId after tool ordering')
+    assert.equal(rt.isCacheAffinityRewritten(outRouterA), true)
+    assert.deepEqual(outRouterA.tools.map(tool => tool.name), ['list_bots', 'show_view'])
+
+    const outA = await runStream({ sessionId: 'w-bot-a', tools: assembledA.tools })
     const outNamesA = outA.tools.map(tool => tool.name)
     assert.deepEqual(
-      outNamesA.slice(0, 4),
-      ['bash', 'read', 'list_bots', 'show_view'],
-      `universal & team tools must lead outbound request, got: ${JSON.stringify(outNamesA)}`,
+      outNamesA.slice(0, 2),
+      ['bash', 'read'],
+      `universal tools must lead Worker outbound request, got: ${JSON.stringify(outNamesA)}`,
     )
-    const tailNamesA = outNamesA.slice(4)
+    const tailNamesA = outNamesA.slice(2)
     assert.ok(tailNamesA.includes('browser_open'))
     assert.ok(tailNamesA.includes('mcp__airtable__list_records'))
     assert.ok(tailNamesA.includes('mcp__github__create_issue'))
     assert.deepEqual(
       tailNamesA,
-      assembledNamesA.filter(name => !['bash', 'read', 'list_bots', 'show_view'].includes(name)),
+      assembledNamesA.filter(name => !['bash', 'read'].includes(name)),
       'tail bucket 4 tools must appear after shared buckets in preserved relative order',
     )
 
-    // 3. Sibling Bot B with different MCP and role tools shares an identical 4-tool prefix with Bot A.
+    // 3. Sibling Worker B with different MCP tools shares an identical leading universal prefix with Worker A.
     const outB = await runStream({
-      sessionId: 'bot-b',
+      sessionId: 'w-bot-b',
       tools: [
         { name: 'mcp__notion__search', parameters: dummyParams },
-        { name: 'show_view', parameters: dummyParams },
         { name: 'read', parameters: dummyParams },
-        { name: 'list_bots', parameters: dummyParams },
         { name: 'bash', parameters: dummyParams },
       ],
     })
     const outNamesB = outB.tools.map(tool => tool.name)
-    assert.deepEqual(outNamesB, ['bash', 'read', 'list_bots', 'show_view', 'mcp__notion__search'])
-    assert.deepEqual(outNamesA.slice(0, 4), outNamesB.slice(0, 4))
+    assert.deepEqual(outNamesB, ['bash', 'read', 'mcp__notion__search'])
+    assert.deepEqual(outNamesA.slice(0, 2), outNamesB.slice(0, 2))
 
     // 4. Code Mode tools (`run_code` first, static core tools, conditional `tool_search`, tail `browser_exec`).
     const outCodeMode = await runStream({
-      sessionId: 'bot-a',
+      sessionId: 'w-bot-a',
       tools: [
         { name: 'browser_exec', parameters: dummyParams },
         { name: 'read', parameters: dummyParams },
@@ -399,7 +405,7 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
 
     // 5. Append-only Bucket 4 reveal order (e.g. lazy MCP revealing mcp__z before mcp__a) is preserved.
     const outAppendOnly = await runStream({
-      sessionId: 'bot-a',
+      sessionId: 'w-bot-a',
       tools: [
         { name: 'mcp__z__last', parameters: dummyParams },
         { name: 'read', parameters: dummyParams },
@@ -415,26 +421,24 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     rt.addTeamTool({ name: 'alpha_stream_tool', description: 'alpha', parameters: dummyParams, execute: async () => 'ok' })
     const countAfterAdd = rt.teamTools.length
     const beforeSwap = await runStream({
-      sessionId: 'bot-a',
+      sessionId: 'w-bot-a',
       tools: [
         { name: 'custom_tail_tool', parameters: dummyParams },
-        { name: 'create_bot', parameters: dummyParams },
         { name: 'alpha_stream_tool', parameters: dummyParams },
         { name: 'read', parameters: dummyParams },
       ],
     })
     assert.deepEqual(
       beforeSwap.tools.map(tool => tool.name),
-      ['read', 'alpha_stream_tool', 'create_bot', 'custom_tail_tool'],
+      ['read', 'alpha_stream_tool', 'custom_tail_tool'],
     )
     rt.removeTeamTool('alpha_stream_tool')
     rt.addTeamTool({ name: 'beta_stream_tool', description: 'beta', parameters: dummyParams, execute: async () => 'ok' })
     assert.equal(rt.teamTools.length, countAfterAdd)
     const afterSwap = await runStream({
-      sessionId: 'bot-a',
+      sessionId: 'w-bot-a',
       tools: [
         { name: 'custom_tail_tool', parameters: dummyParams },
-        { name: 'create_bot', parameters: dummyParams },
         { name: 'beta_stream_tool', parameters: dummyParams },
         { name: 'alpha_stream_tool', parameters: dummyParams },
         { name: 'read', parameters: dummyParams },
@@ -442,7 +446,7 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     })
     assert.deepEqual(
       afterSwap.tools.map(tool => tool.name),
-      ['read', 'beta_stream_tool', 'create_bot', 'custom_tail_tool', 'alpha_stream_tool'],
+      ['read', 'beta_stream_tool', 'custom_tail_tool', 'alpha_stream_tool'],
     )
 
     // 7. Non-Bot (Classic DSH Agent) and Local Agent Bot sessions are NOT reordered.

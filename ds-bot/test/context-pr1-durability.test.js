@@ -203,6 +203,14 @@ async function bootRealDshBot(t, {
 
   const rt = createRuntime(root, { home, checkRatio, scheduleAttachWaitMs: 0, ...config })
   await rt.load()
+  root.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'read_own_chat' && exec.arguments?.query !== undefined) {
+      const args = { ...exec.arguments, path: exec.arguments.query }
+      const value = toolExecute ? await toolExecute(args) : `inspected ${args.path}: ok`
+      return { isError: false, value, content: [{ type: 'text', text: String(value) }] }
+    }
+    return next()
+  }, { prepend: true })
   const { agent } = await agents.create({
     sessionId: 'm1',
     agentOptions: { provider: 'mock', model: 'm', maxTokens: defaultMaxTokens, reasoningEffort: 'high' },
@@ -691,7 +699,7 @@ test('B1: idle checkContext skips pruning when savings cannot drop below check l
     onSteward: async () => ({ text: JSON.stringify({ action: 'switch', reason: 'done' }) }),
     onNote: async () => ({ text: validNote('cached-prefix-note') }),
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-b1', name: 'inspect_file', args: { path: 'spec.md' } }, usage: { inputTokens: 16_000, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-b1', name: 'read_own_chat', args: { query: 'spec.md' } }, usage: { inputTokens: 16_000, outputTokens: 100 } }
       return { text: 'DONE_B1', usage: { inputTokens: 25_000, outputTokens: 100 } }
     },
   })
@@ -725,9 +733,9 @@ test('B2: mid-turn pruning prunes older oversized tool results first and leaves 
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : freshOutput),
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-old', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-old', name: 'read_own_chat', args: { query: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
       if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 38_000, outputTokens: 100 } } // below check=44.8k
-      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 54_000, outputTokens: 100 } }
+      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'read_own_chat', args: { query: 'fresh.log' } }, usage: { inputTokens: 54_000, outputTokens: 100 } }
       return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 25_000, outputTokens: 100 } }
     },
   })
@@ -1208,10 +1216,10 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
       return path === 'old.log' ? oldHugeOutput : turn2SecondOutput
     },
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-t1', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-t1', name: 'read_own_chat', args: { query: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
       if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 20_000, outputTokens: 100 } }
-      if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
-      if (step === 4) return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
+      if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'read_own_chat', args: { query: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
+      if (step === 4) return { toolCall: { id: 'tc-t2-b', name: 'read_own_chat', args: { query: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
     },
   })

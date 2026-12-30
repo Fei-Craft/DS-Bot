@@ -77,12 +77,8 @@ async function createSteerLoopRig(t, {
     return origWarn(...args)
   }
 
-  root.tools.register({
-    name: 'slow_step',
-    description: 'Pause tool execution so a steer arrives before step 2',
-    parameters: {},
-    output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-    async execute(_args, exec) {
+  root.on('tools/execute', async (exec, next) => {
+    if (toolOnFirstCall && exec.name === 'list_bots' && exec.agent?.id === 'dm-a') {
       toolStarted.resolve()
       await new Promise((resolve) => {
         if (exec?.signal?.aborted) { resolve(); return }
@@ -93,9 +89,10 @@ async function createSteerLoopRig(t, {
           resolve()
         })
       })
-      return { ok: true }
-    },
-  })
+      return { isError: false, value: { ok: true }, content: [{ type: 'text', text: '{"ok":true}' }] }
+    }
+    return next()
+  }, { prepend: true })
 
   if (holdPrepareSteps.size > 0) {
     let prepareCount = 0
@@ -167,8 +164,8 @@ async function createSteerLoopRig(t, {
 
       if (toolOnFirstCall && current === 1) {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-        yield { type: 'tool-call-delta', index: 0, id: 'call_1', name: 'slow_step', argumentsDelta: '{}' }
-        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call_1', name: 'slow_step', arguments: '{}' } }
+        yield { type: 'tool-call-delta', index: 0, id: 'call_1', name: 'list_bots', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call_1', name: 'list_bots', arguments: '{}' } }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return
       }

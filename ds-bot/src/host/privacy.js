@@ -5226,13 +5226,26 @@ export function install(rt) {
   const protectedBots = () => [...new Map([...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
   const coordSessionsOf = (botId) => {
-    const db = existingCoordDb()
-    if (!db) return []
-    try {
-      return db.listWorks({ botId, limit: 200 }).map(work => work.sessionId).filter(Boolean)
-    } catch {
-      return []
+    const out = []
+    for (const [sid, w] of rt.workerOwners?.entries?.() ?? []) {
+      if (w?.botId === botId && typeof sid === 'string' && sid !== '') out.push(sid)
     }
+    const db = existingCoordDb()
+    if (!db) return out
+    try {
+      for (const work of db.listWorks({ botId, limit: 200 })) {
+        if (work?.sessionId) out.push(work.sessionId)
+      }
+      for (const worker of db.workers?.list?.(botId) ?? []) {
+        if (worker?.sessionId) out.push(worker.sessionId)
+        for (const prevSid of worker?.previousSessions ?? []) {
+          if (prevSid) out.push(prevSid)
+        }
+      }
+    } catch {
+      // Ignore coordination DB unavailability and keep in-memory Worker sessions fenced.
+    }
+    return out
   }
   // Every Session a private Bot speaks from: its own chat, the parts it opened while it
   // was busy (a background part reads and writes in that Bot's name), its earlier parts

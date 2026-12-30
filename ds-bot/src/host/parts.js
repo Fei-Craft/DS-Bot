@@ -6319,7 +6319,7 @@ export function install(rt) {
           if (job.roomId !== undefined) void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
           return
         }
-        const noted = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => textOf(message.content) === PAUSE_NOTE)
+        const noted = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(message => textOf(message.content) === PAUSE_NOTE)
         const pauseMessage = job.resume && !noted
           ? createUserMessage({
               content: [{ type: 'text', text: PAUSE_NOTE }],
@@ -6341,7 +6341,7 @@ export function install(rt) {
             toPrepend.unshift(pauseMessage)
           }
           if (job.toolHistoryRepair === true) {
-            const parkedMessages = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+            const parkedMessages = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
               .filter(m => (m?.id !== undefined && job.carriedIds.has(m.id)) || textOf(m?.content) === PAUSE_NOTE)
             const currentTurn = Math.max(lastTurnEnd(agent)?.data?.turn ?? 0, rt.live?.get(agent.id)?.turn ?? 0)
             armToolHistoryRecovery(rollbackTarget, {
@@ -6354,7 +6354,7 @@ export function install(rt) {
           job.carriedIds.clear()
           restore(agent, toPrepend)
           const inboxAccepted = toPrepend.length === 0
-            || [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(m => toPrepend.some(p => p.id === m.id))
+            || [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m => toPrepend.some(p => p.id === m.id))
           if (!inboxAccepted) {
             await forward(job, toPrepend, rollbackTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).then(() => {
               clearSwitching()
@@ -6382,7 +6382,7 @@ export function install(rt) {
             await (async () => {
               await rt.ensureCapabilities(agent.id)
               await ctx.sessions.flush(agent.session)
-              if (agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0) {
+              if ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0) {
                 wake(agent, priorityIds)
                 await ctx.sessions.flush(agent.session)
               }
@@ -6417,7 +6417,7 @@ export function install(rt) {
           // with any remaining in-memory carry so failed-switch recovery preserves exact order.
           const parked = []
           if (job.carriedIds.size > 0) {
-            for (const message of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) {
+            for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
               if (message?.id !== undefined && job.carriedIds.has(message.id)) parked.push(message)
             }
             removeForMove(agent, parked)
@@ -11169,41 +11169,6 @@ export function install(rt) {
     : forgetSessionPartsPermanently(sessionId, {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
-
-  // Resolve every target before switching any of them. Re-check the whole set
-  // synchronously after the last cold activation, not just the last session.
-  rt.switchWorkModeParts = async bot => {
-    const targets = [rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)]
-    const checkWorkers = () => {
-      if (rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) throw new Error('Finish or stop active Workers before changing work mode')
-    }
-    checkWorkers()
-    const agents = await Promise.all(targets.map(id => rt.resolveAgent(id)))
-    if (readOnly() || rt.botOf(bot.id) !== bot) throw new Error('Bot changed during work mode switch')
-    checkWorkers()
-    const current = new Set([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)])
-    if (current.size !== targets.length || targets.some(id => !current.has(id))) {
-      throw new Error('Conversations changed during work mode switch')
-    }
-    for (const [index, agent] of agents.entries()) {
-      const id = targets[index]
-      const place = placeOf(id)
-      const signals = activeWorkSignals(agent)
-      if (agent.id !== id || place?.botId !== bot.id || threadTargetOf(id, place) !== id || switches.has(id) || !isAgentIdle(agent)
-        || signals.hasLiveActivity || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length
-        || (place.roomId && rt.isRoomMemberActive?.(place.roomId, bot.id))) {
-        throw new Error('Wait for the current turn to finish before starting a new part')
-      }
-      if (signals.hasDelegatedWorkWait) {
-        throw new Error('Wait for the delegated work to finish before starting a new part')
-      }
-    }
-    // Enter every startSwitch before yielding. Re-resolving agents between
-    // checks would let a new turn start in one part while another is moving.
-    const moves = await Promise.allSettled(agents.map(agent => switchNewPart(bot, agent, { manual: true, clean: true })))
-    const failed = moves.find(move => move.status === 'rejected')
-    if (failed) throw failed.reason
-  }
 
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
     await rt.load()

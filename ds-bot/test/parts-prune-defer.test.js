@@ -142,6 +142,14 @@ async function bootRealBot(t, { contextWindow = 50_000, defaultMaxTokens = 4_000
   // Deliberately omit config.checkTokens (the default for all users -> capIsBinding === false).
   const rt = createRuntime(root, { home, checkRatio, scheduleAttachWaitMs: 0 })
   await rt.load()
+  root.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'read_own_chat' && exec.arguments?.query !== undefined) {
+      const args = { ...exec.arguments, path: exec.arguments.query }
+      const value = toolExecute ? await toolExecute(args) : `ok ${args.path}`
+      return { isError: false, value, content: [{ type: 'text', text: String(value) }] }
+    }
+    return next()
+  }, { prepend: true })
   const { agent } = await agents.create({
     sessionId: 'm1',
     agentOptions: { provider: 'mock', model: 'm', maxTokens: defaultMaxTokens },
@@ -178,7 +186,7 @@ test('deferred idle-prune fires inside next open turn in the 80%-94% dead-zone w
     onTurn: (step) => {
       if (step === 1) {
         return {
-          toolCall: { id: 'tc-deadzone-1', name: 'inspect_file', args: { path: 'trace.log' } },
+          toolCall: { id: 'tc-deadzone-1', name: 'read_own_chat', args: { query: 'trace.log' } },
           usage: { inputTokens: 1_200, outputTokens: 80 },
         }
       }

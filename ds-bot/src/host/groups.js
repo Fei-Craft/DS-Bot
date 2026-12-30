@@ -5576,8 +5576,6 @@ export function install(rt) {
   const creatingGroupSessions = new Map()
 
   async function groupSessionFor(room, member) {
-    const transition = rt.workModeTransition?.(member.id)
-    if (transition) await transition
     const isGone = () => disposed
       || rt.roomOf(room.id) !== room
       || rt.deletingRooms?.has(room.id)

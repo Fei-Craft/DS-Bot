@@ -2,12 +2,15 @@
 // the first Main Bot of a new team.
 import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { serviceOf } from './services.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
+import { PENDING_WORKER_STATUSES } from './worker-journal.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
 
@@ -700,11 +703,7 @@ export function install(rt) {
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
       if (workMode === 'router' && rt.isLocalAgentRef?.(modelRef)) throw new Error('Choose a model for the Router and use the local agent as its Worker')
-      // A create that names no work mode inherits the team default for model Bots;
-      // local agents and Bots whose model has not been chosen yet start directly.
-      const resolvedWorkMode = workMode ?? (modelRef === undefined || rt.isLocalAgentRef?.(modelRef) === true
-        ? 'direct'
-        : state.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct')
+      if (workMode === 'direct' && rt.isLocalAgentRef?.(modelRef) !== true) throw new Error('Model Bots always run in Router mode')
       const executor = workerModel ? await rt.resolveModel(workerModel, modelScope) : undefined
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
@@ -735,7 +734,6 @@ export function install(rt) {
         ...(cleanAvatarValue ? { avatar: cleanAvatarValue } : {}),
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
         ...(modelRef ? { model: modelRef } : {}),
-        ...(resolvedWorkMode === 'router' ? { workMode: 'router' } : {}),
         ...(executor ? { workerModel: executor } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
@@ -930,8 +928,6 @@ export function install(rt) {
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
       agentPreset: bot.agentPreset ?? null,
-      // A copy keeps the source Bot's work mode rather than inheriting the default for new Bots.
-      workMode: bot.workMode ?? 'direct',
       workerModel: bot.workerModel,
       // Two Bots would do the same work, so the copy starts with it switched off.
       duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
@@ -942,85 +938,8 @@ export function install(rt) {
     })
   }
 
-  const switchingModes = new Map()
-  rt.isSwitchingWorkMode = id => switchingModes.has(id)
-  rt.workModeTransition = id => switchingModes.get(id)
-
-  let bulkWorkModeSeq = 0
-  let bulkWorkModeTail = Promise.resolve()
-
-  async function setAllWorkMode(workMode, { changeWorkMode = false } = {}) {
-    if (!['direct', 'router'].includes(workMode)) throw new Error('Unknown Bot work mode')
-    if (changeWorkMode !== true) throw new Error('Confirm the work mode change in Settings')
-    const initialReadOnly = rt.readOnly?.()
-    if (initialReadOnly !== undefined) throw Object.assign(new Error(initialReadOnly), { code: 'bot/read-only' })
-    const seq = ++bulkWorkModeSeq
-    const prev = bulkWorkModeTail
-    let release
-    bulkWorkModeTail = new Promise((resolve) => { release = resolve })
-    try {
-      await prev
-      const readOnlyReason = rt.readOnly?.()
-      if (readOnlyReason !== undefined) throw Object.assign(new Error(readOnlyReason), { code: 'bot/read-only' })
-      const ids = Object.values(state.bots).map(bot => bot.id)
-      const switched = []
-      const skipped = []
-      let unchanged = 0
-      for (const id of ids) {
-        if (seq !== bulkWorkModeSeq) break
-        const inFlight = switchingModes.get(id)
-        if (inFlight !== undefined) await inFlight
-        if (seq !== bulkWorkModeSeq) break
-        const loopReadOnly = rt.readOnly?.()
-        if (loopReadOnly !== undefined) throw Object.assign(new Error(loopReadOnly), { code: 'bot/read-only' })
-        const bot = liveBot(id)
-        if (bot === undefined) continue
-        const ref = bot.model ?? bot.appliedModel
-        if (rt.isLocalAgentRef?.(ref) === true) continue
-        if (workMode === 'router' && !ref) continue
-        const current = bot.workMode === 'router' ? 'router' : 'direct'
-        if (current === workMode) {
-          unchanged += 1
-          continue
-        }
-        try {
-          await updateBot(id, { workMode, changeWorkMode: true })
-          switched.push({ id: bot.id, name: bot.name })
-        } catch (error) {
-          const catchReadOnly = rt.readOnly?.()
-          if (catchReadOnly !== undefined) throw Object.assign(new Error(catchReadOnly), { code: 'bot/read-only' })
-          skipped.push({ id: bot.id, name: bot.name, reason: error?.message ?? String(error) })
-        }
-      }
-      return {
-        workMode,
-        switched,
-        skipped,
-        unchanged,
-        ...(seq !== bulkWorkModeSeq ? { superseded: true } : {}),
-      }
-    } finally {
-      release()
-    }
-  }
-
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
-    // Keep new Worker orders out between the all-session idle check and the
-    // mode commit, including concurrent follow-ups from another window.
-    if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
-    if (patch.workMode === undefined || patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
-      return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
-    }
-    // Part moves publish independently. Hold incoming messages until all
-    // conversations agree on the mode and the installed tool scopes.
-    const { promise, resolve } = Promise.withResolvers()
-    switchingModes.set(id, promise)
-    try {
-      return await applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
-    } finally {
-      switchingModes.delete(id)
-      resolve()
-    }
+    return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
   }
 
   async function applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess) {
@@ -1033,14 +952,6 @@ export function install(rt) {
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
     if ((patch.workMode !== undefined || patch.workerModel !== undefined) && actorId !== undefined) throw new Error('Only the user can configure Worker execution')
     if (patch.workMode !== undefined && !['direct', 'router'].includes(patch.workMode)) throw new Error('Unknown Bot work mode')
-    const changeMode = patch.workMode !== undefined && patch.workMode !== (bot.workMode ?? 'direct')
-    if (changeMode && patch.changeWorkMode !== true) throw new Error('Confirm the work mode change in Bot settings')
-    // A part rotation cannot be rolled back if a separate rename, permission
-    // or privacy update fails. Only the prevalidated Worker route may travel with it.
-    if (changeMode && Object.keys(patch).some(key => patch[key] !== undefined
-      && !['id', 'workMode', 'changeWorkMode', 'workerModel'].includes(key))) {
-      throw new Error('Save other Bot settings separately before changing work mode')
-    }
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
     if (patch.browserGrants !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can set what ${bot.name} may do in the browser`)
@@ -1106,8 +1017,11 @@ export function install(rt) {
     const workerModel = patch.workerModel ? await checkLookup(() => rt.resolveModel(patch.workerModel, lookupScope)) : undefined
     const checkRouterModel = () => {
       const nextModel = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
-      if ((patch.workMode ?? bot.workMode) === 'router' && rt.isLocalAgentRef?.(nextModel)) {
+      if (patch.workMode === 'router' && rt.isLocalAgentRef?.(nextModel)) {
         throw new Error('Choose a model for the Router and use the local agent as its Worker')
+      }
+      if (patch.workMode === 'direct' && rt.isLocalAgentRef?.(nextModel) !== true) {
+        throw new Error('Model Bots always run in Router mode')
       }
     }
     checkRouterModel()
@@ -1116,9 +1030,37 @@ export function install(rt) {
     // one it last ran on, and one that never ran runs on DS Bot's models.
     const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
     if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
+    if (modelRef === null && engineBefore === 'model' && rt.isLocalAgentRef?.(bot.appliedModel) === true) {
+      throw new Error('Confirm switching to a local agent in Bot settings instead of clearing the model')
+    }
     const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
     if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
+    const checkPendingWorkersOnLocalSwitch = () => {
+      if (!engineChanged || rt.isLocalAgentRef?.(modelRef) !== true) return
+      const hasPendingOwner = rt.workerOwners instanceof Map
+        && [...rt.workerOwners.values()].some(owner => owner?.botId === bot.id && PENDING_WORKER_STATUSES.has(owner?.status))
+      if (hasPendingOwner) {
+        throw new Error('Finish or stop active Workers before switching to a local agent')
+      }
+      const hasCoordWiring = typeof rt.existingCoordDb === 'function'
+        || typeof rt.hasExistingCoordDb === 'function'
+        || typeof rt.coordDbError === 'function'
+        || rt.coordDb !== undefined
+      const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (coordDb?.workers?.hasPending?.(bot.id)) {
+        throw new Error('Finish or stop active Workers before switching to a local agent')
+      }
+      const coordDbUnavailable = coordDb == null || coordDb.isClosed?.() === true
+      if (hasCoordWiring && coordDbUnavailable && (
+        rt.hasExistingCoordDb?.() === true
+        || rt.coordDbError?.() != null
+        || (typeof rt.home === 'string' && rt.home !== '' && existsSync(join(rt.home, 'coordination.sqlite')))
+      )) {
+        throw new Error('Cannot verify active Workers while coordination storage is unavailable; retry before switching to a local agent')
+      }
+    }
+    checkPendingWorkersOnLocalSwitch()
     const avatar = cleanAvatar(patch.avatar, {
       previousImage: bot.avatar?.image,
       engine: engineChanged ? rt.localAgentBadge?.(modelRef) : undefined,
@@ -1147,12 +1089,6 @@ export function install(rt) {
       if (problem !== undefined) throw new Error(problem)
     }
     checkName()
-    if (changeMode) {
-      await rt.switchWorkModeParts(bot)
-      if (liveBot(id) !== bot) throw new Error('Bot changed during work mode switch')
-      checkAccess()
-      checkName()
-    }
     let renamedSession
     let permission
     let permissionRestarts
@@ -1172,9 +1108,9 @@ export function install(rt) {
         if (liveBot(id) !== bot) throw new Error('Unknown Bot')
         checkAccess()
         checkName()
-        // A model lookup can start before a concurrent mode switch and
-        // return after it. Recheck before applying any prepared changes.
+        // Recheck before applying any prepared changes.
         checkRouterModel()
+        checkPendingWorkersOnLocalSwitch()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
@@ -1278,15 +1214,10 @@ export function install(rt) {
     if (clearCodeMode) {
       delete bot.codeMode
     }
-    if (patch.workMode === 'router') bot.workMode = 'router'
-    if (patch.workMode === 'direct') delete bot.workMode
+    delete bot.workMode
     if (patch.workerModel !== undefined) {
       if (workerModel) bot.workerModel = workerModel
       else delete bot.workerModel
-    }
-    if (changeMode) {
-      const sessions = [rt.chatOf(id), ...rt.groupSessionsOf(id)]
-      await Promise.all(sessions.map(sid => rt.refreshToolScopeForSession?.(sid)))
     }
     if (patch.duty !== undefined) {
       // Over what it is by now, not what it was before the waits above.
@@ -1330,7 +1261,11 @@ export function install(rt) {
     if (modelChanged) {
       await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
     }
-    if (engineChanged) void rt.followEngine(bot.id)
+    if (engineChanged) {
+      const sessions = [rt.chatOf(id), ...rt.groupSessionsOf(id)]
+      await Promise.all(sessions.map(sid => rt.refreshToolScopeForSession?.(sid)))
+      void rt.followEngine(bot.id)
+    }
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
@@ -2617,7 +2552,7 @@ export function install(rt) {
         if (idx >= 0) roomDeleteHooks.splice(idx, 1)
       }
     },
-    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setAllWorkMode, setFlags,
+    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
     roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,

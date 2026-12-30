@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -16,6 +16,7 @@ import { renderToolsSdk } from '@deepseek-ai/dsh-tool-registry-ptc'
 import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { CodeModeRegistry, Config, capResultText, renderCompactSdk } from '../src/host/code-mode.js'
 import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { toolSchemasOf } from '../src/host/tools.js'
 import { createTestSession } from './test-session.js'
 
@@ -492,20 +493,39 @@ for (const [what, codeModeConfig, expectedOn] of [
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
     execute: async () => 'ok',
   }))
-  const botAgent = { id: 'a', session: { id: 'a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  const routerAgent = { id: 'a', session: { id: 'a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  const botAgent = { id: 'w1', session: { id: 'w1', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  let routerScope
   let botScope
-  await root.plugin({ inject: ['tools', 'systemPrompt'], apply(loopCtx) { botScope = createScope(loopCtx, botAgent) } })
+  await root.plugin({
+    inject: ['tools', 'systemPrompt'],
+    apply(loopCtx) {
+      routerScope = createScope(loopCtx, routerAgent)
+      botScope = createScope(loopCtx, botAgent)
+    },
+  })
+  routerAgent.ctx = routerScope.ctx
   botAgent.ctx = botScope.ctx
   t.after(() => botScope.dispose())
+  t.after(() => routerScope.dispose())
+  await registerTestAgent(root, routerAgent)
   await registerTestAgent(root, botAgent)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['a'],
-    bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+    bots: {
+      a: {
+        id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', model: 'deepseek/chat', createdAt: 1,
+      },
+    },
     rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
   }))
+  const seedDb = openCoordinationDb({ home })
+  const { worker } = seedDb.workers.accept({ botId: 'a', title: 'Background run', input: ['Run check'], model: 'deepseek/chat' }, 'seed-w1')
+  seedDb.workers.change(worker, ['queued'], { sessionId: 'w1', status: 'running' })
+  seedDb.close()
   let route
   for (const [svc, impl] of Object.entries({
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async () => ({ agent: botAgent }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sid => ({ agent: sid === 'a' ? routerAgent : botAgent }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
     sessionTitle: { rename: async () => {} },
     workspaceRegistry: { get: () => undefined, list: () => [], resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
     connection: { fetch: { register: def => { if (def.path === '/api/bot') route = def; return () => {} } } },
@@ -521,7 +541,8 @@ for (const [what, codeModeConfig, expectedOn] of [
     method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }),
   }))).json()
   assert.equal((await checkTeam()).ok, true)
-  // CodeModeRegistry mounts immediately on Bot Agents without needing ctx.ptcRuntime.
+  // Router primary sessions stay native (never mount CodeModeRegistry); execution sessions mount CodeModeRegistry directly.
+  assert.equal(currentCodeMode(root, routerAgent), undefined, 'Router primary session stays on native router tools')
   if (!expectedOn) {
     await new Promise(resolve => setTimeout(resolve, 100))
     assert.ok(currentCodeMode(root, botAgent) === undefined)
@@ -975,6 +996,310 @@ test('code mode excludes browser_exec from program bindings and guides direct ca
   assert.equal(direct.results[0].result.isError, true)
   assert.match(content(direct), /unknown tool "browser_exec"[\s\S]*run_code|bound browser_\* tools/)
   assert.doesNotMatch(content(direct), /tools\.browser_exec/)
+})
+
+test('Worker Code Mode store persists across restarts for follow-ups and cleans up on worker-retired or orphan prune', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-worker-store-'))
+  const db = openCoordinationDb({ home })
+  const cleanups = []
+  try {
+    const { worker } = db.workers.accept({ botId: 'b1', title: 'Analyze', input: ['Analyze'], model: 'api/m' }, 'k-store')
+    const running = db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'ws-1' })
+
+    const storeFile = join(home, 'script-stores', `worker-${worker.id}.json`)
+    const orphanFile = join(home, 'script-stores', 'worker-orphaned-id.json')
+    const liveLogDir = join(home, 'script-logs', running.sessionId)
+    const orphanLogDir = join(home, 'script-logs', 'ws-orphaned-session')
+
+    const mountSession = async (label, { coordDb = db, includeWorkerOwner = true, mountAgent = true, hasExistingCoordDb } = {}) => {
+      const ctx = new Context()
+      await mountAgentLoopTestDependencies(ctx)
+      await provideWorkingDirectoryFixture(ctx, { initial: home })
+      const session = await createTestSession(t, running.sessionId, { meta: { cwd: home } })
+      const agent = { id: running.sessionId, session }
+      const scope = createScope(ctx, agent)
+      cleanups.push(async () => {
+        await scope.dispose()
+        await ctx.fiber.dispose()
+      })
+      agent.ctx = scope.ctx
+      const releaseHooks = new Set()
+      const savedHooks = new Set()
+      const rt = {
+        ctx,
+        home,
+        state: { bots: { b1: { id: 'b1', sessionId: 'b1', model: 'api/m' } }, rooms: {} },
+        workerOwners: new Map(includeWorkerOwner ? [[running.sessionId, running]] : []),
+        chatOwners: new Map([['b1', 'b1']]),
+        groupOwners: new Map(),
+        taskOwners: new Map(),
+        pastOwners: new Map(),
+        existingCoordDb: () => coordDb,
+        ...(hasExistingCoordDb ? { hasExistingCoordDb } : {}),
+        hasLoaded: () => true,
+        readOnly: () => undefined,
+        isBotSession: id => id === running.sessionId || id === 'b1',
+        isRouterPrimarySession: id => id === 'b1',
+        selfOf: id => (id === running.sessionId || id === 'b1' ? 'b1' : undefined),
+        botOf: id => (id === 'b1' ? rt.state.bots.b1 : undefined),
+        hiddenToolsFor: () => new Set(),
+        connectorOffFor: () => [],
+        onSaved: fn => { savedHooks.add(fn); return () => savedHooks.delete(fn) },
+        onLoad: fn => { fn(); return () => {} },
+        onSessionReleased: fn => { releaseHooks.add(fn); return () => releaseHooks.delete(fn) },
+        releaseSession: (sid, meta) => Promise.all([...releaseHooks].map(fn => fn(sid, meta))),
+        triggerSave: () => { for (const fn of savedHooks) fn() },
+      }
+      await ctx.plugin({
+        name: 'test-worker-code-mode',
+        inject: codeMode.inject,
+        apply(child) {
+          installBotCodeMode(rt, { ctx: child, plugin: codeMode, defaultEnabled: true })
+        },
+      })
+      if (mountAgent) rt.scopeCodeMode(agent)
+      const execScript = (script, callId) => ctx.tools.execute({
+        calls: [program(script, callId)],
+        agent,
+        log: { turn: 1, step: 1 },
+        signal: new AbortController().signal,
+      })
+      return { ctx, agent, rt, execScript, label }
+    }
+
+    // 1. First session saves state via store('results', ...) -> persisted to worker-<id>.json on disk.
+    const first = await mountSession('before-restart')
+    const saved = await first.execScript("store('results', { total: 42, items: ['a', 'b'] }); return 'saved'", 'c-save')
+    assert.equal(saved.results[0].result.isError, false, content(saved))
+    assert.equal(existsSync(storeFile), true, 'Worker store must persist to disk under worker-<id>.json')
+
+    // Seed live Worker script-logs alongside an orphan store and orphan script-log directory.
+    writeFileSync(orphanFile, JSON.stringify({ entries: {} }))
+    mkdirSync(liveLogDir, { recursive: true })
+    writeFileSync(join(liveLogDir, 'c-save.log'), 'spilled worker output')
+    mkdirSync(orphanLogDir, { recursive: true })
+    writeFileSync(join(orphanLogDir, 'orphan.log'), 'orphan output')
+
+    // When coordDb is unavailable (including cold startup before workerOwners is populated,
+    // or a throwing/closed DB even if hasExistingCoordDb() reports false during shutdown while
+    // coordination.sqlite exists on disk), neither worker-*.json nor script-logs/<ws> may be deleted.
+    const noDb = await mountSession('before-coord-db', {
+      coordDb: null,
+      includeWorkerOwner: false,
+      mountAgent: false,
+      hasExistingCoordDb: () => false,
+    })
+    noDb.rt.triggerSave()
+    await noDb.rt.releaseSession(running.sessionId, { reason: 'bot-deleted' })
+    assert.equal(existsSync(storeFile), true, 'live Worker store must not be deleted while coordDb is unavailable')
+    assert.equal(existsSync(orphanFile), true, 'worker-*.json files must wait until coordDb is available before pruning')
+    assert.equal(existsSync(liveLogDir), true, 'live Worker script-logs must not be deleted while coordDb is unavailable')
+    assert.equal(existsSync(orphanLogDir), true, 'script-logs prune must wait until coordDb is available')
+
+    const throwingDb = await mountSession('throwing-coord-db', {
+      coordDb: { workers: { list() { throw new Error('SQLITE_BUSY') } } },
+      includeWorkerOwner: false,
+      mountAgent: false,
+    })
+    throwingDb.rt.triggerSave()
+    assert.equal(existsSync(liveLogDir), true, 'live Worker script-logs must survive SQLITE_BUSY during prune')
+
+    // 2. Simulated restart (brand-new installBotCodeMode & sessionStores map with coordDb loaded):
+    //    startup prune keeps live Worker store & script-logs, removes orphans, and follow-up loads saved state!
+    const restarted = await mountSession('after-restart')
+    assert.equal(existsSync(storeFile), true, 'live Worker store must survive startup pruning')
+    assert.equal(existsSync(orphanFile), false, 'orphaned Worker store must be pruned once coordDb is loaded')
+    assert.equal(existsSync(liveLogDir), true, 'live Worker script-logs must survive startup pruning once coordDb is loaded')
+    assert.equal(existsSync(orphanLogDir), false, 'orphaned script-logs must be pruned once coordDb is loaded')
+    const loaded = await restarted.execScript("return JSON.stringify(load('results'))", 'c-load')
+    assert.equal(loaded.results[0].result.isError, false, content(loaded))
+    assert.match(content(loaded), /\{"total":42,"items":\["a","b"\]\}/)
+
+    // 3. Retiring the Worker removes its durable store file cleanly.
+    await restarted.rt.releaseSession(running.sessionId, { reason: 'worker-retired' })
+    assert.equal(existsSync(storeFile), false, 'worker-retired release must delete worker-<id>.json')
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup()
+    db.close()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+})
+
+test('group Worker Code Mode routes store, logs, notices, and outcomes through rt.redactWorkerText', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-group-worker-redact-'))
+  const ctx = new Context()
+  const cleanups = []
+  try {
+    const workerId = 'wrk-group-1'
+    const run1 = { id: workerId, botId: 'b1', roomId: 'r1', sessionId: 'ws-g-1', status: 'running' }
+    const run2 = { id: workerId, botId: 'b1', roomId: 'r1', sessionId: 'ws-g-2', status: 'running' }
+    const workerOwners = new Map([[run1.sessionId, run1]])
+    const capturedOpts = new Map()
+    const notices = []
+    const workerRedactCalls = []
+    const plainRedactCalls = []
+    const releasedListeners = []
+    let vaultLocked = false
+    const fakePlugin = {
+      apply(_scopeCtx, _config, options) {
+        const sid = options.manager ? [...capturedOpts.keys()].length === 0 ? run1.sessionId : run2.sessionId : 'unknown'
+        capturedOpts.set(sid, options)
+        return { disposeSync() {}, settled: Promise.resolve() }
+      },
+    }
+    const rt = {
+      ctx,
+      home,
+      state: { bots: { b1: { id: 'b1', sessionId: 'b1', model: 'api/m' } }, rooms: {} },
+      workerOwners,
+      chatOwners: new Map([['b1', 'b1']]),
+      groupOwners: new Map(),
+      taskOwners: new Map(),
+      pastOwners: new Map(),
+      hasLoaded: () => true,
+      readOnly: () => undefined,
+      groupVaultUnavailable: () => vaultLocked,
+      isBotSession: id => workerOwners.has(id) || id === 'b1',
+      isRouterPrimarySession: id => id === 'b1',
+      selfOf: id => (workerOwners.has(id) || id === 'b1' ? 'b1' : undefined),
+      botOf: id => (id === 'b1' ? rt.state.bots.b1 : undefined),
+      hiddenToolsFor: () => new Set(),
+      connectorOffFor: () => [],
+      onSaved: () => () => {},
+      onSessionReleased: fn => { releasedListeners.push(fn); return () => {} },
+      redactSecrets: text => {
+        plainRedactCalls.push(text)
+        return String(text).replaceAll('sk-group-secret', '[secret:NAMED]')
+      },
+      redactWorkerText: (sid, text) => {
+        workerRedactCalls.push({ sid, text })
+        const w = workerOwners.get(sid)
+        if (w?.roomId && vaultLocked) return text === '' ? '' : '[hidden until vault unlocks]'
+        return w?.roomId
+          ? String(text).replaceAll('sk-group-secret', '[secret]').replaceAll('GROUP_PRIVATE_KEY', '[secret]')
+          : String(text).replaceAll('sk-group-secret', '[secret:NAMED]')
+      },
+    }
+    await ctx.plugin({
+      name: 'test-group-worker-redact',
+      apply(child) {
+        installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, defaultEnabled: true })
+      },
+    })
+    cleanups.push(() => ctx.fiber.dispose())
+
+    const makeAgent = (sid) => {
+      const agent = {
+        id: sid,
+        status: 'running',
+        session: { id: sid },
+        inject(msg) { notices.push({ sid, msg }) },
+      }
+      const scope = createScope(ctx, agent)
+      agent.ctx = scope.ctx
+      cleanups.push(() => scope.dispose())
+      return agent
+    }
+
+    const agent1 = makeAgent(run1.sessionId)
+    rt.scopeCodeMode(agent1)
+    const opts1 = capturedOpts.get(run1.sessionId)
+    assert.ok(opts1, 'plugin.apply options captured for run1')
+
+    // 1. plugin.apply redactSecrets uses anonymous group vault redaction.
+    assert.equal(opts1.redactSecrets('token=sk-group-secret name=GROUP_PRIVATE_KEY'), 'token=[secret] name=[secret]')
+    // 2. ScriptSessionStore persists group-redacted values.
+    const tx1 = opts1.sessionStore.beginTransaction()
+    tx1.set('k1', 'val=sk-group-secret GROUP_PRIVATE_KEY')
+    tx1.commit()
+    assert.equal(opts1.sessionStore.get('k1'), 'val=[secret] [secret]')
+    // 3. Background completion redacts both stored outcome and live notice via redactWorkerText.
+    opts1.onBackgroundComplete({
+      sessionId: run1.sessionId,
+      toolCallId: 'c-bg',
+      status: 'failed',
+      blocks: [{ type: 'text', text: 'out sk-group-secret GROUP_PRIVATE_KEY' }],
+      closingLine: '[Script failed]',
+      error: 'err sk-group-secret GROUP_PRIVATE_KEY',
+      logPath: '/tmp/g.log',
+    })
+    const outcome = rt.codeModeScriptOutcome(run1.sessionId, 'c-bg')
+    assert.equal(outcome.output, 'out [secret] [secret]')
+    assert.equal(outcome.error, 'err [secret] [secret]')
+    assert.equal(notices.length, 1)
+    assert.deepEqual(notices[0].msg.source, {
+      kind: 'code-mode',
+      internal: true,
+      backgroundScriptComplete: true,
+      toolCallId: 'c-bg',
+      scriptStatus: 'failed',
+    })
+    assert.doesNotMatch(JSON.stringify(notices[0].msg), /sk-group-secret|GROUP_PRIVATE_KEY|\[secret:NAMED\]/)
+
+    // 3b. Transient release ('idle-unload') or agent/disposed must retain completed Worker
+    //     script outcomes until permanent retirement ('worker-retired') so reconcileWorkers
+    //     still receives the terminal result instead of degrading to needs_verification.
+    for (const listener of releasedListeners) await listener(run1.sessionId, { agent: agent1, reason: 'idle-unload' })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg')?.status, 'failed', 'idle-unload keeps settled Worker outcome')
+    ctx.emit('agent/disposed', { agent: agent1 })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg')?.status, 'failed', 'transient agent/disposed keeps settled Worker outcome')
+
+    // 4. Follow-up on a rotated Worker sessionId still applies group redaction on the reused durable store.
+    workerOwners.delete(run1.sessionId)
+    workerOwners.set(run2.sessionId, run2)
+    const agent2 = makeAgent(run2.sessionId)
+    rt.scopeCodeMode(agent2)
+    const opts2 = capturedOpts.get(run2.sessionId)
+    assert.equal(opts2.sessionStore, opts1.sessionStore, 'follow-up reuses worker-<id> durable store')
+    const tx2 = opts2.sessionStore.beginTransaction()
+    tx2.set('k2', 'follow=sk-group-secret GROUP_PRIVATE_KEY')
+    tx2.commit()
+    assert.equal(opts2.sessionStore.get('k2'), 'follow=[secret] [secret]')
+
+    // 5. While the secrets vault is locked (`groupVaultUnavailable() === true`),
+    //    group Worker store mutations must be rejected BEFORE commit so the display
+    //    placeholder `[hidden until vault unlocks]` can never collapse object keys
+    //    or overwrite existing persisted state, while display redaction stays active.
+    const txSeed = opts2.sessionStore.beginTransaction()
+    txSeed.set('progress', { done: 1, remaining: 9 })
+    txSeed.commit()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 })
+
+    vaultLocked = true
+    assert.equal(opts2.redactSecrets('visible while locked'), '[hidden until vault unlocks]')
+    const txOverwrite = opts2.sessionStore.beginTransaction()
+    assert.throws(
+      () => txOverwrite.set('progress', { done: 3, remaining: 7 }),
+      /vault is locked/i,
+      'locked vault must reject group Worker store writes before redacting keys',
+    )
+    txOverwrite.rollback()
+    const txDelete = opts2.sessionStore.beginTransaction()
+    assert.throws(
+      () => txDelete.delete('progress'),
+      /vault is locked/i,
+      'locked vault must reject group Worker store deletes',
+    )
+    txDelete.rollback()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 }, 'in-memory entry must remain intact')
+    opts2.sessionStore.reload()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 }, 'persisted entry on disk must remain intact')
+
+    vaultLocked = false
+    const txAfterUnlock = opts2.sessionStore.beginTransaction()
+    txAfterUnlock.set('progress', { done: 3, remaining: 7 })
+    txAfterUnlock.commit()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 3, remaining: 7 }, 'writes resume normally after vault unlock')
+
+    assert.equal(plainRedactCalls.length, 0, 'group Worker paths must not bypass rt.redactWorkerText')
+    assert.ok(workerRedactCalls.some(c => c.sid === run2.sessionId), 'reused store updates sessionId for follow-up redaction')
+
+    for (const listener of releasedListeners) await listener(run1.sessionId, { agent: agent1, reason: 'worker-retired' })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg'), undefined, 'worker-retired clears Worker script outcomes')
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
 })
 
 test('store.js clears legacy per-Bot bot.codeMode overrides and roster.js enforces single default-on host policy', async (t) => {

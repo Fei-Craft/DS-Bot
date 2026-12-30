@@ -53,6 +53,7 @@ export function install(rt) {
     const hidden = rt.hiddenSessionTools?.(options.sessionId) ?? rt.hiddenBuiltinTools(options.sessionId)
     const allowed = tool => !hidden.has(tool?.name) && rt.workerToolAllowed?.(options.sessionId, tool?.name) !== false
     if (options.tools.every(allowed)) return next()
+    if (typeof rt.ctx.llm?.stream !== 'function') return next()
     return rt.ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, tools: options.tools.filter(allowed) }))
   })
   rt.ctx.effect(() => () => scopeBySession.clear(), 'ds-bot: built-in pack roles')

@@ -14,11 +14,17 @@ import { workerRoute } from './worker-routing.js'
 const workerOnly = new Set(['worker_report', 'worker_ask_router'])
 const commands = new Set(WORKER_TOOLS.filter(name => !workerOnly.has(name)))
 const routerTools = new Set([
-  ...commands, 'ask_user', 'show_view', 'request_secret', 'list_secrets', 'request_connector',
+  ...commands, 'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'open_browser',
+  'browser_handoff', 'browser_resume', 'computer_handoff', 'prepare_ds_bot_issue', 'plugin_manager',
+  'request_secret', 'list_secrets', 'request_connector', 'retry_connector',
   'read_own_chat', 'read_group_chat', 'bot_recall', 'bot_remember', 'bot_forget',
   'list_bots', 'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'note_bot', 'stop_bot',
   'create_bot', 'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group',
-  'delete_section', 'group_goal', 'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
+  'delete_section', 'group_goal', 'group_todo', 'group_task', 'post_to_group', 'group_relay',
+  'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
+  'list_connectors', 'working_directory',
+  'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_list', 'schedule_view',
+  'group_schedule_create', 'schedule_script',
   'watch', 'unwatch', 'list_watches', 'read_event', 'come_back',
 ])
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
@@ -36,7 +42,10 @@ const RECEIPT_STATES = {
 const receiptText = w => {
   const state = RECEIPT_STATES[w.status]
   const result = compactResult(w)
-  return [state ? `${result.title} (${state})` : result.title, result.summary, result.gap, result.artifacts, result.worker_check].filter(Boolean).join('\n')
+  const scriptErrorLine = result.script_error && (waitingWorker(w) || !result.gap?.includes(result.script_error))
+    ? `Background script error: ${result.script_error}`
+    : undefined
+  return [state ? `${result.title} (${state})` : result.title, result.summary, result.gap, scriptErrorLine, result.artifacts, result.worker_check].filter(Boolean).join('\n')
 }
 const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
@@ -69,10 +78,13 @@ export function install(rt) {
   const pendingPeerTurns = new Set()
   const peerTurn = (id, source) => source?.role === 'request'
     || (!rt.groupOwners?.has(id) && rt.isHiddenBotWorkTurn?.(rt.chatOwners.get(id), source))
+  const isRouterBot = bot => Boolean(bot)
+    && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) !== true
+    && rt.localAgentCapability?.(bot.id)?.isLocalAgent !== true
   const router = (id, { includePeerTurns = false, executing = false } = {}) => {
     const group = rt.groupOwners?.get(id)
     const botId = group?.botId ?? rt.chatOwners.get(id)
-    if (!botId || rt.taskOwners.has(id) || rt.botOf(botId)?.workMode !== 'router') return false
+    if (!botId || rt.taskOwners.has(id) || !isRouterBot(rt.botOf(botId))) return false
     if (includePeerTurns) return true
     // A peer request has its own tracked return path. It must never settle that
     // caller's work with a dispatch acknowledgement or leak its result to the DM.
@@ -105,6 +117,9 @@ export function install(rt) {
     owners.clear()
     awaitingFirstTurn.clear()
     for (const w of rt.existingCoordDb?.()?.workers?.list() ?? []) remember(w)
+    for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+      if (owners.has(agent?.session?.id)) rt.hideBotUnusedTools?.(agent)
+    }
   }
   const off = rt.onAdopted(index)
   ctx.effect(() => () => {
@@ -132,8 +147,8 @@ export function install(rt) {
     return ownerActive(w) && journal()?.get(w.id)?.runId === w.runId
   }
   function requireRouter(botId) {
-    if (rt.botOf(botId)?.workMode !== 'router' || rt.isSwitchingWorkMode?.(botId)) {
-      throw new Error('Switch the Bot to Router mode before starting or continuing work')
+    if (!isRouterBot(rt.botOf(botId))) {
+      throw new Error('This Bot runs on a local agent and cannot run Worker Sessions')
     }
   }
   function changed(w) {
@@ -142,9 +157,12 @@ export function install(rt) {
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
   function allowed(id, name, options) {
+    if (owners.has(id)) return !commands.has(name) && !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
+    if ((options?.executing === true && rt.inScheduledCheck?.() === true) || options?.forScheduledCheck === true) {
+      return !workerOnly.has(name) && !commands.has(name)
+    }
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
-    if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async function guardWorkerTools(exec, next) {
@@ -239,25 +257,36 @@ export function install(rt) {
     return turn > 0 ? turn : null
   }
 
-  // Keep both the execution slot and Stop control while DSH owns live jobs.
-  // job/settled wakes this path promptly. The timer covers missed events and
-  // temporary registry outages; it never starts a turn or polls a model.
+  // Keep both the execution slot and Stop control while DSH owns live jobs
+  // or Code Mode still runs detached background scripts.
+  // job/settled and onWorkerScriptSettled wake this path promptly. The timer covers
+  // missed events and temporary registry outages; it never starts a turn or polls a model.
   function jobState(w, fallback) {
-    if (!w.sessionId || !rt.runningJobs || !ownerActive(w)) return
+    if (!w.sessionId || (!rt.runningJobs && !rt.runningCodeModeScripts) || !ownerActive(w)) return
     let jobs
-    try { jobs = rt.runningJobs(w.sessionId) } catch { /* registry unavailable */ }
+    if (rt.runningJobs) {
+      try { jobs = rt.runningJobs(w.sessionId) } catch { /* registry unavailable */ }
+    } else {
+      jobs = []
+    }
+    let scripts
+    if (rt.runningCodeModeScripts) {
+      try { scripts = rt.runningCodeModeScripts(w.sessionId) } catch { /* registry unavailable */ }
+    } else {
+      scripts = []
+    }
     const check = jobChecks.get(w.runId) ?? {}
     // Count consecutive polling intervals, not bursts of Session events.
     // Live jobs have no deadline; an unreadable registry cannot prove success.
-    if (jobs !== undefined) check.misses = 0
-    if (jobs?.length === 0) return
+    if (jobs !== undefined && scripts !== undefined) check.misses = 0
+    if (jobs?.length === 0 && scripts?.length === 0) return
     // Only a stop that already waited for Agent idle can settle on a job
     // event. Earlier events may arrive while cancellation is still in flight.
     if (w.status === 'stopping') check.stopReport = fallback
     if (check.timer) return 'waiting'
-    if (jobs === undefined) {
+    if (jobs === undefined || scripts === undefined) {
       check.misses = (check.misses ?? 0) + 1
-      if (check.misses >= 3) return 'unavailable'
+      if (check.misses >= 3 && (jobs?.length ?? 0) === 0 && (scripts?.length ?? 0) === 0) return 'unavailable'
     }
     const timer = setTimeout(async () => {
       check.timer = undefined
@@ -270,6 +299,7 @@ export function install(rt) {
         if (live.status === 'stopping') {
           if (!check.stopReport) return
           await rt.stopSessionJobs?.(live.sessionId)
+          await rt.stopCodeModeScripts?.(live.sessionId)
           finish(live, check.stopReport)
           return
         }
@@ -340,7 +370,8 @@ export function install(rt) {
     if (!turn) return false
     const state = jobState(w, unknown)
     if (state === 'waiting') return true
-    let job = state === 'unavailable' ? unknown : workerJobOutcome(turn, events)
+    const scriptOutcome = toolCallId => rt.codeModeScriptOutcome?.(w.sessionId, toolCallId)
+    let job = state === 'unavailable' ? unknown : workerJobOutcome(turn, events, scriptOutcome)
     if (!state && job?.status === 'needs_verification') {
       // The last job can settle between the initial snapshot and the registry
       // read. Re-read the same run once; never infer success from an empty list.
@@ -350,7 +381,7 @@ export function install(rt) {
         const latest = fresh && workerTurn(fresh, w.runId)
         if (latest) {
           turn = latest
-          job = workerJobOutcome(turn, fresh)
+          job = workerJobOutcome(turn, fresh, scriptOutcome)
         }
       } catch (error) {
         rt.warn('ds-bot: Worker outcome still unverified: %s', error.message)
@@ -358,7 +389,7 @@ export function install(rt) {
     }
     let report
     try {
-      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job })
+      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job, scriptOutcome })
     } catch (error) {
       rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
       report = unknown
@@ -463,7 +494,7 @@ export function install(rt) {
     let sent = false
     try {
       const bot = rt.botOf(w.botId)
-      if (bot.workMode !== 'router') throw new Error('This Bot is no longer in Router mode')
+      if (!isRouterBot(bot)) throw new Error('This Bot runs on a local agent and cannot run Worker Sessions')
       const dir = w.workDir
       await checkWorkerFolder(w)
       const model = await rt.resolveModel(w.model, { cwd: dir })
@@ -582,6 +613,7 @@ export function install(rt) {
           rt.cancelApprovals?.(sid)
           ctx.get('agents')?.get(sid)?.cancel?.({ kind: 'user' })
           await rt.stopSessionJobs?.(sid)
+          await rt.stopCodeModeScripts?.(sid)
           if (!writable()) return
           await rt.closeLocalAgentSession?.(sid, 'Worker retired')
           if (!writable()) return
@@ -598,7 +630,10 @@ export function install(rt) {
       if (!complete) continue
       if (!writable()) return
       ledger.forget(w.id)
-      for (const sid of sessions) owners.delete(sid)
+      for (const sid of sessions) {
+        try { rt.releaseSession?.(sid, { reason: 'worker-retired' }) } catch { /* best-effort cleanup */ }
+        owners.delete(sid)
+      }
     }
   }
   async function reconcileWorkers() {
@@ -719,7 +754,8 @@ export function install(rt) {
           agent = await rt.resolveAgent(w.sessionId)
           agent.cancel({ kind: 'user' })
         } finally {
-          await rt.stopSessionJobs(w.sessionId)
+          await rt.stopSessionJobs?.(w.sessionId)
+          await rt.stopCodeModeScripts?.(w.sessionId)
         }
         await agent.whenIdle?.()
       }
@@ -916,10 +952,35 @@ export function install(rt) {
     const w = workerOf(sessionId)
     if (w?.status === 'running') live.local(w, doing, keepWaiting, step && redact(w, step))
   }
+  function onWorkerScriptSettled(sessionId) {
+    const w = workerOf(sessionId)
+    if (!w || !jobChecks.has(w.runId) || !['running', 'stopping'].includes(w.status)) return
+    const run = w.runId
+    queueMicrotask(async () => {
+      const live = workerOf(sessionId)
+      if (live?.runId !== run) return
+      try {
+        if (live.status === 'running') {
+          const session = ctx.get?.('agents')?.get?.(sessionId)?.session
+          let events
+          if (session && typeof session.snapshotEvents === 'function') {
+            try { events = session.snapshotEvents() } catch { /* fall back to evidence reader */ }
+          }
+          if (!events) events = (await rt.readSessionEvidence?.(sessionId).catch(() => undefined))?.events
+          if (events) await checkTurn(live, events, session)
+        } else if (live.status === 'stopping') {
+          const report = jobChecks.get(run)?.stopReport
+          if (report) finish(live, report)
+        }
+      } catch (error) {
+        rt.warn('ds-bot: worker script settlement failed: %s', error.message)
+      }
+    })
+  }
   Object.assign(rt, {
-    workerWorkView, noteWorkerActivity,
+    workerWorkView, noteWorkerActivity, onWorkerScriptSettled,
     redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
-    isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
+    isRouterBot, isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
     publicWorkersOf, publicWorkerOf,
   })

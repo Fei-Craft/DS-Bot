@@ -424,6 +424,8 @@ export interface HostRuntime {
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeScriptOutcome: any
   /** @owner src/host/bot-tasks.js */
   collectReissuedSourceIds: any
   /** @owner src/host/handoffs.js */
@@ -1049,6 +1051,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   isRoomMemberActive: any
   /** @owner src/host/worker-sessions.js */
+  isRouterBot: any
+  /** @owner src/host/worker-sessions.js */
   isRouterPrimarySession: any
   /** @owner src/host/parts.js */
   isSamePartStalledSwitch: any
@@ -1064,8 +1068,6 @@ export interface HostRuntime {
   isSupersededPart: any
   /** @owner src/host/parts.js */
   isSwitchingPart: any
-  /** @owner src/host/roster.js */
-  isSwitchingWorkMode: any
   /** @owner src/host/bot-tasks.js */
   isTaskSettling: any
   /** @owner src/host/store.js */
@@ -1366,6 +1368,8 @@ export interface HostRuntime {
   onStoreSync: any
   /** @owner src/host/bot-tasks.js */
   onTaskEvent: any
+  /** @owner src/host/worker-sessions.js */
+  onWorkerScriptSettled: any
   /** @owner src/host/dsh-adapter.js */
   onWorkSettled: any
   /** @owner src/host/handoffs.js */
@@ -1812,6 +1816,8 @@ export interface HostRuntime {
   rotateCoordRetryDelivery: any
   /** @owner src/host/models.js */
   routeRefused: any
+  /** @owner src/host/bot-code-mode.js */
+  runningCodeModeScripts: any
   /** @owner src/host/steer.js */
   runningJobs: any
   /** @owner src/host/extra-folders.js */
@@ -1842,6 +1848,8 @@ export interface HostRuntime {
   scopeCodeMode: any
   /** @owner src/host/tools.js */
   scopedToolsOf: any
+  /** @owner src/host/tools.js */
+  scriptCheckOverlayFor: any
   /** @owner src/host/schedules.js */
   scriptSchedules: any
   /** @owner src/host/groups.js */
@@ -1906,8 +1914,6 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
-  /** @owner src/host/roster.js */
-  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
@@ -2002,6 +2008,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/bot-code-mode.js */
+  stopCodeModeScripts: any
   /** @owner src/host/turns.js */
   stopDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
@@ -2050,8 +2058,6 @@ export interface HostRuntime {
   sweepSideAppOpens: any
   /** @owner src/host/parts.js */
   switchJobs: any
-  /** @owner src/host/parts.js */
-  switchWorkModeParts: any
   /** @owner src/host/local-agents/index.js */
   syncLocalAgentRoutes: any
   /** @owner src/host/models.js */
@@ -2242,8 +2248,6 @@ export interface HostRuntime {
   workImOrigin: any
   /** @owner src/host/groups.js */
   workingInRoom: any
-  /** @owner src/host/roster.js */
-  workModeTransition: any
   /** @owner src/host/handoffs.js */
   workOf: any
   /** @owner src/host/handoffs.js */

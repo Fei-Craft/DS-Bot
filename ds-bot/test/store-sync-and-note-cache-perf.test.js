@@ -331,7 +331,9 @@ test('W2-7: every tool-affecting property immediately invalidates the fingerprin
   host.ensureAgent('b1')
   host.ensureAgent('b2')
   host.ensureAgent('g-b1')
+  host.ensureAgent('w-b1')
   host.ensureAgent('classic-s1')
+  rt.workerOwners.set('w-b1', { id: 'wrk-b1', botId: 'b1', sessionId: 'w-b1', status: 'running', model: 'api/m' })
   rt.syncScopedTools({ force: true })
 
   const clearSpies = () => {
@@ -357,62 +359,63 @@ test('W2-7: every tool-affecting property immediately invalidates the fingerprin
   clearSpies()
   rt.state.bots.b1.codeMode = 'script'
   await rt.save()
-  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1'], 'codeMode change re-syncs only b1 sessions')
+  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1', 'w-b1'], 'codeMode change re-syncs only b1 sessions')
 
   clearSpies()
   rt.state.bots.b1.codeMode = 'off'
   await rt.save()
-  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1'])
+  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1', 'w-b1'])
 
-  // 3. packs change on b1.
+  // 3. packs change on b1 (Workers execute catalog packs; Router primary keeps them off).
   clearSpies()
-  assert.equal(host.scopedTools.get('b1').has(CATALOG_PACK_TOOLS[0]), false)
+  assert.equal(host.scopedTools.get('w-b1').has(CATALOG_PACK_TOOLS[0]), false)
   rt.state.bots.b1.packs = ['analytics']
   await rt.save()
-  assert.equal(host.scopedTools.get('b1').has(CATALOG_PACK_TOOLS[0]), true, 'adding pack immediately mounts catalog pack tools')
+  assert.equal(host.scopedTools.get('w-b1').has(CATALOG_PACK_TOOLS[0]), true, 'adding pack immediately mounts catalog pack tools on Worker session')
+  assert.equal(host.scopedTools.get('b1').has(CATALOG_PACK_TOOLS[0]), false, 'Router primary stays clean of Worker pack tools')
   assert.equal(codeModeCalls.includes('b0'), false)
 
   clearSpies()
   rt.state.bots.b1.packs = []
   await rt.save()
-  assert.equal(host.scopedTools.get('b1').has(CATALOG_PACK_TOOLS[0]), false, 'removing pack immediately unmounts catalog pack tools')
+  assert.equal(host.scopedTools.get('w-b1').has(CATALOG_PACK_TOOLS[0]), false, 'removing pack immediately unmounts catalog pack tools on Worker session')
 
-  // 4. plugins denial rule change on b1.
+  // 4. plugins denial rule change on b1 (verified on Worker session where globals are not Router-masked).
   clearSpies()
   pluginBlockedForB1 = { prefixes: ['acme_'], exact: [], scopedDenied: new Set(), protectedTools: new Set() }
   await rt.save()
-  assert.equal(host.restrictedTools.get('b1').has('acme_ping'), true, 'plugin rule change immediately masks acme_ping on b1')
+  assert.equal(host.restrictedTools.get('w-b1').has('acme_ping'), true, 'plugin rule change immediately masks acme_ping on b1 Worker')
   assert.equal(codeModeCalls.includes('b0'), false)
 
   clearSpies()
   pluginBlockedForB1 = { prefixes: [], exact: [], scopedDenied: new Set(), protectedTools: new Set() }
   await rt.save()
-  assert.equal(host.restrictedTools.get('b1').has('acme_ping'), false, 'clearing plugin rule immediately lifts mask on b1')
+  assert.equal(host.restrictedTools.get('w-b1').has('acme_ping'), false, 'clearing plugin rule immediately lifts mask on b1 Worker')
 
-  // 5. connectors offFor change on b1.
+  // 5. connectors offFor change on b1 (verified on Worker session).
   clearSpies()
   connectorOffForB1 = ['mcp__notion__']
   await rt.save()
-  assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), true, 'connector off immediately masks mcp__notion__search')
+  assert.equal(host.restrictedTools.get('w-b1').has('mcp__notion__search'), true, 'connector off immediately masks mcp__notion__search on b1 Worker')
   assert.equal(codeModeCalls.includes('b0'), false)
 
   clearSpies()
   connectorOffForB1 = []
   await rt.save()
-  assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), false, 'connector on immediately lifts mask')
+  assert.equal(host.restrictedTools.get('w-b1').has('mcp__notion__search'), false, 'connector on immediately lifts mask on b1 Worker')
 
   // 6. private flag change on b1.
   clearSpies()
   rt.state.bots.b1.private = true
   await rt.save()
-  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1'], 'private flag change invalidates b1 fingerprint')
+  assert.deepEqual([...new Set(codeModeCalls)].sort(), ['b1', 'g-b1', 'w-b1'], 'private flag change invalidates b1 fingerprint')
 
-  // 7. mcpToolLoading pref change affects lazy MCP tools.
+  // 7. mcpToolLoading pref change affects lazy MCP tools on Worker sessions.
   clearSpies()
-  const hadLazyBefore = host.scopedTools.get('b1').has(LAZY_MCP_TOOLS[0])
+  const hadLazyBefore = host.scopedTools.get('w-b1').has(LAZY_MCP_TOOLS[0])
   rt.state.prefs.mcpToolLoading = hadLazyBefore ? 'eager' : 'lazy'
   await rt.save()
-  assert.equal(host.scopedTools.get('b1').has(LAZY_MCP_TOOLS[0]), !hadLazyBefore, 'mcpToolLoading pref change immediately toggles lazy MCP tools')
+  assert.equal(host.scopedTools.get('w-b1').has(LAZY_MCP_TOOLS[0]), !hadLazyBefore, 'mcpToolLoading pref change immediately toggles lazy MCP tools on Worker')
 
   // 8. session ownership rollover (b2 -> b2-part-2).
   host.ensureAgent('b2-part-2')
@@ -431,7 +434,9 @@ test('W2-7: every tool-affecting property immediately invalidates the fingerprin
   clearSpies()
   host.ensureAgent('g-b2')
   await rt.save()
-  assert.equal(host.scopedTools.get('g-b2').has(VAULT_SHELL_TOOL), true, 'newly registered live agent is immediately scoped on next rt.save()')
+  assert.equal(host.scopedTools.get('g-b2').has('read_group_chat'), true, 'newly registered live group Router agent is immediately scoped on next rt.save()')
+  assert.equal(host.scopedTools.get('g-b2').has('worker_start'), true)
+  assert.equal(host.scopedTools.get('g-b2').has(VAULT_SHELL_TOOL), false, 'group Router session keeps vault shell off primary')
   assert.equal(codeModeCalls.includes('g-b2'), true)
   assert.equal(codeModeCalls.includes('b0'), false, 'existing unchanged agents are not re-synced when a new agent registers')
 
@@ -1321,13 +1326,16 @@ test('W2-7: readSegmentNoteAsync closes microtask upgrade window between { popul
 })
 
 test('W2-7: transient tool enumeration failure sets prefixMaskIncomplete so next rt.save() retries prefix masking, and Set-based plugin rules invalidate identically to Array rules', async (t) => {
-  const host = createPerfHost(t, { botCount: 3 })
+  const host = createPerfHost(t, { botCount: 4 })
   const { rt } = host
   await rt.load()
   await rt.onPluginsStoreSync?.()
   await rt.adoptLiveWork?.({ lazy: true })
 
-  for (let i = 0; i < 3; i += 1) host.ensureAgent(`b${i}`)
+  // b0..b2 are non-Router local-agent Bots (only connector/plugin prefix rules apply);
+  // b3 is a unified Router Bot (routerGlobalMaskIncomplete also retries once enumeration recovers).
+  for (const id of ['b0', 'b1', 'b2']) rt.state.bots[id].model = 'local-codex-cli/default'
+  for (let i = 0; i < 4; i += 1) host.ensureAgent(`b${i}`)
 
   // 1) Transient enumeration failure (`rawServed === undefined`) with active connector & plugin prefixes.
   let enumAvailable = false
@@ -1352,14 +1360,15 @@ test('W2-7: transient tool enumeration failure sets prefixMaskIncomplete so next
   assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), false, 'connector prefix could not expand while enumeration was unavailable')
   assert.equal(host.restrictedTools.get('b2').has('acme_ping'), false, 'plugin prefix could not expand while enumeration was unavailable')
 
-  // Enumeration recovers WITHOUT emitting `tools/change`; next unrelated `rt.save()` MUST retry b1 & b2 (not b0)!
+  // Enumeration recovers WITHOUT emitting `tools/change`; next unrelated `rt.save()` MUST retry b1, b2, and Router b3 (not clean non-Router b0)!
   enumAvailable = true
   codeModeCalls.length = 0
   rt.state.prefs.sidebarCollapsed = true
   await rt.save()
   assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), true, 'rt.save() retries connector prefix mask once enumeration recovers')
   assert.equal(host.restrictedTools.get('b2').has('acme_ping'), true, 'rt.save() retries plugin prefix mask once enumeration recovers')
-  assert.equal(codeModeCalls.includes('b0'), false, 'clean bot b0 with no incomplete prefix mask stays fast-pathed')
+  assert.equal(host.restrictedTools.get('b3').has('acme_ping'), true, 'rt.save() retries Router global mask once enumeration recovers')
+  assert.equal(codeModeCalls.includes('b0'), false, 'clean non-Router bot b0 with no incomplete prefix mask stays fast-pathed')
 
   // Once prefix masking succeeded, subsequent unrelated rt.save() hits fast path cleanly for ALL bots!
   codeModeCalls.length = 0

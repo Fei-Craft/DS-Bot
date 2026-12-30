@@ -63,7 +63,8 @@ async function startRealContract({ config = {}, services = {}, profileName = 'de
     apply(c) { injectedCtx = c },
   }).await()
 
-  const agent = { id: 'bot-1', session: { id: 'bot-1', header: { id: 'bot-1' } } }
+  rt.workerOwners.set('w-bot-1', { id: 'w1', sessionId: 'w-bot-1', botId: 'bot-1', status: 'running', model: 'deepseek/chat' })
+  const agent = { id: 'w-bot-1', session: { id: 'w-bot-1', header: { id: 'w-bot-1' } } }
   const scope = createScope(injectedCtx, agent)
   agent.ctx = scope.ctx
   rt.hideBotUnusedTools(agent)

@@ -106,7 +106,7 @@ test('a private Bot can always turn privacy off, and cannot become Main or be du
 })
 
 test('RunModeCard keeps Model API row in global Settings while omitting redundant engine label in the right drawer', () => {
-  // Global Settings modal (default drawer=false): preserves Model API / CLI label and row structure.
+  // Global Settings modal (default drawer=false): preserves Model API / CLI label and unified Worker model row.
   const globalTree = settings(bot)
   const globalCard = globalTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
   assert.ok(globalCard, 'BotSettingsForm mounts RunModeCard')
@@ -115,13 +115,14 @@ test('RunModeCard keeps Model API row in global Settings while omitting redundan
   const globalText = JSON.stringify(globalRendered)
   assert.match(globalText, /"title":"Model"/)
   assert.match(globalText, /Model API/)
+  assert.match(globalText, /Worker model/)
   assert.equal(globalRendered.some(node => node.props?.className === 'bt-bs-label'), true, 'global RunModeCard keeps original row label')
   assert.equal(globalRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer')), false, 'global RunModeCard stays free of drawer-only classes')
   assert.match(globalText, /"allowEngineSwitch":true/)
   assert.doesNotMatch(globalText, /Answers with a model served by DS Bot/)
   assert.doesNotMatch(globalText, /Answers through this CLI/)
 
-  // Bot right details drawer (drawer=true): omits redundant Model API / duplicate CLI row label.
+  // Bot right details drawer (drawer=true): omits redundant Model API engine label while keeping Worker model.
   const drawerTree = walk(BotSettingsForm({
     bot,
     roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false },
@@ -136,7 +137,11 @@ test('RunModeCard keeps Model API row in global Settings while omitting redundan
   const drawerText = JSON.stringify(drawerRendered)
   assert.match(drawerText, /"title":"Model"/)
   assert.doesNotMatch(drawerText, /Model API/)
-  assert.equal(drawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer RunModeCard omits redundant row label')
+  assert.deepEqual(
+    drawerRendered.filter(node => node.props?.className === 'bt-bs-label').map(node => node.props.children.join('')),
+    ['Worker model'],
+    'drawer RunModeCard omits redundant engine label while keeping Worker model',
+  )
   assert.equal(drawerRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer-row')), true, 'drawer RunModeCard uses drawer-scoped full-width row')
 
   const cliBot = { ...bot, model: 'local-claude-code/default', engine: 'local-claude-code' }
@@ -152,7 +157,46 @@ test('RunModeCard keeps Model API row in global Settings while omitting redundan
   }))
   const cliDrawerCard = cliDrawerTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
   const cliDrawerRendered = walk(cliDrawerCard.type(cliDrawerCard.props))
-  assert.equal(cliDrawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer CLI RunModeCard omits duplicate CLI row label')
+  assert.equal(cliDrawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer CLI RunModeCard omits duplicate CLI row label and Worker model')
+})
+
+test('BotSettingsForm omits Work mode toggle and folds Agent preset into collapsible Advanced section', () => {
+  const realUseState = react.useState
+  const states = []
+  let cursor = 0
+  react.useState = initial => {
+    const slot = cursor++
+    if (!(slot in states)) states[slot] = typeof initial === 'function' ? initial() : initial
+    return [states[slot], next => { states[slot] = typeof next === 'function' ? next(states[slot]) : next }]
+  }
+  const renderForm = (targetBot = bot) => {
+    cursor = 0
+    return settings(targetBot)
+  }
+  try {
+    const tree = renderForm(bot)
+    const serialized = JSON.stringify(tree)
+    assert.doesNotMatch(serialized, /"title":"Work mode"|Work directly|data-work-mode/)
+    assert.doesNotMatch(serialized, /"title":"Agent preset"/)
+    const advBtn = tree.find(node => node.type === 'button' && node.props?.['data-bot-advanced'] === '')
+    assert.ok(advBtn, 'renders collapsible Advanced toggle for model Bots')
+    assert.equal(advBtn.props['aria-expanded'], false, 'Advanced starts collapsed by default')
+    assert.equal(tree.some(node => typeof node.type === 'function' && node.type.name === 'AgentPresetMenu'), false, 'Agent preset stays collapsed until Advanced opens')
+
+    // Clicking Advanced expands it and reveals Agent preset.
+    advBtn.props.onClick()
+    const expanded = renderForm(bot)
+    const openBtn = expanded.find(node => node.type === 'button' && node.props?.['data-bot-advanced'] === '')
+    assert.equal(openBtn.props['aria-expanded'], true)
+    assert.equal(expanded.some(node => typeof node.type === 'function' && node.type.name === 'AgentPresetMenu'), true, 'Agent preset renders inside expanded Advanced')
+
+    // Local-agent Bots omit the Advanced Agent preset section altogether.
+    states.length = 0
+    const cliTree = renderForm({ ...bot, model: 'local-claude-code/default', engine: 'local-claude-code' })
+    assert.equal(cliTree.some(node => node.props?.['data-bot-advanced'] === ''), false)
+  } finally {
+    react.useState = realUseState
+  }
 })
 
 test('working folder uses a fixed-height staged multi-select picker without layout-shifting chips', async () => {

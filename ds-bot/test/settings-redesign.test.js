@@ -320,10 +320,15 @@ test('New Bots settings save, reset, and show refusals for the team Agent preset
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     draw()
     await settle()
-    const tree = draw()
-    const section = findAll(tree, n => n.type === 'section' && n.children.some(c => c.type === 'h3' && textOf(c) === 'New Bots'))[0]
-    assert.match(textOf(section), /Default model/)
-    const trigger = presetButton(section)
+    let tree = draw()
+    const newBots = findAll(tree, n => n.type === 'section' && n.children.some(c => c.type === 'h3' && textOf(c) === 'New Bots'))[0]
+    assert.match(textOf(newBots), /Default model/)
+    const advSection = findAll(tree, n => n.type === 'section' && n.props?.['data-tour'] === 'advanced')[0]
+    const advToggle = advSection ? findAll(advSection, n => n.type === 'button' && n.props.className?.includes('bt-set-collapse'))[0] : undefined
+    assert.ok(advToggle, 'General settings folds Agent preset under collapsible Advanced')
+    advToggle.props.onClick()
+    tree = draw()
+    const trigger = presetButton(tree)
     trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 80, right: 360, bottom: 112, width: 200 }) }
     trigger.props.onClick()
     draw()
@@ -366,9 +371,12 @@ test('Create Bot shows the inherited preset but only submits an explicit overrid
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     const create = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
     const open = async () => {
+      let tree = draw()
+      const advToggle = findAll(tree, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+      if (advToggle?.props?.['aria-expanded'] === false) advToggle.props.onClick()
       draw()
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
       assert.equal(presetButton(tree).props['aria-label'], 'Agent preset: Research')
       return tree
     }
@@ -411,6 +419,9 @@ test('Create Bot shows the host default when the inherited preset is unavailable
         roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
       }))
       const presetField = tree => findAll(tree, n => n.props?.className === 'bt-field' && n.children.some(c => c.props?.className === 'bt-field-label' && textOf(c) === 'Agent preset'))[0]
+      const initial = draw()
+      const advToggle = findAll(initial, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+      if (advToggle?.props?.['aria-expanded'] === false) advToggle.props.onClick()
       assert.match(textOf(presetField(draw())), /Loading…/)
       await new Promise(resolve => setImmediate(resolve))
       const tree = draw()
@@ -422,6 +433,18 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       } else {
         assert.equal(textOf(hint), note)
         assert.equal(hint.props.role, 'alert')
+        // Clicking Advanced while a preset error is active actually collapses and re-expands instead of dead-clicking.
+        const errToggle = findAll(tree, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+        assert.equal(errToggle.props['aria-expanded'], true)
+        errToggle.props.onClick()
+        const collapsed = draw()
+        const collapsedToggle = findAll(collapsed, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+        assert.equal(collapsedToggle.props['aria-expanded'], false)
+        const collapseBox = findAll(collapsed, n => String(n.props?.className ?? '').includes('bt-collapse') && !String(n.props?.className ?? '').includes('bt-collapse-'))[0]
+        assert.equal(collapseBox?.props?.['aria-hidden'], true)
+        collapsedToggle.props.onClick()
+        const reopened = draw()
+        assert.equal(findAll(reopened, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0].props['aria-expanded'], true)
       }
       findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
       assert.equal(Object.hasOwn(saves.at(-1), 'agentPreset'), false)

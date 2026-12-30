@@ -63,6 +63,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'bot_remember', 'bot_forget',
   'group_goal', 'group_task', 'group_todo', 'come_back',
   'mail_send', 'browser_handoff', 'browser_resume', 'computer_handoff',
+  'worker_start', 'worker_batch', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report', 'worker_ask_router',
 ])
 
 const GROUP_DISALLOWED_SCRIPT_TOOLS = new Set(['read_own_chat'])
@@ -701,22 +702,50 @@ export function createScriptSchedules(rt) {
     const resolveTool = typeof toolsSvc.executable === 'function'
       ? (name, scope, step) => toolsSvc.executable(name, scope, step)
       : (typeof toolsSvc.get === 'function' ? (name, scope) => toolsSvc.get(name, scope) : undefined)
-    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
-    const rawDefs = listTools()
-    const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
-    // On DSH 0.3.0 when an agent's active root is PTC (`run_code` / `cua_run_code`),
-    // `tools.getAll(agent)` exposes only the container tool. Read the agent's own
-    // scope-restricted `tools.registrations` source so scheduled check scripts still
-    // see the agent's permitted non-container tools without ever bypassing per-agent
-    // `restrict()` boundaries or expanding when no PTC root is active.
-    const useScopedRegistrations = typeof toolsSvc.definitions !== 'function'
-      && hasPtcContainer
-      && typeof toolsSvc.registrations?.getAll === 'function'
-      && typeof toolsSvc.registrations?.get === 'function'
-    const defs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
-    const effectiveResolve = useScopedRegistrations
-      ? (name, scope) => toolsSvc.registrations.get(name, scope)
-      : resolveTool
+    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId, agent, { forScheduledCheck: true })
+    const readAgentTools = () => {
+      const rawDefs = listTools()
+      const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
+      // On DSH 0.3.0+ when an agent's active root is PTC (`run_code` / `cua_run_code`),
+      // `tools.getAll(agent)` exposes only the container tool. Read the agent's own
+      // scope-restricted `tools.registrations` source so scheduled check scripts still
+      // see the agent's permitted non-container tools without ever bypassing per-agent
+      // `restrict()` boundaries or querying the root scope.
+      const useScopedRegistrations = typeof toolsSvc.definitions !== 'function'
+        && hasPtcContainer
+        && typeof toolsSvc.registrations?.getAll === 'function'
+        && typeof toolsSvc.registrations?.get === 'function'
+      const defs = (useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs) ?? []
+      const resolve = useScopedRegistrations
+        ? (name, scope) => toolsSvc.registrations.get(name, scope)
+        : resolveTool
+      const byName = new Map()
+      for (const def of defs) {
+        if (!def || typeof def.name !== 'string') continue
+        const resolved = resolve === undefined ? def : resolve(def.name, agent)
+        if (resolved !== undefined) byName.set(def.name, resolved)
+      }
+      return { defs, resolve, byName }
+    }
+    // On unified Router Bots, temporarily lift only `taskGlobalLifts` on `agent`'s own
+    // scope while taking the synchronous snapshot so Router-masked globals are recovered
+    // on both native and PTC-rooted hosts while still preserving `agentPreset` and any
+    // external per-agent `restrict()` rules (never falling back to root scope `undefined`).
+    const overlay = sessionId === undefined ? undefined : rt.scriptCheckOverlayFor?.(agent, sessionId, readAgentTools)
+    const snapshot = overlay?.scopedSnapshot ?? readAgentTools()
+    const baseDefs = snapshot.defs
+    const baseResolve = snapshot.resolve
+    const unmaskedByName = overlay === undefined ? new Map() : snapshot.byName
+    const defs = baseDefs
+    const effectiveResolve = baseResolve === undefined
+      ? undefined
+      : (name, scope, step) => {
+          if (overlay?.isDenied?.(name)) return undefined
+          const direct = baseResolve(name, scope, step)
+          if (direct !== undefined) return direct
+          if (unmaskedByName.has(name)) return unmaskedByName.get(name)
+          return undefined
+        }
     const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
     const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx, { get: effectiveResolve }) : null
     const rootCallId = `sc-run:${randomUUID()}`
@@ -728,6 +757,7 @@ export function createScriptSchedules(rt) {
       if (DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (hidden?.has(def.name)) continue
+      if (overlay?.isDenied?.(def.name)) continue
       if (effectiveResolve !== undefined && !effectiveResolve(def.name, agent)) continue
       const toolName = def.name
       functions[toolName] = async (rawArgs) => scriptCheckScope.run(true, async () => {
@@ -904,7 +934,7 @@ export function createScriptSchedules(rt) {
           throw new Error(`Could not activate target session ${sessionId ?? ''}`.trim())
         }
         await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'read-only'))
-        const toolFunctions = buildToolBindings(agent, sessionId, isGroup, controller.signal)
+        const toolFunctions = scriptCheckScope.run(true, () => buildToolBindings(agent, sessionId, isGroup, controller.signal))
         const stateBox = buildStateBindings(task.state)
         const taskFunctions = Object.assign(Object.create(null), {
           async info() {

@@ -56,6 +56,7 @@ async function bootRealDshBot(t, {
   toolExecute,
   config = {},
   localCodex = false,
+  nonRouter = false,
   resumeFrom,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-ctx-switch-'))
@@ -221,10 +222,23 @@ async function bootRealDshBot(t, {
   }))
 
   const rt = createRuntime(root, { home, checkRatio, scheduleAttachWaitMs: 0, ...config })
+  if (nonRouter) {
+    const origCap = rt.localAgentCapability
+    rt.localAgentCapability = id => (id === 'm1' ? { ...origCap?.(id), isLocalAgent: true, executionKind: 'dsh' } : origCap?.(id))
+  }
   await rt.load()
+  root.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'read_own_chat' && exec.arguments?.query !== undefined) {
+      const args = { ...exec.arguments, path: exec.arguments.query }
+      const value = toolExecute ? await toolExecute(args) : `inspected ${args.path}: ok`
+      return { isError: false, value, content: [{ type: 'text', text: String(value) }] }
+    }
+    return next()
+  }, { prepend: true })
+  const targetSessionId = 'm1'
   const { agent } = resumeFrom === undefined
-    ? await agents.create({ sessionId: 'm1', agentOptions, meta: { cwd: workspace } })
-    : await agents.resume({ resumeSessionId: 'm1', agentOptions })
+    ? await agents.create({ sessionId: targetSessionId, agentOptions, meta: { cwd: workspace } })
+    : await agents.resume({ resumeSessionId: targetSessionId, agentOptions })
   t.after(async () => {
     await root.fiber.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -301,7 +315,7 @@ test('P0-1: slow idle steward deciding switch while a new multi-step turn runs d
     },
     onTurn: async (step) => {
       if (step === 1) return { text: `TURN1_DONE\n${big}`, usage: { inputTokens: 6_000, outputTokens: 20_000 } }
-      if (step === 2) return { toolCall: { id: 'tc-race-1', name: 'inspect_file', args: { path: 'src/app.js' } }, usage: { inputTokens: 27_000, outputTokens: 200 } }
+      if (step === 2) return { toolCall: { id: 'tc-race-1', name: 'read_own_chat', args: { query: 'src/app.js' } }, usage: { inputTokens: 27_000, outputTokens: 200 } }
       return { text: 'TURN2_FINAL_ANSWER', usage: { inputTokens: 27_500, outputTokens: 200 } }
     },
   })
@@ -643,7 +657,7 @@ test('P1-4: an idle check defers tool-result pruning to the next turn instead of
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-huge-1', name: 'inspect_file', args: { path: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-huge-1', name: 'read_own_chat', args: { query: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
       return { text: 'DIALOGUE_INTACT: Analyzed huge.log successfully.', usage: { inputTokens: 27_000, outputTokens: 100 } }
     },
   })
@@ -682,6 +696,7 @@ test('reported cancelled job_output and late settlement keep the real DSH log re
   let jobId
   const done = Promise.withResolvers()
   const { root, agent, runTurn } = await bootRealDshBot(t, {
+    nonRouter: true,
     onTurn: step => {
       if (step === 1) return { toolCall: { id: 'tc-start-job', name: 'inspect_file', args: { path: 'input.log' } } }
       if (step === 3) return { toolCall: { id: 'tc-wait-job', name: 'job_output', args: { job_id: jobId, wait: true } } }
@@ -831,7 +846,7 @@ test('P1-4: a Session whose idle check ran still loads through the DSH v4 reader
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-load-1', name: 'inspect_file', args: { path: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-load-1', name: 'read_own_chat', args: { query: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
       return { text: 'LOADED_OK', usage: { inputTokens: 27_000, outputTokens: 100 } }
     },
   })
@@ -855,9 +870,9 @@ test('P1-4: the prune deferred by an idle check lands inside the next turn and t
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'second.log' ? second : first),
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-reclaim-1', name: 'inspect_file', args: { path: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-reclaim-1', name: 'read_own_chat', args: { query: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
       if (step === 2) return { text: 'FIRST_DONE', usage: { inputTokens: 27_000, outputTokens: 100 } }
-      if (step === 3) return { toolCall: { id: 'tc-reclaim-2', name: 'inspect_file', args: { path: 'second.log' } }, usage: { inputTokens: 27_000, outputTokens: 100 } }
+      if (step === 3) return { toolCall: { id: 'tc-reclaim-2', name: 'read_own_chat', args: { query: 'second.log' } }, usage: { inputTokens: 27_000, outputTokens: 100 } }
       return { text: 'SECOND_DONE', usage: { inputTokens: 30_000, outputTokens: 100 } }
     },
   })
@@ -887,7 +902,7 @@ test('P1-4: real DSH ToolResultPruner reclaims oversized tool outputs mid-turn p
     withPruner: true,
     toolExecute: async () => hugeToolOutput,
     onTurn: (step) => {
-      if (step === 1) return { toolCall: { id: 'tc-mid-1', name: 'inspect_file', args: { path: 'build.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
+      if (step === 1) return { toolCall: { id: 'tc-mid-1', name: 'read_own_chat', args: { query: 'build.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
       return { text: 'MID_TURN_COMPLETED_CLEANLY', usage: { inputTokens: 4_000, outputTokens: 100 } }
     },
   })

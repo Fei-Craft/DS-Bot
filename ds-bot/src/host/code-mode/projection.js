@@ -93,17 +93,22 @@ function scriptNote(resultMessage, label) {
 // results, from the same internal source as the notices of a background script. An image that is
 // there more than once, also in a tool result of the script, is sent once: the copy that has not
 // been offloaded.
-function scriptImagesMessage(scriptResults, toolResults) {
+function scriptImagesMessage(scriptResults, toolResults, { header = '[Shown by your script]', preserveInline = false } = {}) {
   const imagesOf = messages => messages.flatMap(message => (Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'image') : []))
   const shown = imagesOf(scriptResults)
   const copies = new Map()
   for (const block of [...imagesOf(toolResults), ...shown]) {
     const id = block.attachment?.attachmentId
-    if (!copies.has(id) || (copies.get(id).offloaded && !block.offloaded)) copies.set(id, block)
+    if (id && (!copies.has(id) || (copies.get(id).offloaded && !block.offloaded))) copies.set(id, block)
   }
   const blocks = shown.flatMap((block) => {
     const id = block.attachment?.attachmentId
-    if (!id) return [{ type: 'text', text: '[Image not available: it was not saved]' }]
+    if (!id) {
+      if (preserveInline && (typeof block.data === 'string' || typeof block.url === 'string' || block.source !== undefined)) {
+        return [block]
+      }
+      return [{ type: 'text', text: '[Image not available: it was not saved]' }]
+    }
     if (copies.get(id) !== block) return []
     copies.delete(id) // The ledger gives the same block for each time the script showed this image.
     return [block]
@@ -111,7 +116,7 @@ function scriptImagesMessage(scriptResults, toolResults) {
   if (blocks.length === 0) return undefined
   return createUserMessage({
     content: [
-      { type: 'text', text: '[Shown by your script]' },
+      { type: 'text', text: header },
       ...blocks,
     ],
     source: { kind: 'code-mode', internal: true },
@@ -707,6 +712,157 @@ export function projectDirectToolCallsForCodeMode(messages, declaredToolNames) {
       : { ...message, content: nextContent, source: nextSource })
     for (const toolMsg of nextToolResults) projected.push(toolMsg)
     for (const extraTool of trailingExtraTools) projected.push(extraTool)
+
+    i = nextIndex - 1
+  }
+
+  return projected
+}
+
+const MAX_PRIOR_TOOL_NOTE_CHARS = 600
+
+function summarizePriorToolCall(call, resultMsg) {
+  const name = typeof call?.name === 'string' && call.name !== '' ? call.name : 'tool'
+  if (resultMsg === undefined) {
+    return `[Prior tool ${name} · unsettled]: ${UNSETTLED_DISPATCH_TEXT}`
+  }
+  const raw = textBlocksOf(resultMsg.content).join('\n').trim()
+  const truncated = raw.length > MAX_PRIOR_TOOL_NOTE_CHARS
+    ? `${raw.slice(0, MAX_PRIOR_TOOL_NOTE_CHARS - 1)}…`
+    : raw
+  const tag = `[Prior tool ${name}${resultMsg.isError ? ' · error' : ''}]`
+  return truncated !== '' ? `${tag}: ${truncated}` : `${tag} completed.`
+}
+
+// Project historical tool calls that are no longer declared in the current tool set
+// (e.g. a Direct-mode chat upgraded to unified Router mode, or a peer turn running on a
+// Router session) into concise non-executable text notes so providers never reject
+// undeclared tool names and the model is not primed to invoke unavailable tools directly.
+export function projectUndeclaredToolCallsAsNotes(messages, declaredToolNames) {
+  if (!Array.isArray(messages) || messages.length === 0) return messages
+  const declared = toNameSet(declaredToolNames)
+  if (declared.size === 0) return messages
+
+  let hasUndeclared = false
+  for (const message of messages) {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (block?.type === 'tool-call' && typeof block.name === 'string' && block.name !== '' && !declared.has(block.name)) {
+        hasUndeclared = true
+        break
+      }
+    }
+    if (hasUndeclared) break
+  }
+  if (!hasUndeclared) return messages
+
+  const projected = []
+  const foldedResults = new Set()
+
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]
+    if (foldedResults.has(message)) continue
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) {
+      projected.push(message)
+      continue
+    }
+
+    const hasHiddenInMessage = message.content.some(
+      block => block?.type === 'tool-call' && typeof block.name === 'string' && block.name !== '' && !declared.has(block.name),
+    )
+    if (!hasHiddenInMessage) {
+      projected.push(message)
+      let nextIndex = i + 1
+      while (nextIndex < messages.length && messages[nextIndex]?.role === 'tool') {
+        if (!foldedResults.has(messages[nextIndex])) projected.push(messages[nextIndex])
+        nextIndex++
+      }
+      i = nextIndex - 1
+      continue
+    }
+
+    const resultByCallId = new Map()
+    const contiguousTools = []
+    let nextIndex = i + 1
+    while (nextIndex < messages.length && messages[nextIndex]?.role === 'tool') {
+      const toolMsg = messages[nextIndex]
+      if (foldedResults.has(toolMsg)) {
+        nextIndex++
+        continue
+      }
+      contiguousTools.push(toolMsg)
+      const callId = toolCallIdOf(toolMsg)
+      if (callId !== undefined && !resultByCallId.has(callId)) resultByCallId.set(callId, toolMsg)
+      nextIndex++
+    }
+
+    const nextContent = []
+    const nextToolResults = []
+    const hiddenCalls = []
+    const declaredIdsInTurn = new Set()
+    const hiddenIdsInTurn = new Set()
+    const consumedToolMessages = new Set()
+
+    for (const block of message.content) {
+      if (block?.type !== 'tool-call' || typeof block.name !== 'string' || block.name === '') {
+        nextContent.push(block)
+        continue
+      }
+      if (declared.has(block.name)) {
+        nextContent.push(block)
+        if (typeof block.id === 'string' && block.id !== '') declaredIdsInTurn.add(block.id)
+        const directResult = resultByCallId.get(block.id)
+        if (directResult !== undefined) {
+          nextToolResults.push(directResult)
+          consumedToolMessages.add(directResult)
+        }
+        continue
+      }
+      hiddenCalls.push(block)
+      if (typeof block.id === 'string' && block.id !== '') hiddenIdsInTurn.add(block.id)
+    }
+
+    const hiddenResults = []
+    const noteLines = []
+    for (const call of hiddenCalls) {
+      if (typeof call.id === 'string' && call.id !== '' && !resultByCallId.has(call.id) && !declaredIdsInTurn.has(call.id)) {
+        const late = findLateToolResult(messages, nextIndex, call.id)
+        if (late !== undefined) {
+          resultByCallId.set(call.id, late)
+          foldedResults.add(late)
+        }
+      }
+      const hiddenResult = resultByCallId.get(call.id)
+      if (hiddenResult !== undefined) {
+        consumedToolMessages.add(hiddenResult)
+        hiddenResults.push(hiddenResult)
+      }
+      noteLines.push(summarizePriorToolCall(call, hiddenResult))
+    }
+    if (noteLines.length > 0) {
+      nextContent.push({ type: 'text', text: noteLines.join('\n') })
+    }
+
+    const trailingExtraTools = contiguousTools.filter(toolMsg => {
+      if (consumedToolMessages.has(toolMsg)) return false
+      const callId = toolCallIdOf(toolMsg)
+      return callId === undefined || !hiddenIdsInTurn.has(callId) || declaredIdsInTurn.has(callId)
+    })
+
+    if (hasSubstantiveContent(nextContent)) {
+      const nextSource = stripReplayState(message.source)
+      projected.push(nextSource === message.source
+        ? { ...message, content: nextContent }
+        : { ...message, content: nextContent, source: nextSource })
+      for (const toolMsg of nextToolResults) projected.push(toolMsg)
+      for (const extraTool of trailingExtraTools) projected.push(extraTool)
+    }
+
+    const images = scriptImagesMessage(hiddenResults, [...nextToolResults, ...trailingExtraTools], {
+      header: '[From prior tool result]',
+      preserveInline: true,
+    })
+    if (images !== undefined) projected.push(images)
 
     i = nextIndex - 1
   }

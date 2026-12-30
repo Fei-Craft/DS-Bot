@@ -106,10 +106,11 @@ const MODELS = [
   { ref: 'local-codex-cli/default', provider: 'local-codex-cli', id: 'default', name: 'CLI default', providerName: 'Codex CLI' },
 ]
 
-test('the form opens on Model API and can create at once', () => {
+test('the form opens on Model API without a Work mode toggle and can create at once', () => {
   render({ models: MODELS })
   assert.equal(button('Model API').props['aria-pressed'], true)
-  assert.equal(button('Work directly').props['aria-pressed'], true)
+  assert.equal(button('Work directly'), undefined)
+  assert.equal(button('Router'), undefined)
   assert.equal(button('Local agent').props['aria-pressed'], false)
   assert.equal(button('Create').props.disabled, false)
 })
@@ -120,24 +121,32 @@ test('the full-column form owns all picker portals but the inline form leaves th
   assert.ok(concrete.props.ref)
   assert.equal(folderMenuProps.portalRef, concrete.props.ref)
   assert.equal(modelMenuProps.portalRef, concrete.props.ref)
+  button('Advanced').props.onClick()
+  assert.equal(workerMenuProps.portalRef, concrete.props.ref)
   assert.equal(presetMenuProps.portalRef, concrete.props.ref)
 
   render({ models: MODELS }, { inline: true })
   assert.equal(folderMenuProps.portalRef, undefined)
   assert.equal(modelMenuProps.portalRef, undefined)
+  button('Advanced').props.onClick()
+  assert.equal(workerMenuProps.portalRef, undefined)
   assert.equal(presetMenuProps.portalRef, undefined)
 })
 
-test('Runs on switch sits below Working folder and right above Model / Local agent', () => {
+test('Runs on switch sits below Working folder and folds Worker model & Agent preset under Advanced', () => {
   render({ models: MODELS })
-  const order = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
+  const fieldOrder = () => collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Work mode', 'Agent preset'])
+  assert.deepEqual(fieldOrder(), ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model'])
+  assert.equal(button('Advanced').props['aria-expanded'], false)
+
+  button('Advanced').props.onClick()
+  assert.equal(button('Advanced').props['aria-expanded'], true)
+  assert.deepEqual(fieldOrder(), ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Worker model', 'Agent preset'])
 
   button('Local agent').props.onClick()
-  const localOrder = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
-    .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent'])
+  assert.deepEqual(fieldOrder(), ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent'])
+  assert.equal(button('Advanced'), undefined)
 })
 
 test('a name another Bot has blocks Create on both sides', () => {
@@ -149,9 +158,11 @@ test('a name another Bot has blocks Create on both sides', () => {
   assert.equal(button('Create').props.disabled, true)
 })
 
-test('on Local agent, Create waits for a CLI', () => {
+test('on Local agent, Create waits for a CLI and hides Advanced', () => {
   render({ models: MODELS })
   const presetPickers = () => collect(n => String(n.props?.className ?? '').includes('bt-preset-trigger'))
+  assert.equal(presetPickers().length, 0, 'Agent preset starts folded under Advanced')
+  button('Advanced').props.onClick()
   assert.equal(presetPickers().length, 1)
   button('Local agent').props.onClick()
   assert.equal(presetPickers().length, 0)
@@ -205,20 +216,20 @@ test('picking the CLI default level on a local agent clears the effort to null',
   assert.equal(created[0].model, 'local-grok-cli/grok-4.7')
 })
 
-test('a thinking level picked for a DS Bot model reaches the creation payload', async () => {
+test('a thinking level and Worker model picked for a DS Bot model reach the creation payload', async () => {
   const created = []
   render({ models: MODELS })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   modelMenuProps.onPickEffort('low')
-  button('Router').props.onClick()
+  button('Advanced').props.onClick()
   workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 1)
   assert.equal(created[0].effort, 'low')
   assert.equal(created[0].model, MODELS[0].ref)
-  assert.equal(created[0].workMode, 'router')
+  assert.equal('workMode' in created[0], false)
   assert.equal(created[0].workerModel, 'local-codex-cli/default')
 })
 
@@ -320,52 +331,42 @@ test('leaving Label, Instructions, and Working folder empty omits them from the 
   assert.equal('extraDirs' in created[0], false)
 })
 
-test('CreateBot inherits prefs.defaultWorkMode, allows explicit Direct override, and never sends workMode for Local agents', async () => {
+test('CreateBot never sends workMode and omits staged workerModel when switched to Local agent', async () => {
   const created = []
-  render({ models: MODELS, prefs: { defaultWorkMode: 'router' } })
+  render({ models: MODELS })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } }, agentModels() {} }
   rerender()
-  assert.equal(button('Router').props['aria-pressed'], true)
-  assert.equal(button('Work directly').props['aria-pressed'], false)
 
-  // Leaving Work mode untouched omits workMode so host buildBot inherits prefs.defaultWorkMode cleanly.
+  // Plain model Bot creation omits both workMode and workerModel.
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 1)
   assert.equal('workMode' in created[0], false)
+  assert.equal('workerModel' in created[0], false)
 
-  // Picking a custom Worker model while inheriting Router sends explicit workMode + workerModel.
-  render({ models: MODELS, prefs: { defaultWorkMode: 'router' } })
-  props.actions = { createBot: async payload => { created.push(payload); return { id: 'new1b' } }, agentModels() {} }
+  // Picking a custom Worker model under Advanced sends workerModel without workMode.
+  render({ models: MODELS })
+  props.actions = { createBot: async payload => { created.push(payload); return { id: 'new2' } }, agentModels() {} }
   rerender()
+  button('Advanced').props.onClick()
   workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 2)
-  assert.equal(created[1].workMode, 'router')
+  assert.equal('workMode' in created[1], false)
   assert.equal(created[1].workerModel, 'local-codex-cli/default')
 
-  // Overriding back to Work directly sends explicit workMode: 'direct' and drops any staged workerModel.
-  render({ models: MODELS, prefs: { defaultWorkMode: 'router' } })
-  props.actions = { createBot: async payload => { created.push(payload); return { id: 'new2' } }, agentModels() {} }
-  rerender()
-  workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
-  button('Work directly').props.onClick()
-  assert.equal(button('Work directly').props['aria-pressed'], true)
-  button('Create').props.onClick()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(created.length, 3)
-  assert.equal(created[2].workMode, 'direct')
-  assert.equal('workerModel' in created[2], false)
-
-  // Switching to Local agent omits workMode even when global default is router.
-  render({ models: MODELS, prefs: { defaultWorkMode: 'router' } })
+  // Switching to Local agent drops any staged workerModel and never sends workMode.
+  render({ models: MODELS })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new3' } }, agentModels() {} }
   rerender()
+  button('Advanced').props.onClick()
+  workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Local agent').props.onClick()
   cliListProps.onPick({ route: 'local-codex-cli' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(created.length, 4)
-  assert.equal('workMode' in created[3], false)
+  assert.equal(created.length, 3)
+  assert.equal('workMode' in created[2], false)
+  assert.equal('workerModel' in created[2], false)
 })
