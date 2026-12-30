@@ -448,6 +448,13 @@ export const ViaTag = ({ via }) => {
   return h('span', { className: 'bt-uvia' }, t('via {platform}', { platform: t(imPlatform(via)?.name ?? via) }))
 }
 
+// Marks a message DS Bot's own window draws before the chat has it.
+export function SendState({ state }) {
+  return h('span', { className: 'dsb-pending-meta dsb-send-state', 'data-reconnecting': state === 'waiting' || undefined },
+    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
+    h('span', null, state === 'waiting' ? t('Waiting to confirm…') : t('Sending…')))
+}
+
 // Before DSH 0.2.1-alpha.3: DS Bot draws the attachments, the text and the other blocks.
 export function userMessageBody(body, tools) {
   return tools ? h('div', { className: 'bt-ubody-line' }, body, tools) : body

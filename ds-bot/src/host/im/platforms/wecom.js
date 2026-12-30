@@ -13,6 +13,7 @@ import { chunkMarkdown } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTrustedMedia,
   FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, isTrustedUrl, mediaSignal, readCappedBytes,
+  sanitizeFilename,
 } from './media.js'
 import { retryDelay } from './retry.js'
 // `ws` is unconditional here even in tests: the gateway matches Connection /
@@ -105,6 +106,7 @@ export default {
       socket.on('message', (data) => {
         let packet
         try { packet = JSON.parse(String(data)) } catch { return }
+        if (packet === null || typeof packet !== 'object' || Array.isArray(packet)) return
         if (packet.errcode === undefined) return
         if (packet.errcode === 0) finish(undefined, { id: botId, name: botId })
         else finish(new Error(String(packet.errmsg ?? `WeCom answered ${packet.errcode}`)))
@@ -387,6 +389,8 @@ export default {
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
       const text = String(body.text?.content ?? body.voice?.content ?? '').trim()
+      const safeMsgId = sanitizeFilename(body.msgid, '')
+      const fallbackName = kind => sanitizeFilename(`wecom-${safeMsgId || kind}`, `wecom-${kind}`)
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
@@ -396,7 +400,7 @@ export default {
         else if (got?.bytes !== undefined) {
           const mediaType = detectImageMediaType(got.bytes)
           if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
-          else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+          else files.push({ name: sanitizeFilename(got.name, '') || fallbackName('image'), data: got.bytes })
         }
       }
       if (body.msgtype === 'file' || body.msgtype === 'video') {
@@ -405,7 +409,7 @@ export default {
           const got = await downloadMedium(media, env, FILE_LIMIT, stopping.signal).catch(error => error)
           if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom %s is over the %d byte cap, skipped', body.msgtype, FILE_LIMIT)
           else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom %s download failed: %s', body.msgtype, got.message) }
-          else if (got?.bytes !== undefined) files.push({ name: got.name || `wecom-${body.msgid ?? 'file'}`, data: got.bytes })
+          else if (got?.bytes !== undefined) files.push({ name: sanitizeFilename(got.name, '') || fallbackName('file'), data: got.bytes })
         }
       }
       // 图文混排: the words and the pictures of one message. Both matter — a picture
@@ -426,7 +430,7 @@ export default {
           else if (got?.bytes !== undefined) {
             const mediaType = detectImageMediaType(got.bytes)
             if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
-            else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+            else files.push({ name: sanitizeFilename(got.name, '') || fallbackName('image'), data: got.bytes })
           }
         }
       }
@@ -516,6 +520,7 @@ export default {
         if (stopped || generation !== gen || socket !== next) return
         let packet
         try { packet = JSON.parse(String(data)) } catch { return }
+        if (packet === null || typeof packet !== 'object' || Array.isArray(packet)) return
         if (packet.errcode !== undefined) {
           // A ping receipt is heartbeat bookkeeping only: it settles no send and
           // changes no status. Match only our per-connection ping namespace and
@@ -819,7 +824,7 @@ async function downloadMedium(medium, env, limit, signal) {
     return undefined
   }
   try {
-    return { bytes: decryptMedia(got.bytes, key), name: filenameOf(response.headers?.get?.('content-disposition')) }
+    return { bytes: decryptMedia(got.bytes, key), name: sanitizeFilename(filenameOf(response.headers?.get?.('content-disposition')), '') }
   } catch (error) {
     env.log?.warn?.('ds-bot im: wecom media decrypt failed: %s', error?.message ?? error)
     return undefined
@@ -843,14 +848,19 @@ function filenameOf(contentDisposition) {
   if (header === '') return ''
   const utf8 = header.match(/filename\*=UTF-8''([^;\s]+)/i)
   if (utf8 !== null) {
-    try { return decodeURIComponent(utf8[1]) } catch { /* a malformed escape keeps the plain name */ }
+    try {
+      const safe = sanitizeFilename(decodeURIComponent(utf8[1]), '')
+      if (safe !== '') return safe
+    } catch { /* a malformed escape keeps the plain name */ }
   }
   // A quoted filename may itself contain a semicolon, so it runs to its closing
   // quote; an unquoted one ends at the first semicolon, as the header grammar says.
   const plain = header.match(/(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i)
   const name = (plain?.[1] ?? plain?.[2] ?? '').trim()
   if (name === '') return ''
-  try { return decodeURIComponent(name) } catch { return name }
+  let decoded = name
+  try { decoded = decodeURIComponent(name) } catch { /* keep raw name */ }
+  return sanitizeFilename(decoded, '')
 }
 
 function quotedOf(quote) {
