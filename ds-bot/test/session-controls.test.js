@@ -1867,3 +1867,39 @@ test('running group room action.kind send falls through to steerOne while idle r
   assert.equal(idleRes.body.ok, true)
   assert.deepEqual(idleRes.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
 })
+
+test('running non-foreground sessions (groupOwners, taskOwners, pastOwners) do not fall through on send or send-all', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const makeRunning = (id, itemId) => ({
+    id,
+    session: { id },
+    status: 'running',
+    inbox: {
+      nextTurn: [
+        { id: itemId, content: [{ type: 'text', text: 'queued' }], source: { kind: 'user', rpcId: `rpc-${itemId}` } },
+      ],
+    },
+  })
+  h.liveAgents.set('r1-m1', makeRunning('r1-m1', 'gm-1'))
+  h.rt.chatOwners.set('r1-m1', 'm1')
+  h.rt.groupOwners.set('r1-m1', 'r1')
+
+  h.liveAgents.set('task-1', makeRunning('task-1', 'tk-1'))
+  h.rt.chatOwners.set('task-1', 'm1')
+  h.rt.taskOwners.set('task-1', 'm1')
+
+  h.liveAgents.set('m1-old', makeRunning('m1-old', 'pt-1'))
+  h.rt.chatOwners.set('m1-old', 'm1')
+  h.rt.pastOwners.set('m1-old', { botId: 'm1' })
+
+  const beforeCalls = h.updateQueueCalls.length
+  for (const [sessionId, itemId] of [['r1-m1', 'gm-1'], ['task-1', 'tk-1'], ['m1-old', 'pt-1']]) {
+    const sendRes = await h.rt.sessionControlsEndpoint('queue-update', { sessionId, itemId, action: { kind: 'send' } })
+    assert.deepEqual(sendRes, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+    const sendAllRes = await h.rt.sessionControlsEndpoint('queue-update', { sessionId, action: { kind: 'send-all' } })
+    assert.deepEqual(sendAllRes, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCalls)
+})

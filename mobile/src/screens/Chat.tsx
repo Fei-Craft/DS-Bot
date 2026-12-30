@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasDroppedRoomPendingInbox, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -1010,7 +1010,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
     const currentPage = pageStateRef.current.key === chatKey ? pageStateRef.current.page : null
     if (prev.key !== chatKey || currentPage === null) return
-    if (hasDroppedRoomPendingInbox(currentPage.items, prevRows, rawQueueRows)) {
+    if (pruneDroppedRoomPendingInbox(currentPage.items, prevRows, rawQueueRows) !== currentPage.items) {
+      const prunePage = (state: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
+        if (state.key !== chatKey || state.page === null) return state
+        const pruned = pruneDroppedRoomPendingInbox(state.page.items, prevRows, rawQueueRows)
+        return pruned === state.page.items ? state : { ...state, page: { ...state.page, items: pruned } }
+      }
+      pageStateRef.current = prunePage(pageStateRef.current)
+      setPageState(prunePage)
       void latest.current(generation.current)
     }
   }, [kind, chatKey, rawQueueRows])

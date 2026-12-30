@@ -221,17 +221,17 @@ export function prunePendingInboxItem<T extends { id?: string; kind?: string; re
 }
 
 /**
- * Detects whether a group-room queue row dropped between `prevQueueRows` and
- * `nextQueueRows` (e.g. deleted from desktop) while a matching `live: true`
- * `inbox:*` row still remains in `page.items`, signaling that `room-chat`
- * should refresh so the stale inbox row does not resurface as a ghost bubble.
+ * Optimistically removes group-room pending inbox rows (`kind: 'user'`, `live: true`,
+ * `id: 'inbox:*'`) whose queued rows dropped between `prevQueueRows` and `nextQueueRows`
+ * (e.g. deleted from another device), preventing them from briefly flashing as ghost
+ * transcript bubbles while `room-chat` refreshes.
  */
-export function hasDroppedRoomPendingInbox(
-  items: readonly { id?: string; kind?: string; requestId?: string; live?: boolean }[],
+export function pruneDroppedRoomPendingInbox<T extends { id?: string; kind?: string; requestId?: string; live?: boolean }>(
+  items: readonly T[],
   prevQueueRows: readonly QueuedMessage[],
   nextQueueRows: readonly QueuedMessage[],
-): boolean {
-  if (items.length === 0 || prevQueueRows.length === 0) return false
+): T[] {
+  if (items.length === 0 || prevQueueRows.length === 0) return items as T[]
   const nextIds = new Set<string>()
   const nextRpcIds = new Set<string>()
   for (const row of nextQueueRows) {
@@ -249,14 +249,29 @@ export function hasDroppedRoomPendingInbox(
     if (id !== '') droppedInboxIds.add(`inbox:${id}`)
     if (rpcId !== '') droppedRpcIds.add(rpcId)
   }
-  if (droppedInboxIds.size === 0 && droppedRpcIds.size === 0) return false
-  return items.some(item => (
+  if (droppedInboxIds.size === 0 && droppedRpcIds.size === 0) return items as T[]
+  const filtered = items.filter(item => !(
     item.kind === 'user'
     && item.live === true
     && typeof item.id === 'string'
     && item.id.startsWith('inbox:')
     && (droppedInboxIds.has(item.id) || (typeof item.requestId === 'string' && item.requestId !== '' && droppedRpcIds.has(item.requestId)))
   ))
+  return filtered.length === items.length ? (items as T[]) : filtered
+}
+
+/**
+ * Detects whether a group-room queue row dropped between `prevQueueRows` and
+ * `nextQueueRows` (e.g. deleted from desktop) while a matching `live: true`
+ * `inbox:*` row still remains in `page.items`, signaling that `room-chat`
+ * should refresh so the stale inbox row does not resurface as a ghost bubble.
+ */
+export function hasDroppedRoomPendingInbox(
+  items: readonly { id?: string; kind?: string; requestId?: string; live?: boolean }[],
+  prevQueueRows: readonly QueuedMessage[],
+  nextQueueRows: readonly QueuedMessage[],
+): boolean {
+  return pruneDroppedRoomPendingInbox(items, prevQueueRows, nextQueueRows) !== items
 }
 
 /**

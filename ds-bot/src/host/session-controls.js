@@ -381,6 +381,17 @@ export function install(rt) {
       && !rt.taskOwners?.has?.(sessionId)
       && !rt.pastOwners?.has?.(sessionId)
   }
+  const isActiveRoomHeadSession = (sessionId) => {
+    if (rt.groupOwners?.has?.(sessionId) || rt.taskOwners?.has?.(sessionId) || rt.pastOwners?.has?.(sessionId)) return false
+    const roomId = rt.roomOwners?.get?.(sessionId)
+    if (roomId !== undefined) {
+      const room = rt.roomOf?.(roomId)
+      if (room !== undefined) return typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sessionId
+      return typeof rt.roomOf !== 'function'
+    }
+    const directRoom = rt.roomOf?.(sessionId)
+    return directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sessionId)
+  }
   // Only Classic Agent sessions and active foreground Bot chats render `ClassicQuestionDock`
   // / `ClassicPlanReviewDock` in `app/ui/src/chat.js`. Group rooms, group member sessions,
   // background tasks, and retired past segments have no dock and must pass through to `next()`.
@@ -1415,12 +1426,19 @@ export function install(rt) {
 
     // Wake an idle (or cold/maintenance) session to run queued `next-turn` item(s) immediately,
     // preserving FIFO order and leaving unselected rows untouched in `next-turn`.
-    // Restricted to foreground Bot DMs and owned Classic sessions so group rooms, room members,
-    // background tasks, and retired past parts never bypass room stop-guards or ledger drains.
+    // Idle wakes are restricted to foreground Bot DMs and owned Classic sessions so group rooms,
+    // room members, background tasks, and retired past parts never bypass room stop-guards or
+    // ledger drains; running foreground Bot DMs, owned Classic sessions, and active group room
+    // heads return `null` so `updateQueue` falls through to `steerOne`/`steerAll`.
     const sendQueuedIdle = async (ids, kinds) => {
       if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
+      const canWakeIdle = isOwnedClassic(sessionId) || isForegroundBotSession(sessionId)
+      const canFallThroughRunning = canWakeIdle || isActiveRoomHeadSession(sessionId)
+      if (!canFallThroughRunning) {
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
       if (serviceOf(ctx, 'agents')?.get?.(sessionId)?.status === 'running') return null
-      if (!isOwnedClassic(sessionId) && !isForegroundBotSession(sessionId)) {
+      if (!canWakeIdle) {
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
       let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)

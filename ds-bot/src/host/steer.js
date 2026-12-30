@@ -15,6 +15,7 @@ import { boundContextSummary, createUserMessage, HarnessError } from '@deepseek-
 import { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
 import { BACKGROUND_WAIT_MS, STEER_CUT } from './constants.js'
 import { resolveExecutionDefinition } from './dsh-tools-compat.js'
+import { OWN_QUEUE_KINDS } from '../shared/queue.js'
 
 const SHELL_TOOLS = ['pwsh', 'bash']
 const STEER_GRACE_MS = 150
@@ -196,7 +197,7 @@ export function install(rt) {
       if (rt.isHandingOff?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(botId), id)) return
     }
     const nextTurn = agent.inbox?.nextTurn ?? []
-    const incoming = nextTurn.find(message => message?.id === messageId && message?.source?.kind === 'user')
+    const incoming = nextTurn.find(message => message?.id === messageId && OWN_QUEUE_KINDS.has(message?.source?.kind))
     if (incoming === undefined) return
     // Re-steering the active cut anchor via updateQueue moves it to the tail of
     // next-turn during `wakingAfterAbort`; keep it pinned at index 0.
@@ -786,7 +787,7 @@ export function install(rt) {
 
   ctx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
-    if (id === undefined || !isActiveForeground(id, agent) || message?.source?.kind !== 'user') return
+    if (id === undefined || !isActiveForeground(id, agent) || !OWN_QUEUE_KINDS.has(message?.source?.kind)) return
     const botId = rt.chatOwners.get(id)
     if (botId !== undefined) {
       if (isHiddenPeerTurnFor(rt, id)) return

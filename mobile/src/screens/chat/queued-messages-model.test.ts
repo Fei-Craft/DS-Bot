@@ -15,6 +15,7 @@ import {
   isSilentQueueError,
   markObservedQueuedOutbox,
   mergeWithdrawnDraft,
+  pruneDroppedRoomPendingInbox,
   prunePendingInboxItem,
   queueAttachments,
   queueRowText,
@@ -377,4 +378,26 @@ test('hasDroppedRoomPendingInbox detects room queue drops while stale live inbox
     { id: 'inbox:q2', kind: 'user', live: true },
   ]
   assert.equal(hasDroppedRoomPendingInbox(itemsAfterRefresh, [q1, q2], [q2]), false)
+})
+
+test('pruneDroppedRoomPendingInbox optimistically removes dropped live room inbox rows without touching remaining or committed rows', () => {
+  const q1: QueuedMessage = { id: 'q1', content: [{ type: 'text', text: 'first' }], source: { kind: 'user', rpcId: 'req-1' } }
+  const q2: QueuedMessage = { id: 'q2', content: [{ type: 'text', text: 'second' }], source: { kind: 'user' } }
+  const items = [
+    { id: 'u1', kind: 'user', requestId: 'req-1' },
+    { id: 'inbox:q1', kind: 'user', requestId: 'req-1', live: true },
+    { id: 'inbox:q2', kind: 'user', live: true },
+    { id: 'b1', kind: 'bot', live: true },
+  ]
+
+  // Unchanged queue returns the exact original array reference.
+  assert.equal(pruneDroppedRoomPendingInbox(items, [q1, q2], [q1, q2]), items)
+
+  // Cross-device deletion of q1 prunes inbox:q1 while keeping committed u1, inbox:q2, and bot row.
+  const afterQ1Drop = pruneDroppedRoomPendingInbox(items, [q1, q2], [q2])
+  assert.deepEqual(afterQ1Drop.map(i => i.id), ['u1', 'inbox:q2', 'b1'])
+
+  // Cross-device deletion of q2 (without rpcId) prunes inbox:q2 by inbox:${id}.
+  const afterQ2Drop = pruneDroppedRoomPendingInbox(items, [q1, q2], [q1])
+  assert.deepEqual(afterQ2Drop.map(i => i.id), ['u1', 'inbox:q1', 'b1'])
 })
