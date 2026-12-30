@@ -176,7 +176,7 @@ const ZERO_LENGTH_RE = /^[+-]?0(?:\.0+)?(?:[a-z%]+)?$/i
 const LENGTH_TOKEN_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[a-z%]+)?$/i
 const OUTLINE_RESET_VAL_RE = /^(?:none|0(?:\.0+)?(?:[a-z%]+)?)$/i
 const FOCUS_PSEUDO_RE = /:(?:focus-visible|focus-within|focus)\b/
-const RESTRICTED_AT_SCOPE_RE = /^@(?:supports\s+not\b|media\b[^;{]*(?:forced-colors|prefers-color-scheme|prefers-reduced-motion|max-width|min-width|hover\s*:\s*none|pointer\s*:\s*coarse|\bprint\b))/i
+const RESTRICTED_AT_SCOPE_RE = /^@(?:supports\s+not\b|container\b|media\b[^;{]*(?:forced-colors|prefers-color-scheme|prefers-reduced-motion|(?:max|min)-(?:width|height)|(?:[<>]=?[^;{]*\b(?:width|height)\b|\b(?:width|height)\b[^;{]*[<>]=?)|hover\s*:\s*none|pointer\s*:\s*coarse|\bprint\b))/i
 const THEME_SCOPE_SELECTOR_RE = /\[data-ds-dark-theme\b|\[data-theme\b/i
 
 function stripCssComments(text) {
@@ -1187,7 +1187,6 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
         if (directMatch) {
           const style = describeFocusStyle(fr.decls, baseState.border, baseState.outline)
           if (style.visible) {
-            if (style.nonOutlineVisible) return true
             const specCmp = compareSpecificity(selectorSpecificity(fs), resetSpec)
             if (specCmp > 0 || (specCmp === 0 && fr.order > rule.order)) return true
           }

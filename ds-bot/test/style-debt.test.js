@@ -337,4 +337,34 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     findUnreplacedFocusOutlines('.dvui-root .dvui-input:focus-visible{outline:none}:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible{outline:2px solid var(--bt-accent)}', { allowModality: false }),
     [],
   )
+  // Earlier/lower-specificity non-outline focus rules must not satisfy a stronger/later reset.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input:focus-visible{background:var(--bt-hover)}.bt-card .bt-input:focus-visible{outline:none;background:none}'),
+    ['.bt-card .bt-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input:focus-visible{box-shadow:0 0 0 2px var(--bt-accent)}.bt-input:focus-visible{outline:none;box-shadow:none}'),
+    ['.bt-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-card .bt-input:focus-visible{outline:none}.bt-card .bt-input:focus-visible{box-shadow:0 0 0 2px var(--bt-accent)}'),
+    [],
+  )
+  // @container and Media Queries Level 4 range/height queries are restricted scopes.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@container (min-width:400px){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@media (width < 768px){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@media (768px <= width){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@media (max-height:600px){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    ['.bt-foo-input'],
+  )
 })

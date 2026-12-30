@@ -85,10 +85,15 @@ test('installFocusModality handles command shortcuts, type-to-search, and combob
   doc.dispatch('keydown', { key: 'c', metaKey: true, target: textarea })
   doc.dispatch('keydown', { key: 'v', ctrlKey: true, target: textarea })
   doc.dispatch('keydown', { key: 'Enter', metaKey: true, target: textarea })
-  // macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable character input also stays in pointer modality.
-  doc.dispatch('keydown', { key: '#', altKey: true, target: textarea })
-  doc.dispatch('keydown', { key: '€', altKey: true, shiftKey: true, target: textarea })
+  // Windows/Linux AltGr (ctrlKey + altKey or AltGraph) printable character input stays in pointer modality.
   doc.dispatch('keydown', { key: '@', ctrlKey: true, altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: '€', altKey: true, getModifierState: m => m === 'AltGraph', target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Plain Alt+printable shortcuts (e.g. Alt+D / Alt+F) on Windows/Linux engage keyboard modality.
+  doc.dispatch('keydown', { key: 'd', altKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 
   // Non-printable Alt navigation keys and Meta+Alt command shortcuts still activate keyboard modality.
@@ -146,10 +151,18 @@ test('installFocusModality exempts macOS Cocoa/Emacs Ctrl text-editing shortcuts
   const textarea = { tagName: 'TEXTAREA' }
   const div = { tagName: 'DIV' }
 
-  // Standard macOS Emacs Ctrl editing bindings inside a mouse-clicked textarea must not flash focus rings.
+  // Standard macOS Emacs Ctrl editing bindings and Option printable character input inside a mouse-clicked textarea must not flash focus rings.
   for (const key of ['k', 'e', 'a', 'u', 'w', 'd', 'h', 'b', 'f', 'n', 'p', 't', 'o']) {
     doc.dispatch('keydown', { key, ctrlKey: true, target: textarea })
   }
+  doc.dispatch('keydown', { key: '#', altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: '€', altKey: true, shiftKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Ctrl+Option+printable on macOS is a command shortcut and activates keyboard modality.
+  doc.dispatch('keydown', { key: 'd', ctrlKey: true, altKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 
   // Cmd+K (metaKey) on macOS is the command palette / settings shortcut and must activate keyboard modality.

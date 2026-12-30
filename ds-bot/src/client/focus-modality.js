@@ -108,9 +108,14 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
           const lowerKey = key.toLowerCase()
-          // Allow macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable
-          // character input without activating keyboard focus rings during mouse-clicked typing.
-          if (event.altKey && !event.metaKey && isPrintableKey(key)) return
+          // Allow macOS Option and Windows/Linux AltGr (ctrlKey + altKey or AltGraph) printable
+          // character input without activating keyboard focus rings during mouse-clicked typing,
+          // while letting Windows/Linux Alt+letter command shortcuts engage keyboard modality.
+          const isAltCharInput = !event.metaKey && isPrintableKey(key) && (
+            Boolean(event.getModifierState?.('AltGraph'))
+            || (event.altKey && ((mac && !event.ctrlKey) || (!mac && event.ctrlKey)))
+          )
+          if (isAltCharInput) return
           // macOS Cocoa/Emacs Ctrl text-editing bindings inside editable fields.
           if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return
           // Standard text-editing shortcuts inside an already-focused editable field.

@@ -38362,7 +38362,8 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
           const lowerKey = key.toLowerCase();
-          if (event.altKey && !event.metaKey && isPrintableKey(key)) return;
+          const isAltCharInput = !event.metaKey && isPrintableKey(key) && (Boolean(event.getModifierState?.("AltGraph")) || event.altKey && (mac && !event.ctrlKey || !mac && event.ctrlKey));
+          if (isAltCharInput) return;
           if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return;
           if (!event.altKey && EDIT_SHORTCUT_KEYS.has(lowerKey)) return;
           if (EDIT_INLINE_KEYS.has(key)) return;
@@ -53044,13 +53045,13 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     const node = follow?.current;
     if (!node || wide.current === 0) return;
     const nextW = `${wide.current}px`;
-    const fullPill = tallRef.current <= (node.offsetHeight || 0) + 1;
-    const nextR = cornerRef.current > 0 ? fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "0px";
+    const followH = node.offsetHeight || 0;
+    const nextR = followH > 0 ? cornerRef.current > 0 ? tallRef.current <= followH + 1 ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "0px" : "";
     if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return;
     lastLead.current = { node, width: nextW, radius: nextR };
     node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
-    node.style.setProperty("--bt-liquid-follow-r", nextR);
+    if (nextR) node.style.setProperty("--bt-liquid-follow-r", nextR);
   };
   if (springs.current === null) {
     let lastW = "";

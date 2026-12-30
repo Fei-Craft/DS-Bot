@@ -72,15 +72,17 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
     const node = follow?.current
     if (!node || wide.current === 0) return
     const nextW = `${wide.current}px`
-    const fullPill = tallRef.current <= (node.offsetHeight || 0) + 1
-    const nextR = cornerRef.current > 0
-      ? (fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0`)
-      : '0px'
+    const followH = node.offsetHeight || 0
+    const nextR = followH > 0
+      ? (cornerRef.current > 0
+          ? (tallRef.current <= followH + 1 ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0`)
+          : '0px')
+      : ''
     if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return
     lastLead.current = { node, width: nextW, radius: nextR }
     node.style.width = nextW
     node.style.marginLeft = `${-wide.current / 2}px`
-    node.style.setProperty('--bt-liquid-follow-r', nextR)
+    if (nextR) node.style.setProperty('--bt-liquid-follow-r', nextR)
   }
   if (springs.current === null) {
     let lastW = ''
