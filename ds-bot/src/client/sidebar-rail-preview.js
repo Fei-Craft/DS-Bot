@@ -145,11 +145,12 @@ export function SidebarRailPreview({ columnRef }) {
     document.addEventListener('click', close, capture)
     // Streaming chat can scroll independently without moving the fixed rail.
     window.addEventListener('scroll', ({ target }) => {
-      if (input === 'keyboard' && anchor && document.activeElement === anchor && target?.contains?.(anchor)) {
+      const movesAnchor = anchor && target?.contains?.(anchor)
+      if (movesAnchor && input === 'keyboard' && document.activeElement === anchor) {
         if (visible) refresh()
         return
       }
-      if (target === window || target === column.ownerDocument || (anchor && target.contains(anchor))) close()
+      if (target === window || target === column.ownerDocument || movesAnchor) close()
     }, { ...capture, passive: true })
     window.addEventListener('resize', close, { signal })
     window.addEventListener('blur', close, { signal })

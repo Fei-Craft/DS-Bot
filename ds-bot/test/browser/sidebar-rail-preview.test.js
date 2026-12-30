@@ -383,6 +383,15 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     const box = await card.boundingBox()
     assert.ok(box.x >= rail.x + rail.width && box.x + box.width <= 245)
     assert.ok(box.y >= 0 && box.y + box.height <= 640)
+    // Simulate a non-DOM scroll target without changing the active row.
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.evaluate(() => {
+      const event = new Event('scroll')
+      Object.defineProperty(event, 'target', { value: new EventTarget() })
+      window.dispatchEvent(event)
+    })
+    assert.deepEqual(errors, [])
     // A streaming reply can scroll independently of the fixed rail.
     await page.locator('#root').dispatchEvent('scroll')
     assert.equal(await card.isVisible(), true)
@@ -396,6 +405,7 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     await page.evaluate(() => window.expandRailFixture())
     await page.locator('.bt-leftcol[data-left="open"]').waitFor()
     await card.waitFor({ state: 'hidden' })
+    assert.equal(await room.getAttribute('title'), null)
     assert.match(await room.innerText(), /Waiting for your approval/)
     await room.hover()
     assert.equal(await card.count(), 0)
