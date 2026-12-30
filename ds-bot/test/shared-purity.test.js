@@ -14,25 +14,45 @@ import { remoteState } from '../src/host/phone.js'
 const DOM_GLOBALS = new Set(['window', 'document', 'CSS'])
 const GLOBAL_RECEIVERS = new Set(['globalThis', 'self', 'global', 'parent', 'top', 'opener', 'frames'])
 
-function staticSpecifier(node) {
-  if (!node) return null
-  if (node.type === 'Literal' && typeof node.value === 'string') return node.value
-  if (node.type === 'TemplateLiteral' && node.quasis.length === 1) return node.quasis[0].value.cooked ?? null
+function staticSpecifier(node, scopes = []) {
+  const target = unwrapExpr(node)
+  if (!target) return null
+  if (target.type === 'Literal' && typeof target.value === 'string') return target.value
+  if (target.type === 'TemplateLiteral') {
+    let out = target.quasis[0]?.value.cooked ?? null
+    if (out === null) return null
+    for (let i = 0; i < target.expressions.length; i++) {
+      const expr = staticSpecifier(target.expressions[i], scopes)
+      const nextQuasi = target.quasis[i + 1]?.value.cooked ?? null
+      if (expr === null || nextQuasi === null) return null
+      out += expr + nextQuasi
+    }
+    return out
+  }
+  if (target.type === 'BinaryExpression' && target.operator === '+') {
+    const left = staticSpecifier(target.left, scopes)
+    const right = staticSpecifier(target.right, scopes)
+    if (left !== null && right !== null) return left + right
+  }
+  if (target.type === 'Identifier') {
+    const binding = findBinding(target.name, scopes)
+    if (binding?.isConst && binding.stringValue !== null) return binding.stringValue
+  }
   return null
 }
 
-function staticPropertyName(memberNode) {
+function staticPropertyName(memberNode, scopes = []) {
   if (!memberNode || memberNode.type !== 'MemberExpression') return null
   if (!memberNode.computed && memberNode.property.type === 'Identifier') return memberNode.property.name
-  if (memberNode.computed) return staticSpecifier(memberNode.property)
+  if (memberNode.computed) return staticSpecifier(memberNode.property, scopes)
   return null
 }
 
-function calleeName(callee) {
+function calleeName(callee, scopes = []) {
   const target = unwrapExpr(callee)
   if (!target) return null
   if (target.type === 'Identifier') return target.name
-  if (target.type === 'MemberExpression') return staticPropertyName(target)
+  if (target.type === 'MemberExpression') return staticPropertyName(target, scopes)
   return null
 }
 
@@ -40,10 +60,11 @@ function isGlobalReceiver(node, scopes) {
   const target = unwrapExpr(node)
   if (!target) return false
   if (target.type === 'Identifier') {
-    return GLOBAL_RECEIVERS.has(target.name) && !isBound(target.name, scopes)
+    const binding = findBinding(target.name, scopes)
+    return binding ? binding.global : GLOBAL_RECEIVERS.has(target.name)
   }
   if (target.type === 'MemberExpression') {
-    const prop = staticPropertyName(target)
+    const prop = staticPropertyName(target, scopes)
     return prop !== null && GLOBAL_RECEIVERS.has(prop) && isGlobalReceiver(target.object, scopes)
   }
   return false
@@ -61,25 +82,29 @@ function isNonReferenceIdentifier(parent, parentKey) {
   return false
 }
 
-function collectPatternBindings(pattern, out) {
+function addBinding(out, name, isConst = false) {
+  if (!out.has(name)) out.set(name, { global: false, stringValue: null, isConst })
+}
+
+function collectPatternBindings(pattern, out, isConst = false) {
   if (!pattern) return
   switch (pattern.type) {
     case 'Identifier':
-      out.add(pattern.name)
+      addBinding(out, pattern.name, isConst)
       break
     case 'RestElement':
-      collectPatternBindings(pattern.argument, out)
+      collectPatternBindings(pattern.argument, out, isConst)
       break
     case 'AssignmentPattern':
-      collectPatternBindings(pattern.left, out)
+      collectPatternBindings(pattern.left, out, isConst)
       break
     case 'ArrayPattern':
-      for (const el of pattern.elements) collectPatternBindings(el, out)
+      for (const el of pattern.elements) collectPatternBindings(el, out, isConst)
       break
     case 'ObjectPattern':
       for (const prop of pattern.properties) {
-        if (prop.type === 'RestElement') collectPatternBindings(prop.argument, out)
-        else if (prop.type === 'Property') collectPatternBindings(prop.value, out)
+        if (prop.type === 'RestElement') collectPatternBindings(prop.argument, out, isConst)
+        else if (prop.type === 'Property') collectPatternBindings(prop.value, out, isConst)
       }
       break
     default:
@@ -92,12 +117,13 @@ function collectBlockBindings(stmts, out) {
   for (const stmt of stmts) {
     if (!stmt) continue
     if (stmt.type === 'VariableDeclaration') {
-      for (const decl of stmt.declarations) collectPatternBindings(decl.id, out)
+      const isConst = stmt.kind === 'const'
+      for (const decl of stmt.declarations) collectPatternBindings(decl.id, out, isConst)
     } else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id) {
-      out.add(stmt.id.name)
+      addBinding(out, stmt.id.name)
     } else if (stmt.type === 'ImportDeclaration') {
       for (const spec of stmt.specifiers) {
-        if (spec.local) out.add(spec.local.name)
+        if (spec.local) addBinding(out, spec.local.name)
       }
     } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
       collectBlockBindings([stmt.declaration], out)
@@ -126,11 +152,15 @@ function collectVarBindings(node, out) {
   }
 }
 
-function isBound(name, scopes) {
+function findBinding(name, scopes) {
   for (let i = scopes.length - 1; i >= 0; i--) {
-    if (scopes[i].has(name)) return true
+    if (scopes[i].has(name)) return scopes[i].get(name)
   }
-  return false
+  return null
+}
+
+function isBound(name, scopes) {
+  return findBinding(name, scopes) !== null
 }
 
 function assertPlatformPure(source, file) {
@@ -140,35 +170,37 @@ function assertPlatformPure(source, file) {
 
     let nextScopes = scopes
     if (node.type === 'Program') {
-      const scope = new Set()
+      const scope = new Map()
       collectBlockBindings(node.body, scope)
       collectVarBindings(node, scope)
       nextScopes = [...scopes, scope]
     } else if (node.type === 'BlockStatement') {
-      const scope = new Set()
+      const scope = new Map()
       collectBlockBindings(node.body, scope)
       nextScopes = [...scopes, scope]
     } else if (node.type === 'SwitchStatement') {
-      const scope = new Set()
+      const scope = new Map()
       for (const item of node.cases) collectBlockBindings(item.consequent, scope)
       nextScopes = [...scopes, scope]
     } else if (node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
       const decl = node.type === 'ForStatement' ? node.init : node.left
       if (decl?.type === 'VariableDeclaration') {
-        const scope = new Set()
+        const scope = new Map()
         collectBlockBindings([decl], scope)
         nextScopes = [...scopes, scope]
       }
     } else if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
-      const scope = new Set()
-      if (node.type === 'FunctionExpression' && node.id) scope.add(node.id.name)
+      const scope = new Map()
+      if (node.type === 'FunctionExpression' && node.id) addBinding(scope, node.id.name)
       for (const param of node.params) collectPatternBindings(param, scope)
       if (node.body) collectVarBindings(node.body, scope)
       nextScopes = [...scopes, scope]
     } else if (node.type === 'ClassExpression' && node.id) {
-      nextScopes = [...scopes, new Set([node.id.name])]
+      const scope = new Map()
+      addBinding(scope, node.id.name)
+      nextScopes = [...scopes, scope]
     } else if (node.type === 'CatchClause' && node.param) {
-      const scope = new Set()
+      const scope = new Map()
       collectPatternBindings(node.param, scope)
       nextScopes = [...scopes, scope]
     }
@@ -179,26 +211,50 @@ function assertPlatformPure(source, file) {
       || node.type === 'ExportAllDeclaration'
       || node.type === 'ImportExpression'
     ) {
-      const spec = staticSpecifier(node.source)
+      const spec = staticSpecifier(node.source, nextScopes)
       if (spec !== null) {
         assert.ok(!spec.startsWith('node:'), `${file}: no node builtins (${spec})`)
         assert.ok(spec !== 'react' && !spec.startsWith('react/'), `${file}: no react (${spec})`)
       }
       if (node.type === 'ExportNamedDeclaration' && node.source !== null) return
     }
-    if (node.type === 'CallExpression' && calleeName(node.callee) === 'require') {
+    if (node.type === 'CallExpression' && calleeName(node.callee, nextScopes) === 'require') {
       assert.fail(`${file}: pure ESM (found require())`)
+    }
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+      const binding = findBinding(node.id.name, nextScopes)
+      if (binding) {
+        if (isGlobalReceiver(node.init, nextScopes)) binding.global = true
+        if (binding.isConst) {
+          const str = staticSpecifier(node.init, nextScopes)
+          if (str !== null) binding.stringValue = str
+        }
+      }
+    }
+    if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'Identifier') {
+      const binding = findBinding(node.left.name, nextScopes)
+      if (binding) {
+        if (isGlobalReceiver(node.right, nextScopes)) binding.global = true
+        binding.stringValue = null
+      }
     }
     if (
       (node.type === 'VariableDeclarator' && isGlobalReceiver(node.init, nextScopes) && node.id?.type === 'ObjectPattern')
-      || (node.type === 'AssignmentExpression' && isGlobalReceiver(node.right, nextScopes) && node.left?.type === 'ObjectPattern')
+      || (node.type === 'AssignmentExpression' && node.operator === '=' && isGlobalReceiver(node.right, nextScopes) && node.left?.type === 'ObjectPattern')
     ) {
       const pattern = node.type === 'VariableDeclarator' ? node.id : node.left
       for (const prop of pattern.properties) {
         if (prop.type === 'Property') {
-          const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : staticSpecifier(prop.key)
+          const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : staticSpecifier(prop.key, nextScopes)
           if (key !== null && DOM_GLOBALS.has(key)) {
             assert.fail(`${file}: no DOM globals (found ${key})`)
+          }
+          if (prop.computed && key === null) {
+            assert.fail(`${file}: no dynamic global lookup`)
+          }
+          if (key !== null && GLOBAL_RECEIVERS.has(key) && prop.value?.type === 'Identifier') {
+            const binding = findBinding(prop.value.name, nextScopes)
+            if (binding) binding.global = true
           }
         }
       }
@@ -211,10 +267,13 @@ function assertPlatformPure(source, file) {
     ) {
       assert.fail(`${file}: no DOM globals (found ${node.name})`)
     }
-    if (node.type === 'MemberExpression') {
-      const prop = staticPropertyName(node)
-      if (prop !== null && DOM_GLOBALS.has(prop) && isGlobalReceiver(node.object, nextScopes)) {
+    if (node.type === 'MemberExpression' && isGlobalReceiver(node.object, nextScopes)) {
+      const prop = staticPropertyName(node, nextScopes)
+      if (prop !== null && DOM_GLOBALS.has(prop)) {
         assert.fail(`${file}: no DOM globals (found ${prop})`)
+      }
+      if (node.computed && prop === null) {
+        assert.fail(`${file}: no dynamic global lookup`)
       }
     }
 
@@ -254,11 +313,14 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
     export const tpl = \`open in the computer window (CSS)\`
     export const re = /'window'|document|CSS/g
     export const meta = { window: 60, document: 'readme', CSS: true }
-    export function readMeta(opts) { return opts.window + opts.document + opts.CSS + opts['document'] + opts['window'] }
-    export function withLocal(window, document, parent) {
+    export function readMeta(opts, key) { return opts.window + opts.document + opts.CSS + opts['document'] + opts['window'] + opts[key] }
+    export function withLocal(window, document, parent, key) {
       const CSS = 1
-      return window + document + CSS + parent.document + parent['window']
+      return window + document + CSS + parent.document + parent['window'] + parent[key]
     }
+    const g = globalThis
+    export function shadowedAlias(g) { return g.window + g['document'] }
+    export const safeGlobal = g['Promise']
     export class Box {
       window = 1
       document() { return this.window }
@@ -343,6 +405,50 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
     /no DOM globals/,
   )
   assert.throws(
+    () => assertPlatformPure(`const g = globalThis; export const w = g.window`, 'alias-global-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const g = globalThis; const h = g; export const d = h['document']`, 'chained-alias-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`let g; g = parent; export const w = g.window`, 'assigned-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const { self: g } = globalThis; export const d = g.document`, 'destructured-alias-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const g = globalThis; const { window } = g; export { window }`, 'destructure-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = globalThis['doc' + 'ument']`, 'concat-computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure('export const d = globalThis[`doc${\'ument\'}`]', 'template-computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const k = 'doc' + 'ument'; export const d = globalThis[k]`, 'const-computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const f = (k) => globalThis[k]`, 'dynamic-global-lookup.js'),
+    /no dynamic global lookup/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const g = globalThis; export const f = (k) => g[k]`, 'dynamic-alias-lookup.js'),
+    /no dynamic global lookup/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const f = (k) => { const { [k]: x } = globalThis; return x }`, 'dynamic-global-destructure.js'),
+    /no dynamic global lookup/,
+  )
+  assert.throws(
     () => assertPlatformPure(`import fs from 'node:fs'; export { fs }`, 'node-import.js'),
     /no node builtins/,
   )
@@ -372,6 +478,10 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
   )
   assert.throws(
     () => assertPlatformPure(`export const x = globalThis?.require?.('fs')`, 'optional-member-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis['req' + 'uire']('fs')`, 'concat-require.js'),
     /pure ESM/,
   )
 })
