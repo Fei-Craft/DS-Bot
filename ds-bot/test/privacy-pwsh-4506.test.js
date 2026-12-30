@@ -113,3 +113,39 @@ test('direct protected API telemetry file remains blocked', async (t) => {
   await assert.rejects(run('bash', `cat "${H}/${F}"`), REFUSED_RE)
   await assert.rejects(run('pwsh', `Get-Content "${H}/${F}"`), REFUSED_RE)
 })
+
+test('MF1: %VAR% key namespace stays separate from case-sensitive $a and ${a}', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const pre = `A="/tmp/safe/"; if [ -n "$u" ]; then A="${R}/"; fi; a="${B}"; `
+  await assert.rejects(run('bash', `${pre}cat "%A%$a/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `${pre}cat "%A%\${a}/${F}"`), REFUSED_RE)
+})
+
+test('MF1: $env:VAR key namespace stays separate from case-sensitive $a and ${a}', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const pre = `A="/tmp/safe/"; if [ -n "$u" ]; then A="${R}/"; fi; a="${B}"; `
+  await assert.rejects(run('bash', `${pre}cat "$env:A$a/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `${pre}cat "$env:A\${a}/${F}"`), REFUSED_RE)
+})
+
+test('NB1: ${s:a=1} slice assignment falls back to unbound baseline path', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "$p\${s:a=1}$p/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "\${s:a=1}$p$p/${F}"`), REFUSED_RE)
+  await assert.doesNotReject(run('bash', 'x="ok"; cat "${x:-a=b}"'))
+})
+
+test('NB1: ${arr[a=1]} index assignment falls back to unbound baseline path', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "$p\${arr[a=1]}$p/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "\${arr[a=1]}$p$p/${F}"`), REFUSED_RE)
+  await assert.doesNotReject(run('bash', 'x="abcdef"; cat "${x:1:2}"'))
+})
