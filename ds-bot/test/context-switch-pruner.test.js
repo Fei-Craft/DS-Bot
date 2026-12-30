@@ -56,7 +56,7 @@ async function bootRealDshBot(t, {
   toolExecute,
   config = {},
   localCodex = false,
-  workerSession = false,
+  nonRouter = false,
   resumeFrom,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-ctx-switch-'))
@@ -222,6 +222,10 @@ async function bootRealDshBot(t, {
   }))
 
   const rt = createRuntime(root, { home, checkRatio, scheduleAttachWaitMs: 0, ...config })
+  if (nonRouter) {
+    const origCap = rt.localAgentCapability
+    rt.localAgentCapability = id => (id === 'm1' ? { ...origCap?.(id), isLocalAgent: true, executionKind: 'dsh' } : origCap?.(id))
+  }
   await rt.load()
   root.on('tools/execute', async (exec, next) => {
     if (exec.name === 'read_own_chat' && exec.arguments?.query !== undefined) {
@@ -231,10 +235,7 @@ async function bootRealDshBot(t, {
     }
     return next()
   }, { prepend: true })
-  const targetSessionId = workerSession ? 'w-m1' : 'm1'
-  if (workerSession) {
-    rt.workerOwners.set('w-m1', { id: 'wm1', botId: 'm1', sessionId: 'w-m1', status: 'running', model: `${provider}/${model}` })
-  }
+  const targetSessionId = 'm1'
   const { agent } = resumeFrom === undefined
     ? await agents.create({ sessionId: targetSessionId, agentOptions, meta: { cwd: workspace } })
     : await agents.resume({ resumeSessionId: targetSessionId, agentOptions })
@@ -695,7 +696,7 @@ test('reported cancelled job_output and late settlement keep the real DSH log re
   let jobId
   const done = Promise.withResolvers()
   const { root, agent, runTurn } = await bootRealDshBot(t, {
-    workerSession: true,
+    nonRouter: true,
     onTurn: step => {
       if (step === 1) return { toolCall: { id: 'tc-start-job', name: 'inspect_file', args: { path: 'input.log' } } }
       if (step === 3) return { toolCall: { id: 'tc-wait-job', name: 'job_output', args: { job_id: jobId, wait: true } } }

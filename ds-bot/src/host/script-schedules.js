@@ -702,36 +702,45 @@ export function createScriptSchedules(rt) {
     const resolveTool = typeof toolsSvc.executable === 'function'
       ? (name, scope, step) => toolsSvc.executable(name, scope, step)
       : (typeof toolsSvc.get === 'function' ? (name, scope) => toolsSvc.get(name, scope) : undefined)
-    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
-    const rawDefs = listTools()
-    const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
-    // On DSH 0.3.0 when an agent's active root is PTC (`run_code` / `cua_run_code`),
-    // `tools.getAll(agent)` exposes only the container tool. Read the agent's own
-    // scope-restricted `tools.registrations` source so scheduled check scripts still
-    // see the agent's permitted non-container tools without ever bypassing per-agent
-    // `restrict()` boundaries or expanding when no PTC root is active.
-    const useScopedRegistrations = typeof toolsSvc.definitions !== 'function'
-      && hasPtcContainer
-      && typeof toolsSvc.registrations?.getAll === 'function'
-      && typeof toolsSvc.registrations?.get === 'function'
-    const baseDefs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
-    const overlay = sessionId === undefined ? undefined : rt.scriptCheckOverlayFor?.(agent, sessionId)
+    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId, agent, { forScheduledCheck: true })
+    const readAgentTools = () => {
+      const rawDefs = listTools()
+      const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
+      // On DSH 0.3.0+ when an agent's active root is PTC (`run_code` / `cua_run_code`),
+      // `tools.getAll(agent)` exposes only the container tool. Read the agent's own
+      // scope-restricted `tools.registrations` source so scheduled check scripts still
+      // see the agent's permitted non-container tools without ever bypassing per-agent
+      // `restrict()` boundaries or querying the root scope.
+      const useScopedRegistrations = typeof toolsSvc.definitions !== 'function'
+        && hasPtcContainer
+        && typeof toolsSvc.registrations?.getAll === 'function'
+        && typeof toolsSvc.registrations?.get === 'function'
+      const defs = (useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs) ?? []
+      const resolve = useScopedRegistrations
+        ? (name, scope) => toolsSvc.registrations.get(name, scope)
+        : resolveTool
+      const byName = new Map()
+      for (const def of defs) {
+        if (!def || typeof def.name !== 'string') continue
+        const resolved = resolve === undefined ? def : resolve(def.name, agent)
+        if (resolved !== undefined) byName.set(def.name, resolved)
+      }
+      return { defs, resolve, byName }
+    }
+    // On unified Router Bots, temporarily lift only `taskGlobalLifts` on `agent`'s own
+    // scope while taking the synchronous snapshot so Router-masked globals are recovered
+    // on both native and PTC-rooted hosts while still preserving `agentPreset` and any
+    // external per-agent `restrict()` rules (never falling back to root scope `undefined`).
+    const overlay = sessionId === undefined ? undefined : rt.scriptCheckOverlayFor?.(agent, sessionId, readAgentTools)
+    const snapshot = overlay?.scopedSnapshot ?? readAgentTools()
+    const baseDefs = snapshot.defs
+    const baseResolve = snapshot.resolve
+    const unmaskedByName = overlay === undefined ? new Map() : snapshot.byName
     const extraTeamByName = new Map((overlay?.extraTeamDefs ?? []).map(def => [def.name, def]))
     let defs = baseDefs
-    if (overlay !== undefined) {
+    if (overlay !== undefined && overlay.extraTeamDefs.length > 0) {
       const seen = new Set(baseDefs.map(def => def?.name).filter(Boolean))
       const combined = [...baseDefs]
-      if (overlay.unmaskedGlobals.size > 0) {
-        const rootDefs = typeof toolsSvc.definitions === 'function'
-          ? toolsSvc.definitions(undefined)
-          : (typeof toolsSvc.getAll === 'function' ? toolsSvc.getAll(undefined) : [])
-        for (const def of rootDefs ?? []) {
-          if (def?.name && overlay.unmaskedGlobals.has(def.name) && !seen.has(def.name)) {
-            seen.add(def.name)
-            combined.push(def)
-          }
-        }
-      }
       for (const def of overlay.extraTeamDefs) {
         if (def?.name && !seen.has(def.name)) {
           seen.add(def.name)
@@ -740,15 +749,13 @@ export function createScriptSchedules(rt) {
       }
       defs = combined
     }
-    const baseResolve = useScopedRegistrations
-      ? (name, scope) => toolsSvc.registrations.get(name, scope)
-      : resolveTool
     const effectiveResolve = baseResolve === undefined
       ? undefined
       : (name, scope, step) => {
+          if (overlay?.isDenied?.(name)) return undefined
           const direct = baseResolve(name, scope, step)
           if (direct !== undefined) return direct
-          if (overlay?.unmaskedGlobals?.has(name)) return baseResolve(name, undefined, step)
+          if (unmaskedByName.has(name)) return unmaskedByName.get(name)
           if (extraTeamByName.has(name)) return extraTeamByName.get(name)
           return undefined
         }

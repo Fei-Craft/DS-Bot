@@ -154,7 +154,9 @@ export function install(rt) {
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
   function allowed(id, name, options) {
-    if (rt.inScheduledCheck?.() === true) return !workerOnly.has(name) && !commands.has(name)
+    if ((options?.executing === true && rt.inScheduledCheck?.() === true) || options?.forScheduledCheck === true) {
+      return !workerOnly.has(name) && !commands.has(name)
+    }
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
     if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
@@ -612,8 +614,8 @@ export function install(rt) {
       if (!writable()) return
       ledger.forget(w.id)
       for (const sid of sessions) {
-        owners.delete(sid)
         try { rt.releaseSession?.(sid, { reason: 'worker-retired' }) } catch { /* best-effort cleanup */ }
+        owners.delete(sid)
       }
     }
   }

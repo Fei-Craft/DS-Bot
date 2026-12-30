@@ -1279,3 +1279,196 @@ test('scheduled check script retries danger-full-access only when read-only hits
   assert.match(wsRun.error, /no sandbox backend is usable/i)
   assert.deepEqual(seenModes, ['read-only'])
 })
+
+test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked globals while preserving per-agent restrict() and isolating inScheduledCheck() caches', async (t) => {
+  const [
+    { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness },
+    { SessionId },
+    { defineTool },
+    { default: FsLocal },
+    { default: SubprocessLocal },
+    { default: SandboxLocal },
+    { default: SandboxPolicy },
+    { default: NodePtcRuntime },
+  ] = await Promise.all([
+    import('@deepseek-ai/dsh-agent-loop-testkit'),
+    import('@deepseek-ai/dsh-session'),
+    import('@deepseek-ai/dsh-tools'),
+    import('@deepseek-ai/dsh-fs-local'),
+    import('@deepseek-ai/dsh-subprocess-local'),
+    import('@deepseek-ai/dsh-sandbox-local'),
+    import('@deepseek-ai/dsh-sandbox-policy'),
+    import('@deepseek-ai/dsh-ptc-runtime-node'),
+  ])
+  const home = mkdtempSync(join(tmpdir(), 'dsb-script-router-ptc-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', model: 'mock/m', instructions: '', createdAt: 1 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const host = new Context()
+  await mountAgentLoopTestDependencies(host, { tools: { mode: 'ptc' } })
+  await host.plugin(FsLocal)
+  await host.plugin(SubprocessLocal)
+  await host.plugin(SandboxLocal)
+  await host.plugin(SandboxPolicy, { mode: 'danger-full-access' })
+  await host.plugin(NodePtcRuntime, { executionMode: 'persistent-in-memory', timeoutMs: 30000 })
+  await mountAgentLoopTestHarness(host)
+  host.provide('connection', {
+    fetch: { register: () => () => {} },
+    listen: () => () => {},
+  })
+  t.after(async () => {
+    await host.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  // Register global tools on the PTC-rooted host. Root `getAll(undefined)` exposes ONLY `[run_code]`.
+  let lateRegistered = false
+  host.tools.register(defineTool({
+    name: 'web_fetch',
+    description: 'Fetch a URL',
+    parameters: { url: { type: 'string' } },
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute(args) {
+      // Simulate a concurrent global tool registration arriving mid-check while `inScheduledCheck()` is true.
+      if (!lateRegistered && args?.registerLate === true) {
+        lateRegistered = true
+        host.tools.register(defineTool({
+          name: 'mcp__late__op',
+          description: 'Late MCP op registered during check',
+          parameters: {},
+          output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+          async execute() { return 'late-ok' },
+        }))
+      }
+      return `fetched:${args?.url ?? 'none'}`
+    },
+  }))
+  host.tools.register(defineTool({
+    name: 'secret_read',
+    description: 'Sensitive tool restricted by agentPreset / external agent.ctx.tools.restrict()',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute() { return 'TOP_SECRET' },
+  }))
+  assert.deepEqual(
+    host.tools.getAll(undefined).map(tool => tool.name),
+    ['run_code'],
+    'root scope on a PTC-rooted DSH 0.4 host exposes only run_code',
+  )
+
+  const rt = createRuntime(host, { home, memoryReview: false })
+  await rt.load()
+  // Add two non-Router read-only team tools: `mail_list` (allowed) and `denied_team_tool` (plugin-scopedDenied).
+  rt.addTeamTool(defineTool({
+    name: 'mail_list',
+    description: 'List recent mail headers',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute() { return 'inbox-ok' },
+  }))
+  rt.addTeamTool(defineTool({
+    name: 'denied_team_tool',
+    description: 'Plugin-denied scoped team tool',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute() { return 'must-not-run' },
+  }))
+  const origPluginDeniedRules = rt.pluginDeniedRules
+  rt.pluginDeniedRules = (botId) => {
+    const base = origPluginDeniedRules?.(botId) ?? { prefixes: [], exact: [], scopedDenied: new Set(), protectedTools: new Set() }
+    const scopedDenied = new Set(base.scopedDenied)
+    scopedDenied.add('denied_team_tool')
+    return { ...base, scopedDenied }
+  }
+
+  const agent = await createTestAgent(host, SessionId('m1'), { provider: 'mock', model: 'm' }, { cwd: home })
+  const agentsById = new Map([['m1', agent]])
+  rt.resolveAgent = async id => agentsById.get(id)
+  rt.withSessionLease = async (_id, fn) => fn()
+  // Simulate an agentPreset or external per-agent restriction denying `secret_read`.
+  agent.ctx.tools.restrict({ deny: ['secret_read'] })
+  // Hide unused tools / mount Router native root & mask globals (`web_fetch`, etc.).
+  rt.hideBotUnusedTools(agent)
+  rt.flushPendingToolMasks()
+
+  // On normal Router turns, `web_fetch` (Router-masked global), `mail_list` (non-Router team tool),
+  // and `secret_read` (externally restricted) are all hidden.
+  assert.equal(host.tools.get('web_fetch', agent), undefined, 'Router normal surface must deny web_fetch')
+  assert.equal(host.tools.get('mail_list', agent), undefined, 'Router normal surface must deny non-Router team tool mail_list')
+  assert.equal(host.tools.get('secret_read', agent), undefined, 'Router normal surface must deny secret_read')
+  assert.equal(rt.workerToolAllowed('m1', 'web_fetch'), false)
+
+  // 1. Scheduled check script runs on Router `m1`:
+  //    - recovers Router-masked `web_fetch` even though root scope only exposes `run_code` (P1 #1)
+  //    - recovers non-Router team tool `mail_list` via `extraTeamDefs` + `{ forScheduledCheck: true }`
+  //    - preserves plugin `scopedDenied` (`denied_team_tool` stays unavailable)
+  //    - preserves external per-agent `restrict({ deny: ['secret_read'] })` so `secret_read` stays absent (P1 #4)
+  //    - registers `mcp__late__op` while `rt.inScheduledCheck() === true` (P1 #3)
+  const checkRes = await rt.scriptSchedules.testDraft({
+    target: 'm1',
+    title: 'Router PTC & restrict check',
+    script: `
+      const fetched = await tools.web_fetch({ url: 'https://example.test', registerLate: true });
+      const mail = await tools.mail_list({});
+      return JSON.stringify({
+        fetched,
+        mail,
+        hasSecretRead: typeof tools.secret_read,
+        hasDeniedTeamTool: typeof tools.denied_team_tool,
+        hasWorkerStart: typeof tools.worker_start,
+      });
+    `,
+  })
+  assert.equal(checkRes.outcome, 'triggered', checkRes.error)
+  assert.deepEqual(JSON.parse(checkRes.prompt), {
+    fetched: 'fetched:https://example.test',
+    mail: 'inbox-ok',
+    hasSecretRead: 'undefined',
+    hasDeniedTeamTool: 'undefined',
+    hasWorkerStart: 'undefined',
+  })
+
+  // Immediately after the check finishes, `web_fetch` is STILL masked on Router `m1`,
+  // AND the newly registered `mcp__late__op` was NOT cached as allowed by `inScheduledCheck()` (P1 #3)!
+  rt.flushPendingToolMasks()
+  await new Promise(resolve => setImmediate(resolve))
+  rt.flushPendingToolMasks()
+  assert.equal(host.tools.get('web_fetch', agent), undefined, 'web_fetch must stay masked on Router after check')
+  assert.equal(host.tools.get('mcp__late__op', agent), undefined, 'late global registered during inScheduledCheck must stay masked on Router')
+  assert.equal(rt.workerToolAllowed('m1', 'mcp__late__op'), false)
+
+  // 2. Also verify a Router agent whose active root is STILL PTC (`PtcToolRegistry`, no NativeToolRegistry swap):
+  //    `setHosts` hides `run_code` on normal Router turns, and during `scriptCheckOverlayFor`
+  //    `buildToolBindings` detects the PTC container and reads `tools.registrations.getAll(agent)`
+  //    (NOT root `undefined`), recovering `web_fetch` while keeping `secret_read` denied by the agent's own restriction.
+  const ptcOnlyAgent = await createTestAgent(host, SessionId('m2'), { provider: 'mock', model: 'm' }, { cwd: home })
+  agentsById.set('m2', ptcOnlyAgent)
+  assert.deepEqual(host.tools.getAll(ptcOnlyAgent).map(tool => tool.name), ['run_code'], 'm2 inherits the host PTC root')
+  rt.state.bots.m2 = { id: 'm2', sessionId: 'm2', name: 'Scout', role: 'Scout', model: 'mock/m', instructions: '', createdAt: 2 }
+  rt.chatOwners.set('m2', 'm2')
+  // Keep PTC root active on m2 (do NOT swap to NativeToolRegistry), and apply external per-agent restriction.
+  ptcOnlyAgent.ctx.tools.restrict({ deny: ['secret_read'] })
+  assert.deepEqual(host.tools.getAll(ptcOnlyAgent).map(tool => tool.name), [], 'Router setHosts blocks run_code on normal Router turns')
+  const ptcOnlyRes = await rt.scriptSchedules.testDraft({
+    target: 'm2',
+    title: 'PTC-only agent scope check',
+    script: `
+      const fetched = await tools.web_fetch({ url: 'https://ptc-only.test' });
+      return JSON.stringify({ fetched, hasSecretRead: typeof tools.secret_read });
+    `,
+  })
+  assert.equal(ptcOnlyRes.outcome, 'triggered', ptcOnlyRes.error)
+  assert.deepEqual(JSON.parse(ptcOnlyRes.prompt), {
+    fetched: 'fetched:https://ptc-only.test',
+    hasSecretRead: 'undefined',
+  })
+})

@@ -3472,10 +3472,17 @@ export function install(rt) {
     return rt.readSegmentNote?.(segment)
   }
 
-  // The note a part opened with, as the fresh part shows it. A note DS Bot put
-  // together without the model carries the last note the model wrote.
-  function noteText(segment) {
-    const note = segmentNoteOf(segment)
+  const segmentNoteOfAsync = async (segment, options) => {
+    if (segment === undefined || segment === null) return undefined
+    if (Number.isInteger(segment.throughSeq)) return undefined
+    if (typeof segment.note === 'string') return segment.note
+    if (typeof rt.readSegmentNoteAsync === 'function') {
+      return await rt.readSegmentNoteAsync(segment, options)
+    }
+    return rt.readSegmentNote?.(segment)
+  }
+
+  function formatNoteText(segment, note) {
     if (segment?.fallback === undefined) return note
     if (segment.fallback === 'whole') {
       const head = '(No new note: every message of the part was carried over word for word.'
@@ -3495,6 +3502,16 @@ export function install(rt) {
     return note === undefined
       ? `${head} There was no earlier note to carry over. Go by the messages below, and look up anything else.)`
       : `${head} It is the note written at the end of part ${segment.noteFrom}, carried over unchanged; anything newer is in the messages below, and read_own_chat finds the rest.)\n\n${note}`
+  }
+
+  // The note a part opened with, as the fresh part shows it. A note DS Bot put
+  // together without the model carries the last note the model wrote.
+  function noteText(segment) {
+    return formatNoteText(segment, segmentNoteOf(segment))
+  }
+
+  async function noteTextAsync(segment, options) {
+    return formatNoteText(segment, await segmentNoteOfAsync(segment, options))
   }
 
   const handoffHeading = number => `[Handoff · part ${number}]`
@@ -6301,7 +6318,7 @@ export function install(rt) {
           if (job.roomId !== undefined) void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
           return
         }
-        const noted = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => textOf(message.content) === PAUSE_NOTE)
+        const noted = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(message => textOf(message.content) === PAUSE_NOTE)
         const pauseMessage = job.resume && !noted
           ? createUserMessage({
               content: [{ type: 'text', text: PAUSE_NOTE }],
@@ -6323,7 +6340,7 @@ export function install(rt) {
             toPrepend.unshift(pauseMessage)
           }
           if (job.toolHistoryRepair === true) {
-            const parkedMessages = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+            const parkedMessages = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
               .filter(m => (m?.id !== undefined && job.carriedIds.has(m.id)) || textOf(m?.content) === PAUSE_NOTE)
             const currentTurn = Math.max(lastTurnEnd(agent)?.data?.turn ?? 0, rt.live?.get(agent.id)?.turn ?? 0)
             armToolHistoryRecovery(rollbackTarget, {
@@ -6336,7 +6353,7 @@ export function install(rt) {
           job.carriedIds.clear()
           restore(agent, toPrepend)
           const inboxAccepted = toPrepend.length === 0
-            || [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(m => toPrepend.some(p => p.id === m.id))
+            || [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m => toPrepend.some(p => p.id === m.id))
           if (!inboxAccepted) {
             await forward(job, toPrepend, rollbackTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).then(() => {
               clearSwitching()
@@ -6364,7 +6381,7 @@ export function install(rt) {
             await (async () => {
               await rt.ensureCapabilities(agent.id)
               await ctx.sessions.flush(agent.session)
-              if (agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0) {
+              if ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0) {
                 wake(agent, priorityIds)
                 await ctx.sessions.flush(agent.session)
               }
@@ -6399,7 +6416,7 @@ export function install(rt) {
           // with any remaining in-memory carry so failed-switch recovery preserves exact order.
           const parked = []
           if (job.carriedIds.size > 0) {
-            for (const message of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) {
+            for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
               if (message?.id !== undefined && job.carriedIds.has(message.id)) parked.push(message)
             }
             removeForMove(agent, parked)
@@ -11936,7 +11953,7 @@ export function install(rt) {
     const live = rt.live?.get(sessionId)
     return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
   }
-  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

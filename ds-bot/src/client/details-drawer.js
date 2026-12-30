@@ -72,7 +72,7 @@ function DutyRow({ bot, roster, actions, run }) {
     back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
-// The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
+// The current part's speed, cache hits and context, refreshed when a turn starts or ends.
 export function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ''}`
   const [read, setRead] = useState(null)

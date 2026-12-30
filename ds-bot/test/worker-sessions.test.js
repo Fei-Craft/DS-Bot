@@ -1878,3 +1878,29 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     db.close()
   }
 })
+
+test('retireWorkers calls releaseSession while workerOwners still maps the retired session so Code Mode cleans worker-<id> logs', async (t) => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  ctx.provide('workspaceRegistry', { archiveSession: async () => {} })
+  const w = begin(db, 'retire-order', 'ws-retire')
+  db.workers.settle(w, done, () => {})
+  const releases = []
+  const rt = runtime(ctx, db, {
+    onAdopted: index => { index() },
+    releaseSession(sid, meta) {
+      releases.push({
+        sid,
+        reason: meta?.reason,
+        ownerAtRelease: rt.workerOwners.get(sid)?.id ?? null,
+      })
+    },
+  })
+  const retiredSids = await rt.retireWorkers(bot.id)
+  assert.deepEqual(retiredSids, ['ws-retire'])
+  assert.deepEqual(releases, [
+    { sid: 'ws-retire', reason: 'worker-retired', ownerAtRelease: w.id },
+  ])
+  assert.equal(rt.workerOwners.has('ws-retire'), false, 'workerOwners entry must be deleted after releaseSession completes')
+})
