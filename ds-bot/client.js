@@ -97323,8 +97323,17 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     saveQueueRef.current = job;
     return job;
   };
-  const saveIfDirty = (draftValue, savedValue, patchBuilder) => {
+  const urlOriginOrEmpty = (raw) => {
+    if (typeof raw !== "string" || raw.trim() === "") return "";
+    try {
+      return new URL(raw.trim()).origin;
+    } catch {
+      return "";
+    }
+  };
+  const saveIfDirty = (draftValue, savedValue, patchBuilder, { skipOriginChange = false } = {}) => {
     if (String(draftValue ?? "").trim() === String(savedValue ?? "").trim()) return;
+    if (skipOriginChange && urlOriginOrEmpty(draftValue) !== urlOriginOrEmpty(savedValue)) return;
     void saveConfigPatch(patchBuilder);
   };
   const onTestConnection = async () => {
@@ -97546,7 +97555,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://dav.example.com/ds-bot",
             "aria-label": t("Server URL"),
             onChange: (e) => markDraft("webdavUrl", setWebdavUrl)(e.target.value),
-            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url, (d) => ({ webdav: { url: d.webdavUrl } }))
+            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url, (d) => ({ webdav: { url: d.webdavUrl } }), { skipOriginChange: true })
           })
         ),
         (0, import_react88.createElement)(
@@ -97578,7 +97587,13 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
               "aria-label": t("Password"),
               onChange: (e) => markDraft("webdavPassword", setWebdavPassword)(e.target.value),
               onBlur: () => {
-                if (webdavPassword) void saveConfigPatch((d) => d.webdavPassword ? { webdavPassword: d.webdavPassword } : null);
+                if (webdavPassword) {
+                  void saveConfigPatch((d) => {
+                    if (!d.webdavPassword) return null;
+                    const originChanged = urlOriginOrEmpty(d.webdavUrl) !== urlOriginOrEmpty(status?.config?.webdav?.url);
+                    return originChanged ? { webdav: { url: d.webdavUrl }, webdavPassword: d.webdavPassword } : { webdavPassword: d.webdavPassword };
+                  });
+                }
               }
             })
           )
@@ -97596,7 +97611,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://s3.amazonaws.com",
             "aria-label": t("Endpoint URL"),
             onChange: (e) => markDraft("s3Endpoint", setS3Endpoint)(e.target.value),
-            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint, (d) => ({ s3: { endpoint: d.s3Endpoint } }))
+            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint, (d) => ({ s3: { endpoint: d.s3Endpoint } }), { skipOriginChange: true })
           })
         ),
         (0, import_react88.createElement)(
@@ -97639,7 +97654,13 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             "aria-label": t("Access key ID"),
             onChange: (e) => markDraft("s3AccessKey", setS3AccessKey)(e.target.value),
             onBlur: () => {
-              if (s3AccessKey) void saveConfigPatch((d) => d.s3AccessKey ? { s3AccessKey: d.s3AccessKey } : null);
+              if (s3AccessKey) {
+                void saveConfigPatch((d) => {
+                  if (!d.s3AccessKey) return null;
+                  const originChanged = urlOriginOrEmpty(d.s3Endpoint) !== urlOriginOrEmpty(status?.config?.s3?.endpoint);
+                  return originChanged ? { s3: { endpoint: d.s3Endpoint }, s3AccessKey: d.s3AccessKey } : { s3AccessKey: d.s3AccessKey };
+                });
+              }
             }
           })
         ),
@@ -97655,7 +97676,13 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             "aria-label": t("Secret access key"),
             onChange: (e) => markDraft("s3SecretKey", setS3SecretKey)(e.target.value),
             onBlur: () => {
-              if (s3SecretKey) void saveConfigPatch((d) => d.s3SecretKey ? { s3SecretKey: d.s3SecretKey } : null);
+              if (s3SecretKey) {
+                void saveConfigPatch((d) => {
+                  if (!d.s3SecretKey) return null;
+                  const originChanged = urlOriginOrEmpty(d.s3Endpoint) !== urlOriginOrEmpty(status?.config?.s3?.endpoint);
+                  return originChanged ? { s3: { endpoint: d.s3Endpoint }, s3SecretKey: d.s3SecretKey } : { s3SecretKey: d.s3SecretKey };
+                });
+              }
             }
           })
         )
@@ -97669,7 +97696,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           (0, import_react88.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
-            disabled: busy !== "",
+            disabled: readOnly || busy !== "",
             onClick: onTestConnection
           }, busy === "test" ? t("Testing…") : t("Test connection")),
           testResult ? (0, import_react88.createElement)("span", { className: "bt-set-hint", role: "status" }, testResult) : null

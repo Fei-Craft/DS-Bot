@@ -359,13 +359,35 @@ export function createBackupScheduler({
     if (typeof patch.s3SecretKey === 'string') validateCredentialValue(patch.s3SecretKey, 'S3 backup secret access key')
 
     const prevSecrets = resolvedSecrets()
+    const nextConfig = normalizeConfig(mergeConfigPatch(config, patch), home)
+    const webdavOriginChanged = urlOriginOrEmpty(nextConfig.webdav.url) !== urlOriginOrEmpty(config.webdav.url)
+    const s3OriginChanged = urlOriginOrEmpty(nextConfig.s3.endpoint) !== urlOriginOrEmpty(config.s3.endpoint)
+    const effectivePatchVal = (val, originChanged, hasPrev) => (
+      typeof val === 'string' && val !== ''
+        ? val
+        : (originChanged && hasPrev ? null : val)
+    )
     const secretOps = [
-      { key: 'webdavPassword', name: BACKUP_SECRET_NAMES.webdavPassword, purpose: 'WebDAV backup password', patchVal: patch.webdavPassword },
-      { key: 's3AccessKey', name: BACKUP_SECRET_NAMES.s3AccessKey, purpose: 'S3 backup access key ID', patchVal: patch.s3AccessKey },
-      { key: 's3SecretKey', name: BACKUP_SECRET_NAMES.s3SecretKey, purpose: 'S3 backup secret access key', patchVal: patch.s3SecretKey },
+      {
+        key: 'webdavPassword',
+        name: BACKUP_SECRET_NAMES.webdavPassword,
+        purpose: 'WebDAV backup password',
+        patchVal: effectivePatchVal(patch.webdavPassword, webdavOriginChanged, Boolean(prevSecrets.webdavPassword)),
+      },
+      {
+        key: 's3AccessKey',
+        name: BACKUP_SECRET_NAMES.s3AccessKey,
+        purpose: 'S3 backup access key ID',
+        patchVal: effectivePatchVal(patch.s3AccessKey, s3OriginChanged, Boolean(prevSecrets.s3AccessKey)),
+      },
+      {
+        key: 's3SecretKey',
+        name: BACKUP_SECRET_NAMES.s3SecretKey,
+        purpose: 'S3 backup secret access key',
+        patchVal: effectivePatchVal(patch.s3SecretKey, s3OriginChanged, Boolean(prevSecrets.s3SecretKey)),
+      },
     ]
     const mutatedSecrets = []
-    const nextConfig = normalizeConfig(mergeConfigPatch(config, patch), home)
 
     try {
       // Store remote credentials in secrets.json, never in backup-config.json.

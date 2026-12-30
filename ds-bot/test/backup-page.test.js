@@ -60,6 +60,7 @@ function loadBackupPage(fetchImpl) {
     queueMicrotask,
     performance,
     Promise,
+    URL: globalThis.URL,
     console,
     require: (id) => {
       if (id === 'react') return React
@@ -256,6 +257,90 @@ test('BackupPage: non-credential controls submit only changed fields and queued 
         }))
       })
       assert.equal(passInput().value, '', 'Password input should clear once its exact saved version resolves')
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+  })
+})
+
+test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before Test connection, and readOnly disables Test connection', async (t) => {
+  await withDom(t, async (win) => {
+    const currentStatus = makeStatusResponse({
+      credentials: { hasWebdavPassword: true, hasS3AccessKey: true, hasS3SecretKey: true },
+      config: {
+        target: 'webdav',
+        webdav: { url: 'https://dav.provider-a.example/ds-bot', username: 'alice' },
+        s3: { endpoint: 'https://s3.provider-a.example', bucket: 'bkt', region: 'us-east-1', prefix: 'ds-bot/' },
+      },
+    })
+    const calls = []
+    const fetchMock = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push(body)
+      if (body.endpoint === 'backup-status') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      if (body.endpoint === 'backup-test') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: { ok: true } }) }
+      }
+      if (body.endpoint === 'backup-config') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      throw new Error(`unexpected endpoint: ${body.endpoint}`)
+    }
+
+    const BackupPage = loadBackupPage(fetchMock)
+    const rootEl = win.document.getElementById('root')
+    const root = createRoot(rootEl)
+
+    try {
+      // 1. Read-only mode must disable Test connection button.
+      await act(async () => {
+        root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: true }))
+      })
+      const testBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Test connection')
+      assert.ok(testBtn(), 'Test connection button should render')
+      assert.equal(testBtn().disabled, true, 'Test connection button must be disabled in read-only mode')
+
+      // 2. Writable mode: editing WebDAV URL to a new origin + blurring must NOT call backup-config before backup-test.
+      await act(async () => {
+        root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: false }))
+      })
+      assert.equal(testBtn().disabled, false)
+      const urlInput = () => rootEl.querySelector('input[aria-label="Server URL"]')
+      assert.ok(urlInput())
+
+      await act(async () => {
+        getReactProps(urlInput()).onChange({ target: { value: 'https://dav.provider-b.example/ds-bot' } })
+      })
+      await act(async () => {
+        getReactProps(urlInput()).onBlur()
+      })
+      assert.equal(
+        calls.some(c => c.endpoint === 'backup-config'),
+        false,
+        'Blurring WebDAV URL after origin change must not auto-persist before Test connection',
+      )
+
+      await act(async () => {
+        getReactProps(testBtn()).onClick()
+      })
+      const testCalls = calls.filter(c => c.endpoint === 'backup-test')
+      assert.equal(testCalls.length, 1)
+      assert.equal(testCalls[0].payload.webdav.url, 'https://dav.provider-b.example/ds-bot')
+      assert.equal(testCalls[0].payload.webdavPassword, undefined)
+      assert.equal(calls.some(c => c.endpoint === 'backup-config'), false)
+
+      // 3. Same-origin path edit DOES still auto-save on blur.
+      await act(async () => {
+        getReactProps(urlInput()).onChange({ target: { value: 'https://dav.provider-a.example/ds-bot-v2' } })
+      })
+      await act(async () => {
+        getReactProps(urlInput()).onBlur()
+      })
+      const configCalls = calls.filter(c => c.endpoint === 'backup-config')
+      assert.equal(configCalls.length, 1)
+      assert.deepEqual(configCalls[0].payload, { webdav: { url: 'https://dav.provider-a.example/ds-bot-v2' } })
     } finally {
       await act(async () => { root.unmount() })
     }

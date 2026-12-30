@@ -4490,6 +4490,189 @@ test('needsLocalZip64Header promotes near-4GiB deflated files to Zip64 local hea
   assert.equal(needsLocalZip64Header(UINT32_MAX, METHOD_STORE), true)
 })
 
+test('saveConfig clears saved WebDAV/S3 credentials on origin change and preserves them on same-origin edits', async () => {
+  const home = makeTempHome()
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const vault = new Map([
+      [BACKUP_SECRET_NAMES.webdavPassword, 'provider-a-pass'],
+      [BACKUP_SECRET_NAMES.s3AccessKey, 'AKIA_PROVIDER_A'],
+      [BACKUP_SECRET_NAMES.s3SecretKey, 'SECRET_PROVIDER_A'],
+    ])
+    const seenAuthHeaders = []
+    let failDeleteSecret = false
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({
+        webdavPassword: vault.get(BACKUP_SECRET_NAMES.webdavPassword) ?? '',
+        s3AccessKey: vault.get(BACKUP_SECRET_NAMES.s3AccessKey) ?? '',
+        s3SecretKey: vault.get(BACKUP_SECRET_NAMES.s3SecretKey) ?? '',
+      }),
+      writeSecret: async (name, value) => {
+        vault.set(name, value)
+      },
+      deleteSecret: async (name) => {
+        vault.delete(name)
+        if (failDeleteSecret && name === BACKUP_SECRET_NAMES.s3SecretKey) {
+          failDeleteSecret = false
+          throw Object.assign(new Error('simulated delete failure'), { code: 'ELOCKLOST' })
+        }
+      },
+      fetchImpl: async (url, init) => {
+        seenAuthHeaders.push({ url: String(url), auth: init?.headers?.Authorization ?? init?.headers?.authorization ?? null })
+        return new Response('', { status: 207 })
+      },
+    })
+
+    // Seed initial config with explicit credentials on provider A.
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.provider-a.example/ds-bot', username: 'alice' },
+      webdavPassword: 'provider-a-pass',
+      s3: { endpoint: 'https://s3.provider-a.example', bucket: 'bkt', region: 'us-east-1' },
+      s3AccessKey: 'AKIA_PROVIDER_A',
+      s3SecretKey: 'SECRET_PROVIDER_A',
+    })
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'provider-a-pass')
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3AccessKey), 'AKIA_PROVIDER_A')
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3SecretKey), 'SECRET_PROVIDER_A')
+
+    // 1. Same-origin path change preserves saved WebDAV password.
+    await scheduler.saveConfig({
+      webdav: { url: 'https://dav.provider-a.example/ds-bot-v2' },
+    })
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'provider-a-pass')
+
+    // 2. Origin change without new password deletes saved WebDAV password and prevents leaking it in testConnection.
+    const afterWebdavOriginChange = await scheduler.saveConfig({
+      webdav: { url: 'https://dav.provider-b.example/ds-bot' },
+    })
+    assert.equal(vault.has(BACKUP_SECRET_NAMES.webdavPassword), false)
+    assert.equal(afterWebdavOriginChange.credentials.hasWebdavPassword, false)
+    seenAuthHeaders.length = 0
+    await scheduler.testConnection({ target: 'webdav', webdav: { url: 'https://dav.provider-b.example/ds-bot' } })
+    assert.equal(seenAuthHeaders.length, 1)
+    assert.equal(seenAuthHeaders[0].auth, `Basic ${Buffer.from('alice:').toString('base64')}`)
+
+    // 3. Origin change WITH explicit replacement password writes the new password.
+    await scheduler.saveConfig({
+      webdav: { url: 'https://dav.provider-c.example/ds-bot' },
+      webdavPassword: 'provider-c-pass',
+    })
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'provider-c-pass')
+
+    // 4. Failed S3 origin change rolls back deleted S3 keys.
+    failDeleteSecret = true
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'https://s3.provider-b.example' } }),
+      /simulated delete failure/,
+    )
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3AccessKey), 'AKIA_PROVIDER_A')
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3SecretKey), 'SECRET_PROVIDER_A')
+
+    // 5. Successful S3 origin change without new keys deletes both saved S3 keys.
+    const afterS3OriginChange = await scheduler.saveConfig({
+      s3: { endpoint: 'https://s3.provider-b.example' },
+    })
+    assert.equal(vault.has(BACKUP_SECRET_NAMES.s3AccessKey), false)
+    assert.equal(vault.has(BACKUP_SECRET_NAMES.s3SecretKey), false)
+    assert.equal(afterS3OriginChange.credentials.hasS3AccessKey, false)
+    assert.equal(afterS3OriginChange.credentials.hasS3SecretKey, false)
+
+    await scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive skips and restoreBackupArchive rejects .sqlite-journal sidecar files in portable directories', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(join(srcHome, 'plugin-data'), { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(srcHome, 'plugin-data', 'keep.json'), '{"ok":true}')
+    writeFileSync(join(srcHome, 'plugin-data', 'cache.sqlite'), 'db')
+    writeFileSync(join(srcHome, 'plugin-data', 'cache.sqlite-wal'), 'wal')
+    writeFileSync(join(srcHome, 'plugin-data', 'cache.sqlite-shm'), 'shm')
+    writeFileSync(join(srcHome, 'plugin-data', 'cache.sqlite-journal'), 'journal')
+
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+    const entryPaths = backup.manifest.entries.map(e => e.path)
+    assert.ok(entryPaths.includes('bot-home/plugin-data/keep.json'))
+    assert.equal(entryPaths.some(p => p.includes('cache.sqlite')), false, 'sqlite and all sidecars including -journal must be excluded')
+
+    // Crafted archive containing a .sqlite-journal file must be rejected on restore.
+    const manifest = { version: 1, format: 'ds-bot-backup-v1', createdAt: new Date().toISOString(), entries: [] }
+    const badZip = createZipBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+      { name: 'bot-home/state.json', data: Buffer.from(JSON.stringify({ version: 1, bots: {}, rooms: {} })) },
+      { name: 'bot-home/plugin-data/stale.sqlite-journal', data: Buffer.from('stale-journal') },
+    ])
+    mkdirSync(dstHome, { recursive: true })
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: badZip, home: dstHome, dshHome: dstRoot, mode: 'merge' }),
+      /Disallowed bot-home entry in backup archive: bot-home\/plugin-data\/stale\.sqlite-journal/i,
+    )
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('mergeStates preserves session metadata for task.inheritedSegments', () => {
+  const local = {
+    version: 1,
+    bots: { 'bot-local': { id: 'bot-local', name: 'Local', sessionId: 'sess-local' } },
+    rooms: {},
+    exchangeTurns: { 'sess-local': [1] },
+    contextParts: {},
+    closedCards: {},
+    closedCardSeqs: {},
+  }
+  const incoming = {
+    version: 1,
+    bots: {
+      'bot-task': {
+        id: 'bot-task',
+        name: 'TaskBot',
+        sessionId: 'sess-bot',
+        tasks: [
+          {
+            id: 'task-1',
+            sessionId: 'sess-task-cur',
+            inheritedSegments: [{ sessionId: 'sess-task-inherited' }],
+            segments: [{ sessionId: 'sess-task-seg' }],
+          },
+        ],
+      },
+    },
+    rooms: {},
+    exchangeTurns: {
+      'sess-task-inherited': [11, 12],
+      'sess-task-seg': [13],
+    },
+    contextParts: {
+      'sess-task-inherited': { gen: 4 },
+    },
+    closedCards: {
+      'sess-task-inherited': { cardInherited: 'closed' },
+    },
+    closedCardSeqs: {
+      'sess-task-inherited': { 'cardInherited@5': 'closed' },
+    },
+  }
+
+  const { state: merged } = mergeStates(local, incoming)
+  assert.deepEqual(merged.exchangeTurns['sess-task-inherited'], [11, 12])
+  assert.deepEqual(merged.exchangeTurns['sess-task-seg'], [13])
+  assert.deepEqual(merged.contextParts['sess-task-inherited'], { gen: 4 })
+  assert.deepEqual(merged.closedCards['sess-task-inherited'], { cardInherited: 'closed' })
+  assert.deepEqual(merged.closedCardSeqs['sess-task-inherited'], { 'cardInherited@5': 'closed' })
+})
+
 
 
 

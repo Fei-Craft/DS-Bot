@@ -388,7 +388,7 @@ function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntri
   for (const dirent of entries) {
     if (OS_JUNK_NAMES.has(dirent.name.toLowerCase())) continue
     if (isTempFilename(dirent.name)) continue
-    if (/\.(?:sqlite(?:-wal|-shm)?|lock)$/i.test(dirent.name)) continue
+    if (/\.(?:sqlite(?:-wal|-shm|-journal)?|lock)$/i.test(dirent.name)) continue
     const fullPath = join(rootDir, dirent.name)
     const relPath = relBase ? `${relBase}/${dirent.name}` : dirent.name
     if (isExcluded(relPath)) continue
@@ -842,6 +842,7 @@ function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
     if (Array.isArray(bot.tasks)) {
       for (const task of bot.tasks) {
         addSid(task?.sessionId)
+        addSegments(task?.inheritedSegments)
         addSegments(task?.segments)
       }
     }
@@ -1555,7 +1556,7 @@ async function restoreBackupArchiveUnlocked({
         const allowed = parts.length === 1
           ? allowedBotFiles.has(topSeg)
           : allowedBotDirs.has(topSeg)
-        if (!allowed || isExcludedBotSubpath(rel) || parts.some(seg => isTempFilename(seg) || /\.(?:sqlite-(?:wal|shm)|lock)$/i.test(seg))) {
+        if (!allowed || isExcludedBotSubpath(rel) || parts.some(seg => isTempFilename(seg) || /\.(?:sqlite-(?:wal|shm|journal)|lock)$/i.test(seg))) {
           throw new Error(`Disallowed bot-home entry in backup archive: ${safePath}`)
         }
         const dest = resolveWithinRoot(stageBotDir, rel, 'bot-home')
