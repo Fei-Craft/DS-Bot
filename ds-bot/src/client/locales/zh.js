@@ -1301,6 +1301,7 @@ export const ZH = {
   'Pair a phone': '配对手机',
   'Scan this code with the DS Bot app on your phone.': '用手机上的 DS Bot App 扫这个码。',
   'The code works once. It stops working in {count} min.': '这个码只能用一次，{count} 分钟后失效。',
+  'Requires DS Bot App ≥ 0.5.0 to pair by QR': '需 DS Bot App ≥ 0.5.0 才能扫码配对',
   'Show a QR code': '显示二维码',
   'Open in a browser': '在浏览器中打开',
   'Web browser': '网页浏览器',

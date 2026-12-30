@@ -450,6 +450,7 @@ export const KO = {
   "The Server forwards encrypted messages. Browser access also trusts the page it serves.": "서버는 암호화된 메시지를 전달합니다. 브라우저 접근은 서버가 제공하는 페이지도 신뢰합니다.",
   "The browser runs the page the Server sends. Only use a Server you trust.": "브라우저는 서버가 보낸 페이지를 실행합니다. 신뢰하는 서버만 사용하세요.",
   "The code works once. It stops working in {count} min.": "이 코드는 한 번만 사용할 수 있으며 {count}분 후에 만료됩니다.",
+  "Requires DS Bot App ≥ 0.5.0 to pair by QR": "QR 로 페어링하려면 DS Bot App 0.5.0 이상이 필요합니다",
   "Turn on phone access first": "먼저 휴대폰 접근을 켜세요",
   "The Server address must start with ws:// or wss://": "서버 주소는 ws:// 또는 wss://로 시작해야 합니다",
   "This phone is not paired": "이 휴대폰은 페어링되어 있지 않습니다",
