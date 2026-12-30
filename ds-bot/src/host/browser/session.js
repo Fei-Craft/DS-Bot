@@ -1018,9 +1018,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       activeDownloads.items.push({ download, page: target ?? activePage() })
       activeDownloads.notify?.()
     } else if (holdBy === 'user' || (isNative && holdBy === 'bot')) {
-      // User has taken over or been handed control of the standalone/system-browser window;
-      // move their manual download out of hidden .downloads-staging/<guid> to its suggested name.
-      if (isNative && !browser) {
+      // User has taken over or been handed control of the native browser window (standalone,
+      // system-browser, or desktop-pane connect mode); move their manual download out of the
+      // temporary staging dir to its real suggested filename before close deletes staging.
+      if (isNative && (!browser || browser.isNativeExternal)) {
         void (async () => {
           try {
             const targetDir = (await downloadDir?.()) || join(homedir(), 'Downloads')

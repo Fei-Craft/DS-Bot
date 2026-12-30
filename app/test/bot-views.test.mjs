@@ -2357,9 +2357,17 @@ test('BotViews lock shield tracks setLocked, clears on release(), and avoids rec
   manager.place('T1', { left: 0, top: 0, width: 520, height: 340 }, true)
   assert.equal(views.length, viewsAfterCrashes, 'tripped shield circuit breaker must hold across subsequent #syncShield calls')
 
-  // Releasing window clears locks unconditionally so subsequent windows never inherit stale locks.
+  // Releasing window preserves lock for bots with surviving waiting views so window recreation
+  // re-mounts the shield on attach(window), while pruning locks for destroyed views.
   manager.release()
+  const nextWin = { contentView: { addChildView() {}, removeChildView() {} }, on() {}, off() {}, isDestroyed: () => false }
+  manager.attach(nextWin)
   assert.equal(manager.setLocked('a', false), true)
+  // Destroyed view's lock is pruned on release():
+  assert.equal(manager.setLocked('a', true), true)
+  views[0].webContents.isDestroyed = () => true
+  manager.release()
+  assert.equal(manager.sync('a').length, 0)
 })
 
 test('BotViews keeps disableDialogs: true on Bot views and accepts native dsb-browser-downloads-* staging path', async t => {

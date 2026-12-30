@@ -604,7 +604,12 @@ export class CdpPage extends EventEmitter {
     const reqKey = evt.sessionId ? `${evt.sessionId}:${requestId}` : requestId
     const req = evt.request ?? {}
     const record = this.#context.gateway.getPageRecord(this.#targetId)
-    const isMainFrame = !evt.frameId || !record?.mainFrameId || evt.frameId === record.mainFrameId || evt.frameId === this.#targetId
+    const isMainSession = !record?.sessionId || !evt.sessionId || evt.sessionId === record.sessionId
+    const isMainFrame = isMainSession && (
+      record?.mainFrameId
+        ? evt.frameId === record.mainFrameId
+        : (evt.frameId ? evt.frameId === this.#targetId : true)
+    )
     const isNavigation = evt.type === 'Document'
     const entry = {
       requestId,
@@ -697,6 +702,13 @@ export class CdpPage extends EventEmitter {
         this.#mainNavState = 'failed'
         this.#mainNavError = evt.errorText || 'net::ERR_FAILED'
         this.#notifyLoadWaiters()
+        // One-shot failure notification for in-flight waiters: if a blocked navigation never
+        // leaves the live document, revert to 'idle' so later waitForLoadState() calls probe
+        // document.readyState instead of throwing permanently on a healthy page.
+        if (this.#mainNavState === 'failed') {
+          this.#mainNavState = 'idle'
+          this.#mainNavError = null
+        }
       }
     }
     if (!entry) return
@@ -706,17 +718,15 @@ export class CdpPage extends EventEmitter {
   }
 
   _handleDomContentLoaded() {
-    if (this.#mainNavState !== 'failed') {
-      this.#mainNavState = 'domcontentloaded'
-      this.#notifyLoadWaiters()
-    }
+    this.#mainNavState = 'domcontentloaded'
+    this.#mainNavError = null
+    this.#notifyLoadWaiters()
   }
 
   _handleLoadEvent() {
-    if (this.#mainNavState !== 'failed') {
-      this.#mainNavState = 'load'
-      this.#notifyLoadWaiters()
-    }
+    this.#mainNavState = 'load'
+    this.#mainNavError = null
+    this.#notifyLoadWaiters()
   }
 
   _handleMainFrameErrorPage() {

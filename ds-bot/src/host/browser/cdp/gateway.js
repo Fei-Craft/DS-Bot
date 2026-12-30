@@ -49,7 +49,7 @@ function isExtensionUrl(url) {
 
 export function isMissingContextError(error) {
   const msg = String(error?.cdpMessage ?? error?.message ?? '')
-  return /cannot find context|execution context was destroyed|no frame for given id/i.test(msg)
+  return /cannot find context|execution context was destroyed|no frame for given id|inspected target navigated or closed/i.test(msg)
 }
 
 export class CdpGateway extends EventEmitter {
@@ -178,8 +178,11 @@ export class CdpGateway extends EventEmitter {
           : [{ type: 'page' }],
       })
       this.#browserAutoAttach = true
-    } catch {
+    } catch (err) {
       this.#browserAutoAttach = false
+      // In pacOnly mode (worker guard installed, no local TCP guardProxy), browser-level
+      // Target.setAutoAttach is mandatory to intercept SharedWorkers and ServiceWorkers; fail closed.
+      if (typeof this.#onWorkerGuard === 'function') throw err
     }
     const { targetInfos = [] } = await this.#transport.send('Target.getTargets', {})
     const pages = targetInfos.filter(info => info.type === 'page' && (!isExtensionUrl(info.url) || this.#allowExtensionTargets))
@@ -469,6 +472,9 @@ export class CdpGateway extends EventEmitter {
       }
     }
 
+    const isRootSession = Boolean(resolvedTargetId)
+      && (!sessionId || sessionId === this.#pageSessions.get(resolvedTargetId)?.sessionId)
+
     try {
       return await this.#transport.send(method, params, {
         sessionId: resolvedSessionId,
@@ -476,11 +482,12 @@ export class CdpGateway extends EventEmitter {
         signal,
       })
     } catch (error) {
-      // Auto-reattach once on closed session for root page targets.
+      // Auto-reattach once on closed session for root page targets (whether sessionId was
+      // resolved implicitly or passed explicitly as record.sessionId; OOPIF child sessions stay isolated).
       // Only clean up / detach if the live page record still points at the failed resolvedSessionId
       // (so a concurrent caller's already-recovered live session is never torn down or detached),
       // and only replay idempotent read/setup methods (never Input.* or Page.navigate).
-      if (resolvedTargetId && !sessionId && isSessionClosedCdpError(error) && !this.#transport.closed) {
+      if (resolvedTargetId && isRootSession && isSessionClosedCdpError(error) && !this.#transport.closed) {
         const record = this.#pageSessions.get(resolvedTargetId)
         if (record && record.sessionId === resolvedSessionId) {
           const staleSessionId = record.sessionId
@@ -784,6 +791,36 @@ export class CdpGateway extends EventEmitter {
         }
       }
     }
+  }
+
+  #cleanupChildSession(sessionId, ownerRecord = null) {
+    const detachErr = new BrowserEngineError(
+      BROWSER_ERROR_CODES.TARGET_CLOSED,
+      `CDP child session ${sessionId} closed during guard teardown.`,
+      { retryability: 'transient' },
+    )
+    const detachedSessions = new Set([sessionId])
+    if (ownerRecord) {
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const [childSid, childInfo] of ownerRecord.childSessions.entries()) {
+          if (!detachedSessions.has(childSid) && childInfo?.parentSessionId && detachedSessions.has(childInfo.parentSessionId)) {
+            detachedSessions.add(childSid)
+            changed = true
+          }
+        }
+      }
+    }
+    for (const sid of detachedSessions) {
+      ownerRecord?.childSessions.delete(sid)
+      this.#sessionToTarget.delete(sid)
+      this.#workerSessions.delete(sid)
+      this.#invalidateIsolatedWorldsFor(sid)
+      this.#transport.rejectSessionPending?.(sid, detachErr)
+      this.#transport.forgetSession(sid)
+    }
+    this.#cleanupWorkerDescendants([...detachedSessions], detachErr)
   }
 
   #cleanupTarget(targetId) {
@@ -1211,7 +1248,7 @@ export class CdpGateway extends EventEmitter {
           workerGuardFailed = true
         }
         if (workerGuardFailed) {
-          this.#workerSessions.delete(childSessionId)
+          this.#cleanupChildSession(childSessionId)
           await Promise.all([
             this.#transport.send('Runtime.terminateExecution', {}, {
               sessionId: childSessionId,
@@ -1282,8 +1319,7 @@ export class CdpGateway extends EventEmitter {
       try {
         await this.#onNavigationGuard(record, childSessionId)
       } catch {
-        record.childSessions.delete(childSessionId)
-        this.#sessionToTarget.delete(childSessionId)
+        this.#cleanupChildSession(childSessionId, record)
         await Promise.all([
           this.#transport.send('Runtime.terminateExecution', {}, {
             sessionId: childSessionId,

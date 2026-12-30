@@ -446,19 +446,29 @@ export class ActionDispatcher {
         else if (mod === 'shift') modifiers |= 8
       }
     }
+    const isAsciiDigit = mainKey.length === 1 && mainKey >= '0' && mainKey <= '9'
+    const isAsciiLetter = mainKey.length === 1 && ((mainKey >= 'a' && mainKey <= 'z') || (mainKey >= 'A' && mainKey <= 'Z'))
+    const shiftedKey = (modifiers & 8) && isAsciiLetter ? mainKey.toUpperCase() : mainKey
     const def = KEY_DEFINITIONS[mainKey] ?? (mainKey.length === 1
-      ? { key: mainKey, code: `Key${mainKey.toUpperCase()}`, keyCode: mainKey.toUpperCase().charCodeAt(0), text: mainKey }
+      ? {
+          key: shiftedKey,
+          code: isAsciiDigit ? `Digit${mainKey}` : (isAsciiLetter ? `Key${mainKey.toUpperCase()}` : ''),
+          keyCode: mainKey.toUpperCase().charCodeAt(0),
+          text: shiftedKey,
+          unmodifiedText: mainKey,
+        }
       : { key: mainKey, code: mainKey, keyCode: 0 })
+    const sendsText = Boolean(def.text) && (modifiers & ~8) === 0
 
     const targetOpts = { targetId, ...(sessionId ? { sessionId } : {}) }
     const down = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {
-      type: def.text && modifiers === 0 ? 'keyDown' : 'rawKeyDown',
+      type: sendsText ? 'keyDown' : 'rawKeyDown',
       key: def.key,
       code: def.code,
       windowsVirtualKeyCode: def.keyCode,
       nativeVirtualKeyCode: def.keyCode,
       modifiers,
-      ...(def.text && modifiers === 0 ? { text: def.text, unmodifiedText: def.text } : {}),
+      ...(sendsText ? { text: def.text, unmodifiedText: def.unmodifiedText ?? def.text } : {}),
     }, targetOpts))
     if (down.interruptedByDialog) return
     await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {

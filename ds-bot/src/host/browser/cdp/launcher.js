@@ -188,6 +188,129 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
 
 export const WS_GUARD_PATH = '/__dsb_internal_ws_guard__'
 
+const STRIP_FULFILL_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding'])
+
+/**
+ * Append ONLY the exact path-scoped `${origin}${WS_GUARD_PATH}` source to a Content-Security-Policy
+ * header value so pacOnly WS_GUARD_INIT_SCRIPT preflight fetches succeed on strict `connect-src`
+ * (or `default-src`) pages without relaxing CSP for any other URL or directive.
+ */
+export function allowWsGuardInCspHeader(cspValue, origin) {
+  const raw = String(cspValue ?? '')
+  if (!raw || !origin || (!origin.startsWith('http://') && !origin.startsWith('https://'))) {
+    return { value: raw, changed: false }
+  }
+  const guardSource = `${origin}${WS_GUARD_PATH}`
+  const policies = raw.split(',')
+  let anyChanged = false
+  const rewrittenPolicies = policies.map((policy) => {
+    const directives = policy.split(';').map(d => d.trim()).filter(Boolean)
+    if (directives.length === 0) return policy
+    let connectIdx = -1
+    let defaultIdx = -1
+    for (let i = 0; i < directives.length; i += 1) {
+      const name = directives[i].split(/\s+/, 1)[0].toLowerCase()
+      if (name === 'connect-src' && connectIdx === -1) connectIdx = i
+      else if (name === 'default-src' && defaultIdx === -1) defaultIdx = i
+    }
+    if (connectIdx !== -1) {
+      const tokens = directives[connectIdx].split(/\s+/)
+      const sources = tokens.slice(1)
+      if (sources.includes(guardSource)) return policy
+      const filtered = sources.filter(s => s.toLowerCase() !== "'none'")
+      directives[connectIdx] = `connect-src ${[...filtered, guardSource].join(' ')}`
+      anyChanged = true
+      return directives.join('; ')
+    }
+    if (defaultIdx !== -1) {
+      const tokens = directives[defaultIdx].split(/\s+/)
+      const sources = tokens.slice(1).filter(s => s.toLowerCase() !== "'none'")
+      directives.push(`connect-src ${[...sources, guardSource].join(' ')}`)
+      anyChanged = true
+      return directives.join('; ')
+    }
+    return policy
+  })
+  return {
+    value: anyChanged ? rewrittenPolicies.join(', ') : raw,
+    changed: anyChanged,
+  }
+}
+
+export function buildFetchEnablePatterns({ pacOnly = false } = {}) {
+  const patterns = [{ urlPattern: '*', requestStage: 'Request' }]
+  if (pacOnly) {
+    patterns.push(
+      { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' },
+      { urlPattern: '*', resourceType: 'Script', requestStage: 'Response' },
+    )
+  }
+  return patterns
+}
+
+export async function handlePacCspResponsePaused(transport, evt, sendOpts = {}) {
+  const { requestId, request, responseStatusCode, responseErrorReason, responseHeaders } = evt
+  const continueResp = () => transport.send('Fetch.continueResponse', { requestId }, sendOpts).catch(() => {})
+  if (responseErrorReason || typeof responseStatusCode !== 'number' || responseStatusCode < 200 || responseStatusCode >= 300 || responseStatusCode === 204 || responseStatusCode === 205) {
+    await continueResp()
+    return
+  }
+  let origin = ''
+  let hostname = ''
+  try {
+    const parsed = new URL(String(request?.url ?? ''))
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      origin = parsed.origin
+      hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    }
+  } catch {}
+  // Never replace loopback documents with a synthetic Fetch.fulfillRequest response: Chromium
+  // marks fulfilled responses as kUnknown/public IPAddressSpace, causing Local Network Access
+  // checks to block loopback documents from opening loopback WebSockets (literal loopback WS
+  // is allowed directly by GuardedWebSocket when ALLOW_LOOPBACK is true).
+  const isLoopbackDoc = hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname === '::1'
+    || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+  if (!origin || isLoopbackDoc || !Array.isArray(responseHeaders) || responseHeaders.length === 0) {
+    await continueResp()
+    return
+  }
+  let cspChanged = false
+  const patchedHeaders = []
+  for (const h of responseHeaders) {
+    const lower = String(h?.name ?? '').toLowerCase()
+    if (STRIP_FULFILL_HEADERS.has(lower)) continue
+    if (lower === 'content-security-policy') {
+      const res = allowWsGuardInCspHeader(h.value, origin)
+      if (res.changed) cspChanged = true
+      patchedHeaders.push({ name: h.name, value: res.value })
+    } else {
+      patchedHeaders.push({ name: h.name, value: h.value })
+    }
+  }
+  if (!cspChanged) {
+    await continueResp()
+    return
+  }
+  let bodyRes
+  try {
+    bodyRes = await transport.send('Fetch.getResponseBody', { requestId }, sendOpts)
+  } catch {
+    await continueResp()
+    return
+  }
+  const bodyB64 = bodyRes?.base64Encoded
+    ? String(bodyRes.body ?? '')
+    : Buffer.from(String(bodyRes?.body ?? ''), 'utf8').toString('base64')
+  await transport.send('Fetch.fulfillRequest', {
+    requestId,
+    responseCode: responseStatusCode,
+    responseHeaders: patchedHeaders,
+    body: bodyB64,
+  }, sendOpts).catch(() => continueResp())
+}
+
 /**
  * Compute a per-request, URL-bound allow token for WS_GUARD_PATH responses.
  * Binding both `targetWsUrl` and `reqId` under the session-private `guardNonce` ensures
@@ -534,6 +657,18 @@ export function createWsGuardInitScript({
     s = strReplace(s, RE_TRAILING_DOT, '');
     return s === '127.0.0.1' || s === 'localhost' || s === '::1' || strEndsWith(s, '.localhost');
   };
+  const isLiteralLoopback = (h) => {
+    let s = strLower(strTrim(NativeString(h || '')));
+    s = strReplace(s, RE_BRACKETS, '');
+    s = strReplace(s, RE_TRAILING_DOT, '');
+    if (!s) return false;
+    const v4 = regexExec(RE_IPV4, s);
+    if (v4) return NativeNumber(v4[1]) === 127;
+    const b = parseIpv6Bytes(s);
+    if (!b) return false;
+    for (let i = 0; i < 15; i += 1) { if (b[i] !== 0) return false; }
+    return b[15] === 1;
+  };
   const coerceProtocols = (protocols) => {
     if (protocols === undefined) return undefined;
     if (typeof protocols === 'string' || protocols === null || (typeof protocols !== 'object' && typeof protocols !== 'function')) {
@@ -578,6 +713,7 @@ export function createWsGuardInitScript({
   };
   const runWsGuardPreflight = (normalizedHref, hostname, locProto, locOrigin, winOrigin, isClosedEarly, onAllow, onBlock) => {
     if (isMeta(hostname)) { onBlock(); return; }
+    if (!ALLOW_LOOPBACK && isLoopback(hostname)) { onBlock(); return; }
     const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
     const base = (locProto === 'http:' || locProto === 'https:')
       ? locOrigin
@@ -586,6 +722,13 @@ export function createWsGuardInitScript({
         : null;
     // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
     if (!base || !NativeFetch || !responseText) { onBlock(); return; }
+    // Literal loopback IPs (127.x.y.z / ::1) perform no DNS lookup and cannot rebind to cloud
+    // metadata hosts; allowing them asynchronously when ALLOW_LOOPBACK is enabled avoids needing
+    // Fetch.fulfillRequest on loopback pages (preserving Chromium's kLoopback IPAddressSpace).
+    if (ALLOW_LOOPBACK && isLiteralLoopback(hostname)) {
+      promiseThen(NativePromiseResolve(), () => { if (!isClosedEarly()) onAllow(); });
+      return;
+    }
 
     const reqId = NativeString(++guardReqSeq);
     const expectedAllow = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
@@ -1210,10 +1353,20 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     return true
   }
 
+  const fetchPatterns = buildFetchEnablePatterns({ pacOnly: Boolean(pacOnly && wsGuardScript) })
+
   const onPaused = async (evt) => {
-    const { requestId, request, resourceType, sessionId } = evt
+    const { requestId, request, resourceType, sessionId, responseStatusCode, responseErrorReason } = evt
     if (!requestId) return
     const sendOpts = sessionId ? { sessionId } : {}
+    if (responseStatusCode !== undefined || responseErrorReason !== undefined) {
+      if (pacOnly && wsGuardScript) {
+        await handlePacCspResponsePaused(gateway.transport, evt, sendOpts)
+      } else {
+        await gateway.transport.send('Fetch.continueResponse', { requestId }, sendOpts).catch(() => {})
+      }
+      return
+    }
     const reqUrl = String(request?.url ?? '')
     let parsedGuardUrl = null
     if (reqUrl.includes(WS_GUARD_PATH)) {
@@ -1284,7 +1437,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     }
     if (!browserFetchEnabled) {
       const enableFetch = gateway.transport.send('Fetch.enable', {
-        patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+        patterns: fetchPatterns,
       }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
       cmds.push(pacOnly ? enableFetch : enableFetch.catch(() => {}))
     }
@@ -1311,7 +1464,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
       if (!browserFetchEnabled) {
         cmds.push(
           gateway.transport.send('Fetch.enable', {
-            patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+            patterns: fetchPatterns,
           }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
         )
       }
@@ -1322,7 +1475,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
   const enableBrowserFetch = async () => {
     try {
       await gateway.transport.send('Fetch.enable', {
-        patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+        patterns: fetchPatterns,
       }, { timeoutMs: SESSION_SETUP_WAIT_MS })
       browserFetchEnabled = true
     } catch {

@@ -18,7 +18,7 @@ import {
   redactDiagnosticError,
   redactSensitiveText,
 } from '../src/host/browser/cdp/errors.js'
-import { CdpTransport, MAX_BUFFERED_EVENTS } from '../src/host/browser/cdp/transport.js'
+import { CdpTransport, isSessionClosedCdpError, MAX_BUFFERED_EVENTS } from '../src/host/browser/cdp/transport.js'
 import { CdpGateway } from '../src/host/browser/cdp/gateway.js'
 import { PageRefRegistry, nodeIdentityOf, parseRefToken } from '../src/host/browser/cdp/ref-registry.js'
 import { PageLedgerStore } from '../src/host/browser/cdp/ledger.js'
@@ -26,7 +26,7 @@ import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/sna
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
-import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript, installCdpNavigationGuard, launchNativeBrowser } from '../src/host/browser/cdp/launcher.js'
+import { allowWsGuardInCspHeader, computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript, handlePacCspResponsePaused, installCdpNavigationGuard, launchNativeBrowser } from '../src/host/browser/cdp/launcher.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { hostResolvesToMetadata, isMetadataBrowserHost } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
@@ -3531,4 +3531,273 @@ const poll = setInterval(() => {
       rmSync(dir, { recursive: true, force: true })
     }
   }
+})
+
+test('R23 regression: desktop-pane handoff saves downloads, iframe Document never hijacks #mainNavState, explicit root sessionId auto-reattaches, pacOnly CSP path-scoping, cross-frame ambiguity, Shift/Digit keys, and pacOnly setAutoAttach fail-closed', async () => {
+  // 1. P1 #1: desktop-pane (externalBrowser.isNativeExternal) saves user downloads during browser_handoff (hold.by === 'bot').
+  const dlDir = mkdtempSync(join(tmpdir(), 'dsb-r23-dl-'))
+  try {
+    const { createSession } = await import('../src/host/browser/session.js')
+    const tr = new EventEmitter()
+    tr.closed = false
+    tr.isSessionFresh = () => true
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = () => {}
+    tr.send = async (method) => {
+      if (method === 'Target.attachToTarget') return { sessionId: 's-dp' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-dp', loaderId: 'L1', url: 'https://r23.example/' }, childFrames: [] } }
+      return {}
+    }
+    const gw = new CdpGateway(tr)
+    await gw.attachPage('t-dp', { url: 'https://r23.example/' })
+    const ctx = createCdpContext({ gateway: gw, botId: 'r23-dp', ledgerDir: dlDir, downloadDir: dlDir })
+    await ctx.initializeLedger()
+    const page = ctx.pages()[0]
+    const session = createSession({
+      browser: { isNativeExternal: true, close: async () => {}, on() {}, off() {} },
+      context: ctx,
+      page,
+      botId: 'r23-dp',
+      userDataDir: dlDir,
+      downloadDir: async () => dlDir,
+      getHold: () => ({ by: 'bot', reason: 'login' }),
+    })
+    let savedTo = null
+    let cancelled = false
+    page.emit('download', {
+      url: () => 'https://r23.example/receipt.pdf',
+      suggestedFilename: () => 'receipt.pdf',
+      saveAs: async (dest) => { savedTo = dest },
+      cancel: async () => { cancelled = true },
+      delete: async () => {},
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(cancelled, false, 'desktop-pane handoff download must not be cancelled')
+    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('receipt.pdf'), 'desktop-pane handoff download must save out of staging dir')
+    await session.close().catch(() => {})
+  } finally {
+    rmSync(dlDir, { recursive: true, force: true })
+  }
+
+  // 2. P1 #2: OOPIF/subframe Document request before mainFrameId populated never hijacks #mainNavState,
+  // and failed main-frame nav rejects in-flight waitForLoadState once without permanently poisoning the page.
+  const trNav = new EventEmitter()
+  trNav.closed = false
+  trNav.isSessionFresh = () => true
+  trNav.forgetSession = () => {}
+  trNav.rejectSessionPending = () => {}
+  trNav.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-main' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 't-nav', loaderId: 'L1', url: 'https://r23.example/' }, childFrames: [] } }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 11 }
+    if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
+      return { result: { value: 'complete' } }
+    }
+    return {}
+  }
+  const gwNav = new CdpGateway(trNav)
+  const navDir = mkdtempSync(join(tmpdir(), 'dsb-r23-nav-'))
+  try {
+    // Attach without populating mainFrameId (mirrors paused popup attach).
+    const recNav = await gwNav.attachPage('t-nav', { url: 'https://r23.example/' })
+    recNav.mainFrameId = null
+    const ctxNav = createCdpContext({ gateway: gwNav, botId: 'r23-nav', ledgerDir: navDir })
+    await ctxNav.initializeLedger()
+    const pageNav = ctxNav.pages()[0]
+    // OOPIF child session Document request must NOT put main page into 'loading' state:
+    trNav.emit('event', {
+      method: 'Network.requestWillBeSent',
+      sessionId: 's-oopif-child',
+      params: { requestId: 'r-oopif', frameId: 'f-oopif', type: 'Document', request: { url: 'https://frame.example/', method: 'GET' } },
+    })
+    // Same-session child iframe Document request (frameId !== targetId) must NOT put main page into 'loading' state:
+    trNav.emit('event', {
+      method: 'Network.requestWillBeSent',
+      sessionId: 's-main',
+      params: { requestId: 'r-sub', frameId: 'f-child-iframe', type: 'Document', request: { url: 'https://r23.example/frame', method: 'GET' } },
+    })
+    // waitForLoadState settles immediately via document.readyState (not stuck in 'loading' for 5s):
+    await pageNav.waitForLoadState('domcontentloaded', { timeout: 500 })
+
+    // Main-frame navigation failure rejects in-flight waitForLoadState ONCE, then subsequent waitForLoadState succeeds:
+    trNav.emit('event', {
+      method: 'Network.requestWillBeSent',
+      sessionId: 's-main',
+      params: { requestId: 'r-main-fail', frameId: 't-nav', type: 'Document', request: { url: 'https://blocked.example/', method: 'GET' } },
+    })
+    const inflightWait = pageNav.waitForLoadState('domcontentloaded', { timeout: 500 })
+    trNav.emit('event', {
+      method: 'Network.loadingFailed',
+      sessionId: 's-main',
+      params: { requestId: 'r-main-fail', errorText: 'net::ERR_BLOCKED_BY_CLIENT' },
+    })
+    await assert.rejects(inflightWait, /ERR_BLOCKED_BY_CLIENT/)
+    // Subsequent waitForLoadState on the still-live page must NOT stay permanently failed:
+    await pageNav.waitForLoadState('domcontentloaded', { timeout: 500 })
+  } finally {
+    rmSync(navDir, { recursive: true, force: true })
+  }
+
+  // 3. P1 #3: CdpGateway.send() with explicit root sessionId cleans up dead session and auto-reattaches idempotent reads,
+  // while normal navigation errors ("Inspected target navigated or closed") never tear down live root sessions.
+  assert.equal(isSessionClosedCdpError(new Error('Runtime.evaluate failed: Inspected target navigated or closed')), false)
+  assert.equal(isSessionClosedCdpError(new Error('Target t1 closed while CDP command was in flight.')), true)
+  let reattachSeq = 0
+  const detachedSids = []
+  const trReattach = new EventEmitter()
+  trReattach.closed = false
+  trReattach.isSessionFresh = () => true
+  trReattach.forgetSession = () => {}
+  trReattach.rejectSessionPending = () => {}
+  trReattach.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-ra-${++reattachSeq}` }
+    if (method === 'Target.detachFromTarget') { detachedSids.push(params.sessionId); return {} }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-ra', loaderId: 'L1', url: 'https://r23.example/' }, childFrames: [] } }
+    if (method === 'Accessibility.getFullAXTree' && opts?.sessionId === 's-ra-1') {
+      throw new Error('Session with given id not found')
+    }
+    if (method === 'Accessibility.getFullAXTree' && opts?.sessionId === 's-ra-2') {
+      return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' } }] }
+    }
+    return {}
+  }
+  const gwRa = new CdpGateway(trReattach)
+  const recRa = await gwRa.attachPage('t-ra', { url: 'https://r23.example/' })
+  const axRes = await gwRa.send('Accessibility.getFullAXTree', {}, { targetId: 't-ra', sessionId: recRa.sessionId })
+  assert.equal(axRes.nodes.length, 1, 'explicit root sessionId must auto-reattach and replay idempotent read')
+  assert.deepEqual(detachedSids, ['s-ra-1'])
+  assert.equal(gwRa.getPageRecord('t-ra')?.sessionId, 's-ra-2')
+
+  // 4. P1 #4: allowWsGuardInCspHeader & handlePacCspResponsePaused preserve strict CSP while allowing only WS_GUARD_PATH.
+  const c1 = allowWsGuardInCspHeader("default-src 'self'; connect-src wss://ws.example.com", 'https://app.example.com')
+  assert.equal(c1.changed, true)
+  assert.equal(c1.value, "default-src 'self'; connect-src wss://ws.example.com https://app.example.com/__dsb_internal_ws_guard__")
+  const c2 = allowWsGuardInCspHeader("default-src 'none'", 'https://app.example.com')
+  assert.equal(c2.changed, true)
+  assert.equal(c2.value, "default-src 'none'; connect-src https://app.example.com/__dsb_internal_ws_guard__")
+  const c3 = allowWsGuardInCspHeader("connect-src 'none', default-src 'self'", 'https://app.example.com')
+  assert.equal(c3.changed, true)
+  assert.equal(c3.value, "connect-src https://app.example.com/__dsb_internal_ws_guard__, default-src 'self'; connect-src 'self' https://app.example.com/__dsb_internal_ws_guard__")
+  const fulfillCalls = []
+  await handlePacCspResponsePaused({
+    send: async (method, params) => {
+      if (method === 'Fetch.getResponseBody') return { body: Buffer.from('<h1>ok</h1>').toString('base64'), base64Encoded: true }
+      if (method === 'Fetch.fulfillRequest') fulfillCalls.push(params)
+      return {}
+    },
+  }, {
+    requestId: 'req-csp',
+    request: { url: 'https://app.example.com/page' },
+    responseStatusCode: 200,
+    responseHeaders: [
+      { name: 'Content-Type', value: 'text/html' },
+      { name: 'Content-Encoding', value: 'gzip' },
+      { name: 'Content-Length', value: '99' },
+      { name: 'Transfer-Encoding', value: 'chunked' },
+      { name: 'Content-Security-Policy', value: 'connect-src wss://ws.example.com' },
+    ],
+  })
+  assert.equal(fulfillCalls.length, 1)
+  const outHeaderNames = fulfillCalls[0].responseHeaders.map(h => h.name.toLowerCase())
+  assert.equal(outHeaderNames.includes('content-encoding'), false, 'decompressed fulfillRequest must strip content-encoding')
+  assert.equal(outHeaderNames.includes('content-length'), false, 'decompressed fulfillRequest must strip content-length')
+  assert.equal(outHeaderNames.includes('transfer-encoding'), false, 'decompressed fulfillRequest must strip transfer-encoding')
+
+  // 5. P2 #1: ElementResolver.resolve() throws AMBIGUOUS_TARGET when a selector matches in multiple frames.
+  const trAmb = new EventEmitter()
+  trAmb.closed = false
+  trAmb.isSessionFresh = () => true
+  trAmb.forgetSession = () => {}
+  trAmb.rejectSessionPending = () => {}
+  trAmb.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-amb' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-main', loaderId: 'Lm', url: 'https://amb.test/', securityOrigin: 'https://amb.test' },
+          childFrames: [{ frame: { id: 'f-sub', parentId: 'f-main', loaderId: 'Ls', url: 'https://amb.test/sub', securityOrigin: 'https://amb.test' } }],
+        },
+      }
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: params.frameId === 'f-sub' ? 202 : 101 }
+    if (method === 'Runtime.evaluate') {
+      if (params.returnByValue) return { result: { value: { ok: true } } }
+      return { result: { objectId: `obj-${params.contextId}` } }
+    }
+    if (method === 'DOM.describeNode') return { node: { backendNodeId: params.objectId === 'obj-202' ? 22 : 11 } }
+    return {}
+  }
+  const gwAmb = new CdpGateway(trAmb)
+  await gwAmb.attachPage('t-amb', { url: 'https://amb.test/' })
+  const ambResolver = new ElementResolver(gwAmb, new PageRefRegistry())
+  await assert.rejects(
+    () => ambResolver.resolve('t-amb', 'loc=css:#submit'),
+    err => err?.code === BROWSER_ERROR_CODES.AMBIGUOUS_TARGET,
+    'selector matching both main frame and iframe must throw AMBIGUOUS_TARGET instead of shadowing',
+  )
+
+  // 6. P2 #2: ActionDispatcher.pressKey() sends text for Shift+a / Shift+Enter and DigitN code for digits.
+  const dispatchedKeys = []
+  const trKey = new EventEmitter()
+  trKey.closed = false
+  trKey.isSessionFresh = () => true
+  trKey.forgetSession = () => {}
+  trKey.rejectSessionPending = () => {}
+  trKey.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-key' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-key', loaderId: 'Lk', url: 'https://key.test/' }, childFrames: [] } }
+    if (method === 'Input.dispatchKeyEvent') dispatchedKeys.push(params)
+    return {}
+  }
+  const gwKey = new CdpGateway(trKey)
+  await gwKey.attachPage('t-key', { url: 'https://key.test/' })
+  const dispatcherKey = new ActionDispatcher(gwKey, new ElementResolver(gwKey, new PageRefRegistry()), new PageRefRegistry())
+  await dispatcherKey.pressKey('t-key', 'Shift+a')
+  await dispatcherKey.pressKey('t-key', 'Shift+Enter')
+  await dispatcherKey.pressKey('t-key', '7')
+  assert.equal(dispatchedKeys[0].type, 'keyDown')
+  assert.equal(dispatchedKeys[0].key, 'A')
+  assert.equal(dispatchedKeys[0].text, 'A')
+  assert.equal(dispatchedKeys[0].unmodifiedText, 'a')
+  assert.equal(dispatchedKeys[0].modifiers, 8)
+  assert.equal(dispatchedKeys[2].type, 'keyDown')
+  assert.equal(dispatchedKeys[2].text, '\r')
+  assert.equal(dispatchedKeys[2].modifiers, 8)
+  assert.equal(dispatchedKeys[4].code, 'Digit7')
+  assert.equal(dispatchedKeys[4].text, '7')
+
+  // 7. P2 #3 & P2 #4: pacOnly initialize() fails closed on Target.setAutoAttach error, and failed guard teardown forgets session.
+  const forgotten = []
+  const rejectedPending = []
+  const trAutoFail = new EventEmitter()
+  trAutoFail.closed = false
+  trAutoFail.isSessionFresh = () => true
+  trAutoFail.forgetSession = (sid) => forgotten.push(sid)
+  trAutoFail.rejectSessionPending = (sid) => rejectedPending.push(sid)
+  trAutoFail.send = async (method) => {
+    if (method === 'Target.setAutoAttach') throw new Error('autoAttach unsupported')
+    if (method === 'Target.getTargets') return { targetInfos: [] }
+    return {}
+  }
+  const gwAutoFail = new CdpGateway(trAutoFail)
+  gwAutoFail.setWorkerGuard(async () => {})
+  await assert.rejects(
+    () => gwAutoFail.initialize(),
+    /autoAttach unsupported/,
+    'pacOnly initialize() must fail closed when browser-level Target.setAutoAttach fails',
+  )
+  // Guard teardown cleans up transport session tracking:
+  trAutoFail.send = async () => ({})
+  gwAutoFail.setWorkerGuard(async () => { throw new Error('worker guard boom') })
+  trAutoFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-w-clean',
+      targetInfo: { targetId: 'w-clean', type: 'worker', url: 'https://r23.example/w.js' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(forgotten.includes('s-w-clean'), 'failed worker guard teardown must call transport.forgetSession')
+  assert.ok(rejectedPending.includes('s-w-clean'), 'failed worker guard teardown must call transport.rejectSessionPending')
 })

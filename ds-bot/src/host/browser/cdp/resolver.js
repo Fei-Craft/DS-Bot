@@ -287,6 +287,7 @@ export class ElementResolver {
       || isSessionClosedCdpError(error)
       || error?.code === BROWSER_ERROR_CODES.TARGET_CLOSED
 
+    const matches = []
     for (const frame of framesToCheck) {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         let world
@@ -355,7 +356,7 @@ export class ElementResolver {
                 ? (record.frames.get(frame.frameId)?.loaderId ?? '')
                 : (record.childSessions.get(frame.sessionId)?.loaderId ?? '')
               const documentId = `${frame.frameId}:${loaderId || 'doc'}`
-              return {
+              matches.push({
                 targetId,
                 sessionId: world.sessionId,
                 frameId: frame.frameId,
@@ -364,7 +365,7 @@ export class ElementResolver {
                 frameProvenance: frame.provenance,
                 ref: spec.raw,
                 identity: `${frame.provenance}|${frame.frameId}|${documentId}|${node.backendNodeId}`,
-              }
+              })
             }
           } finally {
             void this.#gateway.transport.send('Runtime.releaseObject', { objectId }, { sessionId: world.sessionId }).catch(() => {})
@@ -372,6 +373,15 @@ export class ElementResolver {
         }
         break
       }
+    }
+
+    if (matches.length === 1) return matches[0]
+    if (matches.length > 1) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.AMBIGUOUS_TARGET,
+        `Selector "${spec.raw}" matched elements across ${matches.length} frames. Use an explicit [ref=eN] from browser_snapshot.`,
+        { retryability: 'permanent', details: { count: matches.length, selector: spec.raw } },
+      )
     }
 
     throw new BrowserEngineError(

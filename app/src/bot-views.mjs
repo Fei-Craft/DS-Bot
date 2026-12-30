@@ -1074,12 +1074,13 @@ export class BotViews {
   release() {
     this.#detachShield()
     this.#unbindFocusWindow()
-    this.#locked.clear()
+    const survivingBots = new Set()
     for (const [tabId, entry] of [...this.#views]) {
       if (this.#liveContents(entry)) {
         entry.visibleNow = false
         entry.waitingSurvivor = true
         this.#waiting.add(tabId)
+        survivingBots.add(entry.botId)
         continue
       }
       for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
@@ -1089,6 +1090,12 @@ export class BotViews {
       this.#views.delete(tabId)
       this.#waiting.delete(tabId)
       if (this.#active.get(entry.botId) === tabId) this.#active.delete(entry.botId)
+    }
+    // Preserve active mutex locks for bots with surviving waiting views so window recreation
+    // immediately re-mounts the transparent input shield on attach(window), while pruning locks
+    // for dropped/dead views.
+    for (const botId of [...this.#locked]) {
+      if (!survivingBots.has(botId)) this.#locked.delete(botId)
     }
   }
 

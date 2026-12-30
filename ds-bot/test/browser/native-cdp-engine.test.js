@@ -806,6 +806,15 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   })
   assert.match(sbSnap, /SB_CORS:true:true/)
 
+  // pac-only strict connect-src CSP (without 'self'): path-scoped WS_GUARD_PATH allowlist lets
+  // legitimate WS connect while still blocking metadata/rebind WS and unrelated same-origin fetches.
+  await pacSession.open(`http://127.0.0.1:${port}/fetch-csp-ws`)
+  const pacCspSnap = await pacSession.snapshotText({
+    waitFor: 'BIN_WS_HYDRATED',
+    waitMs: 5_000,
+  })
+  assert.match(pacCspSnap, /BIN_WS_HYDRATED/)
+
   // Scrolled-down same-origin iframe: default viewport snapshot + click must use child frameId/offset, not mainFrameId.
   await session.open(`http://127.0.0.1:${port}/same-origin-scroll-parent`)
   const soSnap = await session.snapshotText({ scroll: 'bottom', waitFor: 'Click Same Origin', waitMs: 5_000 })
