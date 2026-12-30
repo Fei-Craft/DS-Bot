@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, only = null, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, only = null, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null, onDismissTour = null } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -145,7 +145,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, only, initialFilter, viewCache, windowPlugins, openEnginePlugins, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, only, initialFilter, viewCache, windowPlugins, openEnginePlugins, onDismissTour, ...(ownWindow === undefined ? {} : { ownWindow }) }))
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
@@ -304,7 +304,9 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
 
 test('PluginsPage handles pendingBuilds approval flow and retries with approvedBuilds', async () => {
   let attempt = 0
+  let dismissedTour = 0
   const { draw, calls } = mountPluginsPage({
+    onDismissTour: () => { dismissedTour += 1 },
     actions: {
       pluginsInstall(body) {
         calls.push(['install', body])
@@ -327,6 +329,7 @@ test('PluginsPage handles pendingBuilds approval flow and retries with approvedB
   tree = draw()
 
   assert.match(textOf(tree), /esbuild, better-sqlite3/)
+  assert.equal(dismissedTour, 1, 'pendingBuilds approval banner dismisses any active settings tour so Approve & install stays interactive')
   const approveBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve & install')[0]
   assert.ok(approveBtn)
   approveBtn.props.onClick()
@@ -1827,4 +1830,26 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
+})
+
+test('PluginsPage dismisses active SettingsTour when an action fails with an error banner', async () => {
+  let dismissed = 0
+  const { draw } = mountPluginsPage({
+    onDismissTour: () => { dismissed += 1 },
+    actions: {
+      pluginsToggle: () => Promise.reject(new Error('Permission denied')),
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+  const notesTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Notes MCP'))[0]
+  assert.ok(notesTile, 'installed general plugin tile renders')
+  const toggleBtn = findAll(notesTile, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.ok(toggleBtn, 'plugin toggle switch renders')
+  toggleBtn.props.onClick()
+  await flush()
+  tree = draw()
+  assert.equal(dismissed, 1, 'failed plugin action dismisses active tour so error banner controls are interactive')
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 1)
 })
