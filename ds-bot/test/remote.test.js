@@ -898,6 +898,7 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
   const livePayload = {
     revision: 7,
+    bots: [{ id: 'm1', sessionId: 's1' }],
     cloudAuth: sensitiveCloudAuth,
     phone: sensitivePhone,
     userQuestions: [{ id: 'uq-1' }],

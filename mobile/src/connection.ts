@@ -235,6 +235,7 @@ export interface TeamState {
     approvals?: Approval[]
     waiting?: Record<string, { bots?: string[]; rooms?: string[] }>
     turns?: Record<string, number>
+    hiddenTurns?: Record<string, boolean>
   }
   // One word per Bot from turns.js activityView (thinking, searching, working, sending, orbit, waiting, alert).
   activity?: Record<string, string>

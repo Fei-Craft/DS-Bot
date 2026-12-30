@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasMovingQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasMovingQueueRows, isQueueSessionRunning, isQueueSessionSteerable, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -882,6 +882,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const canQueueUpdate = queueSessionId !== undefined && !team?.readOnly && canCallEndpoint('bot-queue-update', Platform.OS)
   const canSendIdleQueue = kind === 'agent' || (kind === 'bot' && bot !== undefined && (bot.sessionId ?? bot.id) === queueSessionId)
   const queueRunning = isQueueSessionRunning(queueSessionId, team?.work?.turns)
+  const canSteerQueueSession = isQueueSessionSteerable(queueSessionId, team?.work)
   const handleQueueUpdate = useCallback(async (itemId: string, action: QueueUpdateAction): Promise<QueueUpdateOutcome> => {
     if (queueSessionId === undefined) return { accepted: false, code: 'session/queue-item-not-found' }
     const gen = generation.current
@@ -1007,11 +1008,18 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       prevRoomQueueRef.current = { key: chatKey, rows: [] }
       return
     }
-    const prev = prevRoomQueueRef.current
-    const prevRows = prev.key === chatKey ? prev.rows : []
+    if (prevRoomQueueRef.current.key !== chatKey) {
+      prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
+      return
+    }
+    // During a room part rollover, `filterUserQueueRows` hides `moving: true` rows
+    // so they stay in the transcript (`inbox:*`); do not mistake that handover for
+    // a cross-device deletion and prune their pending inbox bubbles.
+    if (queueMoving) return
+    const prevRows = prevRoomQueueRef.current.rows
     prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
     const currentPage = pageStateRef.current.key === chatKey ? pageStateRef.current.page : null
-    if (prev.key !== chatKey || currentPage === null) return
+    if (currentPage === null) return
     if (pruneDroppedRoomPendingInbox(currentPage.items, prevRows, rawQueueRows) !== currentPage.items) {
       const prunePage = (state: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
         if (state.key !== chatKey || state.page === null) return state
@@ -1022,7 +1030,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       setPageState(prunePage)
       void latest.current(generation.current)
     }
-  }, [kind, chatKey, rawQueueRows])
+  }, [kind, chatKey, rawQueueRows, queueMoving])
   const messageRows = useMemo<Row[]>(() => {
     // Hide local bubbles at render time while the same `rpcId` is shown in `queueRows`;
     // if steered out of `next-turn` into `next-step`, the local bubble reappears until committed.
@@ -1390,7 +1398,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
         running={running}
         canStop={canStop}
-        canSteer={(kind === 'bot' || kind === 'agent') && queueRunning}
+        canSteer={(kind === 'bot' || kind === 'agent') && canSteerQueueSession}
         canAttachImages={canAttachImages}
         canAttachFiles={canAttachFiles}
         canChunkUpload={canChunkUpload}

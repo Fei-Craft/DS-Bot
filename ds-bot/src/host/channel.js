@@ -820,20 +820,29 @@ export function install(rt) {
     return hasData ? [[bot.id, entry]] : []
   }))
 
-  const buildWorkBase = (approvals) => ({
-    bots: rt.workView(),
-    agents: rt.agentWorkView?.() ?? {},
-    rooms: rt.roomWorkView(),
-    workers: rt.workerWorkView?.() ?? {},
-    delegations: rt.roomDelegationsView?.() ?? {},
-    activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
-    approvals,
-    waiting: rt.waitingView?.() ?? {},
-    paused: rt.pausedWorksView?.() ?? [],
-    turns: rt.turnsView?.() ?? {},
-    steered: rt.steeredView?.() ?? {},
-    canBackground: rt.canBackgroundView?.() ?? {},
-  })
+  const buildWorkBase = (approvals) => {
+    const turns = rt.turnsView?.() ?? {}
+    const hiddenTurns = Object.fromEntries(
+      Object.keys(turns)
+        .filter(id => isHiddenPeerTurnFor(rt, id))
+        .map(id => [id, true]),
+    )
+    return {
+      bots: rt.workView(),
+      agents: rt.agentWorkView?.() ?? {},
+      rooms: rt.roomWorkView(),
+      workers: rt.workerWorkView?.() ?? {},
+      delegations: rt.roomDelegationsView?.() ?? {},
+      activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
+      approvals,
+      waiting: rt.waitingView?.() ?? {},
+      paused: rt.pausedWorksView?.() ?? [],
+      turns,
+      hiddenTurns,
+      steered: rt.steeredView?.() ?? {},
+      canBackground: rt.canBackgroundView?.() ?? {},
+    }
+  }
 
   const DOMAIN_BUILDERS = {
     secretStore: () => rt.secretStoreStatus(),

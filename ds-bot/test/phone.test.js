@@ -1232,7 +1232,12 @@ test('resolveRelayCloudIssuer caches HTTP 404 responses for /v1/auth-info', asyn
 test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and strips Classic Agent queues for browsers', () => {
   const raw = {
     revision: 3,
+    bots: [{ id: 'm1', sessionId: 'm1' }],
     agents: [{ id: 'a1', sessions: ['classic-1'] }],
+    work: {
+      turns: { m1: 100, 'classic-1': 200 },
+      hiddenTurns: { m1: true, 'classic-1': true },
+    },
     sessionQueues: {
       m1: [
         {
@@ -1241,7 +1246,17 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
             { type: 'text', text: 'follow up' },
             { type: 'image', attachment: null },
             { type: 'file', attachment: 'bad' },
-            { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md' } },
+            {
+              type: 'file',
+              attachment: {
+                attachmentId: 'a1',
+                name: 'spec.md',
+                bytes: 42,
+                mimeType: 'text/markdown',
+                localPath: '/Users/secret/spec.md',
+                internal: { hostOnly: true },
+              },
+            },
           ],
           source: { kind: 'user', rpcId: 'r1' },
         },
@@ -1263,17 +1278,21 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
   assert.deepEqual(forPhone.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
   assert.deepEqual(forPhone.sessionQueues.m1[0].content, [
     { type: 'text', text: 'follow up' },
-    { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md' } },
+    { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md', bytes: 42, mimeType: 'text/markdown' } },
   ])
   assert.deepEqual(forPhone.sessionQueues['classic-1'].map(r => r.id), ['c-user'])
   assert.equal(Object.hasOwn(forPhone.sessionQueues, 'only-bot'), false)
+  assert.deepEqual(forPhone.work.hiddenTurns, { m1: true, 'classic-1': true })
 
   const forBrowser = remoteState(raw, { browser: true })
   assert.deepEqual(forBrowser.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
   assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'classic-1'), false, 'browser must not receive Classic Agent session queues')
   assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'only-bot'), false)
+  assert.deepEqual(forBrowser.work.hiddenTurns, { m1: true })
 
-  // Unchanged-revision live polls omit `agents`; `isAgentSession` must still strip Classic Agent queues for browsers.
+  // Unchanged-revision live polls omit `agents` and `bots`/`rooms`:
+  // - Without `isQueueSession` or `bots`/`rooms`, `remoteState` fails closed (`{}`).
+  // - With `isQueueSession` + `isAgentSession`, browsers still strip Classic Agent queues.
   const unchangedLive = {
     revision: 3,
     unchanged: true,
@@ -1282,7 +1301,13 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
       'classic-1': [{ id: 'c-user', content: [{ type: 'text', text: 'secret' }], source: { kind: 'user' } }],
     },
   }
-  const forBrowserLive = remoteState(unchangedLive, { browser: true, isAgentSession: sid => sid === 'classic-1' })
+  assert.deepEqual(remoteState(unchangedLive, { browser: false }).sessionQueues, {})
+  assert.deepEqual(remoteState(unchangedLive, { browser: true, isAgentSession: sid => sid === 'classic-1' }).sessionQueues, {})
+  const forBrowserLive = remoteState(unchangedLive, {
+    browser: true,
+    isAgentSession: sid => sid === 'classic-1',
+    isQueueSession: sid => sid === 'm1' || sid === 'classic-1',
+  })
   assert.deepEqual(Object.keys(forBrowserLive.sessionQueues), ['m1'])
 
   // Full state snapshots (e.g. STATE_VIEW_ENDPOINTS) with bots/rooms must strip

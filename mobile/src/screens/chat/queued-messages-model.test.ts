@@ -13,6 +13,7 @@ import {
   hasMovingQueueRows,
   isQueueListVisible,
   isQueueSessionRunning,
+  isQueueSessionSteerable,
   isSilentQueueError,
   markObservedQueuedOutbox,
   mergeWithdrawnDraft,
@@ -272,6 +273,18 @@ test('isQueueSessionRunning checks team.work.turns for the exact queueSessionId 
   assert.equal(isQueueSessionRunning('room-r1', turns), false)
   assert.equal(isQueueSessionRunning(undefined, turns), false)
   assert.equal(isQueueSessionRunning('agent-s1', undefined), false)
+})
+
+test('isQueueSessionSteerable requires an active turn and excludes hidden peer turns', () => {
+  const work = {
+    turns: { 'bot-m1': 1700000001000, 'bot-m2': 1700000002000 },
+    hiddenTurns: { 'bot-m1': true },
+  }
+  assert.equal(isQueueSessionSteerable('bot-m1', work), false)
+  assert.equal(isQueueSessionSteerable('bot-m2', work), true)
+  assert.equal(isQueueSessionSteerable('bot-idle', work), false)
+  assert.equal(isQueueSessionSteerable('bot-m2', { turns: { 'bot-m2': 1700000002000 } }), true)
+  assert.equal(isQueueSessionSteerable(undefined, work), false)
 })
 
 test('markObservedQueuedOutbox and retireDroppedQueuedOutbox retire cross-device deletions when idle while preserving active-turn steers', () => {

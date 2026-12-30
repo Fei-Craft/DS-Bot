@@ -140,6 +140,19 @@ export function isQueueSessionRunning(
   return queueSessionId !== undefined && typeof turns?.[queueSessionId] === 'number'
 }
 
+/**
+ * Returns whether the target session can currently be steered live from the
+ * composer: it must have an active turn in `work.turns` and must not be
+ * running a hidden peer-Bot delegation turn (`work.hiddenTurns`), which the
+ * host degrades from `'steer'` to `'queue'`.
+ */
+export function isQueueSessionSteerable(
+  queueSessionId: string | undefined,
+  work: { turns?: Record<string, number>; hiddenTurns?: Record<string, boolean> } | undefined,
+): boolean {
+  return isQueueSessionRunning(queueSessionId, work?.turns) && work?.hiddenTurns?.[queueSessionId!] !== true
+}
+
 function isPendingInboxItem(item: { id?: string; live?: boolean }): boolean {
   return item.live === true || (typeof item.id === 'string' && item.id.startsWith('inbox:'))
 }

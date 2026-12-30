@@ -585,11 +585,17 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
         : undefined)
   if (Object.hasOwn(next, 'sessionQueues')) {
     ensureCopy()
-    const omitQueueSession = (id) => omitForBrowser(id) || (isAllowedQueueSession !== undefined && isAllowedQueueSession(id) !== true)
-    next.sessionQueues = sanitizeSessionQueues(next.sessionQueues, {
-      browser: browser || isAllowedQueueSession !== undefined,
-      isAgentSession: omitQueueSession,
-    })
+    if (isAllowedQueueSession === undefined) {
+      // Fail closed when neither an ownership predicate nor bots/rooms context is
+      // available so unowned/background/past session queues cannot leak over deltas.
+      next.sessionQueues = {}
+    } else {
+      const omitQueueSession = (id) => omitForBrowser(id) || isAllowedQueueSession(id) !== true
+      next.sessionQueues = sanitizeSessionQueues(next.sessionQueues, {
+        browser: true,
+        isAgentSession: omitQueueSession,
+      })
+    }
   }
   const hasTeamOwnership = isKnownTeamBot !== undefined || isKnownTeamRoom !== undefined || isAllowedTeamSession !== undefined
   if (browser && isPlainObject(next.activity)) {
@@ -655,7 +661,7 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
       work.agents = {}
     }
     if (browser) {
-      for (const mapKey of ['turns', 'steered']) {
+      for (const mapKey of ['turns', 'steered', 'hiddenTurns']) {
         const filtered = omitKeys(work[mapKey], omitForBrowser)
         if (filtered.changed) {
           ensureWorkCopy()

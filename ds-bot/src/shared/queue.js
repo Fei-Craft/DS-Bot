@@ -6,6 +6,15 @@
 // rows (`kind: 'bot'`) are never exposed to queue docks.
 export const OWN_QUEUE_KINDS = new Set(['user', 'schedule', 'user-question-reply'])
 
+function serializeAttachment(attachment) {
+  return {
+    ...(typeof attachment.attachmentId === 'string' ? { attachmentId: attachment.attachmentId } : {}),
+    ...(typeof attachment.name === 'string' ? { name: attachment.name } : {}),
+    ...(typeof attachment.bytes === 'number' && Number.isFinite(attachment.bytes) ? { bytes: attachment.bytes } : {}),
+    ...(typeof attachment.mimeType === 'string' ? { mimeType: attachment.mimeType } : {}),
+  }
+}
+
 function serializeContent(content) {
   if (!Array.isArray(content)) return []
   const out = []
@@ -14,7 +23,7 @@ function serializeContent(content) {
     if (block.type === 'text' && typeof block.text === 'string') {
       out.push({ type: 'text', text: block.text })
     } else if ((block.type === 'image' || block.type === 'file') && block.attachment !== null && typeof block.attachment === 'object') {
-      out.push({ type: block.type, attachment: block.attachment })
+      out.push({ type: block.type, attachment: serializeAttachment(block.attachment) })
     }
   }
   return out
