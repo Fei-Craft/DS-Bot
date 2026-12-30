@@ -2950,9 +2950,10 @@ test('BotEdit unmount flush does not send b1 duty text with b2 dutyOn flag on in
   }
 })
 
-test('useWrite error state does not leak across in-place entity switches and routes old unmount failures to Alert', async () => {
-  // 1. BotEdit: b1 has an active error and a dirty Role whose unmount flush fails after switching to b2.
+test('useWrite error state does not leak across in-place entity switches and routes old in-flight failures to Alert', async () => {
+  // 1. BotEdit: b1 has an active error and an in-flight Role write that fails after switching to b2.
   {
+    const roleGate = deferred<unknown>()
     const nav = createNavigation()
     const twoBotsTeam = {
       ...botTeam(),
@@ -2963,7 +2964,7 @@ test('useWrite error state does not leak across in-place entity switches and rou
     }
     const harness = createHarness(twoBotsTeam, (name, body) => {
       if (name === 'update-bot' && body.id === 'b1' && body.name === 'BadName') return Promise.reject(new Error('b1 name error'))
-      if (name === 'update-bot' && body.id === 'b1' && body.role === 'Unsaved role') return Promise.reject(new Error('b1 unmount role error'))
+      if (name === 'update-bot' && body.id === 'b1' && body.role === 'Unsaved role') return roleGate.promise
       return Promise.resolve({})
     })
     let tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
@@ -2975,20 +2976,23 @@ test('useWrite error state does not leak across in-place entity switches and rou
     tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
     assert.ok(textContents(tree).includes('b1 name error'))
 
-    // Leave b1 Role dirty without blurring, then switch in place to b2.
+    // Start b1 Role save, then switch in place to b2 before it settles.
     findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Unsaved role')
+    findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
     tree = harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
     assert.equal(textContents(tree).includes('b1 name error'), false, 'b1 error must not leak into b2 ErrorNote')
 
+    roleGate.reject(new Error('b1 inflight role error'))
     await flushMicrotasks()
     tree = harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
-    assert.equal(textContents(tree).includes('b1 unmount role error'), false, 'b1 unmount failure must not populate b2 ErrorNote')
-    assert.deepEqual(harness.alerts, [['Not saved', 'b1 unmount role error']], 'b1 unmount failure routes to Alert instead of b2 ErrorNote')
+    assert.equal(textContents(tree).includes('b1 inflight role error'), false, 'b1 in-flight failure must not populate b2 ErrorNote')
+    assert.deepEqual(harness.alerts, [['Not saved', 'b1 inflight role error']], 'b1 in-flight failure routes to Alert instead of b2 ErrorNote')
     harness.unmount()
   }
 
-  // 2. GroupSettings: r1 has an active error and a dirty Notice whose unmount flush fails after switching to r2.
+  // 2. GroupSettings: r1 has an active error and an in-flight Notice write that fails after switching to r2.
   {
+    const noticeGate = deferred<unknown>()
     const nav = createNavigation()
     const twoRoomsTeam = {
       ...groupTeam(),
@@ -2999,7 +3003,7 @@ test('useWrite error state does not leak across in-place entity switches and rou
     }
     const harness = createHarness(twoRoomsTeam, (name, body) => {
       if (name === 'update-room' && body.id === 'r1' && body.name === 'BadRoom') return Promise.reject(new Error('r1 name error'))
-      if (name === 'update-room' && body.id === 'r1' && body.notice === 'Unsaved notice') return Promise.reject(new Error('r1 unmount notice error'))
+      if (name === 'update-room' && body.id === 'r1' && body.notice === 'Unsaved notice') return noticeGate.promise
       return Promise.resolve({})
     })
     let tree = harness.render('GroupSettings', { route: { params: { roomId: 'r1' } }, navigation: nav.navigation })
@@ -3011,13 +3015,15 @@ test('useWrite error state does not leak across in-place entity switches and rou
     assert.ok(textContents(tree).includes('r1 name error'))
 
     findInputByPlaceholder(tree, 'Shared instructions every member reads before speaking…').props.onChangeText('Unsaved notice')
+    findInputByPlaceholder(tree, 'Shared instructions every member reads before speaking…').props.onBlur()
     tree = harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
     assert.equal(textContents(tree).includes('r1 name error'), false, 'r1 error must not leak into r2 ErrorNote')
 
+    noticeGate.reject(new Error('r1 inflight notice error'))
     await flushMicrotasks()
     tree = harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
-    assert.equal(textContents(tree).includes('r1 unmount notice error'), false, 'r1 unmount failure must not populate r2 ErrorNote')
-    assert.deepEqual(harness.alerts, [['Not saved', 'r1 unmount notice error']], 'r1 unmount failure routes to Alert instead of r2 ErrorNote')
+    assert.equal(textContents(tree).includes('r1 inflight notice error'), false, 'r1 in-flight failure must not populate r2 ErrorNote')
+    assert.deepEqual(harness.alerts, [['Not saved', 'r1 inflight notice error']], 'r1 in-flight failure routes to Alert instead of r2 ErrorNote')
     harness.unmount()
   }
 })
@@ -3136,6 +3142,210 @@ test('second Field edited during an in-flight beforeRemove flush is flushed on t
   assert.equal(nav.dispatched.length, 1)
   assert.equal(nav.isRemoved(), true)
   harness.unmount()
+})
+
+test('delete-bot and delete-room still openChat when feed or poll removes entity before RPC reply', async () => {
+  // 1. BotEdit: feed removes b1 from team before delete-bot RPC resolves -> still navigates to Chat.
+  {
+    const deleteGate = deferred<unknown>()
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), (name) => {
+      if (name === 'delete-bot') return deleteGate.promise
+      return Promise.resolve({})
+    })
+    const props = { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    const deleteRow = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete Bot'))
+    assert.ok(deleteRow)
+    deleteRow.props.onPress()
+
+    // Simulate revision feed / poll removing b1 from team ahead of RPC reply.
+    harness.setTeam({ ...botTeam(), bots: [] })
+    harness.render('BotEdit', props)
+
+    deleteGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 1, 'delete-bot must still invoke openChat after b1 disappears from team')
+    assert.equal(nav.isRemoved(), true)
+    harness.unmount()
+  }
+
+  // 2. GroupSettings: feed removes r1 from team before delete-room RPC resolves -> still navigates to Chat.
+  {
+    const deleteGate = deferred<unknown>()
+    const nav = createNavigation()
+    const harness = createHarness(groupTeam(), (name) => {
+      if (name === 'delete-room') return deleteGate.promise
+      return Promise.resolve({})
+    })
+    const props = { route: { key: 'GroupSettings-1', params: { roomId: 'r1' } }, navigation: nav.navigation }
+    const tree = harness.render('GroupSettings', props)
+
+    const deleteRow = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete group'))
+    assert.ok(deleteRow)
+    deleteRow.props.onPress()
+
+    // Simulate revision feed / poll removing r1 from team ahead of RPC reply.
+    harness.setTeam({ ...groupTeam(), rooms: [] })
+    harness.render('GroupSettings', props)
+
+    deleteGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 1, 'delete-room must still invoke openChat after r1 disappears from team')
+    assert.equal(nav.isRemoved(), true)
+    harness.unmount()
+  }
+
+  // 3. In-place route switch from b1 to b2 while delete-bot is in flight -> must NOT pop b2.
+  {
+    const deleteGate = deferred<unknown>()
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam(),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue' },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green' },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name) => {
+      if (name === 'delete-bot') return deleteGate.promise
+      return Promise.resolve({})
+    })
+    const tree = harness.render('BotEdit', { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    const deleteRow = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete Bot'))
+    assert.ok(deleteRow)
+    deleteRow.props.onPress()
+
+    // Route switches in place to b2 while b1 is deleted.
+    harness.setTeam({ ...twoBotsTeam, bots: [twoBotsTeam.bots[1]] })
+    harness.render('BotEdit', { route: { key: 'BotEdit-1', params: { botId: 'b2' } }, navigation: nav.navigation })
+
+    deleteGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 0, 'delete-bot must not navigate away after route switched to b2')
+    assert.equal(nav.isRemoved(), false)
+    harness.unmount()
+  }
+})
+
+test('BotEdit invalidates stale duty toggles across transient missing-bot reload (A -> undefined -> A)', async () => {
+  const pending1 = deferred<unknown>()
+  const pending2 = deferred<unknown>()
+  let toggleCount = 0
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  let teamState = botTeam({ duty: { on: false, text: '' } })
+  const harness = createHarness(teamState, (name, body) => {
+    calls.push({ name, body })
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (name === 'update-bot' && duty?.text === undefined && duty?.on !== undefined) {
+      toggleCount += 1
+      if (toggleCount === 1) return pending1.promise
+      if (toggleCount === 2) {
+        teamState = botTeam({ duty: { on: true, text: '' } })
+        harness.setTeam(teamState)
+        return pending2.promise
+      }
+    }
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Flip switch ON (epoch 0, gen 1, pending1 in flight).
+  const dutySwitch = () => collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  dutySwitch()!.props.onPress()
+
+  // 2. Transient missing-bot reload (b1 -> undefined -> b1) with duty still off.
+  harness.setTeam({ ...teamState, bots: [] })
+  harness.render('BotEdit', props)
+  harness.setTeam(botTeam({ duty: { on: false, text: '' } }))
+  tree = harness.render('BotEdit', props)
+
+  // 3. User flips switch ON again (epoch 2, gen 2, pending2 in flight) and types duty text.
+  dutySwitch()!.props.onPress()
+  tree = harness.render('BotEdit', props)
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('Check builds')
+  dutyInput.props.onBlur()
+
+  // 4. Stale pending1 resolves BEFORE pending2; it must NOT advance dutyToggleConfirmedGen or block pending2.
+  pending1.resolve({})
+  await flushMicrotasks()
+  pending2.resolve({})
+  await flushMicrotasks()
+
+  const textWrites = calls.filter(c => c.name === 'update-bot' && (c.body.duty as { text?: string } | undefined)?.text === 'Check builds')
+  assert.equal(textWrites.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(textWrites[0].body)), { id: 'b1', duty: { text: 'Check builds', on: true } })
+  harness.unmount()
+})
+
+test('BotEdit.saveField and GroupSettings.updateField skip unmount writes when entity A is removed while switching to entity B', async () => {
+  // 1. BotEdit: b1 removed from team in same render as switching to b2 -> unmounting b1 Field must not call update-bot or Alert.
+  {
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam(),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue' },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green' },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name, body) => {
+      calls.push({ name, body })
+      if (name === 'update-bot' && body.id === 'b1') return Promise.reject(new Error('Unknown Bot'))
+      return Promise.resolve({})
+    })
+    const tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Unsaved role')
+
+    // Simultaneously remove b1 from team and switch route.params.botId to b2.
+    harness.setTeam({ ...twoBotsTeam, bots: [twoBotsTeam.bots[1]] })
+    harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+    await flushMicrotasks()
+
+    assert.equal(calls.length, 0, 'unmounting deleted b1 Field must not issue update-bot after switching to b2')
+    assert.deepEqual(harness.alerts, [], 'must not show spurious Not saved Alert')
+    harness.unmount()
+  }
+
+  // 2. GroupSettings: r1 removed from team in same render as switching to r2 -> unmounting r1 Field must not call update-room or Alert.
+  {
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoRoomsTeam = {
+      ...groupTeam(),
+      rooms: [
+        { id: 'r1', name: 'Room1', named: true, notice: 'n1', members: ['b1'], admin: 'b1', mode: 'admin' },
+        { id: 'r2', name: 'Room2', named: true, notice: 'n2', members: ['b1'], admin: 'b1', mode: 'admin' },
+      ],
+    }
+    const harness = createHarness(twoRoomsTeam, (name, body) => {
+      calls.push({ name, body })
+      if (name === 'update-room' && body.id === 'r1') return Promise.reject(new Error('Unknown group chat'))
+      return Promise.resolve({})
+    })
+    const tree = harness.render('GroupSettings', { route: { params: { roomId: 'r1' } }, navigation: nav.navigation })
+
+    findInputByPlaceholder(tree, 'Shared instructions every member reads before speaking…').props.onChangeText('Unsaved notice')
+
+    // Simultaneously remove r1 from team and switch route.params.roomId to r2.
+    harness.setTeam({ ...twoRoomsTeam, rooms: [twoRoomsTeam.rooms[1]] })
+    harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
+    await flushMicrotasks()
+
+    assert.equal(calls.length, 0, 'unmounting deleted r1 Field must not issue update-room after switching to r2')
+    assert.deepEqual(harness.alerts, [], 'must not show spurious Not saved Alert')
+    harness.unmount()
+  }
 })
 
 
