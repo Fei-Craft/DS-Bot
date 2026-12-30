@@ -6,7 +6,7 @@
 // into the retired chat sessions.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CANARY, baseTeam, dmEvents, openHost } from './clear-bot-history-helpers.js'
+import { baseTeam, dmEvents, openHost } from './clear-bot-history-helpers.js'
 
 function openClearingHost(t, options = {}) {
   return openHost(t, {
@@ -55,7 +55,7 @@ test('a schedule finish callback that fails to save is awaited, caught, and neve
   await rt.load()
   const origMove = rt.moveSchedules
   rt.moveSchedules = async (from, to, opts) => {
-    const finish = await origMove.call(rt, from, to, opts)
+    await origMove.call(rt, from, to, opts)
     return async () => { throw new Error('state lock lost') }
   }
   const reply = await rt.clearBotHistory('b1')

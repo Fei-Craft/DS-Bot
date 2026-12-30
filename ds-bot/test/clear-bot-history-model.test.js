@@ -45,7 +45,7 @@ test('a failed route selection still registers a retry without forcing one', asy
   const { rt } = h
   await rt.load()
   const origFreshRoute = rt.freshRoute
-  rt.freshRoute = async (...args) => ({ ref: 'deepseek/deepseek-chat' })
+  rt.freshRoute = async () => ({ ref: 'deepseek/deepseek-chat' })
   const origSelect = rt.selectSessionModel
   rt.selectSessionModel = async () => { throw new Error('no route served') }
   const notes = []

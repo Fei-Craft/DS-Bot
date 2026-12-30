@@ -55,7 +55,7 @@ test('the clear reports purge ids that stay pending instead of swallowing them',
   await rt.load()
   await rt.searchOwnChat('b1', CANARY)
   const origPurge = rt.purgeChatIndexSessions
-  rt.purgeChatIndexSessions = async sessionIds => origPurge.call(rt, sessionIds).then(result => ['dm-1'])
+  rt.purgeChatIndexSessions = async sessionIds => origPurge.call(rt, sessionIds).then(() => ['dm-1'])
   const reply = await rt.clearBotHistory('b1')
   assert.equal(reply.sessionId !== undefined, true)
   assert.ok(warnings.some(line => line.includes('cleared chat index rows of Chief') && line.includes('dm-1')), warnings.join('\n'))
