@@ -50,7 +50,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 
 | Kind | Labels |
 |---|---|
-| Type | `bug` (bug reports & `fix:` PRs) · `enhancement` (features & `feat:` PRs) · `documentation` (`docs:`) · `perf` · `refactor` · `test` · `ci` (`ci:`/`build:`) · `chore` |
+| Type | `bug` (bug reports & `fix:` PRs) · `enhancement` (features & `feat:` PRs) · `documentation` (`docs:`) · PR-only: `perf` · `refactor` · `test` · `ci` (`ci:`/`build:`) · `chore` |
 | Priority | `P0` crash, data loss or cannot use · `P1` hurts daily use · `P2` ordinary bug or feature · `P3` suggestion or narrow case |
 | Area | `area/host` server side (`index.js`, `src/host/`) · `area/client` interface (`src/client/`) · `area/group` group chats, mentions, Bot-to-Bot messages · `area/memory` memory, conversation parts, context · `area/browser` Bot browser, page reading, web search · `area/build` CI, release, scripts, test bench · `area/docs` |
 | Flow | `maintainer` waits for the maintainer · `needs-info` waits for the reporter · `upstream` the cause is in DSH or another plugin · `duplicate` · `auto-found` found by automated testing · `good first issue` · `do-not-close` exempt from auto-close |
@@ -58,7 +58,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 | PR Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other` (which AI agent opened the PR) |
 | PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `reviewed-by/<agent>` (which AI agent reviewed the PR) |
 
-An issue or PR that spans three or more areas, or none, gets no area label.
+An issue that spans multiple areas, a PR that spans three or more areas, or either matching none gets no area label.
 
 ### Pull requests
 

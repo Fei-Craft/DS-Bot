@@ -13,6 +13,8 @@ permissions:
 
 # Base-retarget events use a dedicated concurrency lane so comments, body/title edits, or
 # synchronize pushes can never evict a pending base-retarget invalidation run.
+# Title-only edits use their own lane so retitling a PR can never evict a queued
+# synchronize review-invalidation run (and vice versa).
 # Skipped noop events (bot comments/reviews, untrusted authors, empty inline-review
 # wrappers, non-verdict comments, closed PRs, empty edits) land in a unique
 # per-run noop lane so they never queue behind or evict a pending real sync run.
@@ -21,6 +23,8 @@ concurrency:
     ${{
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)
         && format('pr-triage-retarget-{0}', github.event.pull_request.number)
+      || (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.body == null && github.event.changes.title != null)
+        && format('pr-triage-title-{0}', github.event.pull_request.number)
       || (
         (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null))
         || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：')))
@@ -115,6 +119,19 @@ jobs:
             function unwrapInline(raw) {
               let s = String(raw || '').trim();
               for (let i = 0; i < 4; i++) {
+                const leadingUnwrapped = s
+                  .replace(/^\*\*\*([^\n*]+?)\*\*\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^\*\*([^\n*]+?)\*\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^\*([^\n*]+?)\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^___([^\n_]+?)___(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^__([^\n_]+?)__(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^_([^\n_]+?)_(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .replace(/^`([^\n`]+?)`(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+                  .trim();
+                if (leadingUnwrapped !== s) {
+                  s = leadingUnwrapped;
+                  continue;
+                }
                 const next = s
                   .replace(/^(?:\*\*|__|[*_`])/, '')
                   .replace(/(?:\*\*|__|[*_`])$/, '')
@@ -125,17 +142,26 @@ jobs:
               return s;
             }
 
-            const KNOWN_AGENT_ANCHORED_RE = [
-              [/^(?:antigravity|agy)(?=$|[\s(（@·|.,;:!/—–-])/i, 'antigravity'],
-              [/^claude[\s_-]*code(?=$|[\s(（@·|.,;:!/—–-])/i, 'claude-code'],
-              [/^codex(?=$|[\s(（@·|.,;:!/—–-])/i, 'codex'],
-              [/^devin(?=$|[\s(（@·|.,;:!/—–-])/i, 'devin'],
-              [/^ds[\s_-]*bot(?=$|[\s(（@·|.,;:!/—–-])/i, 'dsbot'],
-            ];
+            const AGENT_BOUNDARY = '(?=$|[\\s(（@·|.,;:!/—–\\-，。：；！、])';
+            const AGENT_STRICT_BOUNDARY = '(?=$|[ \\t]*(?:[(（@·|—–/,，:：;；]|-[ \\t]+))';
 
-            function matchKnownAgent(text) {
+            function buildKnownAgentPatterns(boundary) {
+              return [
+                [new RegExp(`^(?:google\\s+)?(?:antigravity|agy)${boundary}`, 'i'), 'antigravity'],
+                [new RegExp(`^(?:anthropic\\s+)?claude[\\s_-]*code${boundary}`, 'i'), 'claude-code'],
+                [new RegExp(`^(?:openai\\s+)?codex${boundary}`, 'i'), 'codex'],
+                [new RegExp(`^(?:cognition\\s+)?devin${boundary}`, 'i'), 'devin'],
+                [new RegExp(`^ds[\\s_-]*bot${boundary}`, 'i'), 'dsbot'],
+              ];
+            }
+
+            const KNOWN_AGENT_ANCHORED_RE = buildKnownAgentPatterns(AGENT_BOUNDARY);
+            const KNOWN_AGENT_STRICT_RE = buildKnownAgentPatterns(AGENT_STRICT_BOUNDARY);
+
+            function matchKnownAgent(text, { strictDelimiter = false } = {}) {
               const s = String(text || '').trim();
-              for (const [pattern, slug] of KNOWN_AGENT_ANCHORED_RE) {
+              const patterns = strictDelimiter ? KNOWN_AGENT_STRICT_RE : KNOWN_AGENT_ANCHORED_RE;
+              for (const [pattern, slug] of patterns) {
                 if (pattern.test(s)) return slug;
               }
               return null;
@@ -150,7 +176,7 @@ jobs:
               if (/^(?:none|n\/a|human|manual|无)$/i.test(primary) || /^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) {
                 return { kind: 'human' };
               }
-              const known = matchKnownAgent(primary);
+              const known = matchKnownAgent(primary, { strictDelimiter: bulleted });
               if (known) return { kind: 'known', slug: known };
               if (bulleted) return { kind: 'empty' };
               return { kind: 'other', slug: 'other' };
@@ -165,6 +191,7 @@ jobs:
               const prose = stripNonProse(text);
               const re = /^[ ]{0,3}([-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
               let plainHuman = false;
+              let plainKnown = null;
               let plainOther = null;
               let bulletHuman = false;
               let bulletKnown = null;
@@ -175,9 +202,9 @@ jobs:
                 if (!bulleted) {
                   if (classified.kind === 'human') {
                     plainHuman = true;
-                  } else if (classified.kind === 'known') {
-                    return classified.slug;
-                  } else if (!plainOther) {
+                  } else if (classified.kind === 'known' && !plainKnown) {
+                    plainKnown = classified.slug;
+                  } else if (classified.kind === 'other' && !plainOther) {
                     plainOther = classified.slug;
                   }
                 } else if (classified.kind === 'human') {
@@ -187,6 +214,7 @@ jobs:
                 }
               }
               if (plainHuman) return null;
+              if (plainKnown) return plainKnown;
               if (plainOther) return plainOther;
               if (bulletHuman) return null;
               return bulletKnown;
@@ -366,13 +394,41 @@ jobs:
                 }
 
                 if (helper && (action === 'opened' || context.payload.changes?.title)) {
+                  const currentList = [...current];
+                  let existingTypeAutoApplied = false;
+                  if (action === 'edited' && isTrustedAuthor && typeof helper.wasLabelAutoApplied === 'function') {
+                    const candidateDiff = helper.planPrTypeLabelDiff({
+                      currentLabels: currentList,
+                      title: pr.title || '',
+                      prevTitle: context.payload.changes?.title?.from ?? null,
+                      headRef: pr.head?.ref || '',
+                      action,
+                      isTrustedAuthor,
+                      existingTypeAutoApplied: true,
+                    });
+                    if (candidateDiff.toRemove.length === 1) {
+                      try {
+                        const issueEvents = await github.paginate(github.rest.issues.listEvents, {
+                          owner,
+                          repo,
+                          issue_number: issueNumber,
+                          per_page: 100,
+                        });
+                        existingTypeAutoApplied = helper.wasLabelAutoApplied(issueEvents, candidateDiff.toRemove[0]);
+                      } catch (err) {
+                        core.warning(`PR #${issueNumber}: failed to inspect label provenance (${err?.message || err}); preserving existing type label.`);
+                        existingTypeAutoApplied = false;
+                      }
+                    }
+                  }
                   const typeDiff = helper.planPrTypeLabelDiff({
-                    currentLabels: [...current],
+                    currentLabels: currentList,
                     title: pr.title || '',
                     prevTitle: context.payload.changes?.title?.from ?? null,
                     headRef: pr.head?.ref || '',
                     action,
                     isTrustedAuthor,
+                    existingTypeAutoApplied,
                   });
                   if (typeDiff.toRemove.length > 0 || typeDiff.toAdd.length > 0) {
                     pendingRemove.push(...typeDiff.toRemove);
@@ -404,6 +460,30 @@ jobs:
                           per_page: 100,
                         }),
                       ]);
+                      const hadTypeBeforeLive = helper.PR_TYPE_LABELS.some((l) => current.has(l));
+                      const hadAgentBeforeLive = AGENT_LABELS.some((l) => current.has(l));
+                      for (const l of livePr?.labels || []) {
+                        if (l?.name) current.add(l.name);
+                      }
+                      if (!hadTypeBeforeLive && helper.PR_TYPE_LABELS.some((l) => current.has(l))) {
+                        for (let i = pendingAdd.length - 1; i >= 0; i -= 1) {
+                          if (helper.PR_TYPE_LABELS.includes(pendingAdd[i])) pendingAdd.splice(i, 1);
+                        }
+                        for (let i = syncNotes.length - 1; i >= 0; i -= 1) {
+                          if (helper.PR_TYPE_LABELS.includes(syncNotes[i])) syncNotes.splice(i, 1);
+                        }
+                      }
+                      if (!hadAgentBeforeLive && !isTrustedAuthor && AGENT_LABELS.some((l) => current.has(l))) {
+                        for (let i = pendingRemove.length - 1; i >= 0; i -= 1) {
+                          if (AGENT_LABELS.includes(pendingRemove[i])) pendingRemove.splice(i, 1);
+                        }
+                        for (let i = pendingAdd.length - 1; i >= 0; i -= 1) {
+                          if (AGENT_LABELS.includes(pendingAdd[i])) pendingAdd.splice(i, 1);
+                        }
+                        for (let i = syncNotes.length - 1; i >= 0; i -= 1) {
+                          if (AGENT_LABELS.includes(syncNotes[i])) syncNotes.splice(i, 1);
+                        }
+                      }
                       const liveChangedCount = livePr?.changed_files;
                       const truncatedFileList =
                         prFiles.length >= 3000 ||

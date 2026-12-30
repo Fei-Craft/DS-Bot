@@ -361,9 +361,11 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(pkgWf.concurrency?.group || ''), /package-dispatch-/, 'package.yml must isolate workflow_dispatch concurrency lane from push:main')
     assert.match(String(triageWf.jobs['sync-labels'].if || ''), /changes\.base/, 'pr-triage-labels.yml must run on PR base retargeting')
     assert.match(String(triageWf.concurrency?.group || ''), /pr-triage-retarget-/, 'pr-triage-labels.yml must isolate base-retarget concurrency lane')
+    assert.match(String(triageWf.concurrency?.group || ''), /pr-triage-title-/, 'pr-triage-labels.yml must isolate title-only concurrency lane from synchronize')
     const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
     assert.match(triageScript, /base_ref_changed/, 'pr-triage-labels.yml must durably reject approvals predating base_ref_changed')
     assert.match(triageScript, /planPrAreaLabelDiff\(\{[^}]*\btitle:[^}]*\bheadRef:/u, 'pr-triage-labels.yml must pass title and headRef into planPrAreaLabelDiff')
+    assert.match(triageScript, /wasLabelAutoApplied/u, 'pr-triage-labels.yml must verify label provenance before replacing an existing type label on title edit')
     assert.equal(triageWf.jobs['pr-merge-guard'], undefined, 'pr-merge-guard must live in its own workflow file')
 
     // Isolated pr-merge-guard.yml: no issue_comment/pull_request_review triggers, handles all milestone lifecycle events (including deleted), distinct job vs status context names.
@@ -2612,9 +2614,10 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     assert.ok(groupExpr, 'pr-triage-labels.yml must define concurrency.group')
 
     // Structural consistency: concurrency.group's active condition clause must stay identical to
-    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift.
+    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift,
+    // while retarget and title-only edits remain strict subsets in their own isolated lanes.
     const normalizedTriageGroup = normalizeGithubExpr(groupExpr)
-    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
+    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| (.+?) && format\('pr-triage-title-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
     assert.ok(triageGroupMatch, `pr-triage-labels.yml concurrency.group structure changed unexpectedly: ${normalizedTriageGroup}`)
     assert.equal(
       triageGroupMatch[1],
@@ -2623,6 +2626,11 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     )
     assert.equal(
       triageGroupMatch[2],
+      "(github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.body == null && github.event.changes.title != null)",
+      'pr-triage-labels.yml concurrency.group title-only clause must stay a strict subset of jobs.sync-labels.if',
+    )
+    assert.equal(
+      triageGroupMatch[3],
       normalizeGithubExpr(jobIf),
       'pr-triage-labels.yml concurrency.group active clause must match jobs.sync-labels.if after whitespace normalization',
     )
@@ -2757,10 +2765,15 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' } } },
       }, 'pr-triage-labels-42'],
-      ['open PR title edit', {
+      ['open PR title-only edit uses dedicated title lane', {
         run_id: '207b',
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' } } },
+      }, 'pr-triage-title-42'],
+      ['open PR edited with both title and body changes stays serialized with body/opened lane', {
+        run_id: '207c',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' }, body: { from: 'old' } } },
       }, 'pr-triage-labels-42'],
       ['open PR base retarget uses dedicated retarget lane', {
         run_id: '208',
@@ -2771,6 +2784,11 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         run_id: '209',
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' }, base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
+      ['open PR edited with both title and base changes routes to retarget lane', {
+        run_id: '210',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' }, base: { ref: { from: 'main' } } } },
       }, 'pr-triage-retarget-42'],
     ]) {
       const res = evalCase(github)

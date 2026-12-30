@@ -46,7 +46,7 @@ export const PR_AREA_LABELS = Object.freeze([
   'area/docs',
 ])
 
-const TYPE_PREFIX_MAP = Object.freeze({
+const TYPE_PREFIX_MAP = Object.freeze(Object.assign(Object.create(null), {
   fix: 'bug',
   bug: 'bug',
   bugfix: 'bug',
@@ -63,7 +63,12 @@ const TYPE_PREFIX_MAP = Object.freeze({
   ci: 'ci',
   build: 'ci',
   chore: 'chore',
-})
+}))
+
+function lookupTypePrefix(rawPrefix) {
+  const key = String(rawPrefix || '').toLowerCase()
+  return Object.hasOwn(TYPE_PREFIX_MAP, key) ? TYPE_PREFIX_MAP[key] : null
+}
 
 const GENERATED_OR_LOCK_RE =
   /^(?:ds-bot\/(?:client\.js|link\.js|office\.js|assets\/deep-view-rich\.js|src\/shared\/release-notes-generated\.js)|(?:.*\/)?(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock))$/u
@@ -108,6 +113,19 @@ export function stripNonProse(text) {
 export function unwrapInline(raw) {
   let s = String(raw || '').trim()
   for (let i = 0; i < 4; i += 1) {
+    const leadingUnwrapped = s
+      .replace(/^\*\*\*([^\n*]+?)\*\*\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^\*\*([^\n*]+?)\*\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^\*([^\n*]+?)\*(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^___([^\n_]+?)___(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^__([^\n_]+?)__(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^_([^\n_]+?)_(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .replace(/^`([^\n`]+?)`(?=$|[\s(（@·|.,;:!?/—–\-，。：；！、])/u, '$1')
+      .trim()
+    if (leadingUnwrapped !== s) {
+      s = leadingUnwrapped
+      continue
+    }
     const next = s
       .replace(/^(?:\*\*|__|[*_`])/, '')
       .replace(/(?:\*\*|__|[*_`])$/, '')
@@ -118,17 +136,26 @@ export function unwrapInline(raw) {
   return s
 }
 
-const KNOWN_AGENT_ANCHORED_RE = Object.freeze([
-  [/^(?:antigravity|agy)(?=$|[\s(（@·|.,;:!/—–-])/i, 'antigravity'],
-  [/^claude[\s_-]*code(?=$|[\s(（@·|.,;:!/—–-])/i, 'claude-code'],
-  [/^codex(?=$|[\s(（@·|.,;:!/—–-])/i, 'codex'],
-  [/^devin(?=$|[\s(（@·|.,;:!/—–-])/i, 'devin'],
-  [/^ds[\s_-]*bot(?=$|[\s(（@·|.,;:!/—–-])/i, 'dsbot'],
-])
+const AGENT_BOUNDARY = '(?=$|[\\s(（@·|.,;:!/—–\\-，。：；！、])'
+const AGENT_STRICT_BOUNDARY = '(?=$|[ \\t]*(?:[(（@·|—–/,，:：;；]|-[ \\t]+))'
 
-export function matchKnownAgent(text) {
+function buildKnownAgentPatterns(boundary) {
+  return Object.freeze([
+    [new RegExp(`^(?:google\\s+)?(?:antigravity|agy)${boundary}`, 'i'), 'antigravity'],
+    [new RegExp(`^(?:anthropic\\s+)?claude[\\s_-]*code${boundary}`, 'i'), 'claude-code'],
+    [new RegExp(`^(?:openai\\s+)?codex${boundary}`, 'i'), 'codex'],
+    [new RegExp(`^(?:cognition\\s+)?devin${boundary}`, 'i'), 'devin'],
+    [new RegExp(`^ds[\\s_-]*bot${boundary}`, 'i'), 'dsbot'],
+  ])
+}
+
+const KNOWN_AGENT_ANCHORED_RE = buildKnownAgentPatterns(AGENT_BOUNDARY)
+const KNOWN_AGENT_STRICT_RE = buildKnownAgentPatterns(AGENT_STRICT_BOUNDARY)
+
+export function matchKnownAgent(text, { strictDelimiter = false } = {}) {
   const s = String(text || '').trim()
-  for (const [pattern, slug] of KNOWN_AGENT_ANCHORED_RE) {
+  const patterns = strictDelimiter ? KNOWN_AGENT_STRICT_RE : KNOWN_AGENT_ANCHORED_RE
+  for (const [pattern, slug] of patterns) {
     if (pattern.test(s)) return slug
   }
   return null
@@ -143,7 +170,7 @@ function classifyAgentValue(raw, { bulleted = false } = {}) {
   if (/^(?:none|n\/a|human|manual|无)$/i.test(primary) || /^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) {
     return { kind: 'human' }
   }
-  const known = matchKnownAgent(primary)
+  const known = matchKnownAgent(primary, { strictDelimiter: bulleted })
   if (known) return { kind: 'known', slug: known }
   if (bulleted) return { kind: 'empty' }
   return { kind: 'other', slug: 'other' }
@@ -158,6 +185,7 @@ export function parseAgentLine(text) {
   const prose = stripNonProse(text)
   const re = /^[ ]{0,3}([-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
   let plainHuman = false
+  let plainKnown = null
   let plainOther = null
   let bulletHuman = false
   let bulletKnown = null
@@ -169,9 +197,9 @@ export function parseAgentLine(text) {
     if (!bulleted) {
       if (classified.kind === 'human') {
         plainHuman = true
-      } else if (classified.kind === 'known') {
-        return classified.slug
-      } else if (!plainOther) {
+      } else if (classified.kind === 'known' && !plainKnown) {
+        plainKnown = classified.slug
+      } else if (classified.kind === 'other' && !plainOther) {
         plainOther = classified.slug
       }
     } else if (classified.kind === 'human') {
@@ -182,6 +210,7 @@ export function parseAgentLine(text) {
   }
 
   if (plainHuman) return null
+  if (plainKnown) return plainKnown
   if (plainOther) return plainOther
   if (bulletHuman) return null
   return bulletKnown
@@ -248,9 +277,22 @@ export function parseReviewComment(text) {
 const CONVENTIONAL_TITLE_RE =
   /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*(?::\s+|：\s*)\S/i
 
+const SEMVER_TOKEN = 'v?\\d+\\.\\d+\\.\\d+(?:-[0-9a-z.-]+)?(?=$|[\\s:：(（.,;!?—–/-])'
+const RELEASE_TITLE_RE = new RegExp(
+  `^(?:release(?:\\([^)]*\\))?!?\\s*[:：]|release(?:\\s+|\\/)${SEMVER_TOKEN}|chore\\(release\\)!?\\s*[:：]\\s*(?:(?:(?:cut|bump|prepare|publish|tag|release)(?:\\s+(?:version(?:\\s+to)?|release))?|发版|发布)\\s+)?${SEMVER_TOKEN}|chore\\(merge-main\\)!?\\s*[:：])`,
+  'i',
+)
+const REVERT_TITLE_RE = /^(?:revert(?:\([^)]*\))?!?\s*[:：]|revert\s+["'“‘])/i
+
+function isExcludedTriageTitle(cleanTitle) {
+  return RELEASE_TITLE_RE.test(cleanTitle) || REVERT_TITLE_RE.test(cleanTitle)
+}
+
 function isReleaseOrBackmergeRef(cleanRef) {
   return (
-    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
+    /^main$/i.test(cleanRef) ||
+    /^(?:(?:chore|hotfix)\/)?release(?:[/-]v?\d+\.\d+\.\d+(?:[./-]|$)|$)/i.test(cleanRef) ||
+    /^(?:chore\/)?merge-main(?:[/-]|$)/i.test(cleanRef) ||
     /^revert(?:[/-]|$)/i.test(cleanRef)
   )
 }
@@ -258,36 +300,50 @@ function isReleaseOrBackmergeRef(cleanRef) {
 export function isExcludedTriagePr({ title = '', headRef = '' } = {}) {
   const cleanTitle = String(title || '').trim()
   const cleanRef = String(headRef || '').trim()
-  if (
-    /^(?:release|revert)(?:[\s:(：]|$)/i.test(cleanTitle) ||
-    /^chore\((?:release|merge-main)\)!?\s*(?::|：)/i.test(cleanTitle)
-  ) {
+  if (isExcludedTriageTitle(cleanTitle)) {
     return true
   }
   if (!isReleaseOrBackmergeRef(cleanRef)) return false
   const titleMatch = CONVENTIONAL_TITLE_RE.exec(cleanTitle)
   if (titleMatch) {
     const rawPrefix = titleMatch[1].toLowerCase()
-    const mapped = TYPE_PREFIX_MAP[rawPrefix]
+    const mapped = lookupTypePrefix(rawPrefix)
     if (mapped && rawPrefix !== 'chore') return false
   }
   return true
 }
 
+function inferPrTypeLabelFromTitle(title = '') {
+  const cleanTitle = String(title || '').trim()
+  if (isExcludedTriageTitle(cleanTitle)) return null
+  const titleMatch = CONVENTIONAL_TITLE_RE.exec(cleanTitle)
+  if (!titleMatch) return null
+  return lookupTypePrefix(titleMatch[1])
+}
+
 export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
   if (isExcludedTriagePr({ title, headRef })) return null
-  const cleanTitle = String(title || '').trim()
+  const fromTitle = inferPrTypeLabelFromTitle(title)
+  if (fromTitle) return fromTitle
   const cleanRef = String(headRef || '').trim()
-  const titleMatch = CONVENTIONAL_TITLE_RE.exec(cleanTitle)
-  if (titleMatch) {
-    const mapped = TYPE_PREFIX_MAP[titleMatch[1].toLowerCase()]
-    if (mapped) return mapped
-  }
   const refMatch = /^([a-z][a-z0-9-]*)\//i.exec(cleanRef)
   if (refMatch) {
-    return TYPE_PREFIX_MAP[refMatch[1].toLowerCase()] || null
+    return lookupTypePrefix(refMatch[1])
   }
   return null
+}
+
+const AUTO_LABEL_ACTORS = new Set(['github-actions[bot]'])
+
+export function wasLabelAutoApplied(issueEvents = [], labelName = '') {
+  const target = String(labelName || '').trim()
+  if (!target || !Array.isArray(issueEvents)) return false
+  for (let i = issueEvents.length - 1; i >= 0; i -= 1) {
+    const ev = issueEvents[i]
+    if (ev?.event !== 'labeled' || ev?.label?.name !== target) continue
+    return AUTO_LABEL_ACTORS.has(String(ev?.actor?.login || ''))
+  }
+  return false
 }
 
 export function planPrTypeLabelDiff({
@@ -297,6 +353,7 @@ export function planPrTypeLabelDiff({
   headRef = '',
   action = 'opened',
   isTrustedAuthor = false,
+  existingTypeAutoApplied = false,
 } = {}) {
   const currentSet = new Set(currentLabels)
   const existingTypes = PR_TYPE_LABELS.filter((label) => currentSet.has(label))
@@ -311,14 +368,28 @@ export function planPrTypeLabelDiff({
     if (existingTypes.length === 0) {
       return nextLabel ? { toAdd: [nextLabel], toRemove: [] } : { toAdd: [], toRemove: [] }
     }
-    if (!isTrustedAuthor || existingTypes.length !== 1 || prevTitle == null || !nextLabel) {
+    if (
+      !isTrustedAuthor ||
+      !existingTypeAutoApplied ||
+      existingTypes.length !== 1 ||
+      prevTitle == null ||
+      isExcludedTriagePr({ title, headRef }) ||
+      isExcludedTriagePr({ title: prevTitle, headRef })
+    ) {
       return { toAdd: [], toRemove: [] }
     }
-    const prevInferred = inferPrTypeLabel({ title: prevTitle, headRef })
-    // Only replace an existing type label on title edit when it matches what the previous
-    // title would have inferred, so manual maintainer overrides are never overwritten.
-    if (prevInferred === existingTypes[0] && nextLabel !== existingTypes[0]) {
-      return { toAdd: [nextLabel], toRemove: [existingTypes[0]] }
+    // Only replace an existing type label on title edit when provenance confirms automation applied
+    // it AND both the previous and new titles carry explicit Conventional Commit prefixes (never
+    // branch-prefix fallbacks), so manual maintainer labels are never overwritten.
+    const prevTitleInferred = inferPrTypeLabelFromTitle(prevTitle)
+    const nextTitleInferred = inferPrTypeLabelFromTitle(title)
+    if (
+      prevTitleInferred &&
+      nextTitleInferred &&
+      prevTitleInferred === existingTypes[0] &&
+      nextTitleInferred !== existingTypes[0]
+    ) {
+      return { toAdd: [nextTitleInferred], toRemove: [existingTypes[0]] }
     }
   }
 
@@ -343,7 +414,10 @@ function expandEntryPaths(entry) {
 }
 
 function classifySourcePath(p) {
-  if (/^(?:ds-bot\/src\/host\/(?:browser\/|browser\.js$|browser-plugins\.js$)|ds-bot\/web-search\.js$|browser-plugins\/)/u.test(p)) {
+  if (/^(?:docs\/|(?:[^/]+\/)?README(?:\.[a-zA-Z0-9_-]+)*\.md$|CONTRIBUTING(?:\.[a-zA-Z_-]+)?\.md$|(?:AGENTS|SECURITY_MODEL|CHANGELOG)\.md$|(?:NOTICE|LICENSE)$|\.agents\/skills\/.*\.md$)/u.test(p)) {
+    return 'area/docs'
+  }
+  if (/^(?:ds-bot\/src\/host\/(?:browser\/|browser\.js$|browser-plugins\.js$)|ds-bot\/web-(?:search|fetch)\.js$|browser-plugins\/)/u.test(p)) {
     return 'area/browser'
   }
   if (/^ds-bot\/src\/host\/(?:groups|group-search|mentions|room-message|room-reports)\.js$/u.test(p)) {
@@ -355,13 +429,10 @@ function classifySourcePath(p) {
   if (/^(?:\.github\/|scripts\/|ds-bot\/scripts\/|ds-bot\/dev\/|docker\/|docker-compose.*\.ya?ml$|\.dockerignore$|\.oxlintrc|\.editorconfig$|start\.|app\/(?:scripts\/|electron-builder))/u.test(p)) {
     return 'area/build'
   }
-  if (/^(?:docs\/|(?:README|CONTRIBUTING)(?:\.[a-zA-Z_-]+)?\.md$|(?:AGENTS|SECURITY_MODEL|CHANGELOG)\.md$|(?:NOTICE|LICENSE)$|\.agents\/skills\/.*\.md$)/u.test(p)) {
-    return 'area/docs'
-  }
   if (/^(?:ds-bot\/src\/(?:client|deep-view|office)\/|mobile\/|link\/|app\/)/u.test(p)) {
     return 'area/client'
   }
-  if (/^(?:ds-bot\/index\.js$|ds-bot\/src\/(?:host|shared)\/|cloud-auth\/|telemetry\/)/u.test(p)) {
+  if (/^(?:ds-bot\/(?:index|plugin|code-mode)\.js$|ds-bot\/bin\/|ds-bot\/src\/(?:host|shared)\/|cloud-auth\/|telemetry\/)/u.test(p)) {
     return 'area/host'
   }
   return null
@@ -370,14 +441,14 @@ function classifySourcePath(p) {
 function classifyTestPath(p) {
   if (/^(?:mobile|link|app)\//u.test(p)) return 'area/client'
   if (/^(?:cloud-auth|telemetry)\//u.test(p)) return 'area/host'
-  if (/^ds-bot\/test\/(?:browser\/|[^/]*(?:browser|web-search))/u.test(p)) return 'area/browser'
+  if (/^ds-bot\/test\/(?:browser\/|[^/]*(?:browser|web-search|web-fetch))/u.test(p)) return 'area/browser'
   if (/^ds-bot\/test\/[^/]*(?:group|mention|room-)/u.test(p)) return 'area/group'
   if (/^ds-bot\/test\/[^/]*(?:memory|parts|chat-index|context-|compactor)/u.test(p)) return 'area/memory'
-  if (/^ds-bot\/test\/(?:ci-workflows|release-milestone|pr-triage-labels|build-|package|scan|pr-hygiene|repo-invariants|alpha-version)/u.test(p)) {
+  if (/^ds-bot\/test\/(?:ci-workflows|release-milestone|release-auto-fixes|pr-triage-labels|pure-base-sync|issue-housekeeping|start-script|run-node-tests|test-changed|test-files-layout|build-|package|scan|pr-hygiene|repo-invariants|alpha-version)/u.test(p)) {
     return 'area/build'
   }
   if (/^ds-bot\/test\/docs-hygiene/u.test(p)) return 'area/docs'
-  if (/^ds-bot\/test\/(?:ui-|composer-slot|style-debt|client-|deep-view|office-|i18n|avatar-motion|markdown|fold|theme)/u.test(p)) {
+  if (/^ds-bot\/test\/(?:ui-|composer-slot|style-debt|client-|link-bundle|deep-view|office(?:\.test\.|-(?!skills))|read-page|i18n|avatar-motion|markdown|fold|theme)/u.test(p)) {
     return 'area/client'
   }
   if (/^ds-bot\/test\//u.test(p)) return 'area/host'
