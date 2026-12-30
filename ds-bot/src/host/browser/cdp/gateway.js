@@ -205,10 +205,30 @@ export class CdpGateway extends EventEmitter {
       )
     }
     const inflight = this.#attachingPages.get(targetId)
-    if (inflight) return inflight
+    if (inflight) {
+      const rec = await inflight
+      if (!this.#pageSessions.has(targetId)) {
+        throw new BrowserEngineError(
+          BROWSER_ERROR_CODES.TARGET_CLOSED,
+          `Target ${targetId} closed during session setup.`,
+          { retryability: 'transient' },
+        )
+      }
+      return rec
+    }
     const existing = this.#pageSessions.get(targetId)
     if (existing) {
-      if (existing._setupPromise) return existing._setupPromise
+      if (existing._setupPromise) {
+        const rec = await existing._setupPromise
+        if (!this.#pageSessions.has(targetId)) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.TARGET_CLOSED,
+            `Target ${targetId} closed during session setup.`,
+            { retryability: 'transient' },
+          )
+        }
+        return rec
+      }
       if (this.#transport.isSessionFresh(existing.sessionId, 60_000) || this.#openDialogs.has(targetId)) {
         return existing
       }
@@ -230,7 +250,8 @@ export class CdpGateway extends EventEmitter {
       }).catch(() => {})
     }
 
-    const run = (async () => {
+    let run
+    run = (async () => {
       if (this.#destroyedTargets.has(targetId)) {
         throw new BrowserEngineError(
           BROWSER_ERROR_CODES.TARGET_CLOSED,
@@ -265,7 +286,14 @@ export class CdpGateway extends EventEmitter {
             timeoutMs: SESSION_SETUP_WAIT_MS,
           }).catch(() => {})
         }
-        if (raced._setupPromise) return raced._setupPromise
+        if (raced._setupPromise) await raced._setupPromise
+        if (!this.#pageSessions.has(targetId)) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.TARGET_CLOSED,
+            `Target ${targetId} closed during session setup.`,
+            { retryability: 'transient' },
+          )
+        }
         return raced
       }
       const record = {
@@ -278,37 +306,42 @@ export class CdpGateway extends EventEmitter {
         mainFrameId: null,
         frames: new Map(),
         childSessions: new Map(),
+        _setupPromise: run,
       }
       this.#pageSessions.set(targetId, record)
       this.#sessionToTarget.set(sessionId, targetId)
 
-      // Enable Page, DOM, Network (for write/popup observation), and OOPIF iframe auto-attach.
-      // Explicitly NEVER send Runtime.enable on the main world!
-      await Promise.all([
-        this.#transport.send('Page.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-        this.#transport.send('DOM.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-        this.#transport.send('Network.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-        this.#transport.send('Target.setAutoAttach', {
-          autoAttach: true,
-          waitForDebuggerOnStart: true,
-          flatten: true,
-          filter: [{}],
-        }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-      ])
+      try {
+        // Enable Page, DOM, Network (for write/popup observation), and OOPIF iframe auto-attach.
+        // Explicitly NEVER send Runtime.enable on the main world!
+        await Promise.all([
+          this.#transport.send('Page.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+          this.#transport.send('DOM.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+          this.#transport.send('Network.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+          this.#transport.send('Target.setAutoAttach', {
+            autoAttach: true,
+            waitForDebuggerOnStart: true,
+            flatten: true,
+            filter: [{}],
+          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+        ])
 
-      await this.refreshFrameTree(targetId).catch(() => {})
-      if (typeof this.#onNavigationGuard === 'function') {
-        try {
-          await this.#onNavigationGuard(record, sessionId)
-        } catch (guardErr) {
-          this.#cleanupTarget(targetId)
-          await this.#transport.send('Target.detachFromTarget', { sessionId }, {
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {})
-          throw guardErr
+        await this.refreshFrameTree(targetId).catch(() => {})
+        if (typeof this.#onNavigationGuard === 'function') {
+          try {
+            await this.#onNavigationGuard(record, sessionId)
+          } catch (guardErr) {
+            this.#cleanupTarget(targetId)
+            await this.#transport.send('Target.detachFromTarget', { sessionId }, {
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {})
+            throw guardErr
+          }
         }
+        return record
+      } finally {
+        if (record._setupPromise === run) record._setupPromise = null
       }
-      return record
     })()
 
     this.#attachingPages.set(targetId, run)
@@ -397,8 +430,31 @@ export class CdpGateway extends EventEmitter {
     let resolvedTargetId = targetId ?? (sessionId ? this.#sessionToTarget.get(sessionId) : undefined)
     if (!resolvedSessionId && resolvedTargetId) {
       let record = this.#pageSessions.get(resolvedTargetId)
-      if (!record) record = await this.attachPage(resolvedTargetId)
+      if (!record) {
+        record = await this.attachPage(resolvedTargetId)
+      } else if (record._setupPromise) {
+        record = await record._setupPromise
+        if (!this.#pageSessions.has(resolvedTargetId)) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.TARGET_CLOSED,
+            `Target ${resolvedTargetId} closed during session setup.`,
+            { retryability: 'transient' },
+          )
+        }
+      }
       resolvedSessionId = record.sessionId
+    } else if (resolvedTargetId && !isBrowserLevelMethod(method)) {
+      const record = this.#pageSessions.get(resolvedTargetId)
+      if (record?._setupPromise) {
+        await record._setupPromise
+        if (!this.#pageSessions.has(resolvedTargetId)) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.TARGET_CLOSED,
+            `Target ${resolvedTargetId} closed during session setup.`,
+            { retryability: 'transient' },
+          )
+        }
+      }
     }
 
     // Dialog-open allowlist: never hang renderer commands behind an open JS dialog.
@@ -1062,9 +1118,10 @@ export class CdpGateway extends EventEmitter {
           // listeners (request/requestfailed/download) are wired before the first byte leaves.
           this.emit('pageAttached', { info, record })
 
-          // IMPORTANT: Pipeline all domain enables + navigation guard + Runtime.runIfWaitingForDebugger
-          // in the same synchronous tick (never await renderer-side Page.enable/DOM.enable before
-          // Runtime.runIfWaitingForDebugger, or Chromium's DevToolsThrottle deadlocks waiting for resume!).
+          // Start domain enables without awaiting them before Runtime.runIfWaitingForDebugger
+          // (avoiding DevToolsThrottle deadlock when renderer-side enables wait on resume), but
+          // ALWAYS await the mandatory #onNavigationGuard BEFORE sending Runtime.runIfWaitingForDebugger
+          // so a paused target is never resumed unguarded if guard setup fails.
           const setupPromise = (async () => {
             const cmds = [
               this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
@@ -1077,26 +1134,26 @@ export class CdpGateway extends EventEmitter {
                 filter: [{}],
               }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
             ]
-            let guardFailed = false
-            const abortUnguardedPage = () => {
-              if (guardFailed) return
-              guardFailed = true
-              this.#cleanupTarget(info.targetId)
-              void this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
-                timeoutMs: SESSION_SETUP_WAIT_MS,
-              }).catch(() => {})
-              void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-                timeoutMs: SESSION_SETUP_WAIT_MS,
-              }).catch(() => {})
-            }
             if (typeof this.#onNavigationGuard === 'function') {
-              cmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { abortUnguardedPage() }))
+              try {
+                await this.#onNavigationGuard(record, childSessionId)
+              } catch {
+                this.#cleanupTarget(info.targetId)
+                await Promise.all([
+                  this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+                    timeoutMs: SESSION_SETUP_WAIT_MS,
+                  }).catch(() => {}),
+                  this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+                    timeoutMs: SESSION_SETUP_WAIT_MS,
+                  }).catch(() => {}),
+                ])
+                return record
+              }
             }
             if (waiting) {
               cmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
             }
             await Promise.all(cmds)
-            if (guardFailed) return record
             if (!waiting && this.#pageSessions.get(info.targetId) === record) {
               await this.refreshFrameTree(info.targetId).catch(() => {})
               const hasNonBlankPending = typeof info.pendingUrl === 'string'
@@ -1136,39 +1193,42 @@ export class CdpGateway extends EventEmitter {
           type: info.type,
           url: info.url || '',
         })
-        // Pipeline nested-worker Target.setAutoAttach + guard setup + resume in strict order;
-        // fail-closed by preemptively terminating and detaching the worker immediately on guard failure.
+        // Await nested-worker Target.setAutoAttach and the mandatory worker guard while the
+        // worker stays paused. Only send Runtime.runIfWaitingForDebugger if the guard succeeds;
+        // on failure, terminate and detach immediately without ever resuming the worker.
         let workerGuardFailed = false
-        const abortUnguardedWorker = () => {
-          if (workerGuardFailed) return
+        try {
+          await Promise.all([
+            this.#transport.send('Target.setAutoAttach', {
+              autoAttach: true,
+              waitForDebuggerOnStart: true,
+              flatten: true,
+              filter: [{}],
+            }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+            this.#onWorkerGuard(info, childSessionId),
+          ])
+        } catch {
           workerGuardFailed = true
-          this.#workerSessions.delete(childSessionId)
-          void this.#transport.send('Runtime.terminateExecution', {}, {
-            sessionId: childSessionId,
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {})
-          void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {})
         }
-        const workerCmds = [
-          this.#transport.send('Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: true,
-            flatten: true,
-            filter: [{}],
-          }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-          this.#onWorkerGuard(info, childSessionId).catch(() => { abortUnguardedWorker() }),
-        ]
-        if (waiting) {
-          workerCmds.push(
-            this.#transport.send('Runtime.runIfWaitingForDebugger', {}, {
+        if (workerGuardFailed) {
+          this.#workerSessions.delete(childSessionId)
+          await Promise.all([
+            this.#transport.send('Runtime.terminateExecution', {}, {
               sessionId: childSessionId,
               timeoutMs: SESSION_SETUP_WAIT_MS,
             }).catch(() => {}),
-          )
+            this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}),
+          ])
+          return
         }
-        await Promise.all(workerCmds)
+        if (waiting) {
+          await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, {
+            sessionId: childSessionId,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+        }
         return
       }
       await resumeAndDetach()
@@ -1204,7 +1264,9 @@ export class CdpGateway extends EventEmitter {
     }
     markFrameAsOopif(childInfo.frameId)
 
-    // Pipeline setup commands + Runtime.runIfWaitingForDebugger together so paused OOPIFs never deadlock.
+    // Start domain enables without awaiting them before resume, but ALWAYS await mandatory
+    // #onNavigationGuard BEFORE sending Runtime.runIfWaitingForDebugger so an unguarded paused
+    // OOPIF is never resumed if guard installation fails.
     const oopifCmds = [
       this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
       this.#transport.send('DOM.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
@@ -1216,24 +1278,28 @@ export class CdpGateway extends EventEmitter {
         filter: [{}],
       }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
     ]
-    let oopifGuardFailed = false
-    const abortUnguardedOopif = () => {
-      if (oopifGuardFailed) return
-      oopifGuardFailed = true
-      record.childSessions.delete(childSessionId)
-      this.#sessionToTarget.delete(childSessionId)
-      void this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-        timeoutMs: SESSION_SETUP_WAIT_MS,
-      }).catch(() => {})
-    }
     if (typeof this.#onNavigationGuard === 'function') {
-      oopifCmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => { abortUnguardedOopif() }))
+      try {
+        await this.#onNavigationGuard(record, childSessionId)
+      } catch {
+        record.childSessions.delete(childSessionId)
+        this.#sessionToTarget.delete(childSessionId)
+        await Promise.all([
+          this.#transport.send('Runtime.terminateExecution', {}, {
+            sessionId: childSessionId,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {}),
+          this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {}),
+        ])
+        return
+      }
     }
     if (waiting) {
       oopifCmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
     }
     await Promise.all(oopifCmds)
-    if (oopifGuardFailed) return
     const tree = await this.#transport.send('Page.getFrameTree', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => null)
     const oopifFrame = tree?.frameTree?.frame
     if (oopifFrame?.id) {

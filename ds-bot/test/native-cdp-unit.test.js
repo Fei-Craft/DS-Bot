@@ -897,10 +897,12 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
   assert.deepEqual(surfacedEvents, [{ targetId: created.targetId, isAgentCreated: true }])
   assert.equal(ctx.ledger.taskCreatedTargetIds().includes(created.targetId), true)
 
-  // 5. Deferred tab destroyed before Target.createTarget finishes must NEVER reappear as a phantom open tab.
+  // 5. Deferred tab destroyed before Target.createTarget finishes must fail closed and NEVER reappear as a phantom open tab.
+  let doomedTargetId = ''
   fakeTransport.send = async (method, params) => {
     if (method === 'Target.createTarget') {
       const targetId = `t-doomed-${++seq}`
+      doomedTargetId = targetId
       fakeTransport.emit('event', {
         method: 'Target.attachedToTarget',
         params: {
@@ -916,9 +918,13 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
     if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', loaderId: 'l1', url: 'about:blank' } } }
     return {}
   }
-  const doomed = await ctx.newPage('about:blank', { openedBy: 'agent', createdInTask: true })
-  assert.equal(doomed.isClosed(), true, 'tab destroyed before createTarget finished must stay closed')
-  assert.equal(ctx.pages().some(p => p.targetId === doomed.targetId), false, 'destroyed deferred tab must not enter context.pages()')
+  await assert.rejects(
+    () => ctx.newPage('about:blank', { openedBy: 'agent', createdInTask: true }),
+    err => err?.code === BROWSER_ERROR_CODES.TARGET_CLOSED,
+    'tab destroyed before createTarget/attachPage finished must reject with TARGET_CLOSED',
+  )
+  assert.ok(doomedTargetId.startsWith('t-doomed-'))
+  assert.equal(ctx.pages().some(p => p.targetId === doomedTargetId), false, 'destroyed deferred tab must not enter context.pages()')
 
   // 6. Explicit Target.targetDestroyed DOES mark page closed and remove it from context.pages().
   fakeTransport.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't1' } })
@@ -1570,11 +1576,11 @@ test('R9 regression: synchronous window.open WS guard, SW/CORS preflight verdict
     return { sb, popupWin }
   }
 
-  // 1a. pacOnly (!hasGuardProxy): synchronous window.open('about:blank') immediately guards popup.WebSocket,
+  // 1a. pacOnly JS WS guard: synchronous window.open('about:blank') immediately guards popup.WebSocket,
   // and SW HTML fallback fails closed.
   const pacNonce = 'r9-pac'
   const { sb: pacSb } = makeSandbox({ fetchBody: '<!doctype html>SW', onRawWs: () => { pacRawWs += 1 } })
-  runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce: pacNonce }), pacSb)
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, guardNonce: pacNonce }), pacSb)
   const openedPopup = pacSb.open('about:blank')
   assert.equal(openedPopup.WebSocket.__dsbGuarded, true, 'window.open popup must synchronously receive GuardedWebSocket')
   assert.equal(Object.keys(openedPopup.WebSocket).includes('__dsbGuarded'), false, '__dsbGuarded marker must be non-enumerable')
@@ -1600,7 +1606,7 @@ test('R9 regression: synchronous window.open WS guard, SW/CORS preflight verdict
   assert.equal(pacSwClosed, 1008, 'pacOnly must fail closed on non-token SW HTML response')
   assert.equal(pacRawWs, 0)
 
-  // 1b. hasGuardProxy=true: signed block token STILL closes 1008, while SW HTML response falls through to guardProxy.
+  // 1b. Signed block token closes 1008, SW HTML response fails closed (1008), and signed allow token opens real WS.
   const pwaNonce = 'r9-pwa'
   const { sb: pwaSb } = makeSandbox({
     fetchBody: (u) => {
@@ -1608,21 +1614,26 @@ test('R9 regression: synchronous window.open WS guard, SW/CORS preflight verdict
       const target = parsed.searchParams.get('u')
       const reqId = parsed.searchParams.get('r')
       if (target.includes('blocked-meta.example')) return computeWsGuardBlockToken(pwaNonce, target, reqId)
+      if (target.includes('allowed-chat.example')) return computeWsGuardToken(pwaNonce, target, reqId)
       return '<!doctype html><html>SW catch-all</html>'
     },
     onRawWs: () => { pwaRawWs += 1 },
   })
-  runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: true, guardNonce: pwaNonce }), pwaSb)
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, guardNonce: pwaNonce }), pwaSb)
   const explicitBlocked = await new Promise(resolve => {
     const ws = new pwaSb.WebSocket('ws://blocked-meta.example/ws')
     ws.onclose = e => resolve(e.code)
   })
-  assert.equal(explicitBlocked, 1008, 'signed block token must still close with 1008 under hasGuardProxy')
+  assert.equal(explicitBlocked, 1008, 'signed block token must close with 1008')
+  const swFallbackBlocked = await new Promise(resolve => {
+    const ws = new pwaSb.WebSocket('ws://unrecognized-sw.example/live')
+    ws.onclose = e => resolve(e.code)
+  })
+  assert.equal(swFallbackBlocked, 1008, 'unrecognized SW HTML response must fail closed with 1008 in pacOnly JS guard')
   assert.equal(pwaRawWs, 0)
-  // Legitimate SW catch-all HTML response under hasGuardProxy opens real WS (protected by IP-pinned guardProxy).
-  new pwaSb.WebSocket('ws://chat.example/live')
+  new pwaSb.WebSocket('ws://allowed-chat.example/live')
   await new Promise(resolve => setTimeout(resolve, 25))
-  assert.equal(pwaRawWs, 1, 'SW catch-all HTML response under hasGuardProxy must allow WS through IP-pinned guardProxy')
+  assert.equal(pwaRawWs, 1, 'signed allow token must open the underlying WebSocket')
 
   // 2. P2 #1 + P2 #2 + P2 #3: ActionDispatcher.navigate loaderId binding, Page.frameDetached cleanup, attachPage inflight await.
   const tr = new EventEmitter()
@@ -3167,4 +3178,150 @@ test('R20 regression: hasGuardProxy skips JS WS shim injection, GuardedWebSocket
   const closeInfo = await res.closedP
   assert.deepEqual({ ...closeInfo }, { code: 1000, reason: 'user-cancel', sameTarget: true, readyState: 3 })
   releasePreflight?.({ text: async () => '' })
+})
+
+test('R21 regression: attachPage _setupPromise serializes send() behind navigation guard, failed paused guards never resume target, and guardChildFrames re-guards post-navigation cross-origin iframes', async () => {
+  // 1. P1: Concurrent gateway.send() during attachPage() MUST await #onNavigationGuard before sending Page.navigate.
+  let releaseGuard = null
+  const order = []
+  const trOrder = new EventEmitter()
+  trOrder.closed = false
+  trOrder.isSessionFresh = () => true
+  trOrder.forgetSession = () => {}
+  trOrder.rejectSessionPending = () => {}
+  trOrder.send = async (method) => {
+    order.push(method)
+    if (method === 'Target.attachToTarget') return { sessionId: 's-order' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-ord', loaderId: 'L1', url: 'about:blank' }, childFrames: [] } }
+    return {}
+  }
+  const gwOrder = new CdpGateway(trOrder)
+  gwOrder.setNavigationGuard(async () => {
+    order.push('guard:start')
+    await new Promise(resolve => { releaseGuard = resolve })
+    order.push('guard:done')
+  })
+  const attachP = gwOrder.attachPage('t-order', { url: 'about:blank' })
+  // Yield until attachPage has registered record and entered #onNavigationGuard.
+  while (!releaseGuard) await new Promise(resolve => setTimeout(resolve, 2))
+  assert.ok(gwOrder.getPageRecord('t-order'), 'record is inserted during setup')
+  const navP = gwOrder.send('Page.navigate', { url: 'https://r21.example/' }, { targetId: 't-order' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(order.includes('Page.navigate'), false, 'Page.navigate must not dispatch before #onNavigationGuard resolves')
+  releaseGuard()
+  await Promise.all([attachP, navP])
+  assert.ok(order.indexOf('guard:done') < order.indexOf('Page.navigate'), 'guard:done must precede Page.navigate')
+
+  // 2. P1 + P2: Paused Page, OOPIF, and Worker targets with failing guards MUST NEVER receive Runtime.runIfWaitingForDebugger.
+  const sentFail = []
+  const trFail = new EventEmitter()
+  trFail.closed = false
+  trFail.isSessionFresh = () => true
+  trFail.forgetSession = () => {}
+  trFail.rejectSessionPending = () => {}
+  trFail.send = async (method, params, opts) => {
+    sentFail.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-parent' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-parent', loaderId: 'Lp', url: 'https://r21.example/' }, childFrames: [] } }
+    return {}
+  }
+  const gwFail = new CdpGateway(trFail)
+  await gwFail.attachPage('t-parent', { url: 'https://r21.example/' })
+  gwFail.setNavigationGuard(async () => { throw new Error('mandatory nav guard failed') })
+  gwFail.setWorkerGuard(async () => { throw new Error('mandatory worker guard failed') })
+
+  // 2a. Paused popup page
+  trFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-paused-page',
+      targetInfo: { targetId: 't-paused-page', type: 'page', url: 'https://evil.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  // 2b. Paused OOPIF iframe under t-parent
+  trFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-parent',
+    params: {
+      sessionId: 's-paused-oopif',
+      targetInfo: { targetId: 'f-paused-oopif', type: 'iframe', url: 'https://evil-frame.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  // 2c. Paused dedicated worker
+  trFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-parent',
+    params: {
+      sessionId: 's-paused-worker',
+      targetInfo: { targetId: 'w-paused', type: 'worker', url: 'https://evil.example/w.js' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const resumedSessions = sentFail.filter(c => c.method === 'Runtime.runIfWaitingForDebugger').map(c => c.sessionId)
+  assert.deepEqual(resumedSessions, [], 'failed guards on paused page/OOPIF/worker must NEVER send Runtime.runIfWaitingForDebugger')
+  assert.ok(sentFail.some(c => c.method === 'Target.closeTarget' && c.params?.targetId === 't-paused-page'))
+  assert.ok(sentFail.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-paused-page'))
+  assert.ok(sentFail.some(c => c.method === 'Runtime.terminateExecution' && c.sessionId === 's-paused-oopif'))
+  assert.ok(sentFail.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-paused-oopif'))
+  assert.ok(sentFail.some(c => c.method === 'Runtime.terminateExecution' && c.sessionId === 's-paused-worker'))
+  assert.ok(sentFail.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-paused-worker'))
+  assert.equal(gwFail.getPageRecord('t-paused-page'), null)
+  assert.equal(gwFail.getPageRecord('t-parent').childSessions.has('s-paused-oopif'), false)
+  assert.equal(gwFail.getWorkerSession('s-paused-worker'), null)
+
+  // 3. P2: guardChildFrames() must NOT cache cross-origin WindowProxy that initially threw SecurityError.
+  let crossOrigin = true
+  class ChildWs {
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  const childFrameWin = {
+    location: { protocol: 'about:', origin: 'null', href: 'about:blank' },
+    document: { baseURI: 'about:blank' },
+    CloseEvent: class CloseEvent { constructor(type, init) { this.type = type; Object.assign(this, init) } },
+    open: () => null,
+    length: 0,
+  }
+  let childWsRef = ChildWs
+  Object.defineProperty(childFrameWin, 'WebSocket', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (crossOrigin) throw new Error('SecurityError: Blocked a frame with origin')
+      return childWsRef
+    },
+    set(v) { childWsRef = v },
+  })
+  function FakeNode() {}
+  FakeNode.prototype.appendChild = function appendChild(x) { return x }
+  const sbFrames = {
+    WebSocket: ChildWs,
+    CloseEvent: childFrameWin.CloseEvent,
+    Response: class { async text() { return '' } },
+    Node: FakeNode,
+    URL,
+    DOMException,
+    location: { href: 'https://r21.example/', protocol: 'https:', origin: 'https://r21.example' },
+    fetch: async () => ({ text: async () => '' }),
+    setTimeout,
+    encodeURIComponent,
+    length: 1,
+    0: childFrameWin,
+  }
+  sbFrames.window = sbFrames
+  sbFrames.globalThis = sbFrames
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, guardNonce: 'r21-frames' }), sbFrames)
+  // Initial install ran while childFrameWin was cross-origin (threw SecurityError).
+  // Now navigate the iframe to same-origin / about:blank and trigger a DOM mutation:
+  crossOrigin = false
+  assert.equal(Boolean(childFrameWin.WebSocket.__dsbGuarded), false, 'not yet guarded before post-navigation trigger')
+  const parentNode = new sbFrames.Node()
+  parentNode.appendChild({})
+  assert.equal(childFrameWin.WebSocket.__dsbGuarded, true, 'post-navigation same-origin WindowProxy must be guarded on next guardChildFrames pass')
 })

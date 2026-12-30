@@ -1433,9 +1433,11 @@ test('session.open enforces URL safety policy and blocks HTTP redirects, DNS reb
   }
 
   // Page & Web Worker WebSockets + subresource DNS-rebind blocking + pinned-IP proxying.
+  // Under guardProxy (TCP CONNECT 403) Chromium closes blocked WebSockets with RFC 6455 1006
+  // (without wrapping native WebSocket); under pacOnly mode the JS preflight closes with 1008.
   await session.open(new URL('ws-check', fixture.url).href)
-  const wsSnapshot = await session.snapshotText({ waitFor: 'open / close:1008 / close:1008 / open|closed|closed / blocked / http:200', waitMs: 5000 })
-  assert.match(wsSnapshot, /open \/ close:1008 \/ close:1008 \/ open\|closed\|closed \/ blocked \/ http:200/)
+  const wsSnapshot = await session.snapshotText({ waitFor: 'open|closed|closed / blocked / http:200', waitMs: 5000 })
+  assert.match(wsSnapshot, /open \/ close:(?:1006|1008) \/ close:(?:1006|1008) \/ open\|closed\|closed \/ blocked \/ http:200/)
   assert.ok(flipCount >= 2, 'proxy performed its own DNS check and blocked the rebind')
   assert.ok(pinnedCount >= 1, 'non-loopback hostname routed cleanly via pinned guard proxy')
   assert.equal(fixture.counters.filter, 1, 'only pinned-ok reached the server; rebind-flip was blocked by proxy')

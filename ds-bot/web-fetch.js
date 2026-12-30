@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { WebError } from '@deepseek-ai/dsh-web'
 import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js'
 import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './src/host/browser/proxy.js'
-import { CdpTransport } from './src/host/browser/cdp/transport.js'
+import { CdpTransport, SESSION_SETUP_WAIT_MS } from './src/host/browser/cdp/transport.js'
 import { CdpGateway } from './src/host/browser/cdp/gateway.js'
 import { computeWsGuardBlockToken, computeWsGuardToken, createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
 
@@ -1324,7 +1324,6 @@ export function createNativeCdpBrowserFetch({
       const wsGuardScript = pacOnly
         ? createWsGuardInitScript({
             allowLoopback: Boolean(policy.initialPrivateLiteral),
-            hasGuardProxy: false,
             guardNonce: wsGuardNonce,
           })
         : null
@@ -1371,10 +1370,16 @@ export function createNativeCdpBrowserFetch({
       gateway.setNavigationGuard(async (_rec, sessionId) => {
         const cmds = []
         if (!browserFetchEnabled) {
-          cmds.push(transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId }).catch(() => {}))
+          const enableFetch = transport.send('Fetch.enable', {
+            patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+          cmds.push(pacOnly ? enableFetch : enableFetch.catch(() => {}))
         }
         if (wsGuardScript) {
-          cmds.push(transport.send('Page.addScriptToEvaluateOnNewDocument', { source: wsGuardScript }, { sessionId }).catch(() => {}))
+          const addScript = transport.send('Page.addScriptToEvaluateOnNewDocument', {
+            source: wsGuardScript,
+          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+          cmds.push(pacOnly ? addScript : addScript.catch(() => {}))
         }
         if (cmds.length > 0) await Promise.all(cmds)
       })
@@ -1396,18 +1401,22 @@ export function createNativeCdpBrowserFetch({
         })
         gateway.setWorkerGuard(async (_info, workerSessionId) => {
           const cmds = [
-            transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
-            transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }).catch(() => {}),
+            transport.send('Network.enable', {}, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+            transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
           ]
           if (!browserFetchEnabled) {
-            cmds.push(transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId: workerSessionId }).catch(() => {}))
+            cmds.push(transport.send('Fetch.enable', {
+              patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+            }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }))
           }
           await Promise.all(cmds)
         })
       }
 
       try {
-        await transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] })
+        await transport.send('Fetch.enable', {
+          patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+        }, { timeoutMs: SESSION_SETUP_WAIT_MS })
         browserFetchEnabled = true
       } catch {
         browserFetchEnabled = false

@@ -184,11 +184,9 @@ export function computeWsGuardBlockToken(guardNonce, targetWsUrl, reqId = '') {
 
 export function createWsGuardInitScript({
   allowLoopback = true,
-  hasGuardProxy = false,
   guardNonce = randomBytes(16).toString('hex'),
 } = {}) {
   const allowLoopbackLiteral = allowLoopback ? 'true' : 'false'
-  const hasGuardProxyLiteral = hasGuardProxy ? 'true' : 'false'
   const guardNonceLiteral = JSON.stringify(String(guardNonce || ''))
   return `(() => {
   const NativeWS = globalThis.WebSocket;
@@ -258,8 +256,6 @@ export function createWsGuardInitScript({
       ObjectDefineProperty(fn, '__dsbGuarded', { value: true });
     } catch {}
   };
-  const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? _bind.call(globalThis.addEventListener, globalThis) : null;
-  const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? _bind.call(globalThis.removeEventListener, globalThis) : null;
 
   const urlProtocol = getterOf(NativeURL.prototype, 'protocol');
   const urlHostname = getterOf(NativeURL.prototype, 'hostname');
@@ -302,13 +298,8 @@ export function createWsGuardInitScript({
     ? uncurry(EventTarget.prototype.removeEventListener) : null;
   const etDispatchEvent = typeof EventTarget === 'function' && EventTarget.prototype.dispatchEvent
     ? uncurry(EventTarget.prototype.dispatchEvent) : null;
-  const evIsTrusted = typeof Event === 'function' ? getterOf(Event.prototype, 'isTrusted') : null;
-  const cspEffDir = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'effectiveDirective') : null;
-  const cspViolDir = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'violatedDirective') : null;
-  const cspBlockedUri = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'blockedURI') : null;
 
   const ALLOW_LOOPBACK = ${allowLoopbackLiteral};
-  const HAS_GUARD_PROXY = ${hasGuardProxyLiteral};
   const GUARD_NONCE = ${guardNonceLiteral};
   let guardReqSeq = 0;
   const HEX = '0123456789abcdef';
@@ -580,62 +571,21 @@ export function createWsGuardInitScript({
     const expectedAllow = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
     const expectedBlock = 'block:' + sha256Hex(GUARD_NONCE + '|block|' + normalizedHref + '|' + reqId);
     const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref) + '&r=' + nativeEncodeURI(reqId);
-    let cspBlocked = false;
-    let onCspViolation = null;
-    if (HAS_GUARD_PROXY && NativeAddEventListener && NativeRemoveEventListener) {
-      onCspViolation = (ev) => {
-        const trusted = evIsTrusted ? evIsTrusted(ev) : (ev && ev.isTrusted === true);
-        if (!trusted) return;
-        const effDir = cspEffDir ? cspEffDir(ev) : ev.effectiveDirective;
-        const violDir = cspViolDir ? cspViolDir(ev) : ev.violatedDirective;
-        const blkUri = cspBlockedUri ? cspBlockedUri(ev) : ev.blockedURI;
-        const dir = NativeString(effDir || violDir || '');
-        const uri = NativeString(blkUri || '');
-        if (strIndexOf(dir, 'connect-src') !== -1 && (strIndexOf(uri, '${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
-          cspBlocked = true;
-        }
-      };
-      NativeAddEventListener('securitypolicyviolation', onCspViolation, true);
-    }
-    const clearCspListener = () => {
-      if (onCspViolation && NativeRemoveEventListener) {
-        NativeRemoveEventListener('securitypolicyviolation', onCspViolation, true);
-        onCspViolation = null;
-      }
-    };
 
     const guardReq = NativeFetch(guardUrl);
     const textPromise = promiseThen(guardReq, (r) => responseText(r));
     promiseThen(
       textPromise,
       (verdict) => {
-        clearCspListener();
         if (isClosedEarly()) return;
         if (verdict === expectedAllow) { onAllow(); return; }
         if (verdict === expectedBlock) { onBlock(); return; }
-        // Unrecognized body (e.g. a ServiceWorker PWA catch-all router intercepted WS_GUARD_PATH
-        // and returned HTML/404): when HAS_GUARD_PROXY is true, Chromium routes every non-loopback
-        // WebSocket tunnel through --proxy-server=guardProxy which enforces IP-pinned DNS metadata
-        // blocking at TCP connect time; in pacOnly mode (!HAS_GUARD_PROXY) always fail closed.
-        if (HAS_GUARD_PROXY) { onAllow(); return; }
+        // Always fail closed on unrecognized bodies (this init script is only injected in pacOnly mode).
         onBlock();
       },
       () => {
-        // Blink dispatches SecurityPolicyViolationEvent as a queued macrotask that can arrive
-        // right after fetch()'s rejection microtask; wait one short macrotask when guardProxy
-        // is active before deciding whether the failure was a trusted connect-src CSP block
-        // (protected at TCP connect time by --proxy-server=guardProxy).
-        const finishReject = () => {
-          clearCspListener();
-          if (isClosedEarly()) return;
-          if (HAS_GUARD_PROXY && cspBlocked) { onAllow(); return; }
-          onBlock();
-        };
-        if (HAS_GUARD_PROXY && !cspBlocked) {
-          nativeSetTimeout(finishReject, 15);
-          return;
-        }
-        finishReject();
+        if (isClosedEarly()) return;
+        onBlock();
       },
     );
   };
@@ -1034,7 +984,6 @@ export function createWsGuardInitScript({
         const winLengthGet = winLenDesc && typeof winLenDesc.get === 'function'
           ? uncurry(winLenDesc.get)
           : getterOf(getProtoOf(targetWin), 'length');
-        const seenChildFrames = typeof WeakSet === 'function' ? new WeakSet() : null;
         const guardChildFrames = () => {
           try {
             const len = winLengthGet ? winLengthGet(targetWin) : targetWin.length;
@@ -1043,8 +992,10 @@ export function createWsGuardInitScript({
                 try {
                   const child = targetWin[i];
                   if (!child || child === targetWin) continue;
-                  if (seenChildFrames && seenChildFrames.has(child)) continue;
-                  if (seenChildFrames) seenChildFrames.add(child);
+                  // Rely on installOnWindow's O(1) __dsbGuarded check on the active realm's
+                  // constructors instead of caching WindowProxy identities (which may initially
+                  // be cross-origin and later navigate to same-origin / about:blank, or reset
+                  // their inner Window via document.open()).
                   installOnWindow(child, false);
                 } catch {}
               }
@@ -1225,7 +1176,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
   // time without wrapping native WebSocket or hot DOM mutators.
   const needsJsWsGuard = !hasGuardProxy
   const guardNonce = needsJsWsGuard ? randomBytes(16).toString('hex') : ''
-  const wsGuardScript = needsJsWsGuard ? createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce }) : null
+  const wsGuardScript = needsJsWsGuard ? createWsGuardInitScript({ allowLoopback: true, guardNonce }) : null
   let browserFetchEnabled = false
 
   const isAllowed = async (rawUrl, { navigation = false } = {}) => {
