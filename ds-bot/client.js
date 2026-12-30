@@ -2118,6 +2118,26 @@ var init_zh = __esm({
       "Up to date": "已是最新版本",
       "Checked {time}": "检查于 {time}",
       "Could not check for updates.": "没能检查更新。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "没能检查更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "没能检查更新：代理连接失败，请检查代理设置。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "没能检查更新：连接 GitHub 超时，请检查网络或代理设置。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "没能检查更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "没能检查更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not download the update.": "没能下载更新。",
+      "Could not verify the downloaded update.": "下载的更新校验失败。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "没能下载更新：代理连接失败，请检查代理设置。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "没能下载更新：连接超时，请检查网络或代理设置。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "没能下载更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "没能下载更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not download the update: GitHub returned an error. Try again later.": "没能下载更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not roll back to {version}: {reason}": "未能回退到 {version}：{reason}",
+      "Could not roll back: {reason}": "未能回退版本：{reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub 请求频率受限，请稍后再试。",
+      "Proxy connection failed. Check your proxy settings.": "代理连接失败，请检查代理设置。",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "连接 GitHub 超时，请检查网络或代理设置。",
+      "Could not reach GitHub. Check your network or proxy settings.": "无法连接 GitHub，请检查网络或代理设置。",
+      "Package verification failed.": "安装包校验失败。",
+      "GitHub returned an error. Try again later.": "GitHub 服务暂时异常，请稍后再试。",
       "Update checks are off.": "已关闭更新检查。",
       "Automatic updates": "自动更新",
       "Update channel": "更新通道",
@@ -6495,6 +6515,26 @@ var init_ja = __esm({
       "Up to date": "最新バージョンです",
       "Checked {time}": "{time} に確認",
       "Could not check for updates.": "アップデートを確認できませんでした。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "アップデートを確認できませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "アップデートを確認できませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "アップデートを確認できませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not download the update.": "アップデートをダウンロードできませんでした。",
+      "Could not verify the downloaded update.": "ダウンロードしたアップデートの検証に失敗しました。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "アップデートをダウンロードできませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "アップデートをダウンロードできませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not download the update: GitHub returned an error. Try again later.": "アップデートをダウンロードできませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not roll back to {version}: {reason}": "{version} に戻せませんでした：{reason}",
+      "Could not roll back: {reason}": "バージョンを戻せませんでした：{reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Proxy connection failed. Check your proxy settings.": "プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Package verification failed.": "パッケージの検証に失敗しました。",
+      "GitHub returned an error. Try again later.": "GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
       "Update checks are off.": "アップデート確認はオフになっています。",
       "Automatic updates": "自動アップデート",
       "Update channel": "アップデートチャンネル",
@@ -11422,6 +11462,26 @@ var init_ko = __esm({
       "Up to date": "최신 버전입니다",
       "Checked {time}": "{time} 확인됨",
       "Could not check for updates.": "업데이트를 확인하지 못했습니다.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "업데이트를 확인하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "업데이트를 확인하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "업데이트를 확인하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update.": "업데이트를 다운로드하지 못했습니다.",
+      "Could not verify the downloaded update.": "다운로드한 업데이트를 검증하지 못했습니다.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "업데이트를 다운로드하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update: GitHub returned an error. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not roll back to {version}: {reason}": "{version}(으)로 되돌리지 못했습니다: {reason}",
+      "Could not roll back: {reason}": "버전을 되돌리지 못했습니다: {reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Proxy connection failed. Check your proxy settings.": "프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Package verification failed.": "패키지 검증에 실패했습니다.",
+      "GitHub returned an error. Try again later.": "GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
       "Update checks are off.": "업데이트 확인이 꺼져 있습니다.",
       "Automatic updates": "자동 업데이트",
       "Update channel": "업데이트 채널",
@@ -16356,6 +16416,26 @@ var init_es = __esm({
       "Up to date": "Actualizado",
       "Checked {time}": "Comprobado {time}",
       "Could not check for updates.": "No se pudo buscar actualizaciones.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "No se pudo buscar actualizaciones: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "No se pudo buscar actualizaciones: falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "No se pudo buscar actualizaciones: se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "No se pudo buscar actualizaciones: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "No se pudo buscar actualizaciones: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not download the update.": "No se pudo descargar la actualización.",
+      "Could not verify the downloaded update.": "No se pudo verificar la actualización descargada.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "No se pudo descargar la actualización: falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "No se pudo descargar la actualización: se agotó el tiempo de conexión. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "No se pudo descargar la actualización: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "No se pudo descargar la actualización: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not download the update: GitHub returned an error. Try again later.": "No se pudo descargar la actualización: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not roll back to {version}: {reason}": "No se pudo revertir a {version}: {reason}",
+      "Could not roll back: {reason}": "No se pudo revertir la versión: {reason}",
+      "GitHub rate limit reached. Try again later.": "Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Proxy connection failed. Check your proxy settings.": "Falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not reach GitHub. Check your network or proxy settings.": "No se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Package verification failed.": "Falló la verificación del paquete.",
+      "GitHub returned an error. Try again later.": "GitHub devolvió un error. Inténtalo más tarde.",
       "Update checks are off.": "La búsqueda de actualizaciones está desactivada.",
       "Automatic updates": "Actualizaciones automáticas",
       "Update channel": "Canal de actualización",
@@ -21252,6 +21332,26 @@ var init_fr = __esm({
       "Up to date": "À jour",
       "Checked {time}": "Vérifié {time}",
       "Could not check for updates.": "Impossible de vérifier les mises à jour.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Impossible de vérifier les mises à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Impossible de vérifier les mises à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Impossible de vérifier les mises à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not download the update.": "Impossible de télécharger la mise à jour.",
+      "Could not verify the downloaded update.": "Impossible de vérifier la mise à jour téléchargée.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Impossible de télécharger la mise à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : délai de connexion dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Impossible de télécharger la mise à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Impossible de télécharger la mise à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not roll back to {version}: {reason}": "Impossible de revenir à {version} : {reason}",
+      "Could not roll back: {reason}": "Impossible de revenir à une version antérieure : {reason}",
+      "GitHub rate limit reached. Try again later.": "Limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Proxy connection failed. Check your proxy settings.": "Échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not reach GitHub. Check your network or proxy settings.": "Impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Package verification failed.": "Échec de la vérification du paquet.",
+      "GitHub returned an error. Try again later.": "GitHub a renvoyé une erreur. Réessayez plus tard.",
       "Update checks are off.": "La vérification des mises à jour est désactivée.",
       "Automatic updates": "Mises à jour automatiques",
       "Update channel": "Canal de mise à jour",
@@ -26179,6 +26279,26 @@ var init_de = __esm({
       "Up to date": "Auf dem neuesten Stand",
       "Checked {time}": "Geprüft {time}",
       "Could not check for updates.": "Suche nach Updates fehlgeschlagen.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Suche nach Updates fehlgeschlagen: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not download the update.": "Update konnte nicht heruntergeladen werden.",
+      "Could not verify the downloaded update.": "Heruntergeladenes Update konnte nicht überprüft werden.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Update konnte nicht heruntergeladen werden: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: Zeitüberschreitung bei der Verbindung. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not roll back to {version}: {reason}": "Zurücksetzen auf {version} fehlgeschlagen: {reason}",
+      "Could not roll back: {reason}": "Version konnte nicht zurückgesetzt werden: {reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Proxy connection failed. Check your proxy settings.": "Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Package verification failed.": "Paketüberprüfung fehlgeschlagen.",
+      "GitHub returned an error. Try again later.": "GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
       "Update checks are off.": "Automatische Update-Prüfung ist deaktiviert.",
       "Automatic updates": "Automatische Updates",
       "Update channel": "Update-Kanal",
@@ -46624,8 +46744,11 @@ var BOT_BASE_TOKENS = `
 body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#f1f1f3;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#158d57;--bt-ok:var(--bt-green);--bt-star:#f29d1f;--bt-user:#ccdbff;--bt-user-ink:#141414;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
 body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#334272;--bt-user-ink:#f2f2f2;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-green:#57cb8d;--bt-star:#f1b047;--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 `;
+var MOTION_TOKENS = `--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")};--bt-spring-tap:${SPRING_TAP.duration}ms ${SPRING_TAP.easing};--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing};--bt-spring-shape:${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing};--bt-press-icon:.9;--bt-press:.96;--bt-press-wide:.988`;
 var SHELL_CSS = `${BOT_BASE_TOKENS}
-body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
+body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;${MOTION_TOKENS}}
+/* Form controls do not inherit the interface font by themselves. */
+:where(.bt-newchat,.bt-panel,.bt-menu,.bt-ui-dialog-mask) :where(button,input,textarea,select),:where(.bt-soft,.bt-send){font-family:inherit}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
@@ -46675,9 +46798,9 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
 .bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap}
 .bt-brand-whale{display:inline-flex;color:var(--bt-accent)}
-.bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,transform .12s ease}
+.bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-round:hover{background:var(--bt-hover)}
-.bt-round:active{transform:scale(.94)}
+.bt-round:active{scale:var(--bt-press-icon)}
 .bt-side-top .bt-round{width:30px;height:30px;border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
@@ -46847,7 +46970,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 
 /* Card frame & block rules (.bt-q*) now live canonically in DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS (ui/deep-view*.js). */
 
-.bt-newchat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
+.bt-newchat{font-family:var(--bt-font);flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
 .bt-to-wrap{position:relative;flex:none}
 .bt-to{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:48px;padding:6px calc(100% - 32px - min(550px,100% - 64px)) 6px 12px;border-bottom:1px solid var(--bt-line);font-size:14px;box-sizing:border-box}
 .bt-to-label{color:var(--bt-ink-2)}
@@ -46980,11 +47103,13 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-soft:hover{background:var(--bt-active)}
 .bt-time{display:block;text-align:center;font-size:12px;line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
-.bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
-.bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
+.bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;transition:${spring(SPRING_SLIDE, "width", "transform")}}
+/* A transition, not keyframes, and the same spring as the conversation's margin below: the two
+   edges move as one, and closing mid-open turns around where the panel stands. */
+@starting-style{.bt-panel{transform:translateX(100%)}}
+.bt-panel[data-leaving]{transform:translateX(100%);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
-@keyframes bt-pane-in{from{transform:translateX(100%)}}
-@media (prefers-reduced-motion:reduce){.bt-panel{animation:none;transition:none}.bt-panel[data-leaving]{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-panel{transition:none}}
 /* The conversation's right margin glides with the Bot panel on a critically damped
    spring (zero overshoot, issue 2412); the left margin is driven atomically with
    .bt-leftcol by TeamSidebar's spring so both stay locked. */
@@ -47151,7 +47276,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-back-in{from{translate:6px 0;scale:.8}}
 .bt-settings-scroll{flex:1;min-height:0;overflow-x:clip;overflow-y:auto;overflow-anchor:none;box-sizing:border-box;padding:4px 32px 32px;display:flex;flex-direction:column;gap:24px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--bt-ink) 18%,transparent) transparent}
 @media (prefers-reduced-motion:no-preference){
-  .bt-settings-page[data-move=in]>:not(.bt-us){animation:bt-page-in .16s ease-out backwards}
+  .bt-settings-page[data-move=in]>:not(.bt-us){animation:bt-page-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
   .bt-settings-page[data-move=out]>:not(.bt-us){animation:bt-page-out .16s ease-out backwards}
 }
 @keyframes bt-page-in{from{transform:translateX(12px)}}
@@ -47225,9 +47350,9 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>.bt-la-sec-head>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-la-sec-head:first-child>h3{font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
 .bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-20px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
 .bt-main-bots{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px}
-.bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),transform .14s cubic-bezier(.22,1,.36,1)}
+.bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),var(--bt-tap-scale-transition)}
 .bt-main-pill:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
-.bt-main-pill:active:not(:disabled){transform:scale(.96)}
+.bt-main-pill:active:not(:disabled){scale:var(--bt-press)}
 .bt-main-pill[aria-pressed=true]{border-color:color-mix(in srgb,var(--bt-accent) 65%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent);color:var(--bt-ink);font-weight:600}
 body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 20%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line-2))}
 .bt-main-pill[data-confirm]{animation:bt-main-confirm ${SPRING_POP.duration}ms ${SPRING_POP.easing},bt-main-confirm-ring .34s ease-out}
@@ -47610,7 +47735,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 @media (prefers-reduced-motion:reduce){.bt-plg-tile[data-fresh]::after,.bt-plg-tile[data-fresh] .bt-plg-icon,.bt-plg-tile[data-fresh] .bt-plg-btn-done,.bt-plg-stage[data-fresh]::after,.bt-plg-stage[data-fresh] .bt-plg-icon,.bt-plg-refresh[data-spinning] svg{animation:none}}
 @media(max-width:700px){.bt-browser-grant{flex-wrap:wrap}.bt-browser-grant-who{flex:1}.bt-browser-grant-meta{order:3;flex:1 0 100%}}
 .bt-set-paste{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
-.bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform .16s ease,color .16s ease}
+.bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform var(--bt-spring-tap),color .16s ease}
 .bt-collapse-chevron{transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
 .bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
@@ -47928,7 +48053,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-react-strip button:nth-child(4){animation-delay:60ms}
 .bt-react-strip button:nth-child(n+5){animation-delay:80ms}
 .bt-react-strip button:hover{background:var(--bt-hover)}
-.bt-react-strip button:active{transform:scale(.92)}
+.bt-react-strip button:active{transform:scale(var(--bt-press-icon))}
 .bt-reacts{display:flex;gap:4px;margin-top:4px}
 .bt-react{height:22px;min-width:30px;padding:0 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);font-size:13px;line-height:20px;cursor:pointer;animation:bt-react-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing};transition:background-color .12s ease,${spring(SPRING_TAP, "scale")}}
 .bt-react:hover{background:var(--bt-hover)}
@@ -48209,7 +48334,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-mem-input::placeholder{color:var(--bt-ink-3)}
 .bt-mem-send{flex:none;width:36px;height:36px;border-radius:50%;border:0;background:var(--bt-ink);color:var(--bt-main);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:opacity .15s ease,${spring(SPRING_TAP, "scale")}}
 .bt-mem-send:disabled{opacity:.22;cursor:default}
-.bt-mem-send:not(:disabled):active{scale:.92}
+.bt-mem-send:not(:disabled):active{scale:var(--bt-press-icon)}
 .bt-mem-send>*{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-mem-spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;box-sizing:border-box;animation:bt-mem-spin .7s linear infinite}
 @keyframes bt-mem-spin{to{transform:rotate(360deg)}}
@@ -48244,8 +48369,8 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:no
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 :is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,var(--bt-tap-scale-transition)}
-:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
-:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
+:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:var(--bt-press-icon)}
+:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:var(--bt-press)}
 @media (prefers-reduced-motion:reduce){.bt-thumb,.bt-tour-spot,.bt-tour-card{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*,.bt-tour-spot,.bt-tour-card,.bt-main-pill[data-confirm],.bt-main-pill[aria-pressed=true] .bt-main-pill-mark{animation:none}}
 /* Safe-area padding where full-screen layers and bottom regions meet the device's own bars. */
 .bt-ui-dialog-mask{padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px))}
@@ -48813,7 +48938,7 @@ function botOwnCss(css) {
   return out;
 }
 var RETURN_TOKENS = `
-body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14);--bt-ink-deepseek:${INKS.deepseek[0]}}
+body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14);--bt-ink-deepseek:${INKS.deepseek[0]};${MOTION_TOKENS}}
 body[data-ds-dark-theme]{--bt-ink-deepseek:${INKS.deepseek[1]}}
 `;
 
@@ -52313,7 +52438,7 @@ var ISLAND_CSS = `
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
-:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
+:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate var(--bt-spring-tap)}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
@@ -52322,7 +52447,7 @@ var ISLAND_CSS = `
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 :where(.bt-island-page-btn:hover){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-island-page-btn:active){scale:.92}
+:where(.bt-island-page-btn:active){scale:var(--bt-press-icon)}
 :where(.bt-island-page-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:4px;padding:0 2px}
 :where(.bt-island-page-dot){width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, "width")}}
@@ -52368,7 +52493,7 @@ var ISLAND_CSS = `
 :where(.bt-live-acts){flex:none;display:inline-flex;align-items:center;gap:2px;margin-left:auto}
 :where(.bt-live-act){width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 :where(.bt-live-act:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-live-act:active:not(:disabled)){scale:.92}
+:where(.bt-live-act:active:not(:disabled)){scale:var(--bt-press-icon)}
 :where(.bt-live-act:disabled){opacity:.4;cursor:default}
 :where(.bt-live-act:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-live-act[data-active]){background:var(--bt-hover);color:var(--bt-ink)}
@@ -58550,7 +58675,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 .bt-crun-sep{flex:none;color:var(--bt-ink-3);opacity:.65}
 .bt-crun-meta{flex:none;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bt-crun-warn-dot{flex:none;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-danger);opacity:.85}
-.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform .14s ease,color .14s ease}
+.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform var(--bt-spring-slide),color .14s ease}
 .bt-crun-chev svg{width:12px;height:12px}
 .bt-crun[open] .bt-crun-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
 .bt-crun-body{border-top:.5px solid var(--bt-line);padding:8px 12px 10px;max-height:360px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
@@ -75078,7 +75203,7 @@ var SECRET_CSS = `
 .bt-secret-seg{position:relative;z-index:1;height:28px;padding:0 14px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:color .16s ease}
 .bt-secret-seg[aria-checked=true]{color:var(--bt-ink);font-weight:500}
 .bt-secret-seg:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-secret-ok{display:flex;align-items:center;gap:4px;margin-top:6px;animation:bt-secret-in .22s cubic-bezier(.22,1,.36,1)}
+.bt-secret-ok{display:flex;align-items:center;gap:4px;margin-top:6px;animation:bt-secret-in var(--bt-spring-tap)}
 .bt-secret-ok svg{width:13px;height:13px;color:var(--bt-green)}
 @keyframes bt-secret-in{from{opacity:0;transform:translateY(-2px)}}
 .bt-secret-saved{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
@@ -75096,7 +75221,7 @@ var SECRET_CSS = `
 .bt-secret-done .bt-q-title{font-size:13px;line-height:18px;color:var(--bt-ink-2);font-weight:500}
 .bt-secret-scope-tag{font-weight:400;color:var(--bt-ink-3)}
 .bt-secret-check{color:var(--bt-green);animation:bt-secret-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-secret-done{animation:bt-secret-settle .32s cubic-bezier(.22,1,.36,1) backwards}
+.bt-secret-done{animation:bt-secret-settle var(--bt-spring-shape) backwards}
 @keyframes bt-secret-pop{from{opacity:0;transform:scale(.4)}}
 @keyframes bt-secret-settle{from{opacity:.4;transform:scale(.985)}}
 .bt-secret-event{display:inline-flex;align-items:center;gap:5px}
@@ -78480,7 +78605,7 @@ var SCHEDULE_CSS = `
 .bt-task-remove svg{width:14px;height:14px}
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
-.bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-task-form{animation:bt-q-in var(--bt-spring-shape),bt-veil-in .2s ease-out}
 .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
 .bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
@@ -79965,9 +80090,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-look-swatch span:last-child::before{content:"";position:absolute;left:8px;top:9px;width:44%;height:10px;border-radius:999px;background:var(--b)}
 .bt-look-swatch span:last-child::after{content:"";position:absolute;right:8px;bottom:9px;width:28%;height:10px;border-radius:999px;background:var(--a)}
 .bt-look-tname{display:flex;flex-direction:column;gap:2px;padding:6px 8px;font-size:12px;line-height:16px;color:var(--bt-ink)}
-.bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
-.bt-swatch:hover{transform:scale(1.12)}
-.bt-swatch:active{transform:scale(.92)}
+.bt-swatch{transition:${spring(SPRING_TAP, "scale")},box-shadow .18s ease,border-color .18s ease}
+.bt-swatch:hover{scale:1.12}
 @keyframes bt-swatch-pop{from{transform:scale(.84)}}
 .bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
@@ -93405,9 +93529,10 @@ function BotReturn({ wide, useSurface, useRoster, actions }) {
   );
 }
 var RETURN_CSS = `
-.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
+.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
-.bt-return:active{transform:scale(.96)}
+.bt-return:active{scale:var(--bt-press)}
+@media (prefers-reduced-motion:reduce){.bt-return{transition:none}}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -93454,9 +93579,9 @@ var SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,var(--bt-tap-scale-transition)}
 .bt-update-go:hover:not(:disabled){opacity:.9}
-.bt-update-go:active:not(:disabled){transform:scale(.96)}
+.bt-update-go:active:not(:disabled){scale:var(--bt-press)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}
@@ -95303,6 +95428,66 @@ function botHint(update) {
   const checked = t("Checked {time}", { time: whenText(update.checkedAt) });
   return `${update.latest ? t("Up to date") : t("Could not check for updates.")} · ${checked}`;
 }
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case "rate-limit":
+      return t("GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not reach GitHub. Check your network or proxy settings.");
+    case "verify":
+      return t("Package verification failed.");
+    case "http":
+      return t("GitHub returned an error. Try again later.");
+    default:
+      return "";
+  }
+}
+function ownAppFailedHint(ownApp, version2, isRollback) {
+  const errorKind = typeof ownApp.errorKind === "string" ? ownApp.errorKind : "";
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind);
+    if (reason) {
+      return version2 ? t("Could not roll back to {version}: {reason}", { version: version2, reason }) : t("Could not roll back: {reason}", { reason });
+    }
+    return version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.");
+  }
+  if (ownApp.failedStage === "download") {
+    switch (errorKind) {
+      case "verify":
+        return t("Could not verify the downloaded update.");
+      case "proxy":
+        return t("Could not download the update: proxy connection failed. Check your proxy settings.");
+      case "timeout":
+        return t("Could not download the update: connection timed out. Check your network or proxy settings.");
+      case "network":
+        return t("Could not download the update: could not reach GitHub. Check your network or proxy settings.");
+      case "rate-limit":
+        return t("Could not download the update: GitHub rate limit reached. Try again later.");
+      case "http":
+        return t("Could not download the update: GitHub returned an error. Try again later.");
+      default:
+        return t("Could not download the update.");
+    }
+  }
+  switch (errorKind) {
+    case "rate-limit":
+      return t("Could not check for updates: GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Could not check for updates: proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not check for updates: could not reach GitHub. Check your network or proxy settings.");
+    case "http":
+      return t("Could not check for updates: GitHub returned an error. Try again later.");
+    default:
+      return t("Could not check for updates.");
+  }
+}
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
@@ -95329,7 +95514,7 @@ function ownAppRow(ownApp) {
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
       return {
-        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        hint: ownAppFailedHint(ownApp, version2, isRollback),
         button: "check"
       };
     default:
@@ -95793,9 +95978,9 @@ var ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
+.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:var(--bt-tap-scale-transition),border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
-.bt-star:active{transform:scale(.96)}
+.bt-star:active{scale:var(--bt-press)}
 .bt-star-main{display:inline-flex;align-items:center;gap:6px;padding:0 12px 0 10px;background:var(--bt-hover);font-weight:500}
 .bt-star-icon{display:inline-flex;color:var(--bt-ink-2);transition:color .15s ease}
 .bt-star-icon path{transition:fill .15s ease}
@@ -99734,15 +99919,15 @@ function NewGroupForm({ roster, actions, run: run2, onCreated, onCancel }) {
   );
 }
 var GROUP_SETTINGS_CSS = `
-.bt-ng{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-ng{animation:bt-q-in var(--bt-spring-shape),bt-veil-in .2s ease-out}
 .bt-ng-step{animation:bt-veil-in .22s ease-out}
 .bt-ng-label{display:inline-flex;align-items:center;gap:6px}
 .bt-ng-picks{display:flex;flex-wrap:wrap;gap:6px}
-.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,scale .3s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ng-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ng-chip:active{scale:.96}
+.bt-ng-chip:active{scale:var(--bt-press)}
 .bt-ng-chip[aria-checked=true]{background:var(--bt-active);border-color:var(--bt-line-2);color:var(--bt-ink)}
-.bt-ng-chip .bt-admin-star{animation:bt-check-pop .4s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip .bt-admin-star{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
@@ -99750,7 +99935,7 @@ var GROUP_SETTINGS_CSS = `
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}
 .bt-gs-add{gap:8px;color:var(--bt-ink-2)}
-.bt-gs-pick{gap:10px;animation:bt-rise .16s ease-out}
+.bt-gs-pick{gap:10px;animation:bt-rise var(--bt-spring-tap)}
 .bt-bs-stack .bt-seg{align-self:stretch}
 .bt-gt{display:flex;flex-direction:column;gap:4px}
 .bt-gt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
@@ -120905,7 +121090,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
-.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
+.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width var(--bt-spring-slide)}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}
 .bt-intent-lead>.bt-round{width:30px;height:30px;margin:0 -7px}
@@ -120917,7 +121102,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
-.bt-intent .bt-intent-go:active{scale:.92}
+.bt-intent .bt-intent-go:active{scale:var(--bt-press-icon)}
 @keyframes bt-intent-pop{from{scale:.4}}
 .bt-intent-body{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;padding:0 8px 8px}
 .bt-intent-item{animation:bt-intent-row ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .22s ease-out backwards;animation-delay:calc(70ms + min(var(--i,0),8)*34ms)}
@@ -126941,7 +127126,7 @@ var MEMBER_CSS = `
 /* The button hangs over the title's line, so the list below does not move when it appears. */
 .bt-members-head>.bt-soft-sm{margin:-6px 0}
 .bt-members-head>.bt-soft-sm:disabled{opacity:.5;cursor:default}
-.bt-member{display:flex;flex-direction:column;border-radius:12px;animation:bt-rise .18s ease-out backwards}
+.bt-member{display:flex;flex-direction:column;border-radius:12px;animation:bt-rise ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-member-row{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 8px;border-radius:12px;transition:background-color .12s ease}
 .bt-member-row:hover{background:var(--bt-hover)}
 .bt-member-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 0;border:0;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
@@ -126958,7 +127143,7 @@ var MEMBER_CSS = `
 .bt-member-stop{flex:none;height:28px;padding:0 11px;border:0;border-radius:999px;background:var(--bt-main);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;white-space:nowrap;cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 .bt-member-stop:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-main));color:var(--bt-ink)}
 .bt-member-stop:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-member-stop:active:not(:disabled){scale:.94}
+.bt-member-stop:active:not(:disabled){scale:var(--bt-press)}
 .bt-member-stop:disabled{opacity:.5;cursor:default}
 .bt-member-cards{display:flex;flex-direction:column;gap:6px;padding:2px 8px 8px 50px}
 .bt-mw-head{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px}
@@ -132262,7 +132447,7 @@ var WORKER_CSS = `
 .bt-wk-fold{display:inline-flex;align-items:center;gap:2px;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer}
 .bt-wk-fold:hover{color:var(--bt-ink)}
 .bt-wk-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
-.bt-wk-fold-chev{display:inline-flex;transition:rotate .16s ease}
+.bt-wk-fold-chev{display:inline-flex;transition:${spring(SPRING_SLIDE, "rotate")}}
 .bt-wk-fold[aria-expanded=true] .bt-wk-fold-chev{rotate:90deg}
 .bt-wk-steps{list-style:none;display:flex;flex-direction:column;gap:6px;margin:0;padding:0}
 .bt-wk-steps li{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
@@ -134638,7 +134823,7 @@ var SIDE_CSS = `
 .bt-side-input:focus{border-color:var(--bt-accent)}
 .bt-side-input:disabled{opacity:.6}
 .bt-pmenu{position:relative;display:inline-flex;flex:none}
-.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop .18s cubic-bezier(.16,1,.3,1),bt-fade .14s ease-out}
+.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop var(--bt-spring-tap),bt-fade .14s ease-out}
 .bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 .bt-pmenu-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:17px;text-align:left;cursor:pointer}
 .bt-pmenu-item:hover{background:var(--bt-hover)}
@@ -142197,7 +142382,7 @@ attachSideAppView("reader", {
   label: ({ tab }) => t("Reader: {path}", { path: tab.displayPath }),
   render: ({ tab, mode, onMode, visible, actions, openFile }) => (0, import_react164.createElement)(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile })
 });
-var PANEL_LINGER_MS = 300;
+var PANEL_LINGER_MS = SPRING_SLIDE.duration;
 var WIDTH_KEY = STORAGE.browserWidth;
 var DETAILS_WIDTH = 320;
 var READ_FLASH_MS = 2400;
@@ -143482,13 +143667,21 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   }, [room2]);
   (0, import_react164.useEffect)(() => {
     if (!settling) return void 0;
-    const timer3 = setTimeout(() => setSettling(false), SPRING_SHAPE.duration + 40);
+    const timer3 = setTimeout(() => setSettling(false), SPRING_SLIDE.duration + 40);
     return () => clearTimeout(timer3);
   }, [settling, view]);
   (0, import_react164.useEffect)(() => {
-    const timer3 = setTimeout(() => setLanded(true), 360);
+    if (leaving) {
+      setLanded(false);
+      return void 0;
+    }
+    if (reducedMotion()) {
+      setLanded(true);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setLanded(true), SPRING_SLIDE.duration + 30);
     return () => clearTimeout(timer3);
-  }, []);
+  }, [leaving]);
   (0, import_react164.useEffect)(() => {
     if (canBrowse && browserOwner) actions.browserEnsure(browserOwner);
   }, [browserOwner, canBrowse]);
@@ -143703,8 +143896,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       "data-dragging": dragging || void 0,
       "data-overlay": overlay || void 0,
       style: { "--bt-panel-w": `${panelWidth}px` },
-      onAnimationEnd: (event) => {
-        if (event.target === event.currentTarget) setLanded(true);
+      onTransitionEnd: (event) => {
+        if (!leaving && event.target === event.currentTarget && event.propertyName === "transform") setLanded(true);
       }
     },
     leaving || overlay ? null : (0, import_react164.createElement)("div", { className: "bt-panel-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize panel"), onPointerDown: startResize }),
@@ -143823,9 +144016,9 @@ var BROWSER_CSS = `
 .bt-ptab-x::after{content:"";position:absolute;inset:-3px}
 .bt-ptab-wrap:hover .bt-ptab-x,.bt-ptab-wrap:focus-within .bt-ptab-x,.bt-ptab-wrap[data-selected] .bt-ptab-x{opacity:1;pointer-events:auto}
 .bt-ptab-x:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,transform .1s ease}
+.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ptab-new:active{transform:scale(.94)}
+.bt-ptab-new:active{scale:var(--bt-press-icon)}
 .bt-ptab-new svg{width:15px;height:15px}
 .bt-ptab-ind{position:absolute;top:50%;height:var(--bt-ptab-h,32px);transform:translateY(-50%);border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
 .bt-ptab-close{flex:none;margin-left:auto}
@@ -143929,7 +144122,7 @@ var BROWSER_CSS = `
 .bt-browser-retry{margin-top:6px;height:32px;padding:0 14px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer}
 .bt-browser-retry:hover{background:var(--bt-hover)}
 .bt-bcards{display:flex;flex-direction:column;gap:12px}
-.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in .24s cubic-bezier(.16,1,.3,1) both;transition:border-color .12s ease,box-shadow .12s ease}
+.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} both;transition:border-color .12s ease,box-shadow .12s ease}
 @keyframes bt-bcard-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px));transform:translateY(4px)}}
 .bt-bcard[data-active]{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-bcard-shot{position:relative;display:block;width:100%;aspect-ratio:16/10;border:0;border-radius:12px 12px 0 0;background:var(--bt-hover);padding:0;cursor:pointer}

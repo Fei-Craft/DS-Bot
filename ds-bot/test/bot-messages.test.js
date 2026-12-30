@@ -114,13 +114,22 @@ async function start(seed) {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const exchanges = async () => (await call('exchange', { a: 'a', b: 'b' })).value ?? []
+  const rawDbs = []
+  const openRawDb = (path = rt.coordDb.path) => {
+    const raw = new DatabaseSync(path)
+    rawDbs.push(raw)
+    return raw
+  }
   const stop = async () => {
+    while (rawDbs.length > 0) {
+      try { rawDbs.pop().close() } catch {}
+    }
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, stop }
+  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, openRawDb, stop }
 }
 
 const textOf = content => content.map(block => block.text ?? '').join('\n')
@@ -165,7 +174,7 @@ test('delegate_work(deliver_to:user) stays queued and reports busy when the fore
 })
 
 test('stopping foreground refuses new user delegations while active, auto-recovers when wedged, and recovers on user message or restart (#4867)', async (t) => {
-  const { rt, agentOf, emit, tool, stop } = await start(team())
+  const { rt, agentOf, emit, tool, openRawDb, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
   db.createWork({ workId: 'fg:b', botId: 'b', kind: 'foreground', status: 'stopping' })
@@ -191,8 +200,7 @@ test('stopping foreground refuses new user delegations while active, auto-recove
   // Also confirm resetBotLoops recovers a stranded stopping foreground with queued unread input.
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   const callsBeforeReset = agentOf('b').calls.length
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
+  const raw = openRawDb(db.path)
   raw.prepare("UPDATE works SET status = 'stopping', claim_token = NULL, active_delivery_key = NULL, active_turn = NULL WHERE work_id = 'fg:b'").run()
   db.receiveMessage({
     workId: 'fg:b',
@@ -238,11 +246,10 @@ test('user message in 1:1 chat does not mutate stranded running foreground mid-t
 })
 
 test('reconcileDeliveryStatus verifies stopping foreground deliveries and recoverStrandedForegroundWork honors required waits (#4867)', async (t) => {
-  const { rt, stop } = await start(team())
+  const { rt, openRawDb, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
+  const raw = openRawDb(db.path)
 
   // 1. stopping foreground with activeDeliveryKey + running delivery -> adopt_live (flips to running).
   db.createWork({ workId: 'fg:b', botId: 'b', kind: 'foreground', status: 'stopping' })
@@ -324,11 +331,10 @@ test('delegate_work(deliver_to: user) deduplicated retry against busy running fo
 })
 
 test('reconcileScheduler still runs async D2 verification for running foreground with activeDeliveryKey (#4867)', async (t) => {
-  const { rt, agentOf, stop } = await start(team())
+  const { rt, agentOf, openRawDb, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
+  const raw = openRawDb(db.path)
 
   // Ensure live idle agent is mounted for 'b' and seed a running foreground carrying an activeDeliveryKey
   // whose delivery completed on DSH (with no newer unread inbox rows past claimed_inbox_seq).
@@ -2052,8 +2058,6 @@ test('still_blocked foreground work with activeDeliveryKey verifies via D2 and d
   const { ctx, rt, agentOf, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
 
   // Ensure live idle agent exists on Chief ('a') AND D2 deliveryStatus reports completed.
   agentOf('a')
@@ -2098,11 +2102,10 @@ test('still_blocked foreground work with activeDeliveryKey verifies via D2 and d
 })
 
 test('runtime recovery verifies stopping foreground works with activeDeliveryKey and running foreground works with activeTurn only (#4867)', async (t) => {
-  const { ctx, rt, agentOf, emit, stop } = await start(team())
+  const { ctx, rt, agentOf, emit, openRawDb, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
+  const raw = openRawDb(db.path)
 
   const d2Queries = []
   ctx.sessionController.deliveryStatus = async (req) => {
@@ -2168,11 +2171,10 @@ test('runtime recovery verifies stopping foreground works with activeDeliveryKey
 })
 
 test('stale activeWorkClaims on stopping foreground recovers via reconcileScheduler and aborted+consumed empty foreground yields to idle (#4867)', async (t) => {
-  const { ctx, rt, agentOf, tool, stop } = await start(team())
+  const { ctx, rt, agentOf, tool, openRawDb, stop } = await start(team())
   t.after(stop)
   const db = rt.coordDb
-  const raw = new DatabaseSync(db.path)
-  t.after(() => raw.close())
+  const raw = openRawDb(db.path)
 
   // 1. Dispatch a real foreground delegation so activeClaims & activeWorkClaims hold fg:b -> b.
   ctx.sessionController.deliveryStatus = async () => ({ status: 'completed', consumed: true, turn: 1 })
