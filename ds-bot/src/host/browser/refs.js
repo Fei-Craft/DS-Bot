@@ -1,3 +1,5 @@
+import { PERMISSION_REASON_KEYS } from './cdp/errors.js'
+
 const REF = { type: 'string', required: true, description: 'Snapshot ref (e.g. e12, @12) or loc=...' }
 
 export const id = 'refs'
@@ -158,10 +160,10 @@ export const toolDefs = [
   {
     name: 'browser_handoff',
     needsBrowser: true,
-    description: 'Hand the browser to the user for login, payment, or captcha.',
+    description: 'Hand browser to user for login, payment, captcha, or permission.',
     parameters: {
-      reason: { type: 'string', required: true, enum: ['login', 'payment', 'captcha', 'other'], description: 'Handoff reason' },
-      note: { type: 'string', description: 'Instructions for the user' },
+      reason: { type: 'string', required: true, enum: ['login', 'payment', 'captcha', 'other', ...PERMISSION_REASON_KEYS], description: 'Handoff reason' },
+      note: { type: 'string', description: 'User note' },
     },
     async execute(args, ctx) {
       return { text: ctx.session.handoff(args.reason, args.note, ctx.origin) }

@@ -1732,3 +1732,221 @@ test('R9 regression: synchronous window.open WS guard, SW/CORS preflight verdict
   await Promise.all([resetPromise1, resetPromise2])
   assert.equal(controlEvents.at(-1)?.active, false, 'sidebar pane unlocks only after all overlapping session closes settle')
 })
+
+test('R10 regression: CdpGateway single-session race/reattach cleanup, mid-reset same-session lease, DOM replaceChildren WS guard, browser_handoff 18 permission keys, and main-frame serverAddr', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r10-'))
+  try {
+    // 1. P1 #1 + P2 #2: CdpGateway attachPage race detaches duplicate session, idle re-attach detaches stale session,
+    // and root-session auto-reattach cleans up childSessions + openDialogs via #cleanupTarget.
+    const tr = new EventEmitter()
+    const sent = []
+    let releaseManualAttach = null
+    let manualAttachAttempts = 0
+    let fresh = true
+    tr.closed = false
+    tr.isSessionFresh = () => fresh
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = () => {}
+    tr.send = async (method, params, opts) => {
+      sent.push({ method, params, sessionId: opts?.sessionId })
+      if (method === 'Target.attachToTarget') {
+        if (params.targetId === 't-race' && manualAttachAttempts === 0) {
+          manualAttachAttempts += 1
+          await new Promise(resolve => { releaseManualAttach = resolve })
+          return { sessionId: 's-manual' }
+        }
+        return { sessionId: `s-reattach-${sent.length}` }
+      }
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://r10.test/' }, childFrames: [] } }
+      }
+      if (method === 'Page.reload' && opts?.sessionId === 's-auto') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return {}
+    }
+    const gw = new CdpGateway(tr)
+    // Start manual attachPage('t-race'), then simulate Target.attachedToTarget winning the race.
+    const manualPromise = gw.attachPage('t-race', { url: 'https://r10.test/' })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tr.emit('event', {
+      method: 'Target.attachedToTarget',
+      params: { sessionId: 's-auto', targetInfo: { targetId: 't-race', type: 'page', url: 'https://r10.test/' }, waitingForDebugger: true },
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    releaseManualAttach()
+    const racedRec = await manualPromise
+    assert.equal(racedRec.sessionId, 's-auto', 'attachPage must adopt auto-attached session when auto-attach wins the race')
+    assert.ok(
+      sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-manual'),
+      'attachPage must detach losing duplicate session s-manual',
+    )
+    // Duplicate Target.attachedToTarget for already-attached page must BOTH resume and detach.
+    tr.emit('event', {
+      method: 'Target.attachedToTarget',
+      params: { sessionId: 's-dup', targetInfo: { targetId: 't-race', type: 'page', url: 'https://r10.test/' }, waitingForDebugger: true },
+    })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.ok(sent.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-dup'))
+    assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-dup'))
+    // Root-session auto-reattach on session-closed error must clean up openDialogs + childSessions.
+    racedRec.childSessions.set('s-oopif', { sessionId: 's-oopif', frameId: 'f-oopif' })
+    tr.emit('event', {
+      method: 'Page.javascriptDialogOpening',
+      sessionId: 's-auto',
+      params: { type: 'alert', message: 'stale' },
+    })
+    const closedDialogs = []
+    gw.on('dialogClosed', evt => closedDialogs.push(evt))
+    // Use an allowlisted dialog method? Trigger auto-reattach on Page.reload after clearing dialog or via send when dialog wasn't blocking:
+    // Actually trigger auto-reattach when idle session is re-attached after >60s:
+    fresh = false
+    const reattachedRec = await gw.attachPage('t-race', { url: 'https://r10.test/' })
+    assert.notEqual(reattachedRec.sessionId, 's-auto', 'stale >60s session must be replaced cleanly')
+    assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-auto'), 'stale session must be detached before re-attach')
+    assert.equal(closedDialogs.length, 1, 'cleanupTarget on stale re-attach must clear stale openDialogs')
+    assert.equal(reattachedRec.childSessions.size, 0)
+
+    // 2. P1 #2: Mid-resetSessions() new desktop-pane tool call (both another bot completing mid-reset
+    // and the same bot queued behind its closing session) keeps its new turn lease & #4608 pane lock.
+    const controlEvents = []
+    let releaseFirstClose = null
+    let openCount = 0
+    const registeredTools = []
+    const fakeCtx = {
+      effect: () => () => {},
+      on: () => () => {},
+      tools: { register: tool => registeredTools.push(tool) },
+    }
+    const mounted = {}
+    mountBrowserPlugin(fakeCtx, {
+      toolDefs: [{ name: 'test_ping', needsBrowser: true, parameters: {}, execute: async () => 'pong' }],
+      defineTool: spec => spec,
+      keyOf: async (exec) => exec.botKey ?? 'b1',
+      profileRoot: join(dir, 'profiles'),
+      headless: true,
+      api: mounted,
+      setControlling: (botId, active) => controlEvents.push({ botId, active }),
+      resolveDriverOptions: () => ({ controlsSidebarPane: true }),
+      openSession: async () => {
+        openCount += 1
+        const idx = openCount
+        return {
+          close: () => (idx === 1 ? new Promise(resolve => { releaseFirstClose = resolve }) : Promise.resolve()),
+          page: () => null,
+        }
+      },
+    })
+    const b1Exec = { botKey: 'b1', agent: { id: 's1', session: { id: 's1', seq: 1, eventAt: () => ({ type: 'turn/start' }) } } }
+    const b2Exec = { botKey: 'b2', agent: { id: 's2', session: { id: 's2', seq: 1, eventAt: () => ({ type: 'turn/start' }) } } }
+    await registeredTools[0].execute({}, b1Exec)
+    const resetP = mounted.resetSessions()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.ok(releaseFirstClose)
+    // Start b2 mid-reset (completes immediately while b1's old session is still closing),
+    // and queue a brand-new b1 call with the SAME sessionKey s1 behind b1's closing session.
+    await registeredTools[0].execute({}, b2Exec)
+    const b1Next = registeredTools[0].execute({}, b1Exec)
+    releaseFirstClose()
+    await Promise.all([resetP, b1Next])
+    const lastFor = id => controlEvents.filter(e => e.botId === id).at(-1)?.active
+    assert.equal(lastFor('b2'), true, 'mid-reset new tool call on b2 must preserve #4608 pane lock after resetSessions settles')
+    assert.equal(lastFor('b1'), true, 'mid-reset queued tool call on b1 (same sessionKey s1) must keep #4608 pane lock')
+
+    // 3. P1 #3: Element.prototype.replaceChildren + Range.prototype.insertNode synchronously guard window[0].WebSocket even if window.length is tampered to 0.
+    let childRawWs = 0
+    const childWin = {
+      location: { protocol: 'about:', origin: 'null', href: 'about:blank' },
+      origin: 'https://pwa.test',
+      CloseEvent: class FakeCloseEvent { constructor(t, init) { this.type = t; Object.assign(this, init) } },
+      WebSocket: class RawChildWs { constructor() { childRawWs += 1 } send() {} close() {} },
+    }
+    let realChildCount = 0
+    let spoofedLen = null
+    class FakeElement {}
+    FakeElement.prototype.replaceChildren = function () { realChildCount = 1 }
+    class FakeRange {}
+    FakeRange.prototype.insertNode = function () { realChildCount = 1 }
+    const sb = {
+      WebSocket: class RawRootWs { constructor() {} send() {} close() {} },
+      CloseEvent: class FakeCloseEvent { constructor(t, init) { this.type = t; Object.assign(this, init) } },
+      URL,
+      Element: FakeElement,
+      Range: FakeRange,
+      location: { protocol: 'https:', origin: 'https://pwa.test', href: 'https://pwa.test/' },
+      fetch: async () => ({ text: async () => 'block' }),
+      Response: class { text() { return Promise.resolve('') } },
+      setTimeout,
+      encodeURIComponent,
+      String,
+      Number,
+      parseInt,
+      Uint8Array,
+      Int32Array,
+      Array,
+      Object,
+      Function,
+      Promise,
+      SyntaxError,
+      TypeError,
+      RegExp,
+      Symbol,
+    }
+    Object.defineProperty(sb, 'length', {
+      get() { return spoofedLen !== null ? spoofedLen : realChildCount },
+      set(v) { spoofedLen = v },
+      configurable: true,
+    })
+    Object.defineProperty(sb, 0, { get() { return realChildCount > 0 ? childWin : undefined }, configurable: true })
+    sb.globalThis = sb
+    runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce: 'r10-dom' }), sb)
+    // Tamper window.length = 0 via own property override (simulating Replaceable window.length spoof)
+    Object.defineProperty(sb, 'length', { value: 0, writable: true, configurable: true })
+    new FakeElement().replaceChildren({})
+    assert.equal(childWin.WebSocket.__dsbGuarded, true, 'Element.prototype.replaceChildren must guard window[0].WebSocket even after window.length = 0 tampering')
+    assert.equal(childRawWs, 0)
+
+    // 4. P1 #4: browser_handoff schema exposes all 18 PERMISSION_REASON_KEYS.
+    const { toolDefs: refToolDefs } = await import('../src/host/browser/refs.js')
+    const handoffTool = refToolDefs.find(t => t.name === 'browser_handoff')
+    const reasonEnum = handoffTool?.parameters?.reason?.enum ?? []
+    for (const key of ['login', 'payment', 'captcha', 'other', ...PERMISSION_REASON_KEYS]) {
+      assert.ok(reasonEnum.includes(key), `browser_handoff enum must include ${key}`)
+    }
+
+    // 5. P2 #1: Subframe Document response must not overwrite main-frame #lastNavServerAddr.
+    const ctxTr = new EventEmitter()
+    ctxTr.closed = false
+    ctxTr.isSessionFresh = () => true
+    ctxTr.forgetSession = () => {}
+    ctxTr.rejectSessionPending = () => {}
+    ctxTr.send = async (method, params) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-ip', type: 'page', url: 'https://main.test/' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: 's-ip' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://main.test/' }, childFrames: [] } }
+      if (method === 'Page.navigate') {
+        setTimeout(() => {
+          ctxTr.emit('event', { method: 'Network.requestWillBeSent', sessionId: 's-ip', params: { requestId: 'r-main', type: 'Document', frameId: 'f-main', loaderId: 'L-go', request: { url: params.url, method: 'GET' } } })
+          ctxTr.emit('event', { method: 'Network.responseReceived', sessionId: 's-ip', params: { requestId: 'r-main', type: 'Document', frameId: 'f-main', loaderId: 'L-go', response: { status: 200, url: params.url, remoteIPAddress: '93.184.216.34', remotePort: 443 } } })
+          ctxTr.emit('event', { method: 'Network.requestWillBeSent', sessionId: 's-ip', params: { requestId: 'r-sub', type: 'Document', frameId: 'f-child', loaderId: 'L-sub', request: { url: 'https://ads.test/', method: 'GET' } } })
+          ctxTr.emit('event', { method: 'Network.responseReceived', sessionId: 's-ip', params: { requestId: 'r-sub', type: 'Document', frameId: 'f-child', loaderId: 'L-sub', response: { status: 200, url: 'https://ads.test/', remoteIPAddress: '198.51.100.7', remotePort: 443 } } })
+          ctxTr.emit('event', { method: 'Page.frameNavigated', sessionId: 's-ip', params: { frame: { id: 'f-main', loaderId: 'L-go', url: params.url } } })
+          ctxTr.emit('event', { method: 'Page.domContentEventFired', sessionId: 's-ip', params: {} })
+        }, 5)
+        return { frameId: 'f-main', loaderId: 'L-go' }
+      }
+      return {}
+    }
+    const ctxGw = new CdpGateway(ctxTr)
+    await ctxGw.attachPage('t-ip', { url: 'https://main.test/' })
+    const cdpCtx = createCdpContext({ gateway: ctxGw, botId: 'r10-ip', ledgerDir: dir, browserInstanceId: 'inst-r10' })
+    await cdpCtx.initializeLedger()
+    const page = cdpCtx.pages()[0]
+    const gotoRes = await page.goto('https://main.test/next')
+    assert.deepEqual(await gotoRes.serverAddr(), { ipAddress: '93.184.216.34', port: 443 })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

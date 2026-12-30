@@ -429,7 +429,7 @@ export class CdpPage extends EventEmitter {
     entry.responseUrl = res.url ?? entry.responseUrl
     entry.remoteIPAddress = res.remoteIPAddress ?? entry.remoteIPAddress
     entry.remotePort = res.remotePort ?? entry.remotePort
-    if (entry.isNavigation && entry.remoteIPAddress) {
+    if (entry.isNavigation && entry.isMainFrame && entry.remoteIPAddress) {
       this.#lastNavServerAddr = { ipAddress: entry.remoteIPAddress, port: entry.remotePort ?? 0 }
     }
     // 204 No Content and 205 Reset Content navigations commit no document and often omit

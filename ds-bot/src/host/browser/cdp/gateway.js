@@ -188,8 +188,18 @@ export class CdpGateway extends EventEmitter {
     const inflight = this.#attachingPages.get(targetId)
     if (inflight) return inflight
     const existing = this.#pageSessions.get(targetId)
-    if (existing && this.#transport.isSessionFresh(existing.sessionId, 60_000)) {
-      return existing
+    if (existing) {
+      if (existing._setupPromise) return existing._setupPromise
+      if (this.#transport.isSessionFresh(existing.sessionId, 60_000)) {
+        return existing
+      }
+      // Explicitly detach and clean up an idle/stale session before re-attaching so two live
+      // CDP sessions are never attached to the same page target simultaneously.
+      const staleSessionId = existing.sessionId
+      this.#cleanupTarget(targetId)
+      await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
+        timeoutMs: SESSION_SETUP_WAIT_MS,
+      }).catch(() => {})
     }
 
     const run = (async () => {
@@ -198,6 +208,16 @@ export class CdpGateway extends EventEmitter {
         { targetId, flatten: true },
         { timeoutMs: SESSION_SETUP_WAIT_MS },
       )
+      // Guard against the race where browser-level Target.setAutoAttach delivered
+      // Target.attachedToTarget for this targetId while Target.attachToTarget was in flight.
+      const raced = this.#pageSessions.get(targetId)
+      if (raced && raced.sessionId !== sessionId) {
+        await this.#transport.send('Target.detachFromTarget', { sessionId }, {
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        }).catch(() => {})
+        if (raced._setupPromise) return raced._setupPromise
+        return raced
+      }
       const record = {
         targetId,
         sessionId,
@@ -346,11 +366,10 @@ export class CdpGateway extends EventEmitter {
       if (resolvedTargetId && !sessionId && isSessionClosedCdpError(error) && !this.#transport.closed) {
         const record = this.#pageSessions.get(resolvedTargetId)
         if (record) {
-          this.#transport.forgetSession(record.sessionId)
-          this.#sessionToTarget.delete(record.sessionId)
-          this.#pageSessions.delete(resolvedTargetId)
+          const meta = { url: record.url, title: record.title, openerId: record.openerId }
+          this.#cleanupTarget(resolvedTargetId)
           try {
-            const reattached = await this.attachPage(resolvedTargetId, { url: record.url, title: record.title, openerId: record.openerId })
+            const reattached = await this.attachPage(resolvedTargetId, meta)
             return await this.#transport.send(method, params, {
               sessionId: reattached.sessionId,
               timeoutMs,
@@ -624,7 +643,10 @@ export class CdpGateway extends EventEmitter {
       { retryability: 'transient' },
     )
     this.#pageSessions.delete(targetId)
-    this.#openDialogs.delete(targetId)
+    const hadOpenDialog = this.#openDialogs.delete(targetId)
+    if (hadOpenDialog) {
+      this.emit('dialogClosed', { targetId, result: false, userInput: '' })
+    }
     this.#sessionToTarget.delete(record.sessionId)
     this.#invalidateIsolatedWorldsFor(record.sessionId)
     this.#transport.rejectSessionPending?.(record.sessionId, closedErr)
@@ -956,19 +978,23 @@ export class CdpGateway extends EventEmitter {
             }
             return record
           })()
-          this.#attachingPages.set(info.targetId, setupPromise)
+          record._setupPromise = setupPromise
+          if (!this.#attachingPages.has(info.targetId)) {
+            this.#attachingPages.set(info.targetId, setupPromise)
+          }
           try {
             await setupPromise
           } finally {
+            if (record._setupPromise === setupPromise) record._setupPromise = null
             if (this.#attachingPages.get(info.targetId) === setupPromise) {
               this.#attachingPages.delete(info.targetId)
             }
           }
           return
         }
-        if (waiting) {
-          await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {})
-        }
+        // Page target is already attached under another session: resume (if paused) AND detach
+        // the duplicate auto-attached session so it cannot emit duplicate CDP events.
+        await resumeAndDetach()
         return
       }
       if (typeof this.#onWorkerGuard === 'function'

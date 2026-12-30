@@ -1071,10 +1071,28 @@ export function createWsGuardInitScript({
         wrapDomMutator('Element', 'prepend');
         wrapDomMutator('Element', 'after');
         wrapDomMutator('Element', 'before');
+        wrapDomMutator('Element', 'replaceWith');
+        wrapDomMutator('Element', 'replaceChildren');
         wrapDomMutator('Element', 'insertAdjacentHTML');
         wrapDomMutator('Element', 'insertAdjacentElement');
+        wrapDomMutator('Element', 'setHTMLUnsafe');
+        wrapDomMutator('CharacterData', 'after');
+        wrapDomMutator('CharacterData', 'before');
+        wrapDomMutator('CharacterData', 'replaceWith');
+        wrapDomMutator('DocumentType', 'after');
+        wrapDomMutator('DocumentType', 'before');
+        wrapDomMutator('DocumentType', 'replaceWith');
+        wrapDomMutator('Document', 'append');
+        wrapDomMutator('Document', 'prepend');
+        wrapDomMutator('Document', 'replaceChildren');
         wrapDomMutator('Document', 'write');
         wrapDomMutator('Document', 'writeln');
+        wrapDomMutator('ShadowRoot', 'append');
+        wrapDomMutator('ShadowRoot', 'prepend');
+        wrapDomMutator('ShadowRoot', 'replaceChildren');
+        wrapDomMutator('ShadowRoot', 'setHTMLUnsafe');
+        wrapDomMutator('Range', 'insertNode');
+        wrapDomMutator('Range', 'surroundContents');
         const wrapHtmlSetter = (ctorName, propName) => {
           try {
             const Ctor = targetWin[ctorName];

@@ -259,7 +259,10 @@ export function install(rt) {
   const useSystemBrowserDriver = () => controlsAppPane && rt.state?.prefs?.browserDriver === 'system-browser'
   rt.browserDriverChanged = async () => {
     if (activeMounted?.resetSessions) {
+      // Let resetSessions() release only truly idle / non-pane bots via syncControlling() so
+      // mount.js's controllingBots stays in sync with controllingOwners and active pane calls stay locked.
       await activeMounted.resetSessions().catch(() => {})
+      return
     }
     if (rt.browserChannel?.setControlling) {
       for (const botId of [...controllingOwners.keys()]) {

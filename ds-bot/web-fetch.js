@@ -1103,6 +1103,7 @@ export function createNativeCdpBrowserFetch({
   maxConcurrent = DEFAULT_PLAYWRIGHT_MAX_CONCURRENT,
   findExecutable,
   connectSocket,
+  detectSystemProxy = detectOsSystemProxy,
 } = {}) {
   const semaphore = createSemaphore(maxConcurrent)
 
@@ -1217,15 +1218,27 @@ export function createNativeCdpBrowserFetch({
     deadline.signal.addEventListener('abort', onAbort, { once: true })
 
     try {
+      // Detect PAC-only proxy mode up front so DNS resolution checks (initial, Fetch, WS guard,
+      // and finalUrl) consistently fail closed whenever no IP-pinned guardProxy sits in front.
+      const envHasProxy = hasEnvProxy(process.env)
+      const osProxy = !envHasProxy ? await detectSystemProxy().catch(() => ({ kind: 'none' })) : null
+      const pacOnly = osProxy?.kind === 'pac-only'
+
       if (!policy.initialPrivateLiteral && isIP(policy.initialHost) === 0) {
         try {
           const initialRecords = await raceWithSignal(resolveHostAddresses(policy.initialHost, lookup), deadline.signal)
+          if (pacOnly && (!Array.isArray(initialRecords) || initialRecords.length === 0)) {
+            throw new WebError(`unverified DNS resolution (${policy.initialHost}) is blocked in pac-only mode`, 'WEB_BLOCKED_URL')
+          }
           const classification = policy.classifyInitialRecords(initialRecords)
           if (!classification.allowed) {
             throw new WebError(`mixed public/private DNS resolution (${policy.initialHost}) is blocked`, 'WEB_BLOCKED_URL')
           }
         } catch (error) {
           if (error instanceof WebError || deadline.signal.aborted || signal?.aborted) throw error
+          if (pacOnly) {
+            throw new WebError(`unverified DNS resolution (${policy.initialHost}) is blocked in pac-only mode`, 'WEB_BLOCKED_URL')
+          }
         }
       }
       if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
@@ -1233,9 +1246,6 @@ export function createNativeCdpBrowserFetch({
       // Enforce SSRF & loopback/private-IP blocking at the TCP/CONNECT proxy layer
       // (covering pages, iframes, Dedicated/Shared/Service Workers, binary WebSockets,
       // http:/https: WS upgrades, and strict connect-src CSP pages without JS WS shimming).
-      const envHasProxy = hasEnvProxy(process.env)
-      const osProxy = !envHasProxy ? await detectOsSystemProxy().catch(() => ({ kind: 'none' })) : null
-      const pacOnly = osProxy?.kind === 'pac-only'
       if (!pacOnly) {
         guardProxy = await createBrowserGuardProxy({
           dnsLookup: lookup,
@@ -1290,12 +1300,19 @@ export function createNativeCdpBrowserFetch({
           }
           try {
             const records = await raceWithSignal(resolveHostAddresses(parsed.hostname, lookup), deadline.signal)
+            if (pacOnly && (!Array.isArray(records) || records.length === 0)) {
+              if (isDocument) blockedRedirectHost ||= parsed.hostname
+              return false
+            }
             if (!policy.areResolvedRecordsAllowed(parsed.hostname, records)) {
               if (isDocument) blockedRedirectHost ||= parsed.hostname
               return false
             }
           } catch {
-            if (deadline.signal.aborted) return false
+            if (deadline.signal.aborted || pacOnly) {
+              if (pacOnly && isDocument) blockedRedirectHost ||= parsed.hostname
+              return false
+            }
           }
         }
         return true
@@ -1504,11 +1521,17 @@ export function createNativeCdpBrowserFetch({
         }
         try {
           const finalRecords = await raceWithSignal(resolveHostAddresses(parsedFinal.hostname, lookup), deadline.signal)
+          if (pacOnly && (!Array.isArray(finalRecords) || finalRecords.length === 0)) {
+            throw new WebError(`redirect from public host to unverified address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+          }
           if (!policy.areResolvedRecordsAllowed(parsedFinal.hostname, finalRecords)) {
             throw new WebError(`redirect from public host to private address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
           }
         } catch (error) {
           if (error instanceof WebError || deadline.signal.aborted || signal?.aborted) throw error
+          if (pacOnly) {
+            throw new WebError(`redirect from public host to unverified address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+          }
         }
       }
       if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)

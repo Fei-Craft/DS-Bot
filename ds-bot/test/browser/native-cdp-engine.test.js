@@ -518,21 +518,23 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><html><head><title>PAC Window Open Guard</title></head><body>
         <p id="pwo-out">pending</p>
+        <div id="host"></div>
+        <button id="open-btn" type="button">Run Sync Guard Probe</button>
         <script>
-          (async () => {
+          document.getElementById('open-btn').addEventListener('click', async () => {
             const probe = (WS, u) => new Promise(resolve => {
               const ws = new WS(u);
               ws.onopen = () => { ws.close(); resolve('open'); };
               ws.onclose = e => resolve('close:' + e.code);
             });
             const f = document.createElement('iframe');
-            document.body.appendChild(f);
+            document.getElementById('host').replaceChildren(f);
             const rIdx = await probe(window[0].WebSocket, 'ws://rebind-meta.example/ws');
             const w = window.open('about:blank');
             const rPop = w ? await probe(w.WebSocket, 'ws://rebind-meta.example/ws') : 'popup-blocked';
             try { w?.close(); } catch {}
             document.getElementById('pwo-out').textContent = rIdx + '|' + rPop;
-          })();
+          });
         </script>
       </body></html>`)
       return
@@ -731,8 +733,11 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   })
   assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008\|fetch-blocked\|nested-ws:1008/)
 
-  // pac-only synchronous iframe window[0].WebSocket and window.open('about:blank').WebSocket must both fail closed (1008).
-  await pacSession.open(`http://127.0.0.1:${port}/pac-window-open`)
+  // pac-only synchronous iframe replaceChildren -> window[0].WebSocket and user-gesture window.open('about:blank').WebSocket must both fail closed (1008).
+  const pwoInitial = await pacSession.open(`http://127.0.0.1:${port}/pac-window-open`)
+  const pwoBtnMatch = pwoInitial.match(/button "Run Sync Guard Probe" \[ref=(e\d+)\]/)
+  assert.ok(pwoBtnMatch, `expected probe button ref on /pac-window-open, got:\n${pwoInitial}`)
+  await pacSession.click(pwoBtnMatch[1])
   const pwoSnap = await pacSession.snapshotText({
     waitFor: 'close:1008|close:1008',
     waitMs: 5_000,
@@ -754,6 +759,17 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   assert.ok(soBtnMatch, `expected same-origin iframe button ref in scrolled viewport snapshot, got:\n${soSnap}`)
   const afterSoClick = await session.click(soBtnMatch[1])
   assert.match(afterSoClick, /SO_CLICKED/, 'clicking ref inside scrolled same-origin iframe must click the real iframe button')
+
+  // Native CDP web-fetch Tier 2B in pac-only mode fails closed on DNS errors/empty records.
+  const pacFailFetcher = createNativeCdpBrowserFetch({
+    ...(browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {}),
+    detectSystemProxy: async () => ({ kind: 'pac-only' }),
+    lookup: async () => { throw new Error('EAI_AGAIN') },
+  })
+  await assert.rejects(
+    pacFailFetcher({ url: 'https://dns-fail.example/page', timeoutMs: 10_000, maxBodyChars: 10_000 }, AbortSignal.timeout(10_000)),
+    err => err?.code === 'WEB_BLOCKED_URL',
+  )
 
   // Native CDP web-fetch Tier 2B with strict connect-src CSP + binary ArrayBuffer WebSocket.
   const fetcher = createNativeCdpBrowserFetch({

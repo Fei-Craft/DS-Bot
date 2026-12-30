@@ -451,7 +451,10 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
 
   async function resetSessions() {
     resettingCount += 1
-    const leasesAtReset = new Map(turnLeases)
+    // Clear pre-reset turn leases synchronously before awaiting teardown so any new tool call
+    // started mid-reset allocates fresh leases that survive finally, while resettingCount > 0
+    // keeps existing controllingBots locked until every closing session has disconnected.
+    turnLeases.clear()
     clearAllIdle()
     lastUsed.clear()
     lastActiveAt.clear()
@@ -464,12 +467,6 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       await Promise.allSettled([...new Set([...closingSessions.values(), ...tracked])])
     } finally {
       resettingCount = Math.max(0, resettingCount - 1)
-      // Hold sidebar pane control until every closing session has finished disconnecting
-      // so user input cannot race with an in-flight session teardown, without wiping
-      // leases acquired by newer calls after reset started.
-      for (const [botId, lease] of leasesAtReset) {
-        if (turnLeases.get(botId) === lease) turnLeases.delete(botId)
-      }
       if (resettingCount === 0) {
         for (const botId of [...controllingBots]) syncControlling(botId)
       }
