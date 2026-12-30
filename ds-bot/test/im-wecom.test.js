@@ -2483,18 +2483,21 @@ test('the adapter onReplyStreamEnd hook finishes the open bubble and nothing re-
 test('stream state machine: replayed msgid does not transition', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
-  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => true, onStatus: s => statuses.push(s) })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
   await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
   const event = {
     cmd: 'aibot_event_callback', headers: { req_id: 'req-s5' },
     body: { msgid: 'm-s5', chattype: 'single', from: { userid: 'u1' },
-      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x',
-        selected_items: { selected_item: [{ option_ids: { option_id: ['q:x:0'] } }] } } },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
   }
   fake.push(ws, event)
-  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg'))
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg')), 'the first event greyed the card out')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)), 'the first event opened the placeholder stream')
   const before = fake.packets.length
   fake.push(ws, { ...event, headers: { req_id: 'req-s5-2' } })
   await new Promise(done => setTimeout(done, 200))
@@ -2938,16 +2941,20 @@ test('a superseded stream frame that resolves late does not re-arm a timer', asy
   await until(() => statuses.some(status => status.state === 'ready'))
   fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
   await new Promise(done => setTimeout(done, 60))
-  handle.onReplyStream('u1', 'turn one', 'chunk')
+  handle.onReplyStream('u1', 'turn one', 'chunk', 'sess-one')
   await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'turn one'))
   fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
   await new Promise(done => setTimeout(done, 40))
-  handle.onReplyStream('u1', 'turn two', 'chunk')
-  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t2' && packet.body?.stream?.content === 'turn two'))
-  // More text for the OLD stream arrives after the switch: it must be ignored.
-  handle.onReplyStream('u1', 'turn one extended with stale text', 'chunk')
+  handle.onReplyStream('u1', 'turn two', 'chunk', 'sess-two')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t2' && packet.body?.stream?.content === 'turn two')), 'the new turn opened its own stream')
+  // More text for the OLD session arrives after the switch — longer than the
+  // current text by more than the 30-char delta gate, so only the owner filter
+  // can keep it out: it must be ignored, not written into the new bubble.
+  handle.onReplyStream('u1', 'turn one extended with stale text and even more words here', 'chunk', 'sess-one')
   await new Promise(done => setTimeout(done, 350))
-  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === 'turn one extended with stale text'), false, 'no stale typing frame was scheduled')
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === 'turn one extended with stale text and even more words here'), false, 'no stale typing frame was scheduled')
+  const turnTwo = fake.packets.filter(packet => packet.headers?.req_id === 'req-t2' && packet.body?.msgtype === 'stream').at(-1)
+  assert.equal(turnTwo.body.stream.content, 'turn two', 'the new bubble kept its own text')
 })
 
 // P1: an event whose action threw is not marked seen — the gateway replay runs

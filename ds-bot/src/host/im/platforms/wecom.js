@@ -510,7 +510,7 @@ export default {
       seenEventIds.set(eventMsgId, Date.now())
       while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
     }
-    const onEvent = async (headers, body) => {
+    const onEvent = async (headers, body, session = {}) => {
       if (stopped) return
       // The wire puts the card event fields FLAT on body.event and names the
       // discriminator "eventtype" (SDK EventMessage.event: EventContent), not
@@ -528,12 +528,15 @@ export default {
         eventInFlight.add(eventMsgId)
       }
       try {
-        await handleCardEvent(headers, body, card, eventMsgId, evt)
+        await handleCardEvent(headers, body, card, eventMsgId, evt, session)
       } finally {
         if (eventMsgId !== '') eventInFlight.delete(eventMsgId)
       }
     }
-    const handleCardEvent = async (headers, body, card, eventMsgId, evt) => {
+    const handleCardEvent = async (headers, body, card, eventMsgId, evt, session) => {
+      // The socket this event arrived on is already gone: drop it silently so a
+      // replay on the live socket can run (do not remember it as handled).
+      if (session?.isCurrentSession?.() === false) return
       const key = chatKeyOf(body, card)
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
@@ -577,6 +580,10 @@ export default {
         id: eventMsgId,
         messageId: eventMsgId,
       }) === true
+      // A reconnect while the core was handling the action: the old socket's
+      // req_id cannot be answered on the new one, so leave the event unhandled
+      // for the gateway's replay instead of greying out into the void.
+      if (session?.isCurrentSession?.() === false) return
       if (!accepted || headers?.req_id === undefined || ids.length === 0) {
         rememberEvent(eventMsgId)
         return
@@ -815,7 +822,13 @@ export default {
             return
           }
           const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
-          const task = () => onEvent(packet.headers, body)
+          // Pin the socket session the event arrived on: a reconnect while the
+          // core handles the action must not send the old req_id on the new socket.
+          const session = {
+            isCurrentSession: () => !stopped && generation === gen && socket === next,
+            receivedAt: Date.now(),
+          }
+          const task = () => onEvent(packet.headers, body, session)
           void (key === '' ? task() : inboundOrder(key, task))
             .catch(error => env.log?.warn?.('ds-bot im: wecom event failed: %s', error?.message ?? error))
         }
