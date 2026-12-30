@@ -145154,7 +145154,7 @@ function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
       onClick: () => retry(model.target)
     }, t("Try again")));
   } else if (canRetryMissing) {
-    buttons.push((0, import_react165.createElement)("button", {
+    buttons.push((0, import_react166.createElement)("button", {
       key: "retry",
       type: "button",
       className: "bt-soft bt-soft-sm bt-opening-retry",
