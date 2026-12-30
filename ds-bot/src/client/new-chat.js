@@ -81,10 +81,11 @@ export function NewChat({ mode, sectionId = null, paneLeft, modal = true, roster
     setError('')
     setDraft({ name: query.trim() !== '' && !exact ? query.trim() : '', fromList: true, sectionId })
   }
-  // Open the new Bot conversation first, then close the overlay so any open
-  // details drawer is cleared instead of following onto the new Bot.
+  // Open the new Bot conversation, then explicitly clear any open details drawer
+  // and close the overlay so it does not rely on openSession clearing newChat first.
   const created = (bot) => {
     actions.openSession(bot.id)
+    actions.closePanel?.()
     close()
   }
   // The admin and at least one more Bot make a group; a message typed below goes with it,

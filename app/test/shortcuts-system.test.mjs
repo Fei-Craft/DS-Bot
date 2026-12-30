@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -686,6 +687,23 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
   }), true)
   assert.deepEqual(calls, [['closeLastTerm'], ['closeWorkspaceTab', 'terminal']])
 
+  // 4b. A mounted strip closes its own tab; a terminal still closes its sub-tab first.
+  for (const [tab, terminal, expected] of [
+    ['files', 'closed-subtab', ['strip']],
+    ['terminal', 'closed-subtab', ['terminal']],
+    ['terminal', 'closed-last', ['terminal', 'strip']],
+  ]) {
+    calls.length = 0
+    assert.equal(closeActiveSurface({
+      uiSnap: { details: 'bot-1', view: 'workspace', rightPanel: { tab } },
+      actions,
+      closeTopOverlay: () => false,
+      closeActiveTerminal: () => { calls.push('terminal'); return terminal },
+      closeActivePanelTab: () => { calls.push('strip'); return true },
+    }), true)
+    assert.deepEqual(calls, expected)
+  }
+
   // 5. Plugin / file preview workspace tab closes that tab.
   calls.length = 0
   assert.equal(closeActiveSurface({
@@ -962,4 +980,11 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
   const lightboxNode = { classList: { contains: () => false }, closest: () => null }
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode] }), 'inbox')
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode, lightboxNode] }), 'dialog')
+})
+
+test('overlays-lazy keeps unconditional settingsLinger for LazyNewChat and LazyInboxPane modal props', () => {
+  const overlaysLazySrc = readFileSync(new URL('../ui/src/overlays-lazy.js', import.meta.url), 'utf8')
+  assert.match(overlaysLazySrc, /const \[settingsLinger\] = useLinger\(ui\.settings, DIALOG_EXIT_MS\)/)
+  assert.match(overlaysLazySrc, /h\(LazyNewChat,[^\n]*modal:\s*!ui\.settings && !settingsLinger/)
+  assert.match(overlaysLazySrc, /h\(LazyInboxPane,[^\n]*modal:\s*!ui\.settings && !settingsLinger/)
 })
