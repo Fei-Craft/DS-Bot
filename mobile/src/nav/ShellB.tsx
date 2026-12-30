@@ -11,8 +11,8 @@ import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
-import { ALL_NOTICE_KINDS, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
-import { bannerNotice, dismissNotice, inAppBannersEnabled, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
+import type { NoticeEntry, OpenChatLink } from '../team/notifications.ts'
+import { bannerNotice, dismissNotice, inAppBannersEnabled, noticeAccessibilityLabel, noticeSender, routeIncomingNotice, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { BottomSheet, SheetRow } from '../ui/bottom-sheet.tsx'
 import { Button, ErrorNote } from '../ui/form.tsx'
@@ -420,12 +420,16 @@ function NoticeBanner() {
   useEffect(() => {
     if (onFeed === undefined) return
     return onFeed((event, data) => {
-      if (event !== 'notice' || !ALL_NOTICE_KINDS.has(String(data?.kind ?? ''))) return
+      if (event !== 'notice' || data == null) return
       const entry = data as NoticeEntry
-      const target = noticeTarget(entry)
-      if (target === null) return
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
-      if (AppState.currentState !== 'active') {
+      const route = routeIncomingNotice(entry, {
+        appActive: AppState.currentState === 'active',
+        bannersEnabled: banners.current,
+        activeChat: active,
+      })
+      if (route.kind === 'ignore') return
+      if (route.kind === 'system') {
         const entryBoot = typeof (entry as { boot?: unknown }).boot === 'string' && (entry as { boot: string }).boot.length > 0
           ? (entry as { boot: string }).boot
           : bootRef.current
@@ -439,9 +443,6 @@ function NoticeBanner() {
         })
         return
       }
-      if (!banners.current) return
-      // The chat on screen already shows its own messages and cards.
-      if (active?.kind === target.kind && active.id === target.id) return
       const mine = ++noticeSeq.current
       const next = bannerNotice(entry, mine)
       if (next === null) return

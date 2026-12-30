@@ -3,7 +3,7 @@ import { AppState, PermissionsAndroid, Platform } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
-import { androidNotificationStatus, iosNotificationStatus, readNotifyPrefsFromRecord } from '../team/notifications.ts'
+import { androidNotificationStatus, formatNotificationSummary, iosNotificationStatus, readNotifyPrefsFromRecord } from '../team/notifications.ts'
 import {
   areSystemNotificationsEnabled,
   getIosNotificationPermission,
@@ -61,20 +61,7 @@ export function Settings({ navigation }: { navigation?: any }) {
     : Platform.OS === 'ios'
       ? iosNotificationStatus(iosNotifPerm)
       : undefined
-  const notifSummary = (() => {
-    if (!notifyPrefs.enabled) return t('Off')
-    if (Platform.OS === 'android') {
-      if (permStatus === 'Allow' || permStatus === 'Off') return t(permStatus)
-      if (notifyPrefs.bgMode === 'instant') return t('Instant')
-      if (notifyPrefs.bgMode === 'periodic') return t('Periodic')
-      return t('On')
-    }
-    if (Platform.OS === 'ios') {
-      if (permStatus === 'Allow' || permStatus === 'Off') return t(permStatus)
-      return t('On')
-    }
-    return notifyPrefs.banners ? t('On') : t('Off')
-  })()
+  const notifSummary = formatNotificationSummary(Platform.OS, notifyPrefs, permStatus)
   const updateSummary = (() => {
     if (appUpdate.phase === 'ready') return t('Ready to install')
     if (appUpdate.phase === 'downloading') {

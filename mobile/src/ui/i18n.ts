@@ -209,7 +209,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Data location': '数据位置', 'Phone app': '手机应用', 'Repository': '仓库',
   'Phone': '手机', 'Computers': '电脑', 'Language': '语言',
   'Follow system': '跟随系统', 'System': '跟随系统', 'Light': '浅色', 'Dark': '深色',
-  'In-app banners': '应用内横幅', 'Notifications': '通知',
+  'In-app banners': '应用内横幅', 'Banners only': '仅应用内横幅', 'Notifications': '通知',
   'App update': '应用更新', 'Current version': '当前版本',
   'Not checked yet': '尚未检查', '{version} available': '有新版本 {version}',
   'Downloading {pct}%': '正在下载 {pct}%', 'Downloading…': '正在下载…',
