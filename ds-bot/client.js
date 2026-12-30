@@ -76895,26 +76895,34 @@ function useLocalAgents(wanted) {
   const [view, setView] = (0, import_react52.useState)(null);
   const [scanning, setScanning] = (0, import_react52.useState)(false);
   const [error, setError] = (0, import_react52.useState)(false);
+  const [settledFor, setSettledFor] = (0, import_react52.useState)(null);
   const genRef = (0, import_react52.useRef)(0);
-  const load = (endpoint) => {
+  const load = (endpoint, token = wanted) => {
     const mine = ++genRef.current;
     setScanning(true);
     return call(endpoint).then((next) => {
       if (genRef.current === mine) {
         setView(next);
         setError(false);
+        if (token) setSettledFor(token);
       }
     }).catch(() => {
       if (genRef.current === mine) {
         setError(true);
         setView((prev) => prev ?? { detected: [], profiles: [], custom: [] });
+        if (token) setSettledFor(token);
       }
     }).finally(() => {
       if (genRef.current === mine) setScanning(false);
     });
   };
   (0, import_react52.useEffect)(() => {
-    if (wanted) void load("local-agents");
+    if (wanted) {
+      void load("local-agents", wanted);
+    } else {
+      setScanning(false);
+      setSettledFor(null);
+    }
     return () => {
       genRef.current += 1;
     };
@@ -76934,7 +76942,8 @@ function useLocalAgents(wanted) {
     ...profiles,
     ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))
   ];
-  return { agents, known: view !== null, scanning, error, refresh: () => load("local-agent-refresh") };
+  const activeScanning = scanning || Boolean(wanted) && settledFor !== wanted;
+  return { agents, known: view !== null, scanning: activeScanning, error, refresh: () => load("local-agent-refresh") };
 }
 var shortVersion = (version2) => {
   if (!version2) return "";
@@ -101805,7 +101814,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const fileRef = (0, import_react93.useRef)(null);
   const dialogRef = (0, import_react93.useRef)(null);
   const portalRef = inline ? void 0 : dialogRef;
-  const localAgents = useLocalAgents(mode === "local" || workMode === "router" && isLocalRoute(routing.workerModel));
+  const localAgentsWanted = mode === "local" ? "local" : workMode === "router" && isLocalRoute(routing.workerModel) ? routeOf(routing.workerModel) : false;
+  const localAgents = useLocalAgents(localAgentsWanted);
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react93.useState)(() => initialDraft2?.role ?? "");
   const [instructions, setInstructions] = (0, import_react93.useState)(() => initialDraft2?.instructions ?? "");
@@ -101973,7 +101983,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     }
   }) : actions, [actions, hasOpenModels]);
   const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
-  const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
+  const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.error ? t("Could not load local agents.") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
   const presetSummary = validPickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
   const selectedAgent = local && chosen !== "" ? localAgents.agents.find((agent) => agent.route === routeOf(chosen))?.name ?? (roster.models ?? []).find((item) => routeOf(item.ref) === routeOf(chosen))?.providerName : void 0;
   const moreSummary = local ? selectedAgent ? `${t("Local agent")} · ${selectedAgent}` : t("Local agent") : `${t("Model API")} · ${presetSummary}`;

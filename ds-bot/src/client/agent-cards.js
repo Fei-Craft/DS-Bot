@@ -17,8 +17,9 @@ export function useLocalAgents(wanted) {
   const [view, setView] = useState(null)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState(false)
+  const [settledFor, setSettledFor] = useState(null)
   const genRef = useRef(0)
-  const load = (endpoint) => {
+  const load = (endpoint, token = wanted) => {
     const mine = ++genRef.current
     setScanning(true)
     return call(endpoint)
@@ -26,18 +27,25 @@ export function useLocalAgents(wanted) {
         if (genRef.current === mine) {
           setView(next)
           setError(false)
+          if (token) setSettledFor(token)
         }
       })
       .catch(() => {
         if (genRef.current === mine) {
           setError(true)
           setView(prev => prev ?? { detected: [], profiles: [], custom: [] })
+          if (token) setSettledFor(token)
         }
       })
       .finally(() => { if (genRef.current === mine) setScanning(false) })
   }
   useEffect(() => {
-    if (wanted) void load('local-agents')
+    if (wanted) {
+      void load('local-agents', wanted)
+    } else {
+      setScanning(false)
+      setSettledFor(null)
+    }
     return () => { genRef.current += 1 }
   }, [wanted])
   const profiles = (view?.profiles ?? [])
@@ -57,7 +65,8 @@ export function useLocalAgents(wanted) {
     ...profiles,
     ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
   ]
-  return { agents, known: view !== null, scanning, error, refresh: () => load('local-agent-refresh') }
+  const activeScanning = scanning || (Boolean(wanted) && settledFor !== wanted)
+  return { agents, known: view !== null, scanning: activeScanning, error, refresh: () => load('local-agent-refresh') }
 }
 
 // Strips a repeated CLI name ("codex-cli 0.166.0") and trailing build hash ("(91c3aec)")

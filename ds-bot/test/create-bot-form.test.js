@@ -761,14 +761,24 @@ test('restored inline drafts clear unavailable agentModel, pickedPreset, and loc
   })
   assert.equal(failedScanPreservesWorker.workerModel(), 'local-acp-live/default')
 
-  // When no agentModel is selected, a failed scan still disables Create and reports No agent CLIs found.
+  // When no agentModel is selected, a failed scan disables Create and reports scan failure instead of empty CLIs.
   const failedScanEmpty = await runWithEffects({
     roster: { models: MODELS },
     initialDraft: { name: 'LocalBot', mode: 'local', agentModel: '', moreOpen: false },
     fetchImpl: async () => { throw new Error('offline') },
   })
   assert.equal(failedScanEmpty.button('Create').props.disabled, true)
-  assert.match(failedScanEmpty.alerts().join(' '), /No agent CLIs found/)
+  assert.match(failedScanEmpty.alerts().join(' '), /Could not load local agents\./)
+  assert.doesNotMatch(failedScanEmpty.alerts().join(' '), /No agent CLIs found/)
+
+  // When a scan succeeds with zero CLIs and no agentModel is selected, Create stays disabled and reports No agent CLIs found.
+  const emptyScanSuccess = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: '', moreOpen: false },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) }),
+  })
+  assert.equal(emptyScanSuccess.button('Create').props.disabled, true)
+  assert.match(emptyScanSuccess.alerts().join(' '), /No agent CLIs found/)
 
   // 3. Existing custom local agent stays enabled and submits its route.
   const createdLocal = []
@@ -1201,4 +1211,210 @@ test('local-agents Refresh after scan failure preserves selected route while in 
   assert.equal(createdMerged.length, 1)
   assert.equal(createdMerged[0].workMode, 'router')
   assert.equal(createdMerged[0].workerModel, 'local-codex-cli/default')
+})
+
+test('stale useLocalAgents snapshot does not clear freshly picked local workerModel when wanted re-activates or changes route', async () => {
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const localSlots = new Map()
+  const effectSlots = new Map()
+  const pendingEffects = []
+  let path = 'root'
+  let i = 0
+  let tree = null
+  let lastWorkerMenu = null
+  let flushingEffects = false
+  let needsRedraw = false
+  const created = []
+  let scanCount = 0
+  const pendingScans = []
+
+  const walk = (node, p = 'root') => {
+    if (node === null || node === undefined || node === false || node === true) return node
+    if (Array.isArray(node)) return node.map((child, idx2) => walk(child, `${p}[${idx2}]`))
+    if (typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prevPath = path
+      const prevI = i
+      path = `${p}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+      i = 0
+      const out = walk(node.type(node.props), path)
+      path = prevPath
+      i = prevI
+      return out
+    }
+    return { ...node, props: { ...node.props, children: walk(node.props?.children, p) } }
+  }
+  // Faithful React commit ordering: all effects from a render run against that
+  // render's closed-over values before any state updates they enqueue re-render.
+  const draw = () => {
+    if (flushingEffects) {
+      needsRedraw = true
+      return
+    }
+    do {
+      needsRedraw = false
+      path = 'root/CreateBot'
+      i = 0
+      tree = walk(localMod.exports.CreateBot({
+        roster: { bots: [], rooms: [], prefs: {}, models: MODELS },
+        actions: { createBot: async payload => { created.push(payload); return { id: `b-${created.length}` } } },
+        onBack() {},
+        onCreated() {},
+        inline: true,
+        initialDraft: { name: 'RaceBot', mode: 'local', moreOpen: true },
+      }), path)
+      flushingEffects = true
+      const batch = pendingEffects.splice(0, pendingEffects.length)
+      for (const run of batch) run()
+      flushingEffects = false
+    } while (needsRedraw)
+  }
+  const localReact = {
+    createElement: (type, p, ...children) => {
+      if (typeof type === 'function' && type.name === 'ModelMenu' && p.bot.id === 'worker-model') lastWorkerMenu = p
+      return { type, props: { ...p, children } }
+    },
+    Fragment: 'fragment',
+    useCallback: (fn, deps) => {
+      const key = `${path}#${i++}`
+      const prev = localSlots.get(key)
+      if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+      localSlots.set(key, { deps, value: fn })
+      return fn
+    },
+    useId: () => 'bt-id-race',
+    useMemo: (make, deps) => {
+      const key = `${path}#${i++}`
+      const prev = localSlots.get(key)
+      if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+      const value = make()
+      localSlots.set(key, { deps, value })
+      return value
+    },
+    useEffect: (fn, deps) => {
+      const key = `${path}#${i++}`
+      const prev = effectSlots.get(key)
+      const changed = !prev || !Array.isArray(deps) || !Array.isArray(prev.deps) || deps.length !== prev.deps.length || deps.some((v, k) => !Object.is(v, prev.deps[k]))
+      if (changed) {
+        effectSlots.set(key, { deps, cleanup: prev?.cleanup })
+        pendingEffects.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          effectSlots.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
+        })
+      }
+    },
+    useLayoutEffect: fn => { fn() },
+    useState: (init) => {
+      const key = `${path}#${i++}`
+      if (!localSlots.has(key)) localSlots.set(key, typeof init === 'function' ? init() : init)
+      return [localSlots.get(key), (value) => {
+        const prev = localSlots.get(key)
+        const next = typeof value === 'function' ? value(prev) : value
+        if (Object.is(next, prev)) return
+        localSlots.set(key, next)
+        draw()
+      }]
+    },
+    useRef: (current) => {
+      const key = `${path}#${i++}`
+      if (!localSlots.has(key)) localSlots.set(key, { current })
+      return localSlots.get(key)
+    },
+  }
+  const localMod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, btoa, atob, TextEncoder,
+    fetch: () => {
+      scanCount += 1
+      return new Promise((resolve) => { pendingScans.push(resolve) })
+    },
+    setTimeout, clearTimeout,
+    document: dom.window.document,
+    window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+    require: name => (name === 'react' ? localReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const find = (match) => {
+    const out = []
+    const visit = (node) => {
+      if (node === null || node === undefined || node === false || node === true) return
+      if (Array.isArray(node)) { node.forEach(visit); return }
+      if (typeof node !== 'object') return
+      if (match(node)) out.push(node)
+      visit(node.props?.children)
+    }
+    visit(tree)
+    return out
+  }
+  const btn = text => find(n => n.type === 'button' && flatten(n).join('') === text)[0]
+
+  // 1. Initial scan in Local agent mode settles with only Claude.
+  draw()
+  assert.equal(scanCount, 1)
+  pendingScans.shift()({ ok: true, json: async () => ({ ok: true, value: { detected: [{ route: 'local-claude', name: 'Claude' }], profiles: [], custom: [] } }) })
+  await flush()
+  await flush()
+
+  // 2. Switch back to Model API (wanted -> false), enable Router, and pick a newly discovered local CLI.
+  btn('Model API').props.onClick()
+  btn('Router').props.onClick()
+  lastWorkerMenu.onStageEngineSwitch({ target: 'local-codex-cli/default' })
+  assert.equal(scanCount, 2)
+  // Before the fresh scan resolves, the stale Claude-only snapshot must NOT strip the newly picked workerModel.
+  assert.equal(lastWorkerMenu.bot.model, 'local-codex-cli/default')
+
+  // 3. Fresh scan confirms Codex; selection stays intact and submits cleanly.
+  pendingScans.shift()({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      value: {
+        detected: [{ route: 'local-claude', name: 'Claude' }, { route: 'local-codex-cli', name: 'Codex' }],
+        profiles: [],
+        custom: [],
+      },
+    }),
+  })
+  await flush()
+  await flush()
+  assert.equal(lastWorkerMenu.bot.model, 'local-codex-cli/default')
+
+  // 4. Switching directly to another newly discovered local CLI while Router mode is already active
+  // triggers a fresh scan instead of clearing against the previous settled snapshot.
+  lastWorkerMenu.onStageEngineSwitch({ target: 'local-acp-new/default' })
+  assert.equal(scanCount, 3)
+  assert.equal(lastWorkerMenu.bot.model, 'local-acp-new/default')
+  pendingScans.shift()({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      value: {
+        detected: [{ route: 'local-claude', name: 'Claude' }, { route: 'local-codex-cli', name: 'Codex' }],
+        profiles: [],
+        custom: [{ route: 'local-acp-new', name: 'New ACP', available: true }],
+      },
+    }),
+  })
+  await flush()
+  await flush()
+  assert.equal(lastWorkerMenu.bot.model, 'local-acp-new/default')
+
+  // 5. Picking a local route that is genuinely absent after the fresh scan resolves still clears cleanly.
+  lastWorkerMenu.onStageEngineSwitch({ target: 'local-acp-missing/default' })
+  assert.equal(scanCount, 4)
+  assert.equal(lastWorkerMenu.bot.model, 'local-acp-missing/default')
+  pendingScans.shift()({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      value: {
+        detected: [{ route: 'local-claude', name: 'Claude' }],
+        profiles: [],
+        custom: [],
+      },
+    }),
+  })
+  await flush()
+  await flush()
+  assert.equal(lastWorkerMenu.bot.model, undefined)
 })

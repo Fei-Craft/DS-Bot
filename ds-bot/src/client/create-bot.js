@@ -79,7 +79,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const fileRef = useRef(null)
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
-  const localAgents = useLocalAgents(mode === 'local' || (workMode === 'router' && isLocalRoute(routing.workerModel)))
+  const localAgentsWanted = mode === 'local'
+    ? 'local'
+    : (workMode === 'router' && isLocalRoute(routing.workerModel) ? routeOf(routing.workerModel) : false)
+  const localAgents = useLocalAgents(localAgentsWanted)
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState(() => initialDraft?.role ?? '')
   const [instructions, setInstructions] = useState(() => initialDraft?.instructions ?? '')
@@ -262,9 +265,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const collapsedLocalNote = !moreOpen && local && chosen === ''
     ? (collapsedLocalScanning
         ? t('Looking for agent CLIs…')
-        : localAgents.agents.length === 0
-          ? t('No agent CLIs found')
-          : t('Select a local agent in More options.'))
+        : localAgents.error
+          ? t('Could not load local agents.')
+          : localAgents.agents.length === 0
+            ? t('No agent CLIs found')
+            : t('Select a local agent in More options.'))
     : null
   const presetSummary = validPickedPreset === undefined && inheritedPreset.pending
     ? t('Loading…')
