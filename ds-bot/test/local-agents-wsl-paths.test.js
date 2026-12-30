@@ -289,7 +289,7 @@ test('folders.js and workspace-panel.js fail closed on malformed, excluded, stop
   rt.normalizeWslDirInput = async () => dshHome
   await assert.rejects(
     () => rt.folderEndpoint('folder-mkdir', { path: '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\dsh-data', name: 'evil' }),
-    /holds DeepSeek Harness data/i,
+    process.platform === 'win32' ? /holds DeepSeek Harness data/i : /WSL folder paths are only supported on Windows/i,
   )
 
   // folderEndpoint('folders') omits stopped, excluded, dot-traversal, and device-prefixed WSL UNC entries.
