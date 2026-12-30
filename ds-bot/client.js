@@ -42599,6 +42599,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       openSideChat(sessionId, value?.chatId);
       return value;
     },
+    // One host request, then a roster pull. On-demand pages use this for their own
+    // endpoints instead of keeping a wrapper in the eager actions object.
     sideCall: (name, body) => after(call2(name, body)),
     askSide: (sessionId, chatId, text) => after(call2("side-ask", { sessionId, chatId, text })),
     cancelSide: (chatId, entryId) => after(call2("side-cancel", { chatId, entryId })),
@@ -42785,9 +42787,6 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
     deleteBot: (id) => after(call2("delete-bot", { id })),
-    clearBotHistory: (botId, options) => after(call2("clear-bot-history", { botId, ...options?.clearMemory === true ? { clearMemory: true } : {} })),
-    releasePrivate: (id) => after(call2("private-release", { id })),
-    duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
@@ -81504,7 +81503,7 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
     setBusy(true);
     setError("");
     try {
-      const result = await actions.clearBotHistory(bot.id, { clearMemory });
+      const result = await actions.sideCall("clear-bot-history", { botId: bot.id, ...clearMemory ? { clearMemory: true } : {} });
       setBusy(false);
       if (clearMemory && result?.memoryCleared === false) {
         actions.openSession?.(result?.sessionId ?? bot.id);
@@ -81583,7 +81582,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     setSavingPreset(true);
     void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false));
   };
-  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)));
+  const duplicate = () => readOnly ? void 0 : run2(actions.sideCall("duplicate-bot", { id: bot.id }).then((copy2) => actions.openSession(copy2.id)));
   const remove = () => {
     if (readOnly) return;
     if (confirming) void run2(actions.deleteBot(bot.id));
@@ -102370,7 +102369,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
       return;
     }
     setConfirming(null);
-    void run2(actions.releasePrivate(entry.id));
+    void run2(actions.sideCall("private-release", { id: entry.id }));
   };
   return (0, import_react97.createElement)(
     Section2,
@@ -139052,7 +139051,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       room2 ? [t("Group settings"), GearIcon, () => actions.openSettings("groups", room2.id)] : null,
       room2 ? [t("Rename group"), PencilIcon, () => actions.renameBot(room2.id)] : null,
       bot && !isPrivate ? [t("Duplicate"), DuplicateIcon, async () => {
-        const copy2 = await actions.duplicateBot(bot.id);
+        const copy2 = await actions.sideCall("duplicate-bot", { id: bot.id });
         actions.openSession(copy2.id);
       }] : null,
       bot && !isMainBot2 && !isPrivate ? [t("Make Main Bot"), StarLineIcon, () => actions.setMain(bot.id, true)] : null,

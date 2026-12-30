@@ -63,7 +63,7 @@ function setupDialog() {
   const hooks = statefulHooks()
   const calls = []
   const actions = {
-    clearBotHistory: (botId, options) => { calls.push(['clear', botId, options]); return Promise.resolve({ sessionId: 'fresh-9' }) },
+    sideCall: (endpoint, payload) => { calls.push(['clear', endpoint, payload]); return Promise.resolve({ sessionId: 'fresh-9' }) },
     closeSettings: () => calls.push(['closeSettings']),
     openSession: (id) => calls.push(['openSession', id]),
   }
@@ -103,8 +103,8 @@ test('the clear dialog explains what is deleted, offers the memory switch off by
 test('confirming clears without memory, locks the dialog while busy, then closes settings and opens the fresh session', async () => {
   const { hooks, calls, actions, render, closed } = setupDialog()
   let release
-  actions.clearBotHistory = (botId, options) => {
-    calls.push(['clear', botId, options])
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
     return new Promise(resolve => { release = resolve })
   }
   try {
@@ -113,7 +113,7 @@ test('confirming clears without memory, locks the dialog while busy, then closes
     confirm.props.onClick()
     nodes = render()
     assert.equal(calls.length, 1)
-    assert.deepEqual(plain(calls[0]), ['clear', 'b1', { clearMemory: false }])
+    assert.deepEqual(plain(calls[0]), ['clear', 'clear-bot-history', { botId: 'b1' }])
     const busyConfirm = buttonWith(nodes, 'Clearing…')
     assert.ok(busyConfirm)
     assert.equal(busyConfirm.props.disabled, true)
@@ -124,7 +124,7 @@ test('confirming clears without memory, locks the dialog while busy, then closes
     release({ sessionId: 'fresh-9' })
     await tick()
     assert.deepEqual(plain(calls), [
-      ['clear', 'b1', { clearMemory: false }],
+      ['clear', 'clear-bot-history', { botId: 'b1' }],
       ['closeSettings'],
       ['openSession', 'fresh-9'],
     ])
@@ -145,7 +145,7 @@ test('turning on the memory switch sends clearMemory and nothing else', async ()
     assert.equal(switchRowOf(nodes).props.on, true)
     buttonWith(nodes, 'Clear chat history').props.onClick()
     await tick()
-    assert.deepEqual(plain(calls[0]), ['clear', 'b1', { clearMemory: true }])
+    assert.deepEqual(plain(calls[0]), ['clear', 'clear-bot-history', { botId: 'b1', clearMemory: true }])
     assert.deepEqual(plain(calls[1]), ['closeSettings'])
     assert.deepEqual(plain(calls[2]), ['openSession', 'fresh-9'])
   } finally {
@@ -156,8 +156,8 @@ test('turning on the memory switch sends clearMemory and nothing else', async ()
 test('a failed clear shows the host error, keeps the dialog open, and lets the user try again', async () => {
   const { hooks, calls, actions, render, closed } = setupDialog()
   let fail = true
-  actions.clearBotHistory = (botId, options) => {
-    calls.push(['clear', botId, options])
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
     return fail ? Promise.reject(new Error('disk full')) : Promise.resolve({ sessionId: 'fresh-10' })
   }
   try {
@@ -183,7 +183,7 @@ test('a failed clear shows the host error, keeps the dialog open, and lets the u
 
 test('a clear that returns no session id opens the Bot itself', async () => {
   const { hooks, calls, actions, render } = setupDialog()
-  actions.clearBotHistory = () => Promise.resolve(undefined)
+  actions.sideCall = () => Promise.resolve(undefined)
   try {
     buttonWith(render(), 'Clear chat history').props.onClick()
     await tick()
@@ -238,8 +238,8 @@ test('the Clear row sits between Duplicate and Delete Bot and opens the dialog w
 
 test('a cleared chat with a failed memory archive opens the fresh session and closes without a destructive retry', async () => {
   const { hooks, calls, actions, render, closed } = setupDialog()
-  actions.clearBotHistory = (botId, options) => {
-    calls.push(['clear', botId, options])
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
     return Promise.resolve({ sessionId: 'fresh-11', memoryCleared: false })
   }
   try {
@@ -249,7 +249,7 @@ test('a cleared chat with a failed memory archive opens the fresh session and cl
     buttonWith(nodes, 'Clear chat history').props.onClick()
     await tick()
     assert.deepEqual(plain(calls), [
-      ['clear', 'b1', { clearMemory: true }],
+      ['clear', 'clear-bot-history', { botId: 'b1', clearMemory: true }],
       ['openSession', 'fresh-11'],
     ], 'the user lands in the fresh session even when the memory archive failed')
     assert.equal(closed(), 0, 'the dialog stays up to explain the partial result')
@@ -263,7 +263,7 @@ test('a cleared chat with a failed memory archive opens the fresh session and cl
     assert.equal(nodes.some(node => node.props?.role === 'alert'), false)
     buttonWith(nodes, 'Close').props.onClick()
     assert.deepEqual(plain(calls), [
-      ['clear', 'b1', { clearMemory: true }],
+      ['clear', 'clear-bot-history', { botId: 'b1', clearMemory: true }],
       ['openSession', 'fresh-11'],
       ['closeSettings'],
     ], 'Close leaves the settings while the fresh session stays open')

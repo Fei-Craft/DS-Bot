@@ -332,6 +332,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       openSideChat(sessionId, value?.chatId)
       return value
     },
+    // One host request, then a roster pull. On-demand pages use this for their own
+    // endpoints instead of keeping a wrapper in the eager actions object.
     sideCall: (name, body) => after(call(name, body)),
     askSide: (sessionId, chatId, text) => after(call('side-ask', { sessionId, chatId, text })),
     cancelSide: (chatId, entryId) => after(call('side-cancel', { chatId, entryId })),
@@ -515,9 +517,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     setTeamWorkspace: path => after(call('team-workspace', { path })),
     deleteBot: id => after(call('delete-bot', { id })),
-    clearBotHistory: (botId, options) => after(call('clear-bot-history', { botId, ...(options?.clearMemory === true ? { clearMemory: true } : {}) })),
-    releasePrivate: id => after(call('private-release', { id })),
-    duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: (prefs) => after(Promise.resolve(call('set-prefs', prefs)).then((res) => {
       if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
         roster.set((state) => {
