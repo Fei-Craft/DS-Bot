@@ -213,6 +213,7 @@ test('the host refuses what it cannot plan, before any model call where it can',
 test('short saved secrets matching static catalog options or bounds do not lock out planSettings, while user text, values, dynamic entities, and models stay blocked', async () => {
   const shortRedact = redactor([
     { name: 'MODE_PIN', value: 'dark' },
+    { name: 'ROUTER_PIN', value: 'router' },
     { name: 'AUTO_KEY', value: 'auto' },
     { name: 'CODE_KEY', value: 'code' },
     { name: 'PIN_1000', value: '1000' },
@@ -223,6 +224,7 @@ test('short saved secrets matching static catalog options or bounds do not lock 
       : spec.id === 'default-model' ? { ...spec, value: 'deepseek/chat' }
         : spec)),
     { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'deepseek', options: [['deepseek', 'DeepSeek'], ['mono', 'Mono'], ['paper', 'Paper']] },
+    { id: 'default-work-mode', kind: 'choice', name: 'New Bots: Default work mode', value: 'router', options: [['direct', 'Work directly'], ['router', 'Router']] },
     { id: 'auto-update', kind: 'switch', name: 'Updates: Automatic updates', value: true },
     { id: 'code-font', kind: 'text', name: 'Appearance: Code font', value: null, nullable: true },
     { id: 'memory-limit-team', kind: 'number', name: 'Memory: Team memory size', value: 4000, min: 1000, max: 200000, step: 1000 },

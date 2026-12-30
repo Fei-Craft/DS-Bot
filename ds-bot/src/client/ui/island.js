@@ -113,7 +113,7 @@ export function IslandPod({
   const lead = [
     dotTone ? h('span', { key: 'dot', className: 'bt-island-pod-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
     icon ? h('span', { key: 'ico', className: 'bt-island-pod-ico', 'aria-hidden': true }, icon) : null,
-    h('span', { key: 'lbl', className: 'bt-island-pod-label' }, label),
+    h('span', { key: 'lbl', className: 'bt-island-pod-label' }, h('span', { className: 'bt-island-fit' }, label)),
     meta ? h('span', { key: 'meta', className: 'bt-island-pod-meta' }, meta) : null,
     count !== null && count !== undefined ? h('span', { key: 'cnt', className: 'bt-island-pod-count' }, count) : null,
     faces,
@@ -269,17 +269,14 @@ export function DynamicIsland({
   compact || !hasPods
     ? null
     : h('div', { className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
-          idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
-          entry.node))))
+        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx }, entry.node))))
 }
 
 export const ISLAND_CSS = `
-:where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:12px;width:100%;min-width:0;min-height:32px;padding:4px 12px 4px 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
+:where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:12px;width:100%;min-width:0;min-height:32px;padding:4px 12px 4px 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer}
 :where(div.bt-island-pod-bar){cursor:default}
-:where(button.bt-island-pod-bar:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
-:where(button.bt-island-pod-bar:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px}
 :where(.bt-island-pod-dot){flex:none;width:7px;height:7px;margin:0 4.5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+:where(.bt-island-pod-dot[data-tone=idle]){background:var(--bt-ink-3)}
 :where(.bt-island-pod-dot[data-tone=star]){background:var(--bt-star)}
 :where(.bt-island-pod-dot[data-tone=warn]){background:var(--bt-warn)}
 :where(.bt-island-pod-dot[data-tone=danger]){background:var(--bt-danger)}
@@ -287,10 +284,11 @@ export const ISLAND_CSS = `
 :where(.bt-island-pod-ico){flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--bt-ink-2)}
 :where(.bt-island-pod-ico svg){width:15px;height:15px}
 :where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg,.bt-island-pod-main[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
-:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:2px 8px 2px 1.5px;gap:4px}
-:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:28px;display:flex;align-items:center;gap:12px;padding:5px 8px 5px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
-:where(.bt-island-pod-main:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
+:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:0 8px 0 4px;gap:4px}
+:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:32px;display:flex;align-items:center;gap:12px;padding:5px 8px 5px 7.5px;border:0;border-radius:16px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
+:where(.bt-island-pod-main:hover){background:var(--bt-hover)}
 :where(.bt-island-pod-main:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+:where(.bt-island-fit){display:contents}
 :where(.bt-island-pod-label){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
@@ -325,10 +323,6 @@ export const ISLAND_CSS = `
 :where(.bt-todo-island-item[data-status=in_progress] .bt-todo-island-mark)::before{border:0;background:var(--bt-accent)}
 :where(.bt-todo-island-mark svg){width:14px;height:14px}
 :where(.bt-todo-island-text){min-width:0;overflow-wrap:anywhere}
-:where([data-worker-row]){justify-content:space-between}
-:where([data-worker-row]+[data-worker-row]){border-top:1px solid var(--bt-line);padding-top:8px}
-:where(.bt-worker-history){margin-block:6px}
-:where(.bt-worker-history ol){max-height:35vh;overflow:auto;overscroll-behavior:contain;padding-inline-start:22px;white-space:pre-wrap;overflow-wrap:anywhere}
 :where(.bt-cgoal-island-bar .bt-island-pod-label){display:flex;align-items:center;gap:8px}
 :where(.bt-cgoal-island-bar[data-phase=active] .bt-island-pod-ico){color:var(--bt-accent)}
 :where(.bt-cgoal-island-bar[data-phase=blocked] .bt-island-pod-ico){color:var(--bt-danger)}

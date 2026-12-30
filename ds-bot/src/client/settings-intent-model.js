@@ -6,6 +6,7 @@ import { ACCENT_INKS, accentPreset, isAccent } from '../shared/inks.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { restHourChoices, restHoursOf } from '../shared/rest-hours.js'
 import { runningEnterMode } from './enter-key.js'
 import { t } from './i18n.js'
 import { ROOM_MODES, shownMode } from './room-modes.js'
@@ -120,8 +121,9 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {
     pref('enter-while-running', 'Enter while running', 'General', { kind: 'choice', value: runningEnterMode(prefs), options: [['queue', t('Queue')], ['steer', t('Steer')]] }, runningEnter => ({ runningEnter }))
   }
-  pref('settings-expanded', 'Always open full settings', 'General', { kind: 'switch', value: prefs.settingsExpanded === true }, settingsExpanded => ({ settingsExpanded }))
+  pref('settings-expanded', 'Always open full settings', 'General', { kind: 'switch', value: prefs.settingsExpanded !== false }, settingsExpanded => ({ settingsExpanded }))
   pref('default-model', 'Default model', 'New Bots', { kind: 'model', value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, defaultBotModel => ({ defaultBotModel }))
+  pref('default-work-mode', 'Default work mode', 'New Bots', { kind: 'choice', value: prefs.defaultWorkMode === 'router' ? 'router' : 'direct', options: [['direct', t('Work directly')], ['router', t('Router')]] }, defaultWorkMode => ({ defaultWorkMode }))
   pref('approval-model', 'Approval model', 'Approvals', { kind: 'model', value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, approvalModel => ({ approvalModel }))
   pref('memory', 'Bring up related memory', 'Memory', { kind: 'switch', value: prefs.memoryAutoRecall !== false }, memoryAutoRecall => ({ memoryAutoRecall }))
   if (roster.memoryReviewAvailable === true) {
@@ -133,6 +135,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   for (const [scope, label, size] of [['group', 'Group memory size', 12_000], ['bot', 'Bot memory size', 8_000], ['team', 'Team memory size', 4_000]]) {
     pref(`memory-limit-${scope}`, label, 'Memory', { kind: 'number', value: prefs.memoryLimits?.[scope] ?? size, min: 1_000, max: 200_000, step: 1_000 }, value => ({ memoryLimits: { [scope]: value } }))
   }
+  pref('rest-hours', 'New part after a break (hours)', 'General', { kind: 'choice', value: String(restHoursOf(prefs)), options: restHourChoices(restHoursOf(prefs)).map(hours => [String(hours), hours === 0 ? t('Off') : String(hours)]) }, value => ({ restHours: Number(value) }))
   pref('background', 'Background commands after (seconds)', 'General', { kind: 'number', value: prefs.backgroundAfterSec ?? 5, min: 0, max: 600, step: 1 }, backgroundAfterSec => ({ backgroundAfterSec }))
 
   if (proxy) {
