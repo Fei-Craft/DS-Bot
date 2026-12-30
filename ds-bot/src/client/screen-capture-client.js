@@ -21,9 +21,9 @@ export function captureResultToFile(result) {
 }
 
 export async function runScreenCapture({ onFile, fileInput, onError, onFinally } = {}) {
-  const capture = typeof window !== 'undefined' ? window.dsBotApp?.captureScreen : null
-  if (typeof capture !== 'function') return
   try {
+    const capture = typeof window !== 'undefined' ? window.dsBotApp?.captureScreen : null
+    if (typeof capture !== 'function') return
     const result = await capture({
       labels: {
         instruction: t('Drag to select a region · Esc to cancel'),

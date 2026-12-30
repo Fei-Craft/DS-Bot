@@ -743,4 +743,24 @@ test('runScreenCapture invokes onError when main process returns ok:true with em
   assert.deepEqual(invalidErrors, ['Couldn’t capture screen'])
 })
 
+test('runScreenCapture invokes onFinally even when window.dsBotApp.captureScreen is absent', async () => {
+  let finallyCount = 0
+  const errors = []
+  const webHarness = makeHarness(null)
+  await webHarness.exports.runScreenCapture({
+    onError: (msg) => { errors.push(msg) },
+    onFinally: () => { finallyCount += 1 },
+  })
+  assert.equal(errors.length, 0)
+  assert.equal(finallyCount, 1, 'onFinally must run when window.dsBotApp is absent')
+
+  const noFnHarness = makeHarness({})
+  await noFnHarness.exports.runScreenCapture({
+    onError: (msg) => { errors.push(msg) },
+    onFinally: () => { finallyCount += 1 },
+  })
+  assert.equal(errors.length, 0)
+  assert.equal(finallyCount, 2, 'onFinally must run when captureScreen is not a function')
+})
+
 

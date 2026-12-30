@@ -61,10 +61,12 @@ function makeFakeEnv({
   isQuitting = () => false,
   shouldRestoreWindow = () => true,
   cursorPoint = null,
+  autoReadyToShow = true,
 } = {}) {
   const windows = []
   const ipcListeners = new Map()
   const openedUrls = []
+  const warnings = []
   const mainListeners = new Map()
   const mainEventLog = []
   const mainWin = {
@@ -164,9 +166,11 @@ function makeFakeEnv({
     close() { this.destroy() }
     loadURL(url) {
       this.url = url
-      queueMicrotask(() => {
-        if (!this.destroyed) this.emit('ready-to-show')
-      })
+      if (autoReadyToShow) {
+        queueMicrotask(() => {
+          if (!this.destroyed) this.emit('ready-to-show')
+        })
+      }
       return Promise.resolve()
     }
   }
@@ -256,7 +260,7 @@ function makeFakeEnv({
     fullScreenExitTimeoutMs,
     initTimeoutMs,
     now: () => Date.UTC(2026, 11, 19, 12, 0, 0),
-    log: { warn: () => {} },
+    log: { warn: (msg) => { warnings.push(msg) } },
   })
 
   return {
@@ -264,6 +268,7 @@ function makeFakeEnv({
     windows,
     ipcListeners,
     openedUrls,
+    warnings,
     mainWin,
     sources: builtSources,
     capturedThumbnailsByDisplay,
@@ -1125,7 +1130,7 @@ test('overlay init handshake timeout cleans up stuck overlay, releases busy lock
   assert.equal(env.mainWin.shows, 1)
   assert.equal(env.mainWin.focuses, 1)
 
-  // 2. Completing ready handshake clears the timeout so user can select after timeout window
+  // 2. Completing ready + preview-ready + ready-to-show clears the timeout so user can select after timeout window
   const okEnv = makeFakeEnv({ initTimeoutMs: 120 })
   const okPromise = okEnv.controller.capture()
   await new Promise(r => setImmediate(r))
@@ -1134,8 +1139,12 @@ test('overlay init handshake timeout cleans up stuck overlay, releases busy lock
     sender: win.webContents,
     senderFrame: win.webContents.mainFrame,
   })
+  okEnv.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
   await new Promise(r => setTimeout(r, 160))
-  assert.equal(okEnv.controller.isActive(), true, 'session must remain active after init handshake completes')
+  assert.equal(okEnv.controller.isActive(), true, 'session must remain active after init + preview-ready + show complete')
   okEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
     sender: win.webContents,
     senderFrame: win.webContents.mainFrame,
@@ -2462,6 +2471,138 @@ test('macOS permission revoked mid-capture resets requestedFullScreenExit so sus
   assert.deepEqual(env.mainWin.fullScreenCalls, [false, true, false])
 
   resolveOpenExternal()
+})
+
+test('initTimer watchdog stays active until ready-to-show and preview-ready complete (and re-arms on reload)', async () => {
+  // 1. ready arrives and ready-to-show fires, but preview-ready never arrives -> times out and restores mainWin
+  const noPreviewEnv = makeFakeEnv({ initTimeoutMs: 30 })
+  const noPreviewPromise = noPreviewEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const noPreviewWin = noPreviewEnv.windows[0]
+  noPreviewEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: noPreviewWin.webContents,
+    senderFrame: noPreviewWin.webContents.mainFrame,
+  })
+  const noPreviewRes = await noPreviewPromise
+  assert.deepEqual(noPreviewRes, { ok: false, error: 'overlay-init-timeout' })
+  assert.equal(noPreviewEnv.controller.isActive(), false)
+  assert.equal(noPreviewWin.destroyed, true)
+  assert.equal(noPreviewEnv.mainWin.shows, 1)
+
+  // 2. ready and preview-ready arrive, but ready-to-show never fires -> times out and restores mainWin
+  const noShowEnv = makeFakeEnv({ initTimeoutMs: 30, autoReadyToShow: false })
+  const noShowPromise = noShowEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const noShowWin = noShowEnv.windows[0]
+  noShowEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: noShowWin.webContents,
+    senderFrame: noShowWin.webContents.mainFrame,
+  })
+  noShowEnv.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: noShowWin.webContents,
+    senderFrame: noShowWin.webContents.mainFrame,
+  })
+  assert.equal(noShowWin.shown, false)
+  const noShowRes = await noShowPromise
+  assert.deepEqual(noShowRes, { ok: false, error: 'overlay-init-timeout' })
+  assert.equal(noShowEnv.controller.isActive(), false)
+  assert.equal(noShowWin.destroyed, true)
+  assert.equal(noShowEnv.mainWin.shows, 1)
+
+  // 3. Reloading an already-shown overlay re-arms the watchdog and clears it once ready + preview-ready finish
+  const reloadEnv = makeFakeEnv({ initTimeoutMs: 80 })
+  const reloadPromise = reloadEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const reloadWin = reloadEnv.windows[0]
+  const sendReady = () => reloadEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: reloadWin.webContents,
+    senderFrame: reloadWin.webContents.mainFrame,
+  })
+  const sendPreviewReady = () => reloadEnv.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: reloadWin.webContents,
+    senderFrame: reloadWin.webContents.mainFrame,
+  })
+  sendReady()
+  sendPreviewReady()
+  assert.equal(reloadWin.shown, true)
+  for (const fn of reloadWin.wcListeners.get('did-start-loading') ?? []) fn()
+  sendReady()
+  sendPreviewReady()
+  await new Promise(r => setTimeout(r, 120))
+  assert.equal(reloadEnv.controller.isActive(), true, 'reloaded overlay must clear watchdog after ready + preview-ready')
+  reloadEnv.controller.cancelActive()
+  assert.deepEqual(await reloadPromise, { ok: false, canceled: true })
+})
+
+test('heterogeneous Linux X11 multi-monitor layout breaks out of resolutionGroups immediately on single empty-id source', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 20, bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },
+    { id: 30, bounds: { x: 4480, y: 0, width: 3840, height: 2160 }, scaleFactor: 1 },
+  ]
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    displays,
+    getSources: async (opts) => [
+      { id: 'screen:0:0', display_id: '', thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height) },
+    ],
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  // Must invoke getSources only twice: once for the first resolution group, then immediately once for the union bounds
+  assert.deepEqual(env.getSourceOptionsHistory().map(o => o.thumbnailSize), [
+    { width: 1920, height: 1080 },
+    { width: 8320, height: 2160 },
+  ], 'must skip remaining resolutionGroups once single empty-id virtual-desktop source is detected')
+  assert.equal(env.windows.length, 3)
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('Wayland ambiguousCapCollision logs diagnostic warning and preserves proportional cropping without downscaling', async () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 2, bounds: { x: 1920, y: 0, width: 3840, height: 2160 }, scaleFactor: 1 },
+  ]
+  const portalImg = makeFakeImage(3840, 2160)
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays,
+    cursorPoint: { x: 100, y: 100 },
+    getSources: async () => [{ id: 'screen:0:0', display_id: '', thumbnail: portalImg }],
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  assert.equal(portalImg.resizes.length, 0, 'ambiguous cap collision must not resize portal thumbnail')
+  assert.ok(
+    env.warnings.some(msg => /Wayland portal omitted display_id/.test(msg)),
+    'ambiguous cap collision must log a diagnostic warning',
+  )
+
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { x: 0, y: 0, width: 960, height: 540, viewportWidth: 1920, viewportHeight: 1080 },
+  )
+  const res = await capturePromise
+  assert.equal(res.ok, true)
+  assert.equal(res.width, 1920, 'proportional crop maps half-viewport to half of 3840px portal image')
+  assert.equal(res.height, 1080, 'proportional crop maps half-viewport to half of 2160px portal image')
 })
 
 

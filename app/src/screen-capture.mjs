@@ -182,9 +182,6 @@ export function createScreenCapture({
         ...(initTimeoutMs > 0 ? { previewTimeoutMs: initTimeoutMs } : {}),
       })
       entry.initialized = true
-      if (active.overlays.every(e => e.initialized)) {
-        active.clearInitTimer?.()
-      }
     } catch (error) {
       log.warn?.(`DS Bot: screen capture overlay init failed: ${error instanceof Error ? error.message : String(error)}`)
       active?.finish({ ok: false, error: 'overlay-init-failed' })
@@ -196,6 +193,7 @@ export function createScreenCapture({
     if (!entry || !active || !entry.initialized || entry.previewReady) return
     entry.previewReady = true
     active.showEntry?.(entry)
+    active.clearInitTimerIfReady?.()
   })
 
   onIpc('ds-bot:screen-capture:error', (event, reason) => {
@@ -403,12 +401,20 @@ export function createScreenCapture({
       }
     }
 
+    const allOverlaysReady = () => session.overlays.length > 0
+      && session.overlays.every(e => e.initialized && e.previewReady && e.shown)
+
+    const clearInitTimerIfReady = () => {
+      if (allOverlaysReady()) clearInitTimer()
+    }
+
     const session = {
       labels,
       theme,
       overlays: [],
       focusDisplayId: null,
       clearInitTimer,
+      clearInitTimerIfReady,
       showEntry(entry) {
         if (settled || !entry || entry.shown || !entry.readyToShow || !entry.previewReady) return
         if (entry.win.isDestroyed?.()) return
@@ -419,6 +425,7 @@ export function createScreenCapture({
         } else {
           try { entry.win.showInactive ? entry.win.showInactive() : entry.win.show?.() } catch {}
         }
+        clearInitTimerIfReady()
       },
       finish(result, { restore = true, deferRestore = false } = {}) {
         if (settled) return
@@ -452,7 +459,7 @@ export function createScreenCapture({
     }
     const armInitTimer = () => {
       if (settled || initTimeoutMs <= 0 || initTimer !== null) return
-      if (session.overlays.length > 0 && session.overlays.every(e => e.initialized)) return
+      if (allOverlaysReady()) return
       initTimer = setTimeout(() => {
         initTimer = null
         if (!settled && active === session) {
@@ -622,6 +629,13 @@ export function createScreenCapture({
               const exactMatches = displayInfos.filter(d => d.physicalSize.width === imgSize.width && d.physicalSize.height === imgSize.height)
               const atRequestCap = imgSize.width === maxPhysW || imgSize.height === maxPhysH
               const ambiguousCapCollision = atRequestCap && aspectMatches.length > 1 && !sameAspectUniformRes
+              if (ambiguousCapCollision) {
+                // Portal omitted display_id and returned a thumbnail at the requested maxPhys cap across
+                // multiple same-aspect heterogeneous monitors. Keep inferredInfo null so we do not resize
+                // the thumbnail to a guessed monitor; computeCropRect still crops proportionally against
+                // image.getSize() and the overlay badge reports imageWidth x imageHeight directly.
+                log.warn?.(`DS Bot: Wayland portal omitted display_id at cap ${imgSize.width}x${imgSize.height} across ${aspectMatches.length} same-aspect heterogeneous monitors; falling back to cursor display metadata with proportional cropping`)
+              }
               if (exactMatches.length > 0 && !ambiguousCapCollision) {
                 inferredInfo = pickPreferred(exactMatches)
               } else if (sameAspectUniformRes) {
@@ -669,61 +683,71 @@ export function createScreenCapture({
         const matchedByIndex = new Map()
         const usedSourceIds = new Set()
         const sourceKeyOf = (s) => (s?.id !== undefined && String(s.id) !== '' ? String(s.id) : null)
+        const groupList = [...resolutionGroups.values()]
         let sawSingleEmptyIdSource = false
-        for (const group of resolutionGroups.values()) {
-          const sources = await raceWithSession(desktopCapturer.getSources({
-            types: ['screen'],
-            thumbnailSize: group.physicalSize,
-            fetchWindowIcons: false,
-          }))
+        let nextGroupIndex = 0
+        const matchResolutionGroups = async (startIndex, { allowEarlyBreak = true } = {}) => {
+          for (let i = startIndex; i < groupList.length; i += 1) {
+            const group = groupList[i]
+            nextGroupIndex = i + 1
+            const sources = await raceWithSession(desktopCapturer.getSources({
+              types: ['screen'],
+              thumbnailSize: group.physicalSize,
+              fetchWindowIcons: false,
+            }))
 
-          if (settled) return await sessionPromise
+            if (settled) return
 
-          if (!Array.isArray(sources) || sources.length === 0) {
-            continue
-          }
-
-          if (
-            displayInfos.length > 1
-            && sources.length === 1
-            && (sources[0]?.display_id === undefined || String(sources[0].display_id) === '')
-            && sources[0]?.thumbnail
-            && !sources[0].thumbnail.isEmpty?.()
-          ) {
-            sawSingleEmptyIdSource = true
-          }
-
-          const usedSources = new Set()
-          const isSourceUsed = (s) => {
-            if (usedSources.has(s)) return true
-            const key = sourceKeyOf(s)
-            return key !== null && usedSourceIds.has(key)
-          }
-          for (const info of group.items) {
-            let source = sources.find(s => !isSourceUsed(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
-            if (!source && sources.length === displayInfos.length) {
-              const positional = sources[info.index]
-              const positionalHasDisplayId = positional?.display_id !== undefined && String(positional.display_id) !== ''
-              if (positional && !positionalHasDisplayId && !isSourceUsed(positional)) {
-                if (resolutionGroups.size > 1) {
-                  log.warn?.(`DS Bot: screen capture falling back to positional source[${info.index}] without display_id across heterogeneous displays`)
-                }
-                source = positional
-              }
+            if (!Array.isArray(sources) || sources.length === 0) {
+              continue
             }
-            if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
-            usedSources.add(source)
-            const key = sourceKeyOf(source)
-            if (key !== null) usedSourceIds.add(key)
-            matchedByIndex.set(info.index, {
-              displayId: info.displayId,
-              bounds: info.bounds,
-              scaleFactor: info.scaleFactor,
-              image: source.thumbnail,
-              dataUrl: previewDataUrlOf(source.thumbnail),
-            })
+
+            if (
+              displayInfos.length > 1
+              && sources.length === 1
+              && (sources[0]?.display_id === undefined || String(sources[0].display_id) === '')
+              && sources[0]?.thumbnail
+              && !sources[0].thumbnail.isEmpty?.()
+            ) {
+              sawSingleEmptyIdSource = true
+              if (allowEarlyBreak && matchedByIndex.size === 0) break
+            }
+
+            const usedSources = new Set()
+            const isSourceUsed = (s) => {
+              if (usedSources.has(s)) return true
+              const key = sourceKeyOf(s)
+              return key !== null && usedSourceIds.has(key)
+            }
+            for (const info of group.items) {
+              let source = sources.find(s => !isSourceUsed(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
+              if (!source && sources.length === displayInfos.length) {
+                const positional = sources[info.index]
+                const positionalHasDisplayId = positional?.display_id !== undefined && String(positional.display_id) !== ''
+                if (positional && !positionalHasDisplayId && !isSourceUsed(positional)) {
+                  if (resolutionGroups.size > 1) {
+                    log.warn?.(`DS Bot: screen capture falling back to positional source[${info.index}] without display_id across heterogeneous displays`)
+                  }
+                  source = positional
+                }
+              }
+              if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
+              usedSources.add(source)
+              const key = sourceKeyOf(source)
+              if (key !== null) usedSourceIds.add(key)
+              matchedByIndex.set(info.index, {
+                displayId: info.displayId,
+                bounds: info.bounds,
+                scaleFactor: info.scaleFactor,
+                image: source.thumbnail,
+                dataUrl: previewDataUrlOf(source.thumbnail),
+              })
+            }
           }
         }
+
+        await matchResolutionGroups(0)
+        if (settled) return await sessionPromise
 
         // On Linux X11 (ScreenCapturerX11), desktopCapturer.getSources() returns a single
         // combined virtual-desktop source with empty display_id across all monitors.
@@ -791,6 +815,9 @@ export function createScreenCapture({
                 dataUrl: previewDataUrlOf(displayImage),
               })
             }
+          } else if (nextGroupIndex < groupList.length) {
+            await matchResolutionGroups(nextGroupIndex, { allowEarlyBreak: false })
+            if (settled) return await sessionPromise
           }
         }
 
