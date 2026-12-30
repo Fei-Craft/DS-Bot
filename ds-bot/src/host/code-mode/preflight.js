@@ -1,5 +1,5 @@
 import * as acorn from 'acorn'
-import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { CONTROL_PLANE_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
 import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
@@ -250,7 +250,7 @@ export function preflightScript({
 
   const bindingMap = normalizeBindings(bindings)
   const schemaMap = normalizeToolSchemas(toolSchemas)
-  const topLevelSet = normalizeTopLevelTools(topLevelTools, TOP_LEVEL_ONLY_TOOLS)
+  const topLevelSet = normalizeTopLevelTools(topLevelTools, CONTROL_PLANE_TOOLS)
 
   const diagnostics = []
   const calls = []
