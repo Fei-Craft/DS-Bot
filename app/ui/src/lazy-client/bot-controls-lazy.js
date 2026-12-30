@@ -42,6 +42,7 @@ export function BotControls(props) {
   return h(Suspense, { fallback: null }, h(LazyBotControls, props))
 }
 BotControls.reset = () => {
+  if (!loadFailed && LazyBotControls.isLoaded()) return
   loadFailed = false
   LazyBotControls.reset()
 }

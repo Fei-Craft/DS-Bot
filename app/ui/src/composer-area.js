@@ -2261,7 +2261,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      if (live?.showBotFooter && (!liveCanOpenBotControls || !menusMod) && BOT_CONTROL_BARE_COMMANDS.has(bare)) {
+      if (live?.showBotFooter && BOT_CONTROL_BARE_COMMANDS.has(bare)) {
         if (mountedRef.current && chatKeyRef.current === originChatKey) {
           setError(t('Couldn’t run command'))
         }

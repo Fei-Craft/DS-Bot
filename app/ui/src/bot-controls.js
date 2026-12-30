@@ -61,13 +61,13 @@ export function BotControls({
   }, [bot?.id, pendingPickerRef, openModelRef, openPermissionRef, openFolderRef])
 
   const handleAfterPick = useCallback((reason) => {
-    if (reason === 'escape') return
+    if (reason === 'escape' || reason === 'scroll') return
     if (typeof onSelectDone === 'function') {
       onSelectDone(reason)
       return
     }
     const focus = () => {
-      if ((reason === 'outside' || reason === 'scroll') && !isFocusInClosingMenuOrBody(getDeepActiveElement())) return
+      if (reason === 'outside' && !isFocusInClosingMenuOrBody(getDeepActiveElement())) return
       fieldRef?.current?.focus?.({ preventScroll: true })
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)

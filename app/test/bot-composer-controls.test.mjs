@@ -1322,11 +1322,17 @@ test('bot-controls-lazy.js resets RetryableLazy after chunk import rejection so 
 
   let importAttempts = 0
   let failNextImport = true
-  const RealReactBotControls = ({ bot }) => React.createElement('div', {
-    className: 'dsb-bot-controls',
-    'data-bot-controls': '',
-    'data-bot-id': bot?.id ?? '',
-  })
+  let crashRenderOnBotId = null
+  const RealReactBotControls = ({ bot }) => {
+    if (crashRenderOnBotId && bot?.id === crashRenderOnBotId) {
+      throw new Error('Synthetic BotControls render error')
+    }
+    return React.createElement('div', {
+      className: 'dsb-bot-controls',
+      'data-bot-controls': '',
+      'data-bot-id': bot?.id ?? '',
+    })
+  }
 
   // Bundle Composer with bot-controls.js aliased to bot-controls-lazy.js and a controllable rejecting dynamic import
   const { outputFiles: realRejectFiles } = await build({
@@ -1464,13 +1470,29 @@ test('bot-controls-lazy.js resets RetryableLazy after chunk import rejection so 
     await React.act(async () => { await Promise.resolve() })
     assert.ok(host.querySelector('[data-bot-controls]'), 'BotControls remains healthy when switching back to original Bot')
 
+    // 5. A runtime render error inside an already-loaded BotControls must NOT invalidate or re-import the chunk
+    crashRenderOnBotId = 'bot-other'
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    await React.act(async () => { await Promise.resolve() })
+    assert.equal(host.querySelector('[data-bot-controls]'), null, 'SilentErrorBoundary hides BotControls on runtime render error')
+
+    crashRenderOnBotId = null
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    await React.act(async () => { await Promise.resolve() })
+    assert.equal(importAttempts, 2, 'pure render error after chunk load must not reset RetryableLazy or re-import chunk')
+    assert.ok(host.querySelector('[data-bot-controls]'), 'BotControls recovers on another Bot without re-fetching chunk')
+
     await React.act(async () => { root.unmount() })
   } finally {
     console.error = origConsoleError
   }
 })
 
-test('PopupModelMenu after effort change preserves trigger focus on Escape and restores composer focus on outside/scroll dismiss (real popover + fieldRef)', async () => {
+test('PopupModelMenu after effort change preserves trigger focus on Escape, ignores scroll dismiss, and restores composer focus on outside non-focusable dismiss (real popover + fieldRef)', async () => {
   // Bundle BotControls with the REAL ds-bot/src/client/ui/popover.js (no popover stub)
   const { outputFiles: realFiles } = await build({
     stdin: {
@@ -1623,7 +1645,7 @@ test('PopupModelMenu after effort change preserves trigger focus on Escape and r
   await flushRaf()
   assert.ok(doc.activeElement === outsideInput, 'outside click on external input after effort change preserves input focus')
 
-  // 4. Adjust effort then scroll page -> focus is still on slider inside leaving menu, rAF restores focus to composerTextarea
+  // 4. Adjust effort then scroll page -> scroll dismiss must NOT steal focus into composerTextarea
   await openAndAdjustEffort('ArrowLeft')
   assert.equal(updates.length, 4, 'effort update recorded before scroll dismiss')
   await React.act(async () => {
@@ -1633,7 +1655,7 @@ test('PopupModelMenu after effort change preserves trigger focus on Escape and r
     }
   })
   await flushRaf()
-  assert.ok(doc.activeElement === composerTextarea, 'scroll dismiss after effort change restores focus from leaving menu to composer textarea')
+  assert.notEqual(doc.activeElement, composerTextarea, 'scroll dismiss after effort change must not steal focus to composer textarea')
 
   await React.act(async () => { root.unmount() })
 })
@@ -2123,6 +2145,40 @@ test('BotControls resets PermissionPicker, WorkingFolders, and ModelMenu state o
   assert.equal(host.querySelector('.bt-perm-trigger').getAttribute('data-danger'), null, 'PermissionPicker rolls back pending state when updateBot resolves false')
 
   await React.act(async () => { root.unmount() })
+})
+
+test('bare /permission and /权限 in Bot DM are blocked locally with an error when permissions catalog is missing or empty', async () => {
+  for (const permissions of [undefined, { options: [] }]) {
+    const roster = { ...makeRoster(), permissions }
+    const actions = makeActions()
+    let sentCount = 0
+    const dmMounted = mount(mod.Composer, {
+      sessionId: 'bot-research',
+      placeholder: 'Message Research Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => { sentCount += 1 },
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    })
+    let tree = dmMounted.render()
+    for (const cmd of ['/permission', '/权限']) {
+      findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: cmd, selectionStart: cmd.length } })
+      tree = dmMounted.render()
+      const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
+      assert.ok(sendBtn, `renders send button for ${cmd}`)
+      await sendBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = dmMounted.render()
+      assert.equal(sentCount, 0, `${cmd} must not be sent as a chat message when permissions catalog is empty`)
+      assert.equal(findOne(tree, n => n.type === 'textarea').props.value, cmd, `${cmd} draft is preserved when permissions catalog is empty`)
+      const errNode = findOne(tree, n => n.props?.role === 'alert')
+      assert.ok(errNode && textOf(errNode).includes('Couldn’t run command'), `${cmd} surfaces local error feedback when permissions catalog is empty`)
+    }
+  }
 })
 
 
