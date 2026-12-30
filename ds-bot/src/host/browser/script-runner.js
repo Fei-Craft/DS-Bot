@@ -5,9 +5,9 @@
 // Supports TypeScript syntax stripping (via code-mode/ts-strip.js) and optional
 // persistent named VM sessions across consecutive browser_exec rounds.
 import { fork } from 'node:child_process'
+import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { probePermissionFlag, unpackedAsarPath, workerReadAllowArgs } from '../sandbox-permission.js'
-import { stripTypeScriptSyntax, unwrapCodeFences } from '../code-mode/ts-strip.js'
 
 export const SCRIPT_TIMEOUT = 45_000
 const MAX_ANSWER_CHARS = 45_000
@@ -33,14 +33,61 @@ function boundScriptError(text) {
   return `${text.slice(0, Math.max(0, MAX_ERROR_CHARS - suffix.length))}${suffix}`
 }
 
-function prepareScriptBody(body) {
-  const unwrapped = unwrapCodeFences(String(body ?? ''))
-  const stripped = stripTypeScriptSyntax(unwrapped.code)
-  if (stripped.error) {
-    const msg = String(stripped.error.message || 'Invalid script syntax')
+const FALLBACK_WRAP_PREFIX = 'async function __script__() {'
+const FALLBACK_WRAP_SUFFIX = '\n}'
+let tsStripModulePromise = null
+
+function loadTsStripper() {
+  if (!tsStripModulePromise) {
+    tsStripModulePromise = import('../code-mode/ts-strip.js').catch((err) => {
+      // Allow minimal standalone / app.asar fixtures that do not co-locate code-mode/ts-strip.js
+      // or acorn to still import script-runner.js and strip TypeScript via Node's built-in stripper.
+      if (err?.code === 'ERR_MODULE_NOT_FOUND') return null
+      tsStripModulePromise = null
+      throw err
+    })
+  }
+  return tsStripModulePromise
+}
+
+function fallbackUnwrapFences(rawCode) {
+  const lines = rawCode.split('\n')
+  let openIdx = 0
+  while (openIdx < lines.length && lines[openIdx].trim() === '') openIdx++
+  let closeIdx = lines.length - 1
+  while (closeIdx > openIdx && lines[closeIdx].trim() === '') closeIdx--
+  if (openIdx >= closeIdx) return rawCode
+  const openLine = lines[openIdx].replace(/\r$/, '')
+  const closeLine = lines[closeIdx].replace(/\r$/, '')
+  if (!/^[ \t]*```(?:js|ts|javascript|typescript)?[ \t]*$/i.test(openLine) || !/^[ \t]*```[ \t]*$/.test(closeLine)) {
+    return rawCode
+  }
+  const out = lines.slice()
+  out[openIdx] = lines[openIdx].endsWith('\r') ? '\r' : ''
+  out[closeIdx] = lines[closeIdx].endsWith('\r') ? '\r' : ''
+  return out.join('\n')
+}
+
+async function prepareScriptBody(body) {
+  const raw = String(body ?? '')
+  const tsStrip = await loadTsStripper()
+  if (tsStrip) {
+    const unwrapped = tsStrip.unwrapCodeFences(raw)
+    const stripped = tsStrip.stripTypeScriptSyntax(unwrapped.code)
+    if (stripped.error) {
+      const msg = String(stripped.error.message || 'Invalid script syntax')
+      return { error: msg.startsWith('SyntaxError') ? msg : `SyntaxError: ${msg}` }
+    }
+    return { code: stripped.code }
+  }
+  const unwrapped = fallbackUnwrapFences(raw)
+  try {
+    const out = stripTypeScriptTypes(FALLBACK_WRAP_PREFIX + unwrapped + FALLBACK_WRAP_SUFFIX)
+    return { code: out.slice(FALLBACK_WRAP_PREFIX.length, -FALLBACK_WRAP_SUFFIX.length) }
+  } catch (err) {
+    const msg = String(err?.message || 'Invalid script syntax')
     return { error: msg.startsWith('SyntaxError') ? msg : `SyntaxError: ${msg}` }
   }
-  return { code: stripped.code }
 }
 
 // The child sees none of the host's environment (keys, tokens, DSH_HOME). Windows needs
@@ -252,7 +299,7 @@ export function createScriptSessionPool({
     const key = String(sessionKey)
     return runSerialized(key, async () => {
       if (poolDisposed) throw new Error('The script session pool is closed.')
-      const prepared = prepareScriptBody(body)
+      const prepared = await prepareScriptBody(body)
       if (prepared.error) throw new Error(prepared.error)
 
       const abortError = () => {
@@ -389,7 +436,7 @@ export function createScriptSessionPool({
 }
 
 // helpers: name → async function on the host. Only JSON crosses in either direction.
-export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, signal, onTimerControl, session, sessionPool } = {}) {
+export async function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, signal, onTimerControl, session, sessionPool } = {}) {
   if (session && sessionPool) {
     return sessionPool.run(session, body, helpers, { timeout, signal, onTimerControl })
   }
@@ -398,9 +445,10 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
     if (reason instanceof Error) return reason
     return new Error(typeof reason === 'string' && reason ? reason : 'The browser script was aborted.')
   }
-  if (signal?.aborted) return Promise.reject(abortError())
-  const prepared = prepareScriptBody(body)
-  if (prepared.error) return Promise.reject(new Error(prepared.error))
+  if (signal?.aborted) throw abortError()
+  const prepared = await prepareScriptBody(body)
+  if (signal?.aborted) throw abortError()
+  if (prepared.error) throw new Error(prepared.error)
   const execBody = prepared.code
 
   return new Promise((resolve, reject) => {
