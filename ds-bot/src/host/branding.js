@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
 import { crc32, inflateSync } from 'node:zlib'
@@ -135,14 +135,27 @@ export function readIcon(path, warn) {
   if (typeof path !== 'string' || path === '' || path.includes('\0')) return fail('must be a file path')
   if (!isAbsolute(path)) return fail('must be an absolute path')
   let bytes
+  let fd
   try {
-    const real = realpathSync(path)
-    const info = statSync(real)
+    // One open file for the check and the read: a path can name something else by the second
+    // call. Non-blocking, so that a pipe is refused instead of waited for.
+    fd = openSync(realpathSync(path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    const info = fstatSync(fd)
     if (!info.isFile()) return fail('is not a file')
     if (info.size > ICON_MAX_BYTES) return fail(`is larger than ${ICON_MAX_BYTES / 1024} KB`)
-    bytes = readFileSync(real)
+    // Room for one byte past the limit, which a file that grew since the check would fill.
+    const buffer = Buffer.alloc(ICON_MAX_BYTES + 1)
+    let length = 0
+    let read
+    do {
+      read = readSync(fd, buffer, length, buffer.length - length, null)
+      length += read
+    } while (read > 0 && length < buffer.length)
+    bytes = Buffer.from(buffer.subarray(0, length))
   } catch (error) {
     return fail(error?.code === 'ENOENT' ? 'does not exist' : `cannot be read (${error?.code ?? 'error'})`)
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
   if (bytes.length > ICON_MAX_BYTES) return fail(`is larger than ${ICON_MAX_BYTES / 1024} KB`)
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.subarray(12, 16).toString('latin1') === 'IHDR') {

@@ -591,7 +591,9 @@ test('Agent mode keeps only the Back button styles, so they must fit the custom 
   // DSH rounds every corner as a superellipse, so a circle has to say it is one.
   assert.match(css, /\.bt-return \.bt-mark\[data-shape=image\]\{overflow:hidden;border-radius:50%;corner-shape:round\}/)
   // DS Bot's own whale draws past its box and must not be cut to a circle.
-  assert.doesNotMatch(css, /\.bt-return \.bt-mark\s*\{[^}]*overflow\s*:\s*hidden/)
+  // Agent mode installs the tokens and the DSH overrides too, so none of them may clip it.
+  const installed = css + ['styles.js', 'styles-dsh.js'].map(file => readFileSync(new URL(`../src/client/${file}`, import.meta.url), 'utf8')).join('')
+  assert.doesNotMatch(installed, /\.bt-return \.bt-mark\s*\{[^}]*overflow\s*:\s*hidden/)
 })
 
 test('an indexed PNG needs its palette, a grey one must not have one, and a colour one may', () => {
