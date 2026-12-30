@@ -403,6 +403,8 @@ export function createWsGuardInitScript({
   const urlProtocol = getterOf(NativeURL.prototype, 'protocol');
   const urlHostname = getterOf(NativeURL.prototype, 'hostname');
   const urlHref = getterOf(NativeURL.prototype, 'href');
+  const urlUsername = getterOf(NativeURL.prototype, 'username');
+  const urlPassword = getterOf(NativeURL.prototype, 'password');
   const locHrefGetter = captureLocGetter('href');
   const locProtoGetter = captureLocGetter('protocol');
   const locOriginGetter = captureLocGetter('origin');
@@ -709,10 +711,12 @@ export function createWsGuardInitScript({
     if (!fullHref || !hostname) {
       throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
     }
+    const hasCredentials = Boolean((urlUsername && urlUsername(parsed)) || (urlPassword && urlPassword(parsed)));
     const normalizedHref = proto + strSlice(fullHref, rawProto.length);
-    return { normalizedHref, hostname };
+    return { normalizedHref, hostname, hasCredentials };
   };
-  const runWsGuardPreflight = (normalizedHref, hostname, locProto, locOrigin, winOrigin, isClosedEarly, onAllow, onBlock) => {
+  const runWsGuardPreflight = (normalizedHref, hostname, hasCredentials, locProto, locOrigin, winOrigin, isClosedEarly, onAllow, onBlock) => {
+    if (hasCredentials) { onBlock(); return; }
     if (isMeta(hostname)) { onBlock(); return; }
     if (!ALLOW_LOOPBACK && isLoopback(hostname)) { onBlock(); return; }
     const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
@@ -835,7 +839,8 @@ export function createWsGuardInitScript({
         if (!fullHref || !hostname) {
           throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
         }
-        return { normalizedHref: proto + strSlice(fullHref, rawProto.length), hostname };
+        const hasCredentials = Boolean((urlUsername && urlUsername(parsed)) || (urlPassword && urlPassword(parsed)));
+        return { normalizedHref: proto + strSlice(fullHref, rawProto.length), hostname, hasCredentials };
       };
 
       if (!WinWS.__dsbGuarded) {
@@ -862,11 +867,8 @@ export function createWsGuardInitScript({
         function GuardedWebSocket(url, protocols) {
           // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
           // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
-          const { normalizedHref, hostname } = parseWinWsUrl(url, 'WebSocket');
+          const { normalizedHref, hostname, hasCredentials } = parseWinWsUrl(url, 'WebSocket');
           const safeProtocols = coerceProtocols(protocols);
-          if (ALLOW_LOOPBACK && isLoopback(hostname)) {
-            return safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
-          }
 
           const listenerEntries = [];
           let state = 0;
@@ -1035,7 +1037,7 @@ export function createWsGuardInitScript({
           };
 
           const locInfo = readWinLoc();
-          runWsGuardPreflight(normalizedHref, hostname, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
+          runWsGuardPreflight(normalizedHref, hostname, hasCredentials, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
           return proxy;
         }
         GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;
@@ -1062,7 +1064,7 @@ export function createWsGuardInitScript({
           if (!(this instanceof GuardedWebSocketStream)) {
             throw new NativeTypeError("Failed to construct 'WebSocketStream': Please use the 'new' operator.");
           }
-          const { normalizedHref, hostname } = parseWinWsUrl(url, 'WebSocketStream');
+          const { normalizedHref, hostname, hasCredentials } = parseWinWsUrl(url, 'WebSocketStream');
           let safeOptions;
           if (options !== undefined && options !== null) {
             if (typeof options !== 'object') {
@@ -1071,9 +1073,6 @@ export function createWsGuardInitScript({
             safeOptions = {};
             if (options.protocols !== undefined) safeOptions.protocols = coerceProtocols(options.protocols);
             if (options.signal !== undefined) safeOptions.signal = options.signal;
-          }
-          if (ALLOW_LOOPBACK && isLoopback(hostname)) {
-            return safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
           }
           let real = null;
           let closedEarly = false;
@@ -1125,7 +1124,7 @@ export function createWsGuardInitScript({
             },
           });
           const locInfo = readWinLoc();
-          runWsGuardPreflight(normalizedHref, hostname, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
+          runWsGuardPreflight(normalizedHref, hostname, hasCredentials, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
           return streamProxy;
         }
         GuardedWebSocketStream.prototype = NativeWSS.prototype;

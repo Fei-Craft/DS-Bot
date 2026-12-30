@@ -4264,3 +4264,153 @@ test('R26 regression: pre-existing JS dialog throws DIALOG_OPEN across actions, 
     lruPool.dispose()
   }
 })
+
+test('R27 regression: navigate settles when pre-commit loader aborts for superseding navigation, GuardedWebSocket enforces origin/credential policy on loopback, COMPOSED_INTERACTION_CHECK_FN rejects inert ancestors, and refreshFrameTree preserves attached OOPIF sessions & nested frames', async () => {
+  // 1. P2 #1: ActionDispatcher.navigate() adopts superseding main-frame loaderId when expectedLoaderId aborts pre-commit.
+  const trNav = new EventEmitter()
+  trNav.closed = false
+  trNav.isSessionFresh = () => true
+  trNav.forgetSession = () => {}
+  trNav.rejectSessionPending = () => {}
+  trNav.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-nav-r27' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-nav-r27', loaderId: 'L2', url: 'https://r27.example/final' }, childFrames: [] } }
+    }
+    if (method === 'Page.navigate') {
+      setTimeout(() => {
+        trNav.emit('event', {
+          sessionId: 's-nav-r27',
+          method: 'Network.loadingFailed',
+          params: { loaderId: 'L1', type: 'Document', errorText: 'net::ERR_ABORTED' },
+        })
+        trNav.emit('event', {
+          sessionId: 's-nav-r27',
+          method: 'Page.frameNavigated',
+          params: { frame: { id: 'f-nav-r27', loaderId: 'L2', url: 'https://r27.example/final' } },
+        })
+        trNav.emit('event', {
+          sessionId: 's-nav-r27',
+          method: 'Page.domContentEventFired',
+          params: {},
+        })
+      }, 10)
+      return { frameId: 'f-nav-r27', loaderId: 'L1' }
+    }
+    return {}
+  }
+  const gwNav = new CdpGateway(trNav)
+  await gwNav.attachPage('t-nav-r27', { url: 'about:blank' })
+  const actNav = new ActionDispatcher(gwNav, new ElementResolver(gwNav, new PageRefRegistry()))
+  await actNav.navigate('t-nav-r27', 'https://r27.example/start', { timeoutMs: 2_000 })
+
+  // 2. P2 #2: GuardedWebSocket flows loopback through unified origin & credential checks.
+  let nativeWsOpened = 0
+  class FakeCloseEvent { constructor(type, init = {}) { this.type = type; this.code = init.code ?? 1000 } }
+  class FakeWS {
+    constructor(url) { this.url = url; nativeWsOpened += 1 }
+    send() {}; close() {}; addEventListener() {}; removeEventListener() {}; dispatchEvent() { return true }
+  }
+  const makeSb = (loc) => {
+    const sb = {
+      WebSocket: FakeWS,
+      CloseEvent: FakeCloseEvent,
+      Response: class { async text() { return '' } },
+      URL,
+      DOMException,
+      location: loc,
+      fetch: async () => ({ text: async () => '' }),
+      setTimeout,
+      encodeURIComponent,
+    }
+    sb.window = sb
+    sb.globalThis = sb
+    runInNewContext(createWsGuardInitScript({ allowLoopback: true, guardNonce: 'r27-ws' }), sb)
+    return sb
+  }
+  // 2a. Non-http(s) origin (about:blank) must block loopback WS:
+  const sbBlank = makeSb({ href: 'about:blank', protocol: 'about:', origin: 'null' })
+  const blankCode = await runInNewContext(`new Promise(r => { const w = new WebSocket('ws://127.0.0.1:8080/ws'); w.onclose = e => r(e.code); })`, sbBlank)
+  assert.equal(blankCode, 1008, 'about:blank origin must fail closed even for loopback WS when allowLoopback=true')
+  // 2b. Credential-bearing loopback WS must block even on http origin:
+  const sbHttp = makeSb({ href: 'http://127.0.0.1:8080/', protocol: 'http:', origin: 'http://127.0.0.1:8080' })
+  const credCode = await runInNewContext(`new Promise(r => { const w = new WebSocket('ws://user:pass@127.0.0.1:8080/ws'); w.onclose = e => r(e.code); })`, sbHttp)
+  assert.equal(credCode, 1008, 'credential-bearing loopback WS URL must fail closed')
+  assert.equal(nativeWsOpened, 0, 'blocked WS must never instantiate native WebSocket')
+  // 2c. Clean http loopback literal WS succeeds asynchronously via unified policy path:
+  await runInNewContext(`new Promise(r => { new WebSocket('ws://127.0.0.1:8080/ws'); setTimeout(r, 10); })`, sbHttp)
+  assert.equal(nativeWsOpened, 1, 'clean literal loopback WS on http origin must open via unified runWsGuardPreflight')
+
+  // 3. P2 #3: COMPOSED_INTERACTION_CHECK_FN rejects elements inside an inert ancestor with disabled/inert.
+  let capturedCheckFn = null
+  const trInert = new EventEmitter()
+  trInert.closed = false
+  trInert.isSessionFresh = () => true
+  trInert.forgetSession = () => {}
+  trInert.rejectSessionPending = () => {}
+  trInert.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-inert' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-inert', loaderId: 'L1', url: 'https://r27.example/' }, childFrames: [] } }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 9 }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-inert' } }
+    if (method === 'Runtime.callFunctionOn') {
+      capturedCheckFn = params.functionDeclaration
+      const inertAncestor = { nodeType: 1, tagName: 'DIV', inert: true, hasAttribute: a => a === 'inert', getAttribute: () => null, parentElement: null }
+      const btn = { nodeType: 1, tagName: 'BUTTON', isConnected: true, matches: () => false, getAttribute: () => null, parentElement: inertAncestor }
+      const fn = new Function(`return (${capturedCheckFn})`)()
+      return { result: { value: fn.call(btn, true) } }
+    }
+    return {}
+  }
+  const gwInert = new CdpGateway(trInert)
+  await gwInert.attachPage('t-inert', { url: 'https://r27.example/' })
+  const resInert = new ElementResolver(gwInert, new PageRefRegistry())
+  await assert.rejects(
+    () => resInert.computeActionPoint({ targetId: 't-inert', sessionId: 's-inert', frameId: 'f-inert', backendNodeId: 7, ref: 'e1' }),
+    err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED && /inert/.test(err.message),
+    'computeActionPoint must fail fast with ELEMENT_DISABLED for inert ancestors',
+  )
+
+  // 4. P2 #4: refreshFrameTree() preserves attached OOPIF childSessionId and nested OOPIF subframes.
+  const trTree = new EventEmitter()
+  trTree.closed = false
+  trTree.isSessionFresh = () => true
+  trTree.forgetSession = () => {}
+  trTree.rejectSessionPending = () => {}
+  trTree.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-root-tree' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-root-tree', loaderId: 'L1', url: 'https://parent.example/', securityOrigin: 'https://parent.example' },
+          childFrames: [
+            { frame: { id: 'f-oopif-tree', parentId: 'f-root-tree', loaderId: 'L2', url: 'https://cross.example/', securityOrigin: 'https://cross.example' }, childFrames: [] },
+          ],
+        },
+      }
+    }
+    return {}
+  }
+  const gwTree = new CdpGateway(trTree)
+  await gwTree.attachPage('t-tree', { url: 'https://parent.example/' })
+  trTree.emit('event', {
+    sessionId: 's-root-tree',
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-oopif-tree',
+      targetInfo: { targetId: 'f-oopif-tree', type: 'iframe', url: 'https://cross.example/' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  trTree.emit('event', {
+    sessionId: 's-oopif-tree',
+    method: 'Page.frameNavigated',
+    params: { frame: { id: 'f-oopif-nested', parentId: 'f-oopif-tree', loaderId: 'L3', url: 'https://cross.example/sub' } },
+  })
+  await gwTree.refreshFrameTree('t-tree')
+  const recTree = gwTree.getPageRecord('t-tree')
+  assert.equal(recTree.frames.get('f-oopif-tree')?.sessionId, 's-oopif-tree', 'refreshFrameTree must keep attached OOPIF childSessionId')
+  assert.equal(recTree.frames.get('f-oopif-tree')?.provenance, 'oopif')
+  assert.equal(recTree.frames.get('f-oopif-nested')?.sessionId, 's-oopif-tree', 'refreshFrameTree must preserve nested subframes owned by attached OOPIFs')
+})

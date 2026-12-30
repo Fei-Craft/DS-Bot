@@ -401,18 +401,30 @@ export class CdpGateway extends EventEmitter {
     if (!record) return null
     const { frameTree } = await this.#transport.send('Page.getFrameTree', {}, { sessionId: record.sessionId })
     if (!frameTree?.frame) return null
+    const preservedOopifFrames = new Map()
+    for (const [fid, frameInfo] of record.frames.entries()) {
+      if (frameInfo?.sessionId && frameInfo.sessionId !== record.sessionId && record.childSessions.has(frameInfo.sessionId)) {
+        preservedOopifFrames.set(fid, frameInfo)
+      }
+    }
+    const oopifSessionByFrameId = new Map()
+    for (const [childSid, childInfo] of record.childSessions.entries()) {
+      if (childInfo?.frameId) oopifSessionByFrameId.set(childInfo.frameId, childSid)
+      if (childInfo?.targetId) oopifSessionByFrameId.set(childInfo.targetId, childSid)
+    }
     record.frames.clear()
     record.mainFrameId = frameTree.frame.id
     const walk = (node, provenance) => {
       const f = node.frame
+      const childSessionId = oopifSessionByFrameId.get(f.id) ?? null
       record.frames.set(f.id, {
         frameId: f.id,
         parentId: f.parentId ?? null,
         loaderId: f.loaderId ?? '',
         url: f.url ?? '',
         name: f.name ?? '',
-        sessionId: record.sessionId,
-        provenance,
+        sessionId: childSessionId ?? record.sessionId,
+        provenance: childSessionId ? 'oopif' : provenance,
       })
       for (const child of node.childFrames ?? []) {
         const sameOrigin = !f.securityOrigin || !child.frame?.securityOrigin
@@ -421,6 +433,11 @@ export class CdpGateway extends EventEmitter {
       }
     }
     walk(frameTree, 'main')
+    for (const [fid, frameInfo] of preservedOopifFrames.entries()) {
+      if (!record.frames.has(fid)) {
+        record.frames.set(fid, frameInfo)
+      }
+    }
     if (frameTree.frame.url) record.url = frameTree.frame.url
     return frameTree
   }

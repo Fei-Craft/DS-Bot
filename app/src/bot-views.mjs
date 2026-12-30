@@ -323,10 +323,9 @@ export class BotViews {
       this.#waiting.add(tabId)
     }
     view.setBounds(rectOf(null))
-    view.setVisible(false)
     const contents = view.webContents
-    contents.setAudioMuted?.(true)
     contents.setZoomMode?.('isolated')
+    this.#applyVisibility(entry)
     contents.on('did-navigate', () => {
       const navigated = contents.getURL()
       if (navigated) {

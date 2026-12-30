@@ -26,6 +26,9 @@ const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
   let cur = el;
   while (cur) {
     if (cur.nodeType === 1) {
+      if (cur.inert === true || (cur.hasAttribute && cur.hasAttribute('inert'))) {
+        return { ok: false, reason: 'disabled', detail: 'inert' };
+      }
       // Skip ancestor FIELDSET because HTML exempts controls inside its first <legend>;
       // native form controls already reflect enclosing disabled fieldsets in el.matches(':disabled').
       if ((cur === el || cur.tagName !== 'FIELDSET') && NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {

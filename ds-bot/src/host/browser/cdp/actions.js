@@ -554,7 +554,21 @@ export class ActionDispatcher {
     const loadedLoaders = new Set()
     const errorPageLoaders = new Set()
     const noContentLoaders = new Set()
+    const abortedLoaders = new Set()
     const failedLoaders = new Map()
+
+    const settleForLoader = (lid) => {
+      if (!lid) return
+      if (loadedLoaders.has(lid)) settleResolve('loaded')
+      else if (errorPageLoaders.has(lid)) settleResolve('error-page')
+      else if (noContentLoaders.has(lid)) settleResolve('no-content')
+      else if (!sawDownload && failedLoaders.has(lid)) {
+        const errText = failedLoaders.get(lid)
+        const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
+        navErr.errorText = errText
+        settleReject(navErr)
+      }
+    }
 
     const currentSessionId = () => this.#gateway.getPageRecord(targetId)?.sessionId
     const onLoaded = evt => {
@@ -572,6 +586,11 @@ export class ActionDispatcher {
       if (lid) {
         lastCommittedLoaderId = lid
         committedLoaders.add(lid)
+        if (expectedLoaderId !== null && lid !== expectedLoaderId && abortedLoaders.has(expectedLoaderId)) {
+          // Competing main-frame navigation superseded our pre-commit aborted navigation;
+          // adopt its loaderId so navigate() settles when the redirected document loads.
+          expectedLoaderId = lid
+        }
         if (expectedLoaderId !== null && lid === expectedLoaderId) {
           sawTargetCommit = true
         }
@@ -613,7 +632,15 @@ export class ActionDispatcher {
       const lid = evt.loaderId || evt.requestId || null
       if (!lid || evt.canceled === true) return
       const errText = evt.errorText || 'net::ERR_FAILED'
-      if (errText === 'net::ERR_ABORTED') return
+      if (errText === 'net::ERR_ABORTED') {
+        abortedLoaders.add(lid)
+        if (expectedLoaderId !== null && lid === expectedLoaderId && lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+          expectedLoaderId = lastCommittedLoaderId
+          sawTargetCommit = true
+          settleForLoader(expectedLoaderId)
+        }
+        return
+      }
       failedLoaders.set(lid, errText)
       if (expectedLoaderId !== null && lid === expectedLoaderId) {
         const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
@@ -661,16 +688,11 @@ export class ActionDispatcher {
         return nav
       }
       expectedLoaderId = nav.loaderId
-      if (committedLoaders.has(expectedLoaderId)) sawTargetCommit = true
-      if (loadedLoaders.has(expectedLoaderId)) settleResolve('loaded')
-      else if (errorPageLoaders.has(expectedLoaderId)) settleResolve('error-page')
-      else if (noContentLoaders.has(expectedLoaderId)) settleResolve('no-content')
-      else if (!sawDownload && failedLoaders.has(expectedLoaderId)) {
-        const errText = failedLoaders.get(expectedLoaderId)
-        const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
-        navErr.errorText = errText
-        settleReject(navErr)
+      if (abortedLoaders.has(expectedLoaderId) && lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+        expectedLoaderId = lastCommittedLoaderId
       }
+      if (committedLoaders.has(expectedLoaderId)) sawTargetCommit = true
+      settleForLoader(expectedLoaderId)
       const remainingMs = Math.max(500, totalTimeoutMs - (Date.now() - startedAt))
       await new Promise((resolve, reject) => {
         timer = setTimeout(() => {

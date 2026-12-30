@@ -29,6 +29,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
       this.destroyCount = 0
       this.destroyed = false
       this.audioMuted = undefined
+      this.backgroundThrottling = undefined
       this.cdpCalls = []
       this.debugger = Object.assign(new EventEmitter(), {
         attached: false,
@@ -54,6 +55,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     setZoomFactor(factor) { this.zoomFactor = factor }
     setZoomMode(mode) { this.zoomMode = mode }
     setAudioMuted(muted) { this.audioMuted = muted }
+    setBackgroundThrottling(enabled) { this.backgroundThrottling = enabled }
     async loadURL(url, options) { this.url = url; this.loadedUrls.push(url); this.loadedOptions.push(options); return undefined }
     reload() { this.reloadCount += 1 }
     async executeJavaScript(script) { return script }
@@ -2739,4 +2741,13 @@ test('R24 regression: hung root tab does not deadlock healthy tabs, Target.close
   const countAtTrip = views.length
   // Without calling place/setLocked/etc., wait past the 50ms cooldown window -> timer must re-mount shield!
   await waitUntil(() => views.length > countAtTrip, 'shield cooldown timer must automatically re-mount input shield')
+
+  // 3. R27 P2 #5: Hidden tabs created without active CDP sessions enable backgroundThrottling via #applyVisibility.
+  const hiddenTab = manager.create('b', { url: 'https://idle.example/', activate: false })
+  const hiddenView = views.at(-1)
+  assert.equal(hiddenView.visible, false)
+  assert.equal(hiddenView.webContents.audioMuted, true)
+  assert.equal(hiddenView.webContents.backgroundThrottling, true, 'newly created hidden idle tab must enable backgroundThrottling')
+  manager.place(hiddenTab.tabId, { left: 0, top: 0, width: 400, height: 300 }, true)
+  assert.equal(hiddenView.webContents.backgroundThrottling, false, 'shown tab must disable backgroundThrottling')
 })
