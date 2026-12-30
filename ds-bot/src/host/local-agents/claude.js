@@ -1365,7 +1365,7 @@ class ClaudeSession {
     if (wsl !== undefined && this.wslTempDirs.length > 0) {
       const removeDir = this.engine.wslRuntime?.removePrivateDir ?? removeWslPrivateDir
       for (const tempDir of this.wslTempDirs.splice(0)) {
-        void Promise.resolve(removeDir(wsl.distribution, tempDir)).catch(() => {})
+        this.engine.trackClosing(Promise.resolve(removeDir(wsl.distribution, tempDir)).catch(() => {}))
       }
     }
   }

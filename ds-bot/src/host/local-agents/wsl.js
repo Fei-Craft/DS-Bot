@@ -194,9 +194,15 @@ is_pe_or_win_shebang() {
     '#!'*)
       pe_line=\${pe_hdr%%
 *}
+      pe_line=$(printf '%s' "$pe_line" | tr -d '\\r')
       pe_interp=\${pe_line#'#!'}
-      pe_interp=\${pe_interp# }
-      pe_interp=\${pe_interp%% *}
+      while :; do
+        case "$pe_interp" in
+          ' '*|'	'*) pe_interp=\${pe_interp#?} ;;
+          *) break ;;
+        esac
+      done
+      pe_interp=\${pe_interp%%[ 	]*}
       case "$pe_interp" in
         *.exe|*.EXE|*.cmd|*.CMD|*.bat|*.BAT) return 0 ;;
         /*)
@@ -916,7 +922,15 @@ export class WslInventory {
             // transient per-distro scan failure/timeout while keeping cache.ok = false
             // so the next scan retries after the shorter failure TTL.
             if (result?.distribution && !result.aborted) {
-              const prevDistro = prevCache.distros.get(result.distribution)
+              let prevDistro = prevCache.distros.get(result.distribution)
+              if (prevDistro === undefined) {
+                for (const [prevName, prevInfo] of prevCache.distros.entries()) {
+                  if (sameWslDistro(prevName, result.distribution)) {
+                    prevDistro = prevInfo
+                    break
+                  }
+                }
+              }
               if (prevDistro !== undefined) distros.set(result.distribution, prevDistro)
               for (const [route, prevEntry] of prevCache.byRoute.entries()) {
                 if (sameWslDistro(prevEntry?.distribution, result.distribution)) {
@@ -1079,11 +1093,12 @@ export class WslInventory {
       return runFileProbe(['simple_file', check.file.join('/')])
     }
     if (check.platformFile !== undefined) {
+      if (typeof entry.home !== 'string' || !entry.home.startsWith('/')) return null
       const linuxSpec = check.platformFile.linux ?? check.platformFile.default
       if (!linuxSpec || !Array.isArray(linuxSpec.path)) return null
       const base = Array.isArray(linuxSpec.base) ? linuxSpec.base : []
       const rel = [...base, ...linuxSpec.path].join('/')
-      const linuxPath = `${entry.home || ''}/${rel}`
+      const linuxPath = `${entry.home.replace(/\/+$/u, '')}/${rel}`
       if (!linuxPath.startsWith('/')) return null
       if (Array.isArray(check.platformFile.tomlStrings) && check.platformFile.tomlStrings.length > 0) {
         return runFileProbe(['toml_keys', linuxPath, check.platformFile.tomlStrings[0]])

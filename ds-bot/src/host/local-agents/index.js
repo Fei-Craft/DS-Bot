@@ -196,7 +196,7 @@ export function install(rt, {
     ensureLaunch: async (spec, opts) => {
       await initialWslScan.catch(() => {})
       const launch = await wslInventory.ensureLaunch(spec, opts)
-      applyWslScan(wslInventory.snapshot())
+      await applyWslScan(wslInventory.snapshot())
       return launch
     },
     toGuestPath: (hostPath, distribution, opts) => toGuestPath(hostPath, distribution, {
@@ -356,7 +356,7 @@ export function install(rt, {
   }
 
   const applyWslScan = (snapshot) => {
-    if (disposed || platform !== 'win32') return
+    if (disposed || platform !== 'win32') return Promise.resolve()
     const nextByRoute = snapshot?.byRoute ?? new Map()
     let changed = false
     const removedRoutes = []
@@ -404,29 +404,37 @@ export function install(rt, {
       changed = true
     }
     if (changed) applyRoutes()
+    const cleanups = []
     for (const route of removedRoutes) {
-      void adapter.closeRoute(route, 'WSL local agent is no longer available', { code: 'LOCAL_AGENT_MISSING' }).catch(() => {})
+      cleanups.push(adapter.closeRoute(route, 'WSL local agent is no longer available', { code: 'LOCAL_AGENT_MISSING' }).catch(() => {}))
     }
     // Order matches invalidateRouteIdentity: gate + close live driver first so an
     // in-flight turn rollback cannot rewrite stale cliSessionId after clearing,
     // then clear sessions and persist via rt.save().
     for (const route of userChangedRoutes) {
       const release = adapter.gateRoute(route)
-      void Promise.resolve()
+      cleanups.push(Promise.resolve()
         .then(() => adapter.closeRoute(route, 'WSL user identity changed', { code: 'LOCAL_AGENT_EXIT' }))
-        .then(() => {
+        .then(async () => {
           if (disposed) return
           clearRouteSessions(route)
-          if (rt.readOnly?.() === undefined) return rt.save?.()
+          if (rt.readOnly?.() === undefined) {
+            try {
+              await rt.save?.()
+            } catch (error) {
+              rt.warn?.('ds-bot: failed to save state after WSL user identity change on %s: %s', route, error)
+            }
+          }
         })
         .catch(() => {})
-        .finally(() => release())
+        .finally(() => release()))
     }
     // Binary path/fingerprint changed under the same Linux user: recycle the live
     // driver without discarding compatible persisted sessions.
     for (const route of binaryChangedRoutes) {
-      void adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {})
+      cleanups.push(adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {}))
     }
+    return cleanups.length === 0 ? Promise.resolve() : Promise.allSettled(cleanups)
   }
 
   async function scan(options) {
@@ -453,7 +461,7 @@ export function install(rt, {
     applyRoutes()
     if (wslEnabled && options?.skipWsl !== true) {
       const snap = await wslInventory.scan({ force: options?.force === true })
-      if (!disposed) applyWslScan(snap)
+      if (!disposed) await applyWslScan(snap)
     }
     return [...found.values()]
   }
@@ -1236,9 +1244,10 @@ export function install(rt, {
   // Host-native routes register first; WSL2 discovery runs asynchronously and
   // registers newly found WSL routes before refreshing the model catalog.
   const initialWslScan = wslEnabled
-    ? wslInventory.scan().then((snap) => {
+    ? wslInventory.scan().then(async (snap) => {
         if (disposed) return
-        applyWslScan(snap)
+        await applyWslScan(snap)
+        if (disposed) return
         void rt.catalog?.({ fresh: true }).catch(() => {})
       }).catch(error => rt.warn?.('ds-bot: initial WSL local agent scan failed: %s', error))
     : Promise.resolve()

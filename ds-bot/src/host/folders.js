@@ -489,6 +489,9 @@ export function install(rt) {
       case 'folder-list': {
         const browse = picker()
         const target = typeof body.path === 'string' && body.path !== '' ? body.path : undefined
+        if (target !== undefined && looksLikeWslUncPath(unquote(target))) {
+          return await listHostFolders(target, { includeHidden: body.includeHidden === true })
+        }
         if (browse?.kind === 'browse' && body.includeHidden !== true) {
           const listing = await browse.list(target, signal)
           return { path: listing.path, home: listing.home, crumbs: listing.crumbs, entries: listing.entries, truncated: listing.truncated }

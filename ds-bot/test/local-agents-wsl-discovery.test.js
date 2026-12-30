@@ -765,3 +765,148 @@ test('installLocalAgents skips automatic real WSL discovery under NODE_TEST_CONT
   assert.equal(rt.wslInventory.snapshot().available, false)
   assert.equal(rt.wslInventory.snapshot().byRoute.size, 0)
 })
+
+test('WslInventory platformFile guard, case-insensitive transient distro metadata retention, shebang CRLF/space strip, and applyWslScan save warn', async (t) => {
+  // 1. platformFile with empty entry.home returns null with zero execWsl calls.
+  let platformFileExecCalls = 0
+  const pfInv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    runProbe: async () => ({ ok: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+    execWsl: async () => {
+      platformFileExecCalls += 1
+      return { ok: true, stdout: Buffer.from('true'), stderr: Buffer.alloc(0) }
+    },
+  })
+  const devinRoute = encodeWslRoute('Ubuntu', 'devin-cli')
+  const pfResult = await pfInv.probeSignIn(
+    { route: devinRoute, distribution: 'Ubuntu', engineId: 'devin-cli', path: '/home/user/.local/bin/devin', safePath: '/usr/bin:/bin', home: '' },
+    engineOf(devinRoute),
+  )
+  assert.equal(pfResult, null)
+  assert.equal(platformFileExecCalls, 0, 'empty entry.home must not call execWsl for platformFile probe')
+  pfInv.dispose()
+
+  // 2. Transient distro scan failure preserves distros metadata (including driveMounts) case-insensitively.
+  let clock = 200_000
+  let round = 1
+  const caseInv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    now: () => clock,
+    listDistros: async () => ({
+      ok: true,
+      available: true,
+      distributions: [{ name: round === 1 ? 'Ubuntu' : 'ubuntu' }],
+    }),
+    scanDistro: async (distro) => {
+      if (round === 2) return { ok: false, distribution: distro, entries: [] }
+      return {
+        ok: true,
+        distribution: distro,
+        home: '/home/user',
+        uid: '1000',
+        safePath: '/usr/bin:/bin',
+        winMounts: ['/c'],
+        driveMounts: new Map([['c', '/c']]),
+        entries: [{ route: UBUNTU_OPENCODE_ROUTE, distribution: distro, engineId: 'opencode', path: '/usr/bin/opencode' }],
+      }
+    },
+  })
+  await caseInv.scan({ force: true })
+  assert.equal(caseInv.driveMountOf('Ubuntu', 'c'), '/c')
+  round = 2
+  clock += 40_000
+  const afterTransient = await caseInv.scan()
+  assert.equal(afterTransient.ok, false)
+  assert.equal(caseInv.driveMountOf('Ubuntu', 'c'), '/c', 'retains custom driveMount across case-variant transient failure')
+  caseInv.dispose()
+
+  // 3. WSL_BATCH_DISCOVERY_SCRIPT strips CRLF and leading spaces/tabs in is_pe_or_win_shebang.
+  const shebangFn = WSL_BATCH_DISCOVERY_SCRIPT.match(/is_pe_or_win_shebang\(\)\s*\{[\s\S]*?\n\}/u)?.[0] ?? ''
+  assert.ok(shebangFn.includes("tr -d '\\r'"), 'strips CRLF from shebang line')
+  assert.match(shebangFn, /while :; do[\s\S]*?case "\$pe_interp" in[\s\S]*?pe_interp=\$\{pe_interp#\?\}/u, 'loops to strip leading spaces/tabs from shebang interpreter')
+
+  // 4. applyWslScan awaits cleanup and logs warning via rt.warn when rt.save() fails on user identity change.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-wsl-warn-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let phase = 0
+  const warnings = []
+  let saveAttempts = 0
+  const warnInv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    execWsl: async () => { throw new Error('unexpected real wsl.exe call') },
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    scanDistro: async () => ({
+      ok: true,
+      distribution: 'Ubuntu',
+      home: phase === 0 ? '/home/user' : '/home/runner',
+      uid: phase === 0 ? '1000' : '1001',
+      safePath: '/usr/bin:/bin',
+      entries: [{
+        route: UBUNTU_CLAUDE_ROUTE,
+        name: 'Claude Code · WSL · Ubuntu',
+        distribution: 'Ubuntu',
+        engineId: 'claude-code',
+        path: phase === 0 ? '/home/user/.local/bin/claude' : '/home/runner/.local/bin/claude',
+        realPath: phase === 0 ? '/home/user/.local/bin/claude' : '/home/runner/.local/bin/claude',
+        fingerprint: phase === 0 ? 'fp-a' : 'fp-b',
+        home: phase === 0 ? '/home/user' : '/home/runner',
+        uid: phase === 0 ? '1000' : '1001',
+        safePath: '/usr/bin:/bin',
+      }],
+    }),
+    runProbe: async () => ({ ok: true, stdout: Buffer.from('2.1.10 (Claude Code)\n'), stderr: Buffer.alloc(0) }),
+  })
+  let stopFn
+  const ctx = fakeContext({
+    services: {
+      llm: {
+        listProviders: () => [],
+        registerAdapter: () => ({ replace() {}, dispose() {} }),
+        listModels: () => [],
+      },
+    },
+  })
+  ctx.effect = (fn) => {
+    const cleanup = fn()
+    if (typeof cleanup === 'function') stopFn = cleanup
+    return cleanup
+  }
+  const rt = {
+    ctx,
+    home,
+    config: {},
+    state: {
+      bots: { b1: { id: 'b1', name: 'WSL', model: `${UBUNTU_CLAUDE_ROUTE}/default` } },
+      rooms: {},
+      localAgents: {
+        custom: [],
+        profiles: [],
+        sessions: { s1: { route: UBUNTU_CLAUDE_ROUTE, cliSessionId: 'cli-old' } },
+        windows: {},
+      },
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    selfOf: () => 'b1',
+    teamFolder: () => home,
+    workDirOf: () => undefined,
+    warn: (...args) => { warnings.push(args.map(String).join(' ')) },
+    save: async () => {
+      saveAttempts += 1
+      throw new Error('disk full')
+    },
+  }
+  installLocalAgents(rt, { platform: 'win32', wslInventory: warnInv, findExecutable: () => undefined })
+  t.after(async () => { await stopFn?.() })
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+
+  phase = 1
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.ok(saveAttempts >= 1, 'triggers rt.save() on user identity change')
+  assert.equal(rt.state.localAgents.sessions.s1, undefined, 'clears old session before refresh resolves')
+  assert.ok(warnings.some(msg => /disk full/i.test(msg)), 'logs warning via rt.warn when rt.save() rejects')
+})

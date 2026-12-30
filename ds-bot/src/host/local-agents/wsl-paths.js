@@ -297,14 +297,23 @@ export async function toHostPath(guestPath, distribution, {
 
 // Resolves a Linux path inside the target distro (expanding ~, verifying realpath
 // points to an existing directory, and returning both Linux realpath and wslpath -w).
-const WSL_RESOLVE_DIR_SCRIPT = `
+export const WSL_RESOLVE_DIR_SCRIPT = `
 set -u
 target=$1
+HOME_DIR=\${HOME:-}
+if [ -z "$HOME_DIR" ] || [ ! -d "$HOME_DIR" ]; then
+  HOME_DIR=$(awk -F: -v u="$(id -un 2>/dev/null || true)" '$1==u {print $6; exit}' /etc/passwd 2>/dev/null || printf '')
+fi
 if [ "$target" = "~" ]; then
-  target=$HOME
+  if [ -z "$HOME_DIR" ]; then printf 'ERR:missing\\n'; exit 1; fi
+  target=$HOME_DIR
 else
   case "$target" in
-    '~/'*) target="$HOME/\${target#'~/'}" ;;
+    '~/'*)
+      if [ -z "$HOME_DIR" ]; then printf 'ERR:missing\\n'; exit 1; fi
+      rest=\${target#'~/'}
+      target="$HOME_DIR/$rest"
+      ;;
   esac
 fi
 case "$target" in

@@ -628,3 +628,50 @@ test('LocalAgentAdapter.openCwdFor falls back to live.cwd for non-WSL errors whi
     err => err.wslCwdError === true && err.code === 'LOCAL_AGENT_MISSING',
   )
 })
+
+test('ClaudeEngine.close awaits async WSL removePrivateDir triggered by ClaudeSession.cleanupSystemFile', async () => {
+  const removeStarted = Promise.withResolvers()
+  const removeGate = Promise.withResolvers()
+  const removed = []
+
+  const engine = new ClaudeEngine(UBUNTU_CLAUDE_ROUTE, engineOf(UBUNTU_CLAUDE_ROUTE), {
+    wslRuntime: {
+      ensureLaunch: async () => ({ path: '/home/user/.local/bin/claude', safePath: '/usr/bin:/bin', home: '/home/user' }),
+      writePrivateFile: async (_distro, { filename }) => ({
+        dir: '/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef',
+        file: `/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef/${filename}`,
+      }),
+      toGuestPath: async () => '/mnt/h/project',
+      removePrivateDir: async (_distro, dir) => {
+        removed.push(dir)
+        removeStarted.resolve()
+        await removeGate.promise
+      },
+      spawnAgent: () => {
+        const fakeChild = Object.assign(new EventEmitter(), {
+          pid: 22334,
+          stdin: Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, write() {}, end() {} }),
+          stdout: Object.assign(new EventEmitter(), { setEncoding() {} }),
+          stderr: Object.assign(new EventEmitter(), { setEncoding() {} }),
+          kill() {},
+        })
+        queueMicrotask(() => fakeChild.emit('spawn'))
+        return fakeChild
+      },
+    },
+  })
+  engine.systemFileThreshold = 10
+
+  await engine.open('s-cleanup', { cwd: 'H:\\project', system: 'Y'.repeat(64) })
+
+  let closeSettled = false
+  const closing = engine.close().then(() => { closeSettled = true })
+  await removeStarted.promise
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(closeSettled, false, 'ClaudeEngine.close must wait until WSL removePrivateDir resolves')
+
+  removeGate.resolve()
+  await closing
+  assert.equal(closeSettled, true)
+  assert.deepEqual(removed, ['/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef'])
+})

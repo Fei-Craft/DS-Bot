@@ -8,6 +8,7 @@ import { folderNameOk, install as installFolders } from '../src/host/folders.js'
 import { install as installExtraFolders } from '../src/host/extra-folders.js'
 import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 import {
+  WSL_RESOLVE_DIR_SCRIPT,
   formatCanonicalWslUnc,
   isPosixAbsolutePath,
   isPseudoLinuxPath,
@@ -452,4 +453,67 @@ test('workspace-panel preserves WSL UNC Linux subpath case sensitivity and rejec
     }),
     Error,
   )
+})
+
+test('WSL_RESOLVE_DIR_SCRIPT expands ~/ outside double quotes with /etc/passwd HOME fallback and ERR:missing', () => {
+  assert.equal(/"[^"\n]*\$\{target#'~\/'\}/.test(WSL_RESOLVE_DIR_SCRIPT), false, 'must not embed single-quoted prefix strip inside double quotes')
+  assert.ok(WSL_RESOLVE_DIR_SCRIPT.includes('HOME_DIR=${HOME:-}'), 'safely reads HOME under set -u')
+  assert.ok(WSL_RESOLVE_DIR_SCRIPT.includes('/etc/passwd'), 'falls back to /etc/passwd when HOME is unset')
+  assert.ok(WSL_RESOLVE_DIR_SCRIPT.includes("rest=${target#'~/'}"), 'strips ~/ prefix outside double quotes')
+  assert.ok(WSL_RESOLVE_DIR_SCRIPT.includes("printf 'ERR:missing\\n'"), 'reports ERR:missing cleanly when HOME_DIR is empty')
+})
+
+test('folderEndpoint folder-list never forwards stopped, excluded, or device-prefixed WSL UNC paths to browse directoryPicker', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsb-wsl-browse-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const teamDir = join(tmp, 'workspace')
+  let browseCalls = 0
+  const workspaceRegistry = { get: () => ({ path: teamDir }), list: () => [] }
+  const ctx = fakeContext({
+    services: {
+      workspaceRegistry,
+      directoryPicker: {
+        capability: () => ({
+          kind: 'browse',
+          list: async () => {
+            browseCalls += 1
+            return { path: teamDir, home: teamDir, crumbs: [], entries: [], truncated: false }
+          },
+        }),
+      },
+    },
+  })
+  ctx.workspaceRegistry = workspaceRegistry
+  const rt = {
+    ctx,
+    config: { workspace: teamDir },
+    dshHome: join(tmp, 'dsh'),
+    home: join(tmp, 'dsh', 'bot'),
+    state: { workspaceId: 'ws-1', bots: {}, rooms: {} },
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    isWslDistroRunning: async d => d.toLowerCase() === 'ubuntu',
+    normalizeWslDirInput: async (raw, opts) => normalizeWslDirInput(raw, {
+      platform: 'win32',
+      wslExe: 'C:\\Windows\\System32\\wsl.exe',
+      isDistroRunning: async d => d.toLowerCase() === 'ubuntu',
+      execWsl: async () => ({ ok: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+      ...opts,
+    }),
+  }
+  installFolders(rt)
+
+  for (const blocked of [
+    '\\\\wsl.localhost\\Ubuntu-Recovery\\home\\user',
+    '\\\\wsl.localhost\\docker-desktop\\tmp',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+  ]) {
+    await assert.rejects(
+      () => rt.folderEndpoint('folder-list', { path: blocked }),
+      Error,
+      `folder-list rejects ${blocked} without calling browse.list`,
+    )
+  }
+  assert.equal(browseCalls, 0, 'browse.list must never be called for WSL UNC paths')
 })
