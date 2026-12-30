@@ -6453,50 +6453,6 @@ for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'fi
   }
 })
 
-test('#3612 R8: an opening failure releases a report that became ready behind the holder', async t => {
-  const host = await start(t, { log: [{ seq: 1, who: 'Writer', botId: 'b', text: 'Earlier reply' }], seq: 1 })
-  rt.roomInbox.set('r1', [{ text: 'Next', images: [openingImage] }])
-  let blocked = false
-  rt.imagesForGroup = async () => {
-    rt.openRoomReportCall(rt.roomOf('r1'), { id: 'ready', botId: 'a', name: 'Chief', status: 'tracking', fromSeq: 1 })
-    await rt.settleRoomReports('r1')
-    blocked = host.agentOf('a').calls.length === 0
-    throw new Error('Opening failed')
-  }
-  await relayOpening(host, 'failed')
-  await Promise.all(rt.roomRounds('r1'))
-  assert.ok(blocked)
-  await settle(() => host.agentOf('a').calls.length === 1, 3000, 'ready report released on failed opening')
-  assert.match(text(host.agentOf('a').calls[0]), /Earlier reply/)
-  await rt.ledger.written('group-r1')
-})
-
-test('#3612 R8: a logged reading survives Stop on a different attachment without an OCR cache', async t => {
-  const host = await start(t, {}, undefined, {}, { c: { model: 'text/mock' } })
-  const second = { ...openingImage, name: 'next.png', attachmentId: 'sha256:next' }
-  const post = { text: 'Two shots\n[Image "opening.png", read by mock]\nFirst reading', images: [openingImage, second] }
-  rt.ledger.append('group-r1', { ...post, seq: 1, who: 'User', time: Date.now() })
-  await rt.ledger.written('group-r1')
-  rt.roomInbox.set('r1', [{ ...post, logged: 1 }])
-  let requested
-  rt.imagesForGroup = async images => {
-    requested = images
-    rt.stopRoomRound('r1')
-    return undefined
-  }
-  await relayOpening(host, 'partial')
-  await Promise.all(rt.roomRounds('r1'))
-  assert.deepEqual(requested, [second])
-  const next = host.round('compare', host.say('@Tester Compare'))
-  await settle(() => host.agentOf('gc').calls.length === 1)
-  const wake = host.begin('gc')
-  host.finish('gc', '[PASS]')
-  await waitRound(next)
-  assert.match(text(wake), /First reading/)
-  assert.match(text(wake), /\[Image 2 of 2 attached but not read\.\]/)
-  assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [openingImage])
-})
-
 test('#3612 R4: a cancelled Bot image in the opening queue never becomes a live history line', async t => {
   const host = await start(t)
   // Inject the dequeued shape directly. The current Bot message adapter only forwards files.

@@ -8514,13 +8514,12 @@ export function install(rt) {
     const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
     const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
     // Only the member missing an image needs a note. Leave the shared history intact.
-    const usableImage = (line, image) => ready.has(image) || line.readImageIds?.includes(image?.attachmentId)
     const readLine = memberText(room)
     const promptLine = line => {
       const text = readLine(line)
       if (line.imageReadingStopped !== true || !line.images?.length) return text
       const images = line.images.filter(image => image != null)
-      const missing = images.flatMap((image, i) => usableImage(line, image) ? [] : [i + 1])
+      const missing = images.flatMap((image, i) => ready.has(image) ? [] : [i + 1])
       if (missing.length === 0) return text
       if (images.length === 1) return `${text}\n[Image attached but not read.]`
       const label = missing.length === 1 ? 'Image' : 'Images'
@@ -8613,7 +8612,7 @@ export function install(rt) {
       }
     }
     const images = shown.flatMap(line => line.imageReadingStopped === true
-      ? (line.images ?? []).filter(attachment => usableImage(line, attachment))
+      ? (line.images ?? []).filter(attachment => ready.has(attachment))
       : (line.images ?? []))
       // Inline images have no attachment handle. DSH rejects the entire turn for an empty block.
       .filter(attachment => attachment != null)
@@ -11263,11 +11262,14 @@ export function install(rt) {
         // whose own retirement threw must not stay discoverable — `runningRound` does not
         // filter closed rounds, so a leftover entry keeps the room parked (#3778).
         const leftover = rt.roomProgress.get(key)
-        const released = leftover !== undefined && (leftover === holder || leftover === holder.round)
-        if (released) {
+        if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
           rt.roomProgress.delete(key)
           rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
+          // Stop can mark reports while the opening still makes the room busy.
+          if (controller.signal.aborted && !disposed) {
+            void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+          }
         }
         if (!recoveredFinalized) {
           if (queuedRecoveredSeqs.length > 0) untrackRecoveredDispatches(room.id, queuedRecoveredSeqs)
@@ -11327,12 +11329,6 @@ export function install(rt) {
             }
             clearPendingRoomLedgerRetry(room.id)
           }
-        }
-        // A report may have become ready while a failed or cancelled opening
-        // held the room busy. A follow-up round owns its own settlement.
-        if (released && !disposed && !finalizing.has(room.id)) {
-          const failedPosts = openingFailed && !controller.signal.aborted && holder.round === undefined ? batch : undefined
-          void settleRoomReports(room.id, { failedPosts }).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()
@@ -11514,13 +11510,7 @@ export function install(rt) {
       if (readings === undefined) {
         // The ledger already owns the original post. Only mark the member-visible copy.
         const at = room.log.findIndex(line => line.seq === post.logged)
-        if (missingImageAttachments.length > 0 && at !== -1) {
-          // Completed readings in the transcript outlive the OCR cache.
-          const readImageIds = post.images
-            .filter(image => image?.attachmentId && !missingImageAttachments.includes(image))
-            .map(image => image.attachmentId)
-          room.log[at] = { ...room.log[at], imageReadingStopped: true, ...(readImageIds.length ? { readImageIds } : {}) }
-        }
+        if (missingImageAttachments.length > 0 && at !== -1) room.log[at] = { ...room.log[at], imageReadingStopped: true }
         break
       }
       const missingReadings = (Array.isArray(readings) ? readings : []).filter(r => typeof r === 'string' && r !== '' && !baseText.includes(r))
