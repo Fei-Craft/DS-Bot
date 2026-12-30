@@ -857,6 +857,9 @@ test('switching back to Direct keeps Worker history readable but prevents DM and
     const page = await call('worker-page', scope)
     const [row] = page.value
     assert.equal(row.report.summary, 'Completed in Router mode')
+    const one = await call('worker-page', { ...scope, workerId: row.id })
+    assert.deepEqual(one.value, [row])
+    assert.notEqual((await call('worker-page', { ...(scope.roomId ? { botId: 'w1' } : { roomId: scopes.find(item => item.roomId).roomId }), workerId: row.id })).ok, true)
     const target = { ...scope, botId: 'w1', workerId: row.id }
     assert.equal((await call('worker-inspect', target)).ok, true)
     const reply = await call('worker-send', { ...target, revision: row.revision, message: 'Run again' })
@@ -3363,4 +3366,227 @@ test('group Session modelSelection stays aligned across createRoom, member model
   await rt.updateBot(beta.id, { model: 'workbuddy/hy4flash-free' })
   // Already on workbuddy/hy4flash-free -> zero redundant write.
   assert.deepEqual(roomSelections(), [])
+})
+
+test('defaultWorkMode pref validates, sanitizes on load, applies to new model Bots, respects overrides, and leaves copies/local agents intact', async (t) => {
+  const seeded = structuredClone(TEAM_MODEL)
+  seeded.prefs = { defaultWorkMode: 'bogus' }
+  const { call, stop } = start(seeded, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+  const cli = 'local-codex-cli/default'
+  const origResolveModel = rt.resolveModel
+  rt.resolveModel = async (ref, scope) => (ref === cli ? cli : origResolveModel(ref, scope))
+  assert.equal('defaultWorkMode' in rt.state.prefs, false, 'malformed persisted defaultWorkMode is dropped on load')
+
+  const bad = await call('set-prefs', { defaultWorkMode: 'invalid', theme: 'mono' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'bot/invalid')
+  assert.equal(rt.state.prefs.theme, undefined, 'refused defaultWorkMode leaves sibling prefs untouched')
+
+  const saved = await call('set-prefs', { defaultWorkMode: 'router' })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.defaultWorkMode, 'router')
+
+  // Model Bot created without explicit workMode inherits global router mode.
+  const inherited = (await call('create-bot', { name: 'RouterChild' })).value
+  assert.equal(inherited.workMode, 'router')
+
+  // Bot created by another Bot via create_bot tool also inherits the user's global router mode.
+  assert.match(await createBotAs('DelegatedChild'), /^Created DelegatedChild/)
+  assert.equal((await botNamed('DelegatedChild')).workMode, 'router')
+
+  // Explicit direct override beats the global router default.
+  const explicitDirect = (await call('create-bot', { name: 'DirectOverride', workMode: 'direct' })).value
+  assert.equal(explicitDirect.workMode, undefined)
+
+  // Local-agent Bot never inherits global router mode.
+  const localRes = await call('create-bot', { name: 'LocalCodex', model: cli })
+  assert.equal(localRes.ok, true, JSON.stringify(localRes.error))
+  assert.equal(localRes.value.workMode, undefined)
+
+  // A Bot created without a chosen model (pickModel) stays direct so it can still bind a local agent.
+  const unpicked = await rt.createBot({ name: 'UnpickedBot', pickModel: true, createdBy: null })
+  assert.equal(unpicked.workMode, undefined)
+  const boundLocal = await call('update-bot', { id: unpicked.id, model: cli, changeEngine: true })
+  assert.equal(boundLocal.ok, true, JSON.stringify(boundLocal.error))
+  assert.equal(rt.botOf(unpicked.id).model, cli)
+
+  // Duplicating a Direct Bot keeps Direct mode instead of inheriting global router mode.
+  const directCopy = (await call('duplicate-bot', { id: explicitDirect.id })).value
+  assert.equal(directCopy.workMode, undefined)
+
+  // Clearing back to direct omits the pref and new model Bots start direct again.
+  const cleared = await call('set-prefs', { defaultWorkMode: 'direct' })
+  assert.equal(cleared.ok, true)
+  assert.equal('defaultWorkMode' in cleared.value, false)
+  const plain = (await call('create-bot', { name: 'DirectAfterReset' })).value
+  assert.equal(plain.workMode, undefined)
+})
+
+test('set-all-work-mode switches idle model Bots, skips local agents and busy Bots, and enforces confirmation and read-only', async (t) => {
+  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+  const cli = 'local-codex-cli/default'
+  const origResolveModel = rt.resolveModel
+  rt.resolveModel = async (ref, scope) => (ref === cli ? cli : origResolveModel(ref, scope))
+
+  const alpha = (await call('create-bot', { name: 'Alpha' })).value
+  const beta = (await call('create-bot', { name: 'Beta', workMode: 'router' })).value
+  const busy = (await call('create-bot', { name: 'BusyBot' })).value
+  const unpicked = await rt.createBot({ name: 'UnpickedBot', pickModel: true, createdBy: null })
+  const localRes = await call('create-bot', { name: 'LocalBot', model: cli })
+  assert.equal(localRes.ok, true, JSON.stringify(localRes.error))
+  const local = localRes.value
+
+  const rotated = []
+  let busyId = busy.id
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === busyId) throw new Error('Wait for the current turn to finish before starting a new part')
+    rotated.push(bot.id)
+  }
+
+  // Validation guards: unknown mode and missing confirmation fail closed.
+  assert.equal((await call('set-all-work-mode', { workMode: 'invalid', changeWorkMode: true })).ok, false)
+  assert.equal((await call('set-all-work-mode', { workMode: 'router' })).ok, false)
+
+  // Bulk switch to router: switches idle direct model Bots, skips busy Bot and local agent, counts already-router Bot as unchanged.
+  const toRouter = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(toRouter.ok, true, JSON.stringify(toRouter.error))
+  assert.equal(toRouter.value.workMode, 'router')
+  assert.deepEqual(toRouter.value.switched.map(b => b.id).sort(), [alpha.id, 'chief'].sort())
+  assert.equal(toRouter.value.unchanged, 1, 'Beta was already in Router mode')
+  assert.equal(toRouter.value.skipped.length, 1)
+  assert.equal(toRouter.value.skipped[0].id, busy.id)
+  assert.match(toRouter.value.skipped[0].reason, /Wait for the current turn/)
+  assert.equal(rt.botOf(alpha.id).workMode, 'router')
+  assert.equal(rt.botOf('chief').workMode, 'router')
+  assert.equal(rt.botOf(beta.id).workMode, 'router')
+  assert.equal(rt.botOf(busy.id).workMode, undefined, 'busy Bot stays untouched')
+  assert.equal(rt.botOf(unpicked.id).workMode, undefined, 'unpicked-model Bot is never switched to router')
+  assert.equal(rt.botOf(local.id).workMode, undefined, 'local-agent Bot is never switched')
+  assert.deepEqual([...rotated].sort(), [alpha.id, 'chief'].sort())
+
+  // UnpickedBot can still bind a local agent after a team-wide switch to Router.
+  const boundUnpicked = await call('update-bot', { id: unpicked.id, model: cli, changeEngine: true })
+  assert.equal(boundUnpicked.ok, true, JSON.stringify(boundUnpicked.error))
+  assert.equal(rt.botOf(unpicked.id).model, cli)
+
+  // Once BusyBot is idle, switching all back to direct flips every Router Bot cleanly.
+  busyId = null
+  const toDirect = await call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  assert.equal(toDirect.ok, true, JSON.stringify(toDirect.error))
+  assert.deepEqual(toDirect.value.switched.map(b => b.id).sort(), [alpha.id, beta.id, 'chief'].sort())
+  assert.equal(toDirect.value.unchanged, 1, 'BusyBot was already direct')
+  assert.deepEqual(toDirect.value.skipped, [])
+  for (const id of ['chief', alpha.id, beta.id, busy.id, unpicked.id, local.id]) {
+    assert.equal(rt.botOf(id).workMode, undefined)
+  }
+
+  // Read-only windows refuse bulk work-mode changes.
+  rt.readOnly = () => 'The team is open elsewhere'
+  const blocked = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.code, 'bot/read-only')
+})
+
+test('set-all-work-mode serializes concurrent runs, supersedes stale loops, and awaits in-flight switchingModes', async (t) => {
+  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+
+  const botA = (await call('create-bot', { name: 'Alpha' })).value
+  const botB = (await call('create-bot', { name: 'Beta' })).value
+  const botC = (await call('create-bot', { name: 'Gamma' })).value
+
+  const enteredB = Promise.withResolvers()
+  const releaseB = Promise.withResolvers()
+  let pauseOnce = true
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botB.id && pauseOnce) {
+      pauseOnce = false
+      enteredB.resolve()
+      await releaseB.promise
+    }
+  }
+
+  // Call 1 starts moving all Bots to router and pauses inside Beta's part rotation.
+  const toRouter = call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  await enteredB.promise
+
+  // Call 2 reverses back to direct while Call 1 is mid-flight on Beta.
+  const toDirect = call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  releaseB.resolve()
+
+  const [first, second] = await Promise.all([toRouter, toDirect])
+  assert.equal(first.ok, true, JSON.stringify(first.error))
+  assert.equal(first.value.superseded, true, 'older bulk switch stops once superseded')
+  assert.equal(second.ok, true, JSON.stringify(second.error))
+  assert.deepEqual(second.value.skipped, [])
+  // Every Bot must end in direct mode, with neither Beta nor Gamma left stuck in router.
+  for (const id of ['chief', botA.id, botB.id, botC.id]) {
+    assert.equal(rt.botOf(id).workMode, undefined, `${id} should be direct after reversal`)
+  }
+
+  // Single-Bot updateBot in flight while a bulk switch arrives: bulk waits for it instead of colliding.
+  const enteredSingle = Promise.withResolvers()
+  const releaseSingle = Promise.withResolvers()
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botA.id && !enteredSingle.settled) {
+      enteredSingle.settled = true
+      enteredSingle.resolve()
+      await releaseSingle.promise
+    }
+  }
+  const single = call('update-bot', { id: botA.id, workMode: 'router', changeWorkMode: true })
+  await enteredSingle.promise
+  const bulkSame = call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  releaseSingle.resolve()
+
+  const [singleRes, bulkRes] = await Promise.all([single, bulkSame])
+  assert.equal(singleRes.ok, true, JSON.stringify(singleRes.error))
+  assert.equal(bulkRes.ok, true, JSON.stringify(bulkRes.error))
+  assert.deepEqual(bulkRes.value.skipped, [], 'concurrent single-Bot transition must not cause a spurious skip')
+  assert.equal(bulkRes.value.unchanged, 1, 'Alpha already landed in router mode when bulk awaited its transition')
+  for (const id of ['chief', botA.id, botB.id, botC.id]) {
+    assert.equal(rt.botOf(id).workMode, 'router', `${id} should be router after bulk switch`)
+  }
+
+  // A refused read-only request arriving while another bulk switch is in flight must not
+  // supersede the running call, and mid-loop lock loss must surface bot/read-only.
+  let roReason
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => roReason ?? origReadOnly?.()
+  const enteredRo = Promise.withResolvers()
+  const releaseRo = Promise.withResolvers()
+  let throwOnBotC = false
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botA.id && !enteredRo.settled) {
+      enteredRo.settled = true
+      enteredRo.resolve()
+      await releaseRo.promise
+    } else if (bot.id === botC.id && throwOnBotC) {
+      roReason = 'The team is open elsewhere'
+      throw new Error('Bot changed during work mode switch')
+    }
+  }
+  const bulkToDirect = call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  await enteredRo.promise
+  roReason = 'The team is open elsewhere'
+  const refusedWhileRunning = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(refusedWhileRunning.ok, false)
+  assert.equal(refusedWhileRunning.error.code, 'bot/read-only')
+  roReason = undefined
+  releaseRo.resolve()
+  const finishedCleanly = await bulkToDirect
+  assert.equal(finishedCleanly.ok, true, JSON.stringify(finishedCleanly.error))
+  assert.equal(finishedCleanly.value.superseded, undefined, 'refused read-only call must not supersede in-flight switch')
+  assert.deepEqual(finishedCleanly.value.skipped, [])
+
+  throwOnBotC = true
+  const abortedByLock = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(abortedByLock.ok, false)
+  assert.equal(abortedByLock.error.code, 'bot/read-only')
+  assert.match(abortedByLock.error.message, /open elsewhere/)
 })
