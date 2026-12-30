@@ -1624,29 +1624,28 @@ export async function launchNativeBrowser({
   }
 
   let ephemeralDir = null
-  const profileDir = userDataDir || (ephemeralDir = await mkdtemp(join(tmpdir(), 'dsb-cdp-profile-')))
-  await mkdir(profileDir, { recursive: true })
-
-  const envHasProxy = hasEnvProxy(process.env)
-  const osProxy = (!envHasProxy && !upstreamResolver)
-    ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
-    : null
-  const pacOnly = osProxy?.kind === 'pac-only'
-
   let guardProxy = null
-  if (!pacOnly) {
-    guardProxy = await createBrowserGuardProxy({
-      dnsLookup,
-      upstreamResolver,
-      ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
-    })
-  }
-
   let launched = null
   let transport = null
   let usedHeadless = Boolean(headless)
   let lastErr = null
   try {
+    const profileDir = userDataDir || (ephemeralDir = await mkdtemp(join(tmpdir(), 'dsb-cdp-profile-')))
+    await mkdir(profileDir, { recursive: true })
+
+    const envHasProxy = hasEnvProxy(process.env)
+    const osProxy = (!envHasProxy && !upstreamResolver)
+      ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
+      : null
+    const pacOnly = osProxy?.kind === 'pac-only'
+
+    if (!pacOnly) {
+      guardProxy = await createBrowserGuardProxy({
+        dnsLookup,
+        upstreamResolver,
+        ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
+      })
+    }
     for (const candidate of resolved.candidates) {
       if (!candidate.executablePath) continue
       try {

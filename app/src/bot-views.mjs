@@ -609,6 +609,10 @@ export class BotViews {
       const wc = precreated
       try { if (wc && !wc.isDestroyed?.()) wc.close?.({ waitForBeforeUnload: false }) } catch {}
       try { if (wc && !wc.isDestroyed?.()) wc.destroy?.() } catch {}
+      // Verified on Electron 44: when options.webContents is supplied, createWindow() MUST return
+      // that exact WebContents identity (returning null throws uncaught "Invalid webContents.
+      // Created window should be connected to webContents passed with options object."). Returning
+      // the already-destroyed precreated instance cleanly aborts the popup with zero uncaught error.
       return precreated ?? null
     }
     const openerEntry = this.#views.get(openerTabId)
@@ -2349,6 +2353,9 @@ export class BotViews {
           return
         }
         if (method === 'Target.createTarget') {
+          if (this.#botTabCount(botId) >= this.#maxTabsPerBot) {
+            throw new Error('Too many browser tabs')
+          }
           const url = typeof params?.url === 'string' && params.url.trim() !== '' ? params.url.trim() : 'about:blank'
           if (url !== 'about:blank' && !allowedNavigation(url, this.#origin())) {
             throw new Error('This address is not allowed')

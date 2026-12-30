@@ -157,22 +157,25 @@ function extractLayoutGeometry(domSnapshot) {
       }
       const isPassword = (tag === 'input' && typeAttr === 'password') || SENSITIVE_AUTOCOMPLETE_RE.test(autocompleteAttr)
       const lo = layoutByNodeIdx.get(idx)
-      let hidden = false
+      let displayNone = false
+      let visibilityHidden = false
       if (lo?.styleIndices?.length >= 2) {
         const display = str(lo.styleIndices[0])
         const visibility = str(lo.styleIndices[1])
         // Do NOT treat opacity: 0 alone as hidden so accessible custom checkboxes, switches,
         // and styled <input type="file"> controls remain discoverable in snapshots.
-        if (display === 'none' || visibility === 'hidden' || visibility === 'collapse') {
-          hidden = true
-        }
+        // Distinguish display:none (hides entire subtree) from visibility:hidden/collapse
+        // (allows visibility:visible descendants per CSS inheritance).
+        if (display === 'none') displayNone = true
+        if (visibility === 'hidden' || visibility === 'collapse') visibilityHidden = true
       }
       map.set(backendNodeId, {
         rect: lo?.rect ?? null,
         isPassword,
         isClickable: clickableSet.has(idx),
         isFocusable: hasInteractiveTabindex,
-        hidden,
+        displayNone,
+        visibilityHidden,
         href: hrefAttr,
         inputValue: inputValues.get(idx),
       })
@@ -343,12 +346,15 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
   for (const n of axNodes) byId.set(n.nodeId, n)
 
   const rootAx = axNodes[0]
-  const convert = (axNode, ancestorInViewport = true, ctx = { frameId, documentId, provenance, clipViewport }) => {
+  const convert = (axNode, ancestorInViewport = true, ctx = { frameId, documentId, provenance, clipViewport, visibilityHidden: false }) => {
     if (!axNode) return null
     const rawRole = axNode.role?.value ?? ''
     const role = normalizeAxRole(rawRole)
     const backendNodeId = axNode.backendDOMNodeId
     const geo = Number.isInteger(backendNodeId) ? geometryByBackendId.get(backendNodeId) : undefined
+
+    if (geo?.displayNone) return null
+    const selfVisibilityHidden = geo ? Boolean(geo.visibilityHidden) : Boolean(ctx.visibilityHidden)
 
     // If Chromium inlines a nested same-origin document inside an AX tree without a separate
     // stitched capture, propagate its child frame identity and disable parent-viewport clipping
@@ -362,10 +368,15 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
         documentId: childDocumentId,
         provenance: childFrameId !== frameId ? 'same-origin' : ctx.provenance,
         clipViewport: false,
+        visibilityHidden: false,
       }
+    } else if (selfVisibilityHidden !== Boolean(ctx.visibilityHidden)) {
+      nodeCtx = { ...ctx, visibilityHidden: selfVisibilityHidden }
     }
 
-    if (role === 'ignored') {
+    if (role === 'ignored' || selfVisibilityHidden) {
+      // An iframe box with visibility:hidden hides its whole child document in CSS.
+      if (selfVisibilityHidden && role === 'iframe') return null
       const lifted = []
       for (const cid of axNode.childIds ?? []) {
         const sub = convert(byId.get(cid), ancestorInViewport, nodeCtx)
@@ -375,8 +386,6 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
       }
       return lifted.length === 0 ? null : lifted
     }
-
-    if (geo?.hidden) return null
 
     let name = typeof axNode.name?.value === 'string' ? axNode.name.value.replace(/\s+/g, ' ').trim() : ''
     let value = typeof axNode.value?.value === 'string' ? axNode.value.value : (geo?.inputValue ?? '')

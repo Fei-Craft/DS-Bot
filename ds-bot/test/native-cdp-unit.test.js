@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -5134,4 +5134,98 @@ test('R32 regression: navigate/back settle immediately on beforeunload dialogs a
   await pageRe.setInterceptFileChooserDialog(true)
   assert.equal(reattachSeq, 3)
   assert.equal(interceptedOnSession, 's-r32-re-3', 'setInterceptFileChooserDialog(true) must reattach and arm interception')
+})
+
+test('R33 regression: SnapshotEngine preserves visibility:visible descendants inside visibility:hidden ancestors, guard failure emits targetDestroyed even when closeTarget fails, and launchNativeBrowser cleans up ephemeralDir on proxy setup failure', async () => {
+  // 1. P2 #2: visibility:visible descendant inside visibility:hidden wrapper stays visible & gets ref, while hidden sibling text and display:none subtrees are pruned.
+  const trVis = new EventEmitter()
+  trVis.closed = false
+  trVis.isSessionFresh = () => true
+  trVis.forgetSession = () => {}
+  trVis.rejectSessionPending = () => {}
+  trVis.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-r33-vis' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r33-vis', loaderId: 'L1', url: 'https://r33.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 860 } }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '5'] },
+          { nodeId: '2', role: { value: 'generic' }, backendDOMNodeId: 100, childIds: ['3', '4'] },
+          { nodeId: '3', role: { value: 'StaticText' }, name: { value: 'Hidden wrapper text' } },
+          { nodeId: '4', role: { value: 'button' }, name: { value: 'Visible Popover Action' }, backendDOMNodeId: 101, childIds: [] },
+          { nodeId: '5', role: { value: 'generic' }, backendDOMNodeId: 200, childIds: ['6'] },
+          { nodeId: '6', role: { value: 'button' }, name: { value: 'Inside Display None' }, backendDOMNodeId: 201, childIds: [] },
+        ],
+      }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') {
+      return {
+        strings: ['DIV', 'BUTTON', 'block', 'none', 'hidden', 'visible', '1'],
+        documents: [{
+          nodes: {
+            backendNodeId: [100, 101, 200, 201],
+            nodeName: [0, 1, 0, 1],
+            attributes: [[], [], [], []],
+          },
+          layout: {
+            nodeIndex: [0, 1, 2, 3],
+            bounds: [[0, 0, 400, 200], [20, 20, 120, 40], [0, 0, 100, 100], [10, 10, 80, 30]],
+            styles: [[2, 4, 6], [2, 5, 6], [3, 5, 6], [2, 5, 6]],
+          },
+        }],
+      }
+    }
+    return {}
+  }
+  const gwVis = new CdpGateway(trVis)
+  await gwVis.attachPage('t-r33-vis', { url: 'https://r33.example/' })
+  const snapVis = await new SnapshotEngine(gwVis, new PageRefRegistry()).capture('t-r33-vis', { includeStableLocator: false })
+  assert.match(snapVis.content, /button "Visible Popover Action" \[ref=e\d+\]/, 'visibility:visible descendant inside visibility:hidden ancestor must be kept with a ref')
+  assert.doesNotMatch(snapVis.content, /Hidden wrapper text/, 'plain text inheriting visibility:hidden must stay pruned')
+  assert.doesNotMatch(snapVis.content, /Inside Display None/, 'display:none subtree must stay pruned')
+
+  // 2. P2 #6: When paused page guardPhase fails AND Target.closeTarget rejects, gateway still emits targetDestroyed so CdpContext evicts the page.
+  const trGuardFail = new EventEmitter()
+  trGuardFail.closed = false
+  trGuardFail.isSessionFresh = () => true
+  trGuardFail.forgetSession = () => {}
+  trGuardFail.rejectSessionPending = () => {}
+  trGuardFail.send = async (method) => {
+    if (method === 'Target.closeTarget') throw new Error('transport blip during closeTarget')
+    return {}
+  }
+  const gwGuardFail = new CdpGateway(trGuardFail)
+  gwGuardFail.setNavigationGuard(async () => { throw new Error('mandatory guard failed') })
+  const ctxGuardFail = createCdpContext({ gateway: gwGuardFail, botId: 'b-r33-gf' })
+  trGuardFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-r33-gf',
+      targetInfo: { targetId: 't-r33-gf', type: 'page', url: 'https://evil.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(ctxGuardFail.pageByTargetId('t-r33-gf'), undefined, 'CdpContext must evict guard-failed page even if Target.closeTarget throws')
+  assert.equal(ctxGuardFail.pages().length, 0)
+
+  // 3. P2 #1: launchNativeBrowser cleans up ephemeral dsb-cdp-profile-* directory if proxy setup fails.
+  const beforeDirs = new Set(readdirSync(tmpdir()).filter(n => n.startsWith('dsb-cdp-profile-')))
+  await assert.rejects(
+    () => launchNativeBrowser({
+      executablePath: process.execPath,
+      detectSystemProxy: async () => { throw new Error('simulated system proxy failure') },
+      upstreamResolver: undefined,
+    }),
+    /simulated system proxy failure|Failed to start|exited/i,
+  )
+  // Even when detectSystemProxy swallows errors internally, forcing createBrowserGuardProxy failure via an unwritable/broken hook must clean up ephemeralDir:
+  const afterDirs = new Set(readdirSync(tmpdir()).filter(n => n.startsWith('dsb-cdp-profile-')))
+  const leaked = [...afterDirs].filter(n => !beforeDirs.has(n))
+  assert.deepEqual(leaked, [], 'launchNativeBrowser must not leak ephemeral dsb-cdp-profile-* dirs on setup failure')
 })

@@ -3062,4 +3062,16 @@ test('R32 regression: Target.createTarget validates allowedNavigation before loa
   // Calling create(adopt:true) or hidden place() confirms D1 is NOT lingering orphaned in #dormant:
   assert.equal(f2.manager.create('b', { tabId: 'D1', adopt: true }), null)
   assert.equal(f2.manager.place('D1', { left: 0, top: 0, width: 400, height: 300 }, false), false)
+
+  // 3. R33 P2 #3: Target.createTarget enforces maxTabsPerBot cap.
+  const fCap = fixture({ maxTabsPerBot: 2 })
+  t.after(() => fCap.manager.dispose())
+  const capSock = await openSocket(await fCap.manager.endpoint('c'))
+  t.after(() => capSock.close())
+  // endpoint() created 1 initial tab; creating 2nd succeeds, 3rd must reject with Too many browser tabs:
+  const okTab = await request(capSock, 1, 'Target.createTarget', { url: 'https://cap.example/2' })
+  assert.ok(okTab.result?.targetId)
+  const overTab = await request(capSock, 2, 'Target.createTarget', { url: 'https://cap.example/3' })
+  assert.ok(overTab.error, 'Target.createTarget must enforce maxTabsPerBot cap')
+  assert.match(overTab.error.message, /Too many browser tabs/i)
 })

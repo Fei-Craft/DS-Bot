@@ -1299,6 +1299,7 @@ export class CdpGateway extends EventEmitter {
             sessionId: parentSessionId ?? undefined,
             timeoutMs: SESSION_SETUP_WAIT_MS,
           }).catch(() => {})
+          this.emit('targetDestroyed', { targetId: info.targetId })
           return
         }
         if (!this.#pageSessions.has(info.targetId)) {
@@ -1373,6 +1374,9 @@ export class CdpGateway extends EventEmitter {
                 sessionId: parentSessionId ?? undefined,
                 timeoutMs: SESSION_SETUP_WAIT_MS,
               }).catch(() => {})
+              // Emit targetDestroyed explicitly so CdpContext evicts any early pageAttached
+              // entry even if Target.closeTarget fails silently on a flaky transport.
+              this.emit('targetDestroyed', { targetId: info.targetId })
               return record
             } finally {
               if (record._guardPromise === guardPhase) record._guardPromise = null
@@ -1431,6 +1435,7 @@ export class CdpGateway extends EventEmitter {
             sessionId: parentSessionId ?? undefined,
             timeoutMs: SESSION_SETUP_WAIT_MS,
           }).catch(() => {})
+          this.emit('targetDestroyed', { targetId: info.targetId })
           return
         }
         if (isSameRootSession) {
@@ -1504,6 +1509,7 @@ export class CdpGateway extends EventEmitter {
             await this.#transport.send('Target.closeTarget', { targetId: ownerPageTargetId }, {
               timeoutMs: SESSION_SETUP_WAIT_MS,
             }).catch(() => {})
+            this.emit('targetDestroyed', { targetId: ownerPageTargetId })
           } else if (info.targetId) {
             await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
               timeoutMs: SESSION_SETUP_WAIT_MS,
@@ -1513,6 +1519,7 @@ export class CdpGateway extends EventEmitter {
             sessionId: parentSessionId ?? undefined,
             timeoutMs: SESSION_SETUP_WAIT_MS,
           }).catch(() => {})
+          this.emit('targetDestroyed', { targetId: info.targetId })
           return
         }
         if (waiting) {
@@ -1608,6 +1615,7 @@ export class CdpGateway extends EventEmitter {
           sessionId: parentSessionId ?? undefined,
           timeoutMs: SESSION_SETUP_WAIT_MS,
         }).catch(() => {})
+        this.emit('targetDestroyed', { targetId: ownerTargetId })
         return
       }
     }
