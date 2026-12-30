@@ -812,7 +812,7 @@ export const IconAgentPresetOutlineMedium = sized(StackIcon)
 export const IconDownloadOutlineRegular = sized(DownloadIcon)
 export const IconLoadingOutlineRegular = sized(SpinnerIcon)
 
-export { Modal } from './lazy-client/modal-lazy.js'
+export { Modal } from './modal.js'
 
 export { JsonBlock } from './json-block.js'
 

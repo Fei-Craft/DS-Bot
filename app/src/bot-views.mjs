@@ -564,11 +564,16 @@ export class BotViews {
       },
     }
     entry.downloadNavigation = navigation
-    const loaded = Promise.resolve(entry.view.webContents.loadURL(url)).then(
-      value => ({ ok: true, value }),
-      error => ({ ok: false, error }),
-    )
     try {
+      let loaded
+      try {
+        loaded = Promise.resolve(entry.view.webContents.loadURL(url)).then(
+          value => ({ ok: true, value }),
+          error => ({ ok: false, error }),
+        )
+      } catch (error) {
+        loaded = Promise.resolve({ ok: false, error })
+      }
       // The main-frame commit settles the open: subresources and long-lived
       // connections keep loading in the panel without blocking the caller.
       const first = await Promise.race([

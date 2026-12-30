@@ -2515,3 +2515,37 @@ test('downloadFallback navigate suspended on bootstrapLoad cancels cleanly on St
   assert.equal(await navClose, 'navigation-canceled')
   assert.deepEqual(s3.loadedUrls, [])
 })
+
+test('synchronous loadURL throw during downloadFallback cleans up entry.downloadNavigation', async t => {
+  const { manager, handlers, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'SYNC-THROW' })
+  const contents = views[0].webContents
+  const url = 'https://example.com/sync-fail'
+  contents.loadURL = () => { throw new Error('webContents destroyed') }
+  await assert.rejects(
+    manager.operate('a', 'navigate', { tabId: 'SYNC-THROW', url, downloadFallback: true }),
+    /webContents destroyed/u,
+  )
+  assert.equal(entry.downloadNavigation, undefined, 'entry.downloadNavigation must be cleared on sync throw')
+
+  // Verify a subsequent CDP download for the same URL is not falsely canceled by a leaked guard.
+  const rootPath = mkdtempSync(join(tmpdir(), 'bot-views-sync-throw-'))
+  const downloadPath = join(rootPath, 'downloads')
+  t.after(() => rmSync(rootPath, { recursive: true, force: true }))
+  const socket = await openSocket(await manager.endpoint('a', { downloadRoots: [rootPath] }))
+  t.after(() => socket.close())
+  await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  await request(socket, 2, 'Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath })
+  const saved = []
+  const item = Object.assign(new EventEmitter(), {
+    setSavePath(path) { saved.push(path) },
+    getURL: () => url,
+    getURLChain: () => [url],
+    getFilename: () => 'file.bin',
+    getReceivedBytes: () => 1,
+    getTotalBytes: () => 1,
+  })
+  handlers.get('bot:a')({ preventDefault() { assert.fail('leaked downloadNavigation unexpectedly canceled download') } }, item, contents)
+  assert.equal(saved.length, 1)
+})
