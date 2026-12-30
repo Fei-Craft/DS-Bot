@@ -574,13 +574,16 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const [saveSeq, setSaveSeq] = useState(0)
   const inFlightRef = useRef(0)
   const batchFailedRef = useRef(false)
+  const saveFailedRef = useRef(false)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const saving = phase === 'saving' || inFlight > 0
-  const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
+  const hasLocalFeedback = Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
+  const saveFeedback = saveFailed || hasLocalFeedback
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
   const clearSaveFeedback = useCallback(() => {
     batchFailedRef.current = false
+    saveFailedRef.current = false
     setSaveFailed(false)
   }, [])
   const trackSave = useCallback((promise) => {
@@ -607,11 +610,13 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
       if (rejected || commitFailed) {
         batchFailedRef.current = true
+        saveFailedRef.current = true
         setSaveFailed(true)
       } else if (inFlightRef.current === 0 && !batchFailedRef.current) {
+        saveFailedRef.current = false
         setSaveFailed(false)
       }
-      const hasFeedback = batchFailedRef.current || rejected || commitFailed
+      const hasFeedback = saveFailedRef.current || batchFailedRef.current || rejected || commitFailed
         || Object.keys(latest.current.failures ?? {}).length > 0
         || (latest.current.done?.undo?.length ?? 0) > 0
       if (inFlightRef.current === 0 && latest.current.phase !== 'saving') {
@@ -623,15 +628,20 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }, [])
   // Share saving state with host/store close paths so shortcuts, surface switches, and external
   // callers cannot dismiss Settings mid-save; always clear on unmount so a crashed dialog never sticks.
+  // Read live refs here so a concurrent render committing with a stale saving=false snapshot cannot
+  // briefly unlock ui.settingsSaving or wipe feedback while a newer tracked save is already in flight.
   useLayoutEffect(() => {
-    actions.setSettingsSaving?.(saving, saveFeedback)
-  }, [saving, saveFeedback, saveSeq, actions])
+    const liveSaving = phase === 'saving' || inFlightRef.current > 0
+    const liveFeedback = saveFailedRef.current || batchFailedRef.current || hasLocalFeedback
+    actions.setSettingsSaving?.(liveSaving, liveFeedback)
+  }, [phase, saving, saveFeedback, hasLocalFeedback, saveSeq, actions])
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
       inFlightRef.current = 0
       batchFailedRef.current = false
+      saveFailedRef.current = false
       actionsRef.current?.setSettingsSaving?.(false, false)
     }
   }, [])
@@ -687,10 +697,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
 
   const show = (nextPhase, nextRows = [], nextNote = '') => {
     setFailures({})
-    if (!isSaving()) {
-      batchFailedRef.current = false
-      setSaveFailed(false)
-    }
+    if (!isSaving()) clearSaveFeedback()
     setRows(nextRows)
     setNote(nextNote)
     setPhase(nextPhase)

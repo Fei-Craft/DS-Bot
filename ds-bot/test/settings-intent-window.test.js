@@ -2897,4 +2897,81 @@ test('Undo button in doneLine is disabled while an unrelated tracked save is in 
   await ui.close()
 })
 
+test('SettingsIntent useLayoutEffect reads live refs so a stale saving=false render cannot briefly unlock a newly started save', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  let resolveP1
+  let resolveP2
+  let startP1
+  let armP2OnNextCommit = false
+  let p2Started = false
+  const callsAfterP2Start = []
+  let currentSaving = false
+  let currentFeedback = false
+
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSurface() {},
+    folders: async () => ({ team: '/work', folders: ['/work'] }),
+    setSettingsSaving(saving, feedback) {
+      currentSaving = Boolean(saving)
+      if (feedback !== undefined) currentFeedback = Boolean(feedback)
+      if (p2Started) callsAfterP2Start.push([currentSaving, currentFeedback])
+    },
+  }
+
+  function Child({ trackSave }) {
+    startP1 = () => trackSave(new Promise((resolve) => { resolveP1 = resolve }))
+    // Child layout effects commit right before parent SettingsIntent's useLayoutEffect in the
+    // same React commit, deterministically reproducing a save starting before a stale saving=false
+    // render's layout effect executes.
+    React.useLayoutEffect(() => {
+      if (!armP2OnNextCommit) return
+      armP2OnNextCommit = false
+      p2Started = true
+      trackSave(new Promise((resolve) => { resolveP2 = resolve }))
+    })
+    return React.createElement('div', { className: 'bt-test-child' })
+  }
+
+  const context = { roster: makeRoster(), actions, extra: [], hasSurface: true, pageAvailable: () => true }
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    paged: true,
+    onOpen() {},
+    onClose() {},
+    pages: ({ trackSave }) => React.createElement(Child, { trackSave }),
+  })))
+
+  // Start p1 and let its saving=true render commit.
+  await act(async () => { startP1() })
+  assert.equal(currentSaving, true)
+
+  // Arm Child's layout effect to start p2 right before SettingsIntent's layout effect commits p1's completion.
+  armP2OnNextCommit = true
+  await act(async () => {
+    resolveP1()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(p2Started, true, 'p2 started during the commit of p1 completion')
+  assert.equal(currentSaving, true, 'settingsSaving remains true while p2 is in flight')
+  assert.ok(
+    callsAfterP2Start.length > 0 && callsAfterP2Start.every(([saving]) => saving === true),
+    `expected no stale saving=false call after p2 started, saw ${JSON.stringify(callsAfterP2Start)}`,
+  )
+
+  // Settle p2 with a failed commit result and verify lock releases while feedback stays true.
+  await act(async () => {
+    resolveP2({ failed: [{ id: 'color-mode', error: 'Boom' }] })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(currentSaving, false)
+  assert.equal(currentFeedback, true)
+})
+
+
 
