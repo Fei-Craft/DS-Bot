@@ -264,3 +264,28 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 0.00001, warnAt: 80 }), /greater than zero/)
   assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'tokens', limit: 0.1, warnAt: 80 }), /greater than zero/)
 })
+
+test('matchDefaultPricing separates Claude Haiku 4.5 / 4 from Claude 3.5 Haiku', () => {
+  const haiku45 = matchDefaultPricing('anthropic/claude-haiku-4-5')
+  assert.ok(haiku45)
+  assert.equal(haiku45.id, 'anthropic/claude-haiku-4.5')
+  assert.deepEqual(haiku45.rates, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 })
+
+  const haiku45Dated = matchDefaultPricing('anthropic/claude-haiku-4-5-20251001')
+  assert.ok(haiku45Dated)
+  assert.equal(haiku45Dated.id, 'anthropic/claude-haiku-4.5')
+
+  const haiku4 = matchDefaultPricing('anthropic/claude-haiku-4')
+  assert.ok(haiku4)
+  assert.equal(haiku4.id, 'anthropic/claude-haiku-4.5')
+
+  const haiku35 = matchDefaultPricing('anthropic/claude-3-5-haiku')
+  assert.ok(haiku35)
+  assert.equal(haiku35.id, 'anthropic/claude-3.5-haiku')
+  assert.deepEqual(haiku35.rates, { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 })
+
+  const cost45 = calculateTokenCost({ input: 1_000_000, output: 1_000_000 }, resolveModelPricing('anthropic/claude-haiku-4-5', {}))
+  const cost35 = calculateTokenCost({ input: 1_000_000, output: 1_000_000 }, resolveModelPricing('anthropic/claude-3-5-haiku', {}))
+  assert.equal(cost45.cost, 6)
+  assert.equal(cost35.cost, 4.8)
+})

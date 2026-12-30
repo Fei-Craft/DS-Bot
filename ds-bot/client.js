@@ -111304,7 +111304,8 @@ var DEFAULT_MODEL_PRICING = Object.freeze([
   { id: "anthropic/claude-opus-4", label: "Claude Opus 4", match: ["claude-opus-4-1", "claude-opus-4.1", "claude-opus-4", "claude-4-opus", "claude-3-opus"], rates: { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 } },
   { id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", match: ["claude-sonnet-4-5", "claude-sonnet-4.5", "claude-sonnet-4", "claude-4-sonnet"], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
   { id: "anthropic/claude-3.7-sonnet", label: "Claude 3.7 Sonnet", match: ["claude-3-7-sonnet", "claude-3.7-sonnet", "claude-3-5-sonnet", "claude-3.5-sonnet"], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
-  { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku", match: ["claude-haiku-4-5", "claude-haiku-4.5", "claude-haiku-4", "claude-4-haiku", "claude-3-5-haiku", "claude-3.5-haiku"], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
+  { id: "anthropic/claude-haiku-4.5", label: "Claude Haiku 4.5", match: ["claude-haiku-4-5", "claude-haiku-4.5", "claude-haiku-4", "claude-4-haiku"], rates: { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 } },
+  { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku", match: ["claude-3-5-haiku", "claude-3.5-haiku"], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
   { id: "anthropic/claude-3-haiku", label: "Claude 3 Haiku", match: ["claude-3-haiku"], rates: { input: 0.25, cacheRead: 0.03, cacheWrite: 0.3, output: 1.25 } },
   // OpenAI
   { id: "openai/o3-pro", label: "o3-pro", match: ["o3-pro"], rates: { input: 20, cacheRead: 5, cacheWrite: 20, output: 80 } },
@@ -113405,8 +113406,9 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
     let debounceTimer;
     const off = onUsageUpdated((payload) => {
       const updatedId = typeof payload?.sessionId === "string" && payload.sessionId !== "" ? payload.sessionId : null;
+      const ownerId = typeof payload?.ownerSessionId === "string" && payload.ownerSessionId !== "" ? payload.ownerSessionId : null;
       const { relatedSessionIds: ids, budgetEnabled: trackBudget } = usageFilterRef.current;
-      if (updatedId && !trackBudget && !ids.has(updatedId)) return;
+      if (updatedId && !trackBudget && !ids.has(updatedId) && !(ownerId && ids.has(ownerId))) return;
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         setRev((n) => n + 1);
@@ -114229,8 +114231,22 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, 
     const from = dayKey(first);
     const modelPricing = isCost ? (view.models ?? []).map((model) => resolveModelPricing(model.key, pricing, model)) : null;
     const map = /* @__PURE__ */ new Map();
-    const useMetaDaily = !isCost && view.dailyTotals && typeof view.dailyTotals === "object" && (view.metaFocus === void 0 || view.metaFocus === (focusId ?? null));
-    if (useMetaDaily) {
+    const metaFocusMatches = view.metaFocus === void 0 || view.metaFocus === (focusId ?? null);
+    const useMetaDailyCosts = isCost && view.dailyCosts && typeof view.dailyCosts === "object" && metaFocusMatches;
+    const useMetaDaily = !isCost && view.dailyTotals && typeof view.dailyTotals === "object" && metaFocusMatches;
+    if (useMetaDailyCosts) {
+      for (const [k, entry] of Object.entries(view.dailyCosts)) {
+        if (k >= from && entry && entry.tokens > 0) {
+          map.set(k, {
+            tokens: entry.tokens,
+            cost: entry.cost ?? 0,
+            hasPriced: entry.hasPriced === true,
+            hasLocal: entry.hasLocal === true,
+            hasUnpriced: entry.hasUnpriced === true
+          });
+        }
+      }
+    } else if (useMetaDaily) {
       for (const [k, value] of Object.entries(view.dailyTotals)) {
         if (k >= from && value > 0) {
           map.set(k, { tokens: value, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false });
@@ -114276,7 +114292,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, 
     }
     const count = [...map.values()].filter((entry) => entry.tokens > 0).length;
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count };
-  }, [view.now, view.rows, view.models, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId, isCost, pricing]);
+  }, [view.now, view.rows, view.models, view.dailyTotals, view.dailyCosts, view.metaFocus, ownerAt, modelAt, focusId, isCost, pricing]);
   (0, import_react114.useEffect)(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute("data-on");

@@ -778,3 +778,53 @@ test('PricingDrawer concurrent saves preserve earlier overrides across interveni
   assert.match(textOf(afterRows[0]), /Custom/, 'first model override must not revert to Unpriced/Default')
   assert.match(textOf(afterRows[1]), /Custom/, 'second model override must be shown as Custom')
 })
+
+test('Heat in Cost mode uses full-year view.dailyCosts instead of truncating to the query window rows', async (t) => {
+  const { loadClientBundle, makeStatefulReact } = await import('./stateful-react.js')
+  const code = await loadClientBundle("export { Heat } from './src/client/usage-page.js'")
+  const harness = makeStatefulReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
+    if (id === 'react') return harness.React
+    if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+    throw new Error(`unexpected require ${id}`)
+  })
+  const { Heat } = mod.exports
+
+  // view.rows only contains today's 24h window, while view.dailyCosts contains 3 active days across the year.
+  const view = {
+    owners: [{ key: 'bot:b1', kind: 'bot', name: 'Ops' }],
+    models: [{ key: 'anthropic/claude-sonnet-4', provider: 'anthropic', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kinds: ['chat'],
+    rows: [
+      ['2026-06-15 10', 0, 0, 0, 100_000, 0, 0, 0, 1],
+    ],
+    dailyTotals: {
+      '2026-01-10': 200_000,
+      '2026-03-20': 150_000,
+      '2026-06-15': 100_000,
+    },
+    dailyCosts: {
+      '2026-01-10': { tokens: 200_000, cost: 0.6, hasPriced: true, hasLocal: false, hasUnpriced: false },
+      '2026-03-20': { tokens: 150_000, cost: 0, hasPriced: false, hasLocal: true, hasUnpriced: false },
+      '2026-06-15': { tokens: 100_000, cost: 0.3, hasPriced: true, hasLocal: false, hasUnpriced: false },
+    },
+    metaFocus: null,
+    now: '2026-06-15 12',
+    scanning: false,
+  }
+  const tree = harness.render(harness.React.createElement(Heat, {
+    view,
+    ownerAt: -1,
+    modelAt: -1,
+    focusId: null,
+    paint: 'var(--bt-accent)',
+    index: 0,
+    metric: 'cost',
+    pricing: null,
+  }))
+  const note = findAll(tree, n => n.props?.className === 'bt-us-head-note')[0]
+  assert.equal(textOf(note), 'Active on 3 days in the last year', 'Cost heatmap must count all active days from full-year dailyCosts')
+})

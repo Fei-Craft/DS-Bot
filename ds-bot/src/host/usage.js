@@ -351,6 +351,24 @@ function memoryLedger() {
       }
       return [...bySlot.entries()].map(([slot, total]) => ({ slot, total }))
     },
+    slotModelTotals(startSlot, filter) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (startSlot !== undefined && slot < startSlot) continue
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        if (filter?.provider !== undefined && (row.provider !== filter.provider || row.model !== filter.model)) continue
+        const key = `${slot}\n${row.provider}\n${row.model}`
+        const acc = byKey.get(key) ?? { slot, provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
     activeSlotsBefore(endSlot, filter) {
       const slots = new Set()
       for (const row of calls.values()) {
@@ -379,11 +397,12 @@ function memoryLedger() {
       }
       return [...byKey.values()]
     },
-    groupsInSlotsByModel(startSlot, endSlot) {
+    groupsInSlotsByModel(startSlot, endSlot, filter) {
       const byKey = new Map()
       for (const row of calls.values()) {
         const slot = Math.floor(row.time / SLOT_MS)
         if (slot < startSlot || slot >= endSlot) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
         const key = `${row.provider}\n${row.model}\n${slot}`
         const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
         acc.input += row.input
@@ -521,12 +540,17 @@ export function sqliteLedger(DatabaseSync, path) {
     const slotTotalsByModel = db.prepare('SELECT slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY slot')
     const slotTotalsBySession = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE slot >= ? GROUP BY session, slot')
     const slotTotalsBySessionModel = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY session, slot')
+    const slotModelTotalsAll = db.prepare('SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE slot >= ? GROUP BY slot, provider, model')
+    const slotModelTotalsByModel = db.prepare('SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY slot, provider, model')
+    const slotModelTotalsBySession = db.prepare('SELECT session, slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE slot >= ? GROUP BY session, slot, provider, model')
+    const slotModelTotalsBySessionModel = db.prepare('SELECT session, slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY session, slot, provider, model')
     const activeSlotsBeforeAll = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeModel = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeSession = db.prepare('SELECT session, slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeSessionModel = db.prepare('SELECT session, slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
     const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const groupedInSlotsByModel = db.prepare('SELECT provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY provider, model, slot')
+    const groupedInSlotsBySessionModel = db.prepare('SELECT session, provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider, model, slot')
     const groupedForSession = db.prepare('SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session = ? GROUP BY provider, model')
     const getRoomSessions = db.prepare('SELECT session FROM room_sessions WHERE room = ?')
     const putRoomSession = db.prepare('INSERT OR IGNORE INTO room_sessions (room, session) VALUES (?, ?)')
@@ -756,6 +780,60 @@ export function sqliteLedger(DatabaseSync, path) {
         }
         return slotTotalsAll.all(startSlot).map(row => ({ slot: Number(row.slot), total: Number(row.total) || 0 }))
       },
+      slotModelTotals(startSlot, filter) {
+        const hasModel = filter?.provider !== undefined
+        const mapRow = row => ({
+          slot: Number(row.slot),
+          provider: row.provider,
+          model: row.model,
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+        })
+        const mergeRows = (rows, accept) => {
+          const byKey = new Map()
+          for (const row of rows) {
+            if (!accept(row)) continue
+            const slot = Number(row.slot)
+            const key = `${slot}\n${row.provider}\n${row.model}`
+            const acc = byKey.get(key) ?? { slot, provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            byKey.set(key, acc)
+          }
+          return [...byKey.values()]
+        }
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return []
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const clauses = [`session IN (${placeholders})`, 'slot >= ?']
+            const params = [...list, startSlot]
+            if (hasModel) { clauses.push('provider = ?', 'model = ?'); params.push(filter.provider, filter.model) }
+            const stmt = db.prepare(`SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE ${clauses.join(' AND ')} GROUP BY slot, provider, model`)
+            return stmt.all(...params).map(mapRow)
+          }
+          const rows = hasModel ? slotModelTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotModelTotalsBySession.all(startSlot)
+          return mergeRows(rows, row => sessions.has(row.session))
+        }
+        if (filter?.excludeSessions !== undefined) {
+          const rows = hasModel ? slotModelTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotModelTotalsBySession.all(startSlot)
+          return mergeRows(rows, row => !filter.excludeSessions.has(row.session))
+        }
+        if (hasModel) {
+          return slotModelTotalsByModel.all(filter.provider, filter.model, startSlot).map(mapRow)
+        }
+        return slotModelTotalsAll.all(startSlot).map(mapRow)
+      },
       activeSlotsBefore(endSlot, filter) {
         const hasModel = filter?.provider !== undefined
         const sessions = filter?.sessions !== undefined
@@ -803,16 +881,34 @@ export function sqliteLedger(DatabaseSync, path) {
         output: Number(row.output) || 0,
         calls: Number(row.calls) || 0,
       })),
-      groupsInSlotsByModel: (startSlot, endSlot) => groupedInSlotsByModel.all(startSlot, endSlot).map(row => ({
-        provider: row.provider,
-        model: row.model,
-        slot: Number(row.slot),
-        input: Number(row.input) || 0,
-        cacheRead: Number(row.cacheRead) || 0,
-        cacheWrite: Number(row.cacheWrite) || 0,
-        output: Number(row.output) || 0,
-        calls: Number(row.calls) || 0,
-      })),
+      groupsInSlotsByModel(startSlot, endSlot, filter) {
+        if (filter?.excludeSessions?.size > 0) {
+          const byKey = new Map()
+          for (const row of groupedInSlotsBySessionModel.all(startSlot, endSlot)) {
+            if (filter.excludeSessions.has(row.session)) continue
+            const slot = Number(row.slot)
+            const key = `${row.provider}\n${row.model}\n${slot}`
+            const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            acc.calls += Number(row.calls) || 0
+            byKey.set(key, acc)
+          }
+          return [...byKey.values()]
+        }
+        return groupedInSlotsByModel.all(startSlot, endSlot).map(row => ({
+          provider: row.provider,
+          model: row.model,
+          slot: Number(row.slot),
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+          calls: Number(row.calls) || 0,
+        }))
+      },
       groupsForSessions(sessions) {
         const list = [...(sessions instanceof Set ? sessions : new Set(sessions))].filter(id => typeof id === 'string' && id !== '')
         if (list.length === 0) return []
@@ -1832,7 +1928,12 @@ export function install(rt) {
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now,
       scanning: scanning !== undefined,
-      dailyBudget: computeDailyBudget(book, { timeZone, emit: false, baseUrls }),
+      dailyBudget: computeDailyBudget(book, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: agentSessions } : {}),
+      }),
     }
     if (includeMeta === true) {
       const mergeExcluded = (filter) => {
@@ -1878,8 +1979,20 @@ export function install(rt) {
       const heatStartMs = mondayMs - 52 * 7 * 86_400_000
       const heatFromDay = new Date(heatStartMs).toISOString().slice(0, 10)
       const heatStartSlot = Math.floor((heatStartMs - TZ_MARGIN_MS) / SLOT_MS)
+      const customPricing = state.prefs?.usagePricing ?? null
+      const resolvedPricingCache = new Map()
+      const pricingFor = (provider, model) => {
+        const key = `${provider}/${model}`
+        let resolved = resolvedPricingCache.get(key)
+        if (resolved === undefined) {
+          resolved = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider, baseUrls) })
+          resolvedPricingCache.set(key, resolved)
+        }
+        return resolved
+      }
       const collectMeta = (filter) => {
         const dailyTotals = Object.create(null)
+        const dailyCosts = Object.create(null)
         const activeDays = new Set()
         for (const { slot, total } of book.slotTotals(heatStartSlot, filter)) {
           if (!(total > 0)) continue
@@ -1887,10 +2000,29 @@ export function install(rt) {
           activeDays.add(day)
           if (day >= heatFromDay) dailyTotals[day] = (dailyTotals[day] ?? 0) + total
         }
+        if (typeof book.slotModelTotals === 'function') {
+          for (const row of book.slotModelTotals(heatStartSlot, filter)) {
+            const total = row.input + row.cacheRead + row.cacheWrite + row.output
+            if (!(total > 0)) continue
+            const day = hourOf(row.slot * SLOT_MS).slice(0, 10)
+            if (day < heatFromDay) continue
+            const entry = dailyCosts[day] ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false }
+            entry.tokens += total
+            const calc = calculateTokenCost(row, pricingFor(row.provider, row.model))
+            if (calc.local) entry.hasLocal = true
+            if (calc.cost !== null) {
+              entry.cost += calc.cost
+              if (!calc.local) entry.hasPriced = true
+            } else {
+              entry.hasUnpriced = true
+            }
+            dailyCosts[day] = entry
+          }
+        }
         for (const slot of book.activeSlotsBefore(heatStartSlot, filter)) {
           activeDays.add(hourOf(slot * SLOT_MS).slice(0, 10))
         }
-        return { dailyTotals, activeDays }
+        return { dailyTotals, dailyCosts, activeDays }
       }
       let effectiveMetaFocus = null
       let meta
@@ -1913,6 +2045,7 @@ export function install(rt) {
         meta = collectMeta(baseMetaFilter)
       }
       view.dailyTotals = meta.dailyTotals
+      view.dailyCosts = meta.dailyCosts
       view.activeDays = [...meta.activeDays].sort()
       view.metaFocus = effectiveMetaFocus
     }
@@ -2067,7 +2200,7 @@ export function install(rt) {
     }
   }
 
-  function computeDailyBudget(book, { timeZone, emit = false, baseUrls } = {}) {
+  function computeDailyBudget(book, { timeZone, emit = false, baseUrls, excludeSessions } = {}) {
     const budget = state.prefs?.usageBudget
     const nowMs = Date.now()
     const effectiveTz = typeof budget?.timeZone === 'string' && budget.timeZone !== ''
@@ -2085,6 +2218,7 @@ export function install(rt) {
     const endSlot = Math.floor((nowMs + 2 * 3_600_000) / SLOT_MS) + 1
     const customPricing = state.prefs?.usagePricing ?? null
     const effectiveBaseUrls = baseUrls ?? providerBaseUrls()
+    const sessionFilter = excludeSessions?.size > 0 ? { excludeSessions } : undefined
     let usedUsd = 0
     let usedTokens = 0
     let unpricedTokens = 0
@@ -2098,13 +2232,14 @@ export function install(rt) {
       else unpricedTokens += total
     }
     if (book && typeof book.groupsInSlotsByModel === 'function') {
-      for (const row of book.groupsInSlotsByModel(startSlot, endSlot)) {
+      for (const row of book.groupsInSlotsByModel(startSlot, endSlot, sessionFilter)) {
         if (hourOf(row.slot * SLOT_MS).slice(0, 10) !== todayKey) continue
         addStats(row.provider, row.model, row)
       }
     }
     if (ledger === undefined && early.length > 0) {
       for (const row of early) {
+        if (excludeSessions?.has(row.session)) continue
         if (hourOf(row.time).slice(0, 10) !== todayKey) continue
         addStats(row.provider, row.model, row)
       }
@@ -2118,7 +2253,7 @@ export function install(rt) {
     const prev = storedBudgetAlertState()
     const prevSameDay = prev?.day === todayKey
     const prevLevel = prevSameDay ? prev.level : null
-    const shouldEmit = emit && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
+    const shouldEmit = emit && excludeSessions === undefined && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
     if (shouldEmit) {
       const alertPayload = {
         day: todayKey,
@@ -2140,7 +2275,7 @@ export function install(rt) {
       }
       try { rt.publishFeed?.('usage-budget-alert', alertPayload) } catch { /* non-blocking */ }
     }
-    const activeAlert = storedBudgetAlertState()
+    const activeAlert = excludeSessions === undefined ? storedBudgetAlertState() : null
     const alertedToday = activeAlert?.day === todayKey
     return {
       day: todayKey,
@@ -2161,17 +2296,50 @@ export function install(rt) {
     }
   }
 
+  function resolveConversationOwnerSessionId(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    const liveSessions = optionalService('sessions')
+    const listedParents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    let cur = sessionId
+    const visited = new Set([cur])
+    for (let depth = 0; depth < 32; depth += 1) {
+      const liveParent = liveSessions?.get?.(cur)?.header?.parentSession
+      const parent = (typeof liveParent === 'string' && liveParent !== '') ? liveParent : listedParents.get(cur)
+      if (!parent || visited.has(parent)) break
+      visited.add(parent)
+      cur = parent
+    }
+    for (const room of Object.values(state.rooms)) {
+      const roomIds = [
+        room.id,
+        rt.sessionOfRoom(room),
+        ...(room.parts ?? []).map(segment => segment.sessionId),
+        ...Object.values(room.sessions ?? {}),
+        ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
+        ...(formerRoomSessions.get(room.id) ?? []),
+        ...(ledger?.roomSessions?.(room.id) ?? []),
+      ].filter(Boolean)
+      if (roomIds.includes(cur)) return room.id
+    }
+    return cur !== sessionId ? cur : undefined
+  }
+
   function scheduleUsageUpdated(sessionId) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    const emitUpdate = () => {
+      const ownerSessionId = resolveConversationOwnerSessionId(sessionId)
+      const payload = ownerSessionId && ownerSessionId !== sessionId ? { sessionId, ownerSessionId } : { sessionId }
+      try { rt.publishFeed?.('usage-updated', payload) } catch { /* non-blocking */ }
+    }
     if (usageUpdateDebounceMs === 0) {
-      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
+      emitUpdate()
       return
     }
     if (usageUpdatedTimers.has(sessionId)) return
     const timer = setTimeout(() => {
       usageUpdatedTimers.delete(sessionId)
       if (disposed) return
-      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
+      emitUpdate()
     }, usageUpdateDebounceMs)
     timer.unref?.()
     usageUpdatedTimers.set(sessionId, timer)
@@ -2516,10 +2684,15 @@ export function install(rt) {
       const controller = new AbortController()
       const syncSignal = AbortSignal.any([AbortSignal.timeout(viewWaitMs), controller.signal])
       entry = { abort: controller, waiters: 0, done: false, promise: null }
-      entry.promise = runSyncConversationSessions(book, sessionId, syncSignal).finally(() => {
-        entry.done = true
-        if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
-      })
+      // Catch any unexpected write/flush failure (e.g. SQLITE_BUSY in `finally`) so an
+      // aborted waiter winning `Promise.race` never leaves an unhandled rejection behind,
+      // and treat sync failure as `incomplete = true` so callers retry cleanly.
+      entry.promise = runSyncConversationSessions(book, sessionId, syncSignal)
+        .then(result => Boolean(result), () => true)
+        .finally(() => {
+          entry.done = true
+          if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+        })
       inFlightSessionSyncs.set(sessionId, entry)
     }
     entry.waiters += 1
@@ -2547,7 +2720,7 @@ export function install(rt) {
     let onAbort
     try {
       const incomplete = await Promise.race([
-        entry.promise.then(result => Boolean(result)),
+        entry.promise,
         new Promise((resolve) => {
           onAbort = () => {
             release()
@@ -2563,8 +2736,22 @@ export function install(rt) {
     }
   }
 
-  async function sessionUsage(sessionId, { timeZone, signal } = {}) {
+  async function sessionUsage(sessionId, { timeZone, signal, excludeAgents = false } = {}) {
     const baseUrls = providerBaseUrls()
+    const agentSessionsFor = (book) => {
+      if (!excludeAgents) return undefined
+      const excluded = new Set()
+      const snapshot = ownershipSnapshot()
+      const live = snapshot.owners
+      const stored = book?.owners?.() ?? new Map()
+      for (const [sid, entry] of live) {
+        if (typeof entry?.owner === 'string' && entry.owner.startsWith('agent:')) excluded.add(sid)
+      }
+      for (const [sid, entry] of stored) {
+        if (!live.has(sid) && typeof entry?.owner === 'string' && entry.owner.startsWith('agent:')) excluded.add(sid)
+      }
+      return excluded
+    }
     const emptySummary = () => ({
       sessionId: sessionId ?? '',
       calls: 0,
@@ -2578,7 +2765,12 @@ export function install(rt) {
       unpricedCount: 0,
       unpricedTokens: 0,
       models: [],
-      dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false, baseUrls }),
+      dailyBudget: computeDailyBudget(undefined, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: agentSessionsFor(undefined) } : {}),
+      }),
     })
     if (disposed || typeof sessionId !== 'string' || sessionId === '' || signal?.aborted) {
       return emptySummary()
@@ -2713,7 +2905,12 @@ export function install(rt) {
       unpricedCount,
       unpricedTokens,
       models,
-      dailyBudget: computeDailyBudget(book, { timeZone, emit: false, baseUrls }),
+      dailyBudget: computeDailyBudget(book, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: agentSessionsFor(book) } : {}),
+      }),
       ...(syncIncomplete ? { incomplete: true } : {}),
     }
   }

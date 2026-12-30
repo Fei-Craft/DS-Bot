@@ -3457,3 +3457,180 @@ test('set-prefs with unchanged normalized usageBudget does not reset daily budge
   assert.equal(changed.value.dailyBudget.alertedToday, false, 'modified budget limit must reset alertedToday')
   assert.equal(changed.value.dailyBudget.alertLevel, null)
 })
+
+test('plugin-mode browser isolation strips budgetAlert/usageBudgetAlert and excludes agent spend from dailyBudget', async (t) => {
+  const { remoteState } = await import('../src/host/phone.js')
+  const { usageRoutes } = await import('../src/host/channel-routes/history.js')
+  const rawState = {
+    agents: [{ id: 'agent-1', sessions: ['agent-s1'] }],
+    budgetAlert: { day: '2026-12-30', level: 'warn', usedUsd: 9, limit: 10 },
+    prefs: { usageBudget: { enabled: true, unit: 'usd', limit: 10 }, usageBudgetAlert: { day: '2026-12-30', level: 'warn', usedUsd: 9 } },
+  }
+  const isolatedBrowser = remoteState(rawState, { browser: true, allowBrowserAgents: false })
+  assert.equal(Object.hasOwn(isolatedBrowser, 'budgetAlert'), false, 'isolated browser remoteState must strip budgetAlert')
+  assert.equal(Object.hasOwn(isolatedBrowser.prefs, 'usageBudgetAlert'), false, 'isolated browser remoteState must strip prefs.usageBudgetAlert')
+  assert.deepEqual(isolatedBrowser.prefs.usageBudget, rawState.prefs.usageBudget)
+
+  const desktopBrowser = remoteState(rawState, { browser: true, allowBrowserAgents: true })
+  assert.deepEqual(desktopBrowser.budgetAlert, rawState.budgetAlert)
+  assert.deepEqual(desktopBrowser.prefs.usageBudgetAlert, rawState.prefs.usageBudgetAlert)
+
+  // Verify usageView, sessionUsage, and dailyCosts exclude isolated agent spend when excludeAgents is true,
+  // and that dailyCosts covers full-year days outside sinceMs.
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-browser-iso-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const oldMs = nowMs - 45 * DAY_MS
+  const oldDay = new Date(oldMs).toISOString().slice(0, 10)
+  const todayKey = new Date(nowMs).toISOString().slice(0, 10)
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-s1': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 0), oldMs),
+          message(2, 0, usage(1_000_000, 0), nowMs - 1_000),
+        ],
+      },
+      'agent-s1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(2_000_000, 0), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: { load: async () => {} },
+  })
+  host.rt.state.bots = { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-s1' } }
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Classic', sessions: ['agent-s1'] } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+  const routes = usageRoutes(host.rt)
+
+  const fullView = await routes.usage.handler({ body: { timeZone: 'UTC', includeMeta: true }, meta: {} })
+  assert.equal(fullView.dailyBudget.usedUsd, 9)
+
+  // Plugin-mode paired browser (`browser: true, allowBrowserAgents: false`) must see only bot spend ($3), not agent ($6).
+  const isolatedUsage = await routes.usage.handler({
+    body: { timeZone: 'UTC', sinceMs: nowMs - DAY_MS, includeMeta: true },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.equal(isolatedUsage.dailyBudget.usedUsd, 3, 'excludeAgents usageView dailyBudget must omit agent spend')
+  assert.equal(isolatedUsage.dailyBudget.alertedToday, false, 'excludeAgents dailyBudget must not leak host-wide alert state')
+  assert.equal(isolatedUsage.dailyCosts[todayKey].cost, 3, 'excludeAgents dailyCosts must omit agent spend')
+  assert.equal(isolatedUsage.dailyCosts[oldDay].cost, 3, 'full-year dailyCosts must include days outside sinceMs window')
+
+  const isolatedSession = await routes['usage-session'].handler({
+    body: { sessionId: 'bot-s1', timeZone: 'UTC' },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.equal(isolatedSession.dailyBudget.usedUsd, 3, 'excludeAgents sessionUsage dailyBudget must omit agent spend')
+  assert.equal(isolatedSession.dailyBudget.alertedToday, false)
+})
+
+test('usage-updated feed event includes ownerSessionId for subagents and former room members', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-owner-feed-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const published = []
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const liveSessions = new Map([
+    ['sub-child-1', { id: 'sub-child-1', header: { id: 'sub-child-1', parentSession: 'bot-s1' } }],
+  ])
+  ctx.get = name => (name === 'sessions' ? { get: id => liveSessions.get(id), list: () => [...liveSessions.values()] } : undefined)
+  const state = {
+    bots: { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-s1' } },
+    rooms: {
+      r1: { id: 'r1', name: 'Room 1', sessionId: 'room-s1', members: ['b1'], sessions: { b1: 'room-m1' } },
+    },
+    agents: {},
+    prefs: {},
+  }
+  let notifyRoomMemberDropped
+  const rt = {
+    ctx,
+    home,
+    state,
+    config: { usageUpdateDebounceMs: 0 },
+    chatOf: id => state.bots[id]?.sessionId ?? id,
+    sessionOfRoom: room => room.sessionId ?? room.id,
+    cachedCatalog: () => [],
+    readOnly: () => undefined,
+    load: async () => {},
+    warn: () => {},
+    onRoomMemberDropped: (fn) => {
+      notifyRoomMemberDropped = fn
+      return () => { notifyRoomMemberDropped = undefined }
+    },
+    publishFeed: (event, payload) => {
+      if (event === 'usage-updated') published.push(payload)
+    },
+  }
+  installUsage(rt)
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+
+  // Live subagent records usage -> usage-updated carries ownerSessionId: 'bot-s1'.
+  await drain(meter({ sessionId: 'sub-child-1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] }, async function* () {
+    yield { type: 'usage', usage: usage(10_000, 5_000) }
+  }))
+  assert.ok(
+    published.some(item => item.sessionId === 'sub-child-1' && item.ownerSessionId === 'bot-s1'),
+    'subagent usage-updated must include ownerSessionId pointing to parent conversation',
+  )
+
+  // Remove member from room via onRoomMemberDropped, then record usage -> ownerSessionId: 'r1'.
+  notifyRoomMemberDropped?.({ roomId: 'r1', sessionIds: ['room-m1'] })
+  delete state.rooms.r1.sessions.b1
+  await drain(meter({ sessionId: 'room-m1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] }, async function* () {
+    yield { type: 'usage', usage: usage(10_000, 5_000) }
+  }))
+  assert.ok(
+    published.some(item => item.sessionId === 'room-m1' && item.ownerSessionId === 'r1'),
+    'former room member usage-updated must include ownerSessionId pointing to the room',
+  )
+})
+
+test('aborted sessionUsage handles flush failure without unhandledRejection and reports incomplete', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+
+  let releaseRead
+  const readStarted = new Promise((resolve) => { releaseRead = resolve })
+  let finishRead
+  const readGate = new Promise((resolve) => { finishRead = resolve })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-abort-reject-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(10_000, 2_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-abort': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-abort') {
+        releaseRead()
+        await readGate
+        // Throw a non-object / unexpected failure during sync after caller aborts.
+        throw Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' })
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  const ac = new AbortController()
+  const pending = host.rt.sessionUsage('bot-abort', { timeZone: 'UTC', signal: ac.signal })
+  await readStarted
+  ac.abort()
+  const result = await pending
+  assert.equal(result.calls, 0)
+  finishRead()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(unhandled.length, 0, 'aborting sessionUsage followed by sync failure must never emit unhandledRejection')
+})

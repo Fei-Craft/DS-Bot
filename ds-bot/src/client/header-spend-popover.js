@@ -103,8 +103,9 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
     let debounceTimer
     const off = onUsageUpdated((payload) => {
       const updatedId = typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : null
+      const ownerId = typeof payload?.ownerSessionId === 'string' && payload.ownerSessionId !== '' ? payload.ownerSessionId : null
       const { relatedSessionIds: ids, budgetEnabled: trackBudget } = usageFilterRef.current
-      if (updatedId && !trackBudget && !ids.has(updatedId)) return
+      if (updatedId && !trackBudget && !ids.has(updatedId) && !(ownerId && ids.has(ownerId))) return
       clearTimeout(debounceTimer)
       debounceTimer = setTimeout(() => { setRev(n => n + 1) }, USAGE_UPDATED_DEBOUNCE_MS)
     })

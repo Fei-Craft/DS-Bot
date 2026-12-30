@@ -535,9 +535,22 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, focusId = null,
       ? (view.models ?? []).map(model => resolveModelPricing(model.key, pricing, model))
       : null
     const map = new Map()
-    const useMetaDaily = !isCost && view.dailyTotals && typeof view.dailyTotals === 'object'
-      && (view.metaFocus === undefined || view.metaFocus === (focusId ?? null))
-    if (useMetaDaily) {
+    const metaFocusMatches = view.metaFocus === undefined || view.metaFocus === (focusId ?? null)
+    const useMetaDailyCosts = isCost && view.dailyCosts && typeof view.dailyCosts === 'object' && metaFocusMatches
+    const useMetaDaily = !isCost && view.dailyTotals && typeof view.dailyTotals === 'object' && metaFocusMatches
+    if (useMetaDailyCosts) {
+      for (const [k, entry] of Object.entries(view.dailyCosts)) {
+        if (k >= from && entry && entry.tokens > 0) {
+          map.set(k, {
+            tokens: entry.tokens,
+            cost: entry.cost ?? 0,
+            hasPriced: entry.hasPriced === true,
+            hasLocal: entry.hasLocal === true,
+            hasUnpriced: entry.hasUnpriced === true,
+          })
+        }
+      }
+    } else if (useMetaDaily) {
       for (const [k, value] of Object.entries(view.dailyTotals)) {
         if (k >= from && value > 0) {
           map.set(k, { tokens: value, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false })
@@ -585,7 +598,7 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, focusId = null,
     }
     const count = [...map.values()].filter(entry => entry.tokens > 0).length
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count }
-  }, [view.now, view.rows, view.models, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId, isCost, pricing])
+  }, [view.now, view.rows, view.models, view.dailyTotals, view.dailyCosts, view.metaFocus, ownerAt, modelAt, focusId, isCost, pricing])
   useEffect(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute('data-on')

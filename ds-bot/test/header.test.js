@@ -1091,6 +1091,13 @@ test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, 
   draw()
   assert.equal(calls.length, 1)
 
+  // Subagent or former room-member session update carrying matching ownerSessionId MUST refresh.
+  emitUsageUpdated({ sessionId: 'bot-a-subagent-1', ownerSessionId: 'bot-a-p2' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 2, 'subagent usage-updated with matching ownerSessionId should refresh header spend')
+
   // Rapid burst of related session updates must debounce into a single refetch,
   // even if a new roster snapshot arrives while the 250ms debounce timer is pending.
   emitUsageUpdated({ sessionId: 'bot-a-p2' })
@@ -1104,8 +1111,8 @@ test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, 
   await new Promise(resolve => setTimeout(resolve, 320))
   draw()
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(calls.length, 2)
-  assert.equal(signals[0].aborted, true, 'previous fetch AbortSignal should abort on re-fetch')
+  assert.equal(calls.length, 3)
+  assert.equal(signals[1].aborted, true, 'previous fetch AbortSignal should abort on re-fetch')
 
   // When host returns `incomplete: true`, HeaderSpendPill schedules a follow-up refresh.
   nextIncomplete = true
@@ -1113,10 +1120,10 @@ test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, 
   await new Promise(resolve => setTimeout(resolve, 320))
   draw()
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
   await new Promise(resolve => setTimeout(resolve, 1600))
   draw()
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(calls.length, 4, 'incomplete: true should trigger an automatic follow-up refresh')
+  assert.equal(calls.length, 5, 'incomplete: true should trigger an automatic follow-up refresh')
 })
 

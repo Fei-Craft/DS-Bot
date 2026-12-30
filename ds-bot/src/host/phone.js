@@ -496,6 +496,18 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
       next.phone = phone
     }
   }
+  if (browser && !allowBrowserAgents) {
+    if (Object.hasOwn(next, 'budgetAlert')) {
+      ensureCopy()
+      delete next.budgetAlert
+    }
+    if (next.prefs && typeof next.prefs === 'object' && Object.hasOwn(next.prefs, 'usageBudgetAlert')) {
+      ensureCopy()
+      const nextPrefs = { ...next.prefs }
+      delete nextPrefs.usageBudgetAlert
+      next.prefs = nextPrefs
+    }
+  }
   const agentSessionIds = new Set()
   const agentIds = new Set()
   if (browser && Array.isArray(next.agents)) {
@@ -1153,6 +1165,7 @@ export function install(rt, {
   const browserFeedPayload = (event, payload) => {
     const agentsAllowed = allowBrowserAgents()
     if (event === 'live') return remoteState(payload, remoteStateOpts(true))
+    if (event === 'usage-budget-alert') return agentsAllowed ? payload : undefined
     if (event === 'hello') return sanitizeHelloForBrowser(payload)
     if (event === 'revision') return payload
     if (event === 'room') {
