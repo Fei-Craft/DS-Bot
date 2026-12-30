@@ -53,6 +53,13 @@ function main() {
     : ''
   const localHooksPath = readGitConfig(root, ['--local', '--get', 'core.hooksPath'])
   const effectiveHooksPath = readGitConfig(root, ['--get', 'core.hooksPath'])
+  const effectiveScopeLine = readGitConfig(root, ['--show-scope', '--get', 'core.hooksPath'])
+  const effectiveScope = effectiveScopeLine.split(/\s+/)[0] || ''
+  if (effectiveScope === 'command' && effectiveHooksPath !== '.githooks') {
+    console.error(`setup-hooks: core.hooksPath is overridden by Git command/environment config as "${effectiveHooksPath}"; unset the override before running setup-hooks.`)
+    process.exit(1)
+  }
+
   if (!force) {
     if (worktreeHooksPath && worktreeHooksPath !== '.githooks') {
       console.error(`setup-hooks: core.hooksPath is already set in worktree config to "${worktreeHooksPath}". Re-run with --force to overwrite it with .githooks.`)
@@ -66,13 +73,6 @@ function main() {
       console.error(`setup-hooks: core.hooksPath is already configured to "${effectiveHooksPath}" (global/system Git config). Re-run with --force to set a repository-local override to .githooks.`)
       process.exit(1)
     }
-  }
-
-  const effectiveScopeLine = readGitConfig(root, ['--show-scope', '--get', 'core.hooksPath'])
-  const effectiveScope = effectiveScopeLine.split(/\s+/)[0] || ''
-  if (effectiveScope === 'command' && effectiveHooksPath && effectiveHooksPath !== '.githooks') {
-    console.error(`setup-hooks: core.hooksPath is overridden by Git command/environment config as "${effectiveHooksPath}"; unset the override before running setup-hooks.`)
-    process.exit(1)
   }
 
   if (process.platform !== 'win32') {

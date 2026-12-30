@@ -32,12 +32,13 @@ const LEGACY_FILES = /(^|\/)(src\/client\/storage\.js|src\/legacy\.mjs|test\/leg
 const LOWER_BOUND_PEER = /^>=\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u
 
 const args = process.argv.slice(2)
-const root = args.find(a => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--json')
+const root = args.find((a, idx) => !a.startsWith('--') && args[idx - 1] !== '--json' && args[idx - 1] !== '--symlinks-file')
 if (!root) {
-  console.error('usage: node scripts/scan.mjs <dir> [--json <file>] [--all]')
+  console.error('usage: node scripts/scan.mjs <dir> [--json <file>] [--symlinks-file <file>] [--all]')
   process.exit(2)
 }
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
+const symlinksFile = args.includes('--symlinks-file') ? args[args.indexOf('--symlinks-file') + 1] : null
 const showAll = args.includes('--all')
 
 const scanExtraAllowed = isAllowedLocalScanExtra(root)
@@ -89,8 +90,20 @@ const FORBIDDEN_FILES = [
 ]
 
 const findings = []
-const entries = walk(root)
+const walkedEntries = walk(root)
   .map(({ path, symlink }) => ({ file: relative(root, path).split('\\').join('/'), symlink }))
+if (symlinksFile && existsSync(symlinksFile)) {
+  const seen = new Set(walkedEntries.map(e => e.file))
+  const rawLinks = readFileSync(symlinksFile, 'utf8')
+  for (const raw of rawLinks.split('\0')) {
+    if (!raw) continue
+    const file = raw.split('\\').join('/')
+    if (seen.has(file)) continue
+    seen.add(file)
+    walkedEntries.push({ file, symlink: true })
+  }
+}
+const entries = walkedEntries
   .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
 const files = entries.filter(e => !e.symlink).map(e => e.file)
 

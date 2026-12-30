@@ -345,3 +345,28 @@ test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink
   assert.doesNotMatch(licenseRes.stderr, /ENOENT/)
   assert.ok(mustFixIds(licenseRes.findings, 'LICENSE').includes('license'), 'symlink LICENSE must not satisfy required regular LICENSE file')
 })
+
+test('scan.mjs --symlinks-file flags forbidden symlink paths without requiring symlinks on disk', () => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'symlinks-file-export')
+  writeMinimalRepo(exported)
+  rmSync(join(exported, 'LICENSE'))
+
+  const symlinksFile = join(work, 'symlinks.z')
+  writeFileSync(symlinksFile, ['.env', 'spec', 'node_modules', '.scan-extra', 'LICENSE', 'scripts/run', ''].join('\0'))
+
+  const outDir = tempDir('ds-bot-scan-out-')
+  const jsonPath = join(outDir, 'findings.json')
+  const res = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', symlinksFile, '--json', jsonPath],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(res.status, 1)
+  const findings = JSON.parse(readFileSync(jsonPath, 'utf8'))
+  for (const name of ['.env', 'spec', 'node_modules', '.scan-extra']) {
+    assert.ok(mustFixIds(findings, name).includes('forbidden-file'), `expected forbidden-file for ${name}`)
+  }
+  assert.ok(mustFixIds(findings, 'LICENSE').includes('license'), 'symlink LICENSE in --symlinks-file must not satisfy required regular LICENSE')
+  assert.deepEqual(mustFixIds(findings, 'scripts/run'), [], 'benign symlink path must not trigger findings')
+})

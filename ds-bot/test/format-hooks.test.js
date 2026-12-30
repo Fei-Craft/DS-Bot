@@ -316,6 +316,15 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   gitOk(repo, ['reset', 'HEAD', 'LICENSE'])
   gitOk(repo, ['checkout', '--', 'LICENSE'])
 
+  // 9c. Staging symlinks (120000) matching FORBIDDEN_FILES must be blocked by pre-commit consistently with CI scan.mjs.
+  for (const forbiddenLink of ['.env', 'spec', 'node_modules', '.scan-extra']) {
+    gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${targetSha},${forbiddenLink}`])
+    const forbiddenLinkCommit = runGit(repo, ['commit', '-m', `add forbidden symlink ${forbiddenLink}`])
+    assert.notEqual(forbiddenLinkCommit.status, 0, `staged symlink ${forbiddenLink} must be blocked by pre-commit leak scan`)
+    assert.match(`${forbiddenLinkCommit.stdout}\n${forbiddenLinkCommit.stderr}`, /forbidden-file/)
+    gitOk(repo, ['reset', 'HEAD', forbiddenLink])
+  }
+
   // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
   writeFileSync(join(repo, 'intent-only.js'), '')
   gitOk(repo, ['add', '-N', 'intent-only.js'])
@@ -459,7 +468,7 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
 
   // Higher-precedence env override that cannot be cleared by git config -> fails closed non-zero
-  // without mutating local/worktree git config first.
+  // both with and without --force, never suggests --force, and never mutates local/worktree config.
   gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-before-env'])
   gitOk(repo, ['config', '--worktree', 'core.hooksPath', '.custom-worktree-before-env'])
   const envOverride = {
@@ -468,6 +477,17 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
     GIT_CONFIG_KEY_0: 'core.hooksPath',
     GIT_CONFIG_VALUE_0: '/forced/env/hooks',
   }
+  const failEnvOverrideNoForce = spawnSync(process.execPath, ['scripts/setup-hooks.mjs'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envOverride,
+  })
+  assert.notEqual(failEnvOverrideNoForce.status, 0, 'setup-hooks without --force must exit non-zero on env override')
+  assert.match(failEnvOverrideNoForce.stderr, /command\/environment/)
+  assert.doesNotMatch(failEnvOverrideNoForce.stderr, /--force/)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
+  assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
+
   const failEnvOverride = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
     cwd: repo,
     encoding: 'utf8',
@@ -477,6 +497,25 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.match(failEnvOverride.stderr, /overridden/)
   assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
   assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
+
+  // Empty-string command-scope env override must also fail closed without mutating local/worktree config.
+  const emptyEnvOverride = {
+    ...gitEnv(),
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.hooksPath',
+    GIT_CONFIG_VALUE_0: '',
+  }
+  for (const setupArgs of [['scripts/setup-hooks.mjs'], ['scripts/setup-hooks.mjs', '--force']]) {
+    const failEmptyEnv = spawnSync(process.execPath, setupArgs, {
+      cwd: repo,
+      encoding: 'utf8',
+      env: emptyEnvOverride,
+    })
+    assert.notEqual(failEmptyEnv.status, 0, `setup-hooks ${setupArgs.join(' ')} must exit non-zero on empty env override`)
+    assert.match(failEmptyEnv.stderr, /command\/environment/)
+    assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
+    assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
+  }
 })
 
 test('check.sh, pre-commit, and test.yml include format, build-link, trap, and scan checks', () => {

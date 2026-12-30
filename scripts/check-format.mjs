@@ -147,7 +147,7 @@ function gitRoot(cwd) {
   return resolve(res)
 }
 
-export function getStagedEntries(root) {
+export function getStagedEntries(root, { includeSymlinks = false } = {}) {
   const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--ita-invisible-in-index', '--diff-filter=ACMRT'], {
     cwd: root,
     maxBuffer: 64 * 1024 * 1024,
@@ -170,17 +170,19 @@ export function getStagedEntries(root) {
     const newMode = fields[1]
     const newSha = fields[3]
     const status = fields[4] || ''
+    const isSymlink = newMode === '120000'
+    const allowed = newMode !== '160000' && (!isSymlink || includeSymlinks)
     if (status.startsWith('R') || status.startsWith('C')) {
       const destPath = parts[i + 2]
       i += 3
-      if (destPath && newMode !== '120000' && newMode !== '160000') {
-        entries.push({ path: destPath, sha: newSha })
+      if (destPath && allowed) {
+        entries.push({ path: destPath, sha: newSha, symlink: isSymlink })
       }
     } else {
       const filePath = parts[i + 1]
       i += 2
-      if (filePath && newMode !== '120000' && newMode !== '160000') {
-        entries.push({ path: filePath, sha: newSha })
+      if (filePath && allowed) {
+        entries.push({ path: filePath, sha: newSha, symlink: isSymlink })
       }
     }
   }

@@ -24,25 +24,34 @@ trap 'rm -rf "$WORK"; exit 143' TERM
 
 mkdir -p "$WORK/tree"
 SCAN_DIR="$WORK/tree"
+SYMLINKS_FILE="$WORK/symlinks.z"
 if command -v cygpath >/dev/null 2>&1; then
   SCAN_DIR="$(cygpath -m "$WORK/tree")"
+  SYMLINKS_FILE="$(cygpath -m "$WORK/symlinks.z")"
 fi
 
 # Export only staged added/copied/modified/renamed/typechanged regular files
-# (skipping symlinks 120000, gitlinks 160000, and intent-to-add entries via
-# scripts/check-format.mjs's getStagedEntries) plus the root/package metadata
-# files that scripts/scan.mjs requires, avoiding a full-tree copy on every
-# commit and keeping pre-commit strictly isolated to the staged index.
-# Write the NUL-delimited path list sequentially to a temp file (no pipes) so
+# (plus the root/package metadata files that scripts/scan.mjs requires) into
+# $SCAN_DIR, and pass staged symlink (120000) paths separately via
+# --symlinks-file so scripts/scan.mjs validates FORBIDDEN_FILES on symlinks
+# without materializing them on disk (consistent across POSIX and Windows
+# core.symlinks=false, while keeping metadata symlinks like LICENSE from
+# satisfying required regular-file checks).
+# Write the NUL-delimited path lists sequentially to temp files (no pipes) so
 # any failure in staged-file enumeration or `git ls-files` aborts under `set -eu`.
 # Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
 PATHS_FILE="$WORK/paths.z"
 node --input-type=module -e '
   import { execFileSync } from "node:child_process";
+  import { writeFileSync } from "node:fs";
   import { getStagedEntries } from "./scripts/check-format.mjs";
-  for (const { path } of getStagedEntries(process.cwd())) {
-    process.stdout.write(path + "\0");
+  const symlinksFile = process.argv[1];
+  let symlinksOut = "";
+  for (const { path, symlink } of getStagedEntries(process.cwd(), { includeSymlinks: true })) {
+    if (symlink) symlinksOut += path + "\0";
+    else process.stdout.write(path + "\0");
   }
+  writeFileSync(symlinksFile, symlinksOut, "utf8");
   const rawMeta = execFileSync("git", [
     "-c", "core.quotepath=false",
     "ls-files", "--stage", "-z", "--",
@@ -64,7 +73,7 @@ node --input-type=module -e '
     if (mode === "120000" || mode === "160000") continue;
     process.stdout.write(rec.slice(tab + 1) + "\0");
   }
-' > "$PATHS_FILE"
+' "$SYMLINKS_FILE" > "$PATHS_FILE"
 git checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
 
-node scripts/scan.mjs "$SCAN_DIR"
+node scripts/scan.mjs "$SCAN_DIR" --symlinks-file "$SYMLINKS_FILE"

@@ -9304,6 +9304,7 @@ function oversizedConsentMessage(hashError) {
           }
         })
     }, 250))
+    pmChangedTimer.unref?.()
   }
 
   let offStoreSync
@@ -9338,6 +9339,7 @@ function oversizedConsentMessage(hashError) {
           pmLockEntered,
           new Promise((resolve) => {
             timer = setTimeout(resolve, 2000)
+            timer.unref?.()
           }),
         ])
       } finally {
