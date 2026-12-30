@@ -698,7 +698,8 @@ export function install(rt) {
   ctx.on?.('llm/stream', function guardPrivateBotAuxiliaryProvider(options, next) {
     const purpose = typeof options?.purpose === 'string' ? options.purpose.trim() : ''
     if (purpose === '') return next()
-    const sid = typeof options?.sessionId === 'string' ? options.sessionId : ''
+    const rawSid = rt.originalSessionId?.(options) ?? options?.sessionId
+    const sid = typeof rawSid === 'string' ? rawSid : ''
     const isDshAux = isDeclaredAuxiliaryPurpose(purpose)
     if (sid === '' && !isDshAux) return next()
     const privateHit = isPrivateSession(sid, { failClosed: isDshAux })
