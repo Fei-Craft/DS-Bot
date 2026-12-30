@@ -144,11 +144,11 @@ export const panelHasStrip = (canBrowse, tabCount, sideCount, hasTask = false, f
   (canBrowse === true && tabCount > 0) || sideCount > 0 || hasTask === true || fileCount > 0 || workspaceCount > 0 || workerCount > 0
 
 // The panel tab that takes the user's own order for a Worker, before there is one.
-export { NEW_WORKER } from './team-core/actions.js'
+export { NEW_WORKER } from './side-apps-core.js'
 
-// The strip `···` menu keys, in order. 'sep' joins the two groups only when
+// The strip `+` menu keys, in order. 'sep' joins the two groups only when
 // both have entries.
-export function stripMenuKeys({ canBrowse, canSide = true, canWorker, canTerminal, canFiles }) {
+export function stripMenuKeys({ canBrowse, canSide = true, canWorker, canTerminal, canFiles, canStart }) {
   const keys = []
   if (canBrowse === true) keys.push('new-tab')
   if (canSide === true) keys.push('side')
@@ -156,6 +156,7 @@ export function stripMenuKeys({ canBrowse, canSide = true, canWorker, canTermina
   const tail = []
   if (canTerminal === true) tail.push('terminal')
   if (canFiles === true) tail.push('files')
+  if (canStart === true) tail.push('start')
   if (keys.length > 0 && tail.length > 0) keys.push('sep')
   return [...keys, ...tail]
 }
