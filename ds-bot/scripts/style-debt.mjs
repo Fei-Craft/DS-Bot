@@ -219,22 +219,28 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete',
   'in', 'instanceof', 'new', 'of', 'yield', 'await', 'else', 'do',
 ])
+const STRING_PREFIX_KEYWORDS = new Set([
+  ...REGEX_PREFIX_KEYWORDS, 'from', 'import', 'export',
+])
 
 function extractCssFromJsFallback(source) {
   const chunks = []
   let i = 0
   let canStartRegex = true
+  let lastWord = ''
   while (i < source.length) {
     const ch = source[i]
     if (/\s/.test(ch)) { i += 1; continue }
     if (ch === '<' && source[i + 1] === '/') {
       i += 2
       canStartRegex = false
+      lastWord = ''
       continue
     }
     if (ch === '=' && source[i + 1] === '>') {
       i += 2
       canStartRegex = true
+      lastWord = ''
       continue
     }
     if (ch === '/' && source[i + 1] === '/') {
@@ -260,17 +266,31 @@ function extractCssFromJsFallback(source) {
       }
       while (i < source.length && /[a-z]/i.test(source[i])) i += 1
       canStartRegex = false
+      lastWord = ''
       continue
     }
     if (ch === '\'' || ch === '"') {
-      const q = ch
-      i += 1
-      while (i < source.length) {
-        if (source[i] === '\\') { i += 2; continue }
-        if (source[i] === q) { i += 1; break }
+      // Unescaped apostrophes in JSX text (e.g. `<p>Don't</p>`) immediately follow
+      // a non-keyword word character; skip them so they never swallow later CSS templates.
+      if (ch === '\'' && i > 0 && /[\w$]/.test(source[i - 1]) && !STRING_PREFIX_KEYWORDS.has(lastWord)) {
         i += 1
+        canStartRegex = false
+        lastWord = ''
+        continue
       }
+      const q = ch
+      let j = i + 1
+      let closed = false
+      while (j < source.length) {
+        if (source[j] === '\\') { j += 2; continue }
+        if (source[j] === '\n' || source[j] === '\r') break
+        if (source[j] === q) { j += 1; closed = true; break }
+        j += 1
+      }
+      // Only consume as a JS string literal if a matching quote closes on the same line.
+      i = closed ? j : i + 1
       canStartRegex = false
+      lastWord = ''
       continue
     }
     if (ch === '`') {
@@ -298,22 +318,26 @@ function extractCssFromJsFallback(source) {
       }
       if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
       canStartRegex = false
+      lastWord = ''
       continue
     }
     if (/[a-zA-Z_$]/.test(ch)) {
       const start = i
       i += 1
       while (i < source.length && /[\w$]/.test(source[i])) i += 1
-      canStartRegex = REGEX_PREFIX_KEYWORDS.has(source.slice(start, i))
+      lastWord = source.slice(start, i)
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(lastWord)
       continue
     }
     if (/[0-9]/.test(ch)) {
       i += 1
       while (i < source.length && /[\w.]/.test(source[i])) i += 1
       canStartRegex = false
+      lastWord = ''
       continue
     }
     canStartRegex = '([{,;:=!&|?~+-*%^'.includes(ch)
+    lastWord = ''
     i += 1
   }
   return chunks
@@ -659,7 +683,7 @@ function analyzeOutline(decls, base = null) {
   }
 }
 
-function hasVisibleFocusStyle(decls, baseBorder = null, baseOutline = null) {
+function describeFocusStyle(decls, baseBorder = null, baseOutline = null) {
   const outline = analyzeOutline(decls, baseOutline)
   const border = applyBorderDecls(decls, baseBorder)
   let boxShadowVisible = false
@@ -680,7 +704,16 @@ function hasVisibleFocusStyle(decls, baseBorder = null, baseOutline = null) {
   const borderRestored = baseBorderHidden && !border.zeroWidth && !border.noneStyle && !border.colorInvisible
   const borderVisible = (!border.zeroWidth && !border.noneStyle)
     && (border.shorthandVisible || border.colorVisible || borderRestored)
-  return outline.visible || boxShadowVisible || borderVisible || bgVisible
+  const nonOutlineVisible = boxShadowVisible || borderVisible || bgVisible
+  return {
+    outlineVisible: outline.visible,
+    nonOutlineVisible,
+    visible: outline.visible || nonOutlineVisible,
+  }
+}
+
+function hasVisibleFocusStyle(decls, baseBorder = null, baseOutline = null) {
+  return describeFocusStyle(decls, baseBorder, baseOutline).visible
 }
 
 function hasOutlineReset(decls) {
@@ -794,19 +827,7 @@ function expandSelectorBranches(sel, limit = 2) {
   return out
 }
 
-function selectorCovers(focusBase, resetBase) {
-  if (focusBase === resetBase) return true
-  const fBranches = expandSelectorBranches(focusBase)
-  if (fBranches.length > 1 || fBranches[0] !== focusBase) {
-    return fBranches.some(b => selectorCovers(b, resetBase))
-  }
-  const fSegs = splitCombinators(focusBase)
-  const rSegs = splitCombinators(resetBase)
-  if (!fSegs.length || !rSegs.length) return false
-  if (!compoundCovers(fSegs.at(-1).compound, rSegs.at(-1).compound)) return false
-  if (fSegs.length === 1) return true
-  const fPre = fSegs.slice(0, -1)
-  const rPre = rSegs.slice(0, -1)
+function prefixCovers(fPre, rPre) {
   let ri = 0
   for (const fSeg of fPre) {
     let matched = false
@@ -824,6 +845,112 @@ function selectorCovers(focusBase, resetBase) {
     if (!matched) return false
   }
   return true
+}
+
+function selectorCovers(focusBase, resetBase) {
+  if (focusBase === resetBase) return true
+  const fBranches = expandSelectorBranches(focusBase)
+  if (fBranches.length > 1 || fBranches[0] !== focusBase) {
+    return fBranches.some(b => selectorCovers(b, resetBase))
+  }
+  const fSegs = splitCombinators(focusBase)
+  const rSegs = splitCombinators(resetBase)
+  if (!fSegs.length || !rSegs.length) return false
+  if (!compoundCovers(fSegs.at(-1).compound, rSegs.at(-1).compound)) return false
+  if (fSegs.length === 1) return true
+  return prefixCovers(fSegs.slice(0, -1), rSegs.slice(0, -1))
+}
+
+function compareSpecificity(a, b) {
+  return (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2])
+}
+
+function maxSpecificity(list) {
+  let best = [0, 0, 0]
+  for (const spec of list) {
+    if (compareSpecificity(spec, best) > 0) best = spec
+  }
+  return best
+}
+
+function selectorSpecificity(sel) {
+  let a = 0
+  let b = 0
+  let c = 0
+  let i = 0
+  while (i < sel.length) {
+    const ch = sel[i]
+    if (/[\s>+~*]/.test(ch)) { i += 1; continue }
+    if (ch === '[') {
+      b += 1
+      i += 1
+      let quote = ''
+      while (i < sel.length) {
+        if (quote) {
+          if (sel[i] === '\\') { i += 2; continue }
+          if (sel[i] === quote) quote = ''
+          i += 1
+          continue
+        }
+        if (sel[i] === '\'' || sel[i] === '"') { quote = sel[i]; i += 1; continue }
+        if (sel[i] === ']') { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if (ch === '#') {
+      a += 1
+      i += 1
+      while (i < sel.length && /[\w-]/.test(sel[i])) i += 1
+      continue
+    }
+    if (ch === '.') {
+      b += 1
+      i += 1
+      while (i < sel.length && /[\w-]/.test(sel[i])) i += 1
+      continue
+    }
+    if (ch === ':') {
+      const isPseudoEl = sel[i + 1] === ':'
+      i += isPseudoEl ? 2 : 1
+      const nameStart = i
+      while (i < sel.length && /[\w-]/.test(sel[i])) i += 1
+      const name = sel.slice(nameStart, i).toLowerCase()
+      if (sel[i] === '(') {
+        let depth = 1
+        const innerStart = i + 1
+        i += 1
+        while (i < sel.length && depth > 0) {
+          if (sel[i] === '(') depth += 1
+          else if (sel[i] === ')') depth -= 1
+          i += 1
+        }
+        const inner = sel.slice(innerStart, i - 1).trim()
+        if (isPseudoEl) {
+          c += 1
+        } else if (name === 'where') {
+          // :where() contributes zero specificity.
+        } else if (name === 'is' || name === 'not' || name === 'has') {
+          const best = maxSpecificity(splitTopLevel(inner, ',').map(s => selectorSpecificity(s)))
+          a += best[0]; b += best[1]; c += best[2]
+        } else {
+          b += 1
+        }
+      } else if (isPseudoEl) {
+        c += 1
+      } else if (name) {
+        b += 1
+      }
+      continue
+    }
+    if (/[a-zA-Z_-]/.test(ch)) {
+      c += 1
+      while (i < sel.length && /[\w-]/.test(sel[i])) i += 1
+      continue
+    }
+    i += 1
+  }
+  return [a, b, c]
 }
 
 function stripNegationAndHas(compound) {
@@ -921,12 +1048,31 @@ function isInteractiveSelector(sel, allowModality = true) {
   return false
 }
 
-function isRestrictedScope(atScopes, sel) {
-  return atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s)) || THEME_SCOPE_SELECTOR_RE.test(sel)
+const THEME_SCOPE_TOKEN_RE = /\[data-(?:ds-dark-theme|theme)(?:=[^\]]+)?\]/gi
+
+function restrictedAtScopeSet(atScopes) {
+  return new Set(atScopes.filter(s => RESTRICTED_AT_SCOPE_RE.test(s)).map(s => s.toLowerCase()))
+}
+
+function themeScopeTokens(sel) {
+  return [...sel.matchAll(THEME_SCOPE_TOKEN_RE)].map(m => m[0].replace(/\s+/g, '').toLowerCase())
+}
+
+// True when replacement scope (frAtScopes, fs) is at least as broad as reset scope (ruleAtScopes, sel).
+function scopeCovers(frAtScopes, fs, ruleAtScopes, sel) {
+  const ruleAt = restrictedAtScopeSet(ruleAtScopes)
+  for (const s of restrictedAtScopeSet(frAtScopes)) {
+    if (!ruleAt.has(s)) return false
+  }
+  const ruleThemes = new Set(themeScopeTokens(sel))
+  for (const t of themeScopeTokens(fs)) {
+    if (!ruleThemes.has(t)) return false
+  }
+  return true
 }
 
 export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality = true } = {}) {
-  const rules = parseCssRules(text, isJs)
+  const rules = parseCssRules(text, isJs).map((rule, order) => ({ ...rule, order }))
   const focusRules = rules.filter(r => r.selectors.some(sel => FOCUS_PSEUDO_RE.test(sel)))
   const out = []
 
@@ -951,47 +1097,67 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
   const hasReplacementFor = (rule, sel) => {
     const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-    const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
+    const resetSpec = selectorSpecificity(sel)
     const baseState = baseStateFor(base)
     const segments = splitCombinators(base)
     const subject = segments.at(-1)?.compound ?? ''
     const subjectClasses = compoundClasses(subject)
     const lastSubjectClass = subjectClasses.at(-1) ?? ''
     const ancestors = []
-    for (const { compound, combinator } of segments.slice(0, -1)) {
+    for (let idx = 0; idx < segments.length - 1; idx += 1) {
+      const { compound, combinator } = segments[idx]
       if (combinator !== ' ' && combinator !== '>') continue
+      const prefixSegs = segments.slice(0, idx)
       for (const cls of compoundClasses(compound)) {
-        ancestors.push(cls)
+        ancestors.push({ cls, prefixSegs })
         const parentStem = cls.replace(/-(?:input|in|wrap|inner)$/, '')
-        if (parentStem !== cls) ancestors.push(parentStem)
+        if (parentStem !== cls) ancestors.push({ cls: parentStem, prefixSegs })
       }
     }
     if (lastSubjectClass) {
       const stem = lastSubjectClass.replace(/-(?:input|in|field)$/, '')
-      if (stem !== lastSubjectClass) ancestors.push(stem, `${stem}-ask`, `${stem}-field`)
+      if (stem !== lastSubjectClass) {
+        const prefixSegs = segments.slice(0, -1)
+        const stemPrefixSegs = prefixSegs.length > 0 ? prefixSegs : [{ compound: stem, combinator: ' ' }]
+        ancestors.push(
+          { cls: stem, prefixSegs },
+          { cls: `${stem}-ask`, prefixSegs: stemPrefixSegs },
+          { cls: `${stem}-field`, prefixSegs: stemPrefixSegs },
+        )
+      }
     }
 
     for (const fr of focusRules) {
       for (const fs of fr.selectors) {
         if (!FOCUS_PSEUDO_RE.test(fs)) continue
         if (!allowModality && /\[data-bt-kbd\b/i.test(fs)) continue
-        // A scoped/fallback/dark-theme rule cannot mask a missing default-scope focus indicator.
-        if (!ruleRestricted && isRestrictedScope(fr.atScopes, fs)) continue
+        // A narrower or disjoint restricted scope cannot satisfy this reset rule.
+        if (!scopeCovers(fr.atScopes, fs, rule.atScopes, sel)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
         const directMatch = selectorCovers(fBase, base)
-        if (directMatch && hasVisibleFocusStyle(fr.decls, baseState.border, baseState.outline)) return true
-        const fSubject = subjectCompound(fClean)
-        const isFocusWithin = /:focus-within\b/.test(fSubject)
-        const hasFocusInners = isFocusWithin ? [] : extractHasFocusInnerSelectors(fSubject)
-        if (isFocusWithin || hasFocusInners.length > 0) {
+        if (directMatch) {
+          const style = describeFocusStyle(fr.decls, baseState.border, baseState.outline)
+          if (style.visible) {
+            if (style.nonOutlineVisible) return true
+            const specCmp = compareSpecificity(selectorSpecificity(fs), resetSpec)
+            if (specCmp > 0 || (specCmp === 0 && fr.order > rule.order)) return true
+          }
+        }
+        for (const fBranch of expandSelectorBranches(fClean)) {
+          const fSegs = splitCombinators(fBranch)
+          const fSubject = fSegs.at(-1)?.compound ?? ''
+          const isFocusWithin = /:focus-within\b/.test(fSubject)
+          const hasFocusInners = isFocusWithin ? [] : extractHasFocusInnerSelectors(fSubject)
+          if (!isFocusWithin && hasFocusInners.length === 0) continue
           if (!isFocusWithin && !hasFocusInners.some(inner => selectorCovers(inner, base))) continue
+          const fPre = fSegs.slice(0, -1)
           const fAncSubjectClasses = compoundClasses(fSubject)
-          for (const anc of ancestors) {
-            if (fAncSubjectClasses.includes(anc)) {
-              const ancState = baseStateFor(anc)
-              if (hasVisibleFocusStyle(fr.decls, ancState.border, ancState.outline)) return true
-            }
+          for (const { cls: anc, prefixSegs } of ancestors) {
+            if (!fAncSubjectClasses.includes(anc)) continue
+            if (fPre.length > 0 && !prefixCovers(fPre, prefixSegs)) continue
+            const ancState = baseStateFor(anc)
+            if (hasVisibleFocusStyle(fr.decls, ancState.border, ancState.outline)) return true
           }
         }
       }

@@ -219,7 +219,7 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
  * `installMotionRest`) in isolated try/catch blocks so a failure in one does not
  * block the other and error-handling stays inside the lazy `motion-rest` chunk.
  * @param {(tag: string, err: unknown) => void} [onError]
- * @returns {() => void}
+ * @returns {(() => void) & { focusModalityInstalled: boolean }}
  */
 export function installDeferredTrackers(onError) {
   let stopFocus = null
@@ -236,8 +236,10 @@ export function installDeferredTrackers(onError) {
     console.error('ds-bot: failed to install motion rest', err)
     onError?.('motion-rest', err)
   }
-  return () => {
+  const stop = () => {
     stopFocus?.()
     stopMotion?.()
   }
+  stop.focusModalityInstalled = stopFocus !== null
+  return stop
 }

@@ -199,11 +199,25 @@ test('installDeferredTrackers installs focus modality and isolates tracker error
   let stop = null
   try {
     stop = installDeferredTrackers((tag, err) => { errors.push([tag, err]) })
+    assert.equal(stop.focusModalityInstalled, true)
     doc.dispatch('keydown', { key: 'Tab', target: { tagName: 'TEXTAREA' } })
     assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
     assert.equal(errors.some(([tag]) => tag === 'focus-modality'), false)
     stop()
     assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+    // When installFocusModality throws, focusModalityInstalled is false so cold-start fallback stays active.
+    const brokenDoc = {
+      documentElement: doc.documentElement,
+      addEventListener() { throw new Error('boom') },
+      removeEventListener() {},
+    }
+    globalThis.document = brokenDoc
+    const failedErrors = []
+    const failedStop = installDeferredTrackers((tag, err) => { failedErrors.push([tag, err]) })
+    assert.equal(failedStop.focusModalityInstalled, false)
+    assert.equal(failedErrors.some(([tag]) => tag === 'focus-modality'), true)
+    failedStop()
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc

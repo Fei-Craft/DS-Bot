@@ -187,8 +187,8 @@ void initialSystemLanguage.then(async () => {
   const runDeferredBoot = () => {
     void import('../../../ds-bot/src/client/motion-rest.js')
       .then((mod) => {
-        mod.installDeferredTrackers(noteClientError)
-        stopEarlyFocus()
+        const trackers = mod.installDeferredTrackers(noteClientError)
+        if (trackers?.focusModalityInstalled) stopEarlyFocus()
       })
       .catch(reportBootError('motion-rest', 'install motion rest'))
     void import('./ui-plugin-loader.js')

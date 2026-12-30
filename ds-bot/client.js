@@ -38600,10 +38600,12 @@ function installDeferredTrackers(onError) {
     console.error("ds-bot: failed to install motion rest", err);
     onError?.("motion-rest", err);
   }
-  return () => {
+  const stop = () => {
     stopFocus?.();
     stopMotion?.();
   };
+  stop.focusModalityInstalled = stopFocus !== null;
+  return stop;
 }
 
 // src/client/avatar/stage.js
@@ -53040,12 +53042,12 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (!node || wide.current === 0) return;
     const nextW = `${wide.current}px`;
     const fullPill = tallRef.current <= (node.offsetHeight || 0) + 1;
-    const nextR = cornerRef.current > 0 ? fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "";
+    const nextR = cornerRef.current > 0 ? fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "0px";
     if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return;
     lastLead.current = { node, width: nextW, radius: nextR };
     node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
-    if (nextR) node.style.setProperty("--bt-liquid-follow-r", nextR);
+    node.style.setProperty("--bt-liquid-follow-r", nextR);
   };
   if (springs.current === null) {
     let lastW = "";
@@ -59078,6 +59080,8 @@ var viewStyles = `
 .dvui-root .dvui-input { width: 100%; min-width: 0; min-height: 32px; padding: 5px 11px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 8px; outline: none; background: none; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; transition: border-color var(--dvui-dur-fast) ease-out; }
 .dvui-root .dvui-input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dvui-root .dvui-input:focus-visible { border-color: color-mix(in srgb,var(--dsw-alias-label-primary) 30%,transparent); outline: none; }
+:where(html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .dvui-root .dvui-input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }
 .dvui-root .dvui-option-custom .dvui-custom-input,.dvui-root .dvui-option-custom .dvui-custom-input:focus-visible { flex: 1 1 auto; min-height: 24px; padding: 0; border: 0; border-radius: 0; }
 .dvui-root .dvui-option-custom:focus-within .dvui-key { background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary-foreground); }
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }

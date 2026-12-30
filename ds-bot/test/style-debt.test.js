@@ -173,7 +173,7 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     ['.card select.bt-input'],
   )
   assert.deepEqual(
-    findUnreplacedFocusOutlines('.dsb-login input.bt-input{outline:none}.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    findUnreplacedFocusOutlines('.dsb-login .bt-input{outline:none}.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
     [],
   )
   // Zero-border inputs must also fail when outline:none is declared on :focus/:focus-visible or border:0 is on a covering rule.
@@ -259,6 +259,58 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   )
   assert.deepEqual(
     findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-style:solid}'),
+    [],
+  )
+  // Cascade order and specificity: earlier or lower-specificity outline rules must not satisfy a stronger/later reset.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input:focus-visible{outline:2px solid var(--bt-accent)}.bt-card .bt-input:focus-visible{outline:none}'),
+    ['.bt-card .bt-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input:focus-visible{outline:2px solid var(--bt-accent)}.bt-input:focus-visible{outline:none}'),
+    ['.bt-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.dsb-login input.bt-input{outline:none}.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    ['.dsb-login input.bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-card .bt-input:focus-visible{outline:none}:where(html[data-bt-kbd]) .bt-card .bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    [],
+  )
+  // JSX text apostrophes must not enter string mode and swallow later CSS template literals.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines("const El = () => <p>Don't</p>; const CSS = `.bt-foo-input{outline:none}`; const x = 'a'", { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines("const El = () => <p>Don't</p>\nconst CSS = `.bt-foo-input{outline:none}`", { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // Disjoint restricted scopes must not satisfy each other.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('@media (max-width:768px){.bt-foo-input:focus-visible{outline:none}}@media (forced-colors:active){.bt-foo-input:focus-visible{outline:2px solid Highlight}}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('body[data-ds-dark-theme] .bt-foo-input:focus-visible{outline:none}@supports not selector(:has(*)){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    ['body[data-ds-dark-theme] .bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('@media (max-width:768px){.bt-foo-input:focus-visible{outline:none}.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
+    [],
+  )
+  // Wrapper :focus-within/:has() replacements must match the ancestor prefix of the reset selector.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.panel-a .bt-foo input{outline:none}.panel-b .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'),
+    ['.panel-a .bt-foo input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.panel-a .bt-foo input{outline:none}.panel-b .bt-foo:focus-within{outline:2px solid var(--bt-accent)}'),
+    ['.panel-a .bt-foo input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.panel-a .bt-foo input{outline:none}.panel-a .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'),
     [],
   )
 })

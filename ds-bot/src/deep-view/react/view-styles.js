@@ -169,6 +169,8 @@ const viewStyles = `
 .dvui-root .dvui-input { width: 100%; min-width: 0; min-height: 32px; padding: 5px 11px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 8px; outline: none; background: none; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; transition: border-color var(--dvui-dur-fast) ease-out; }
 .dvui-root .dvui-input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dvui-root .dvui-input:focus-visible { border-color: color-mix(in srgb,var(--dsw-alias-label-primary) 30%,transparent); outline: none; }
+:where(html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .dvui-root .dvui-input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }
 .dvui-root .dvui-option-custom .dvui-custom-input,.dvui-root .dvui-option-custom .dvui-custom-input:focus-visible { flex: 1 1 auto; min-height: 24px; padding: 0; border: 0; border-radius: 0; }
 .dvui-root .dvui-option-custom:focus-within .dvui-key { background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary-foreground); }
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
