@@ -233,17 +233,19 @@ function detachedScriptSummary(turn, scriptOutcome, clean) {
 
 function mergeSummaryWithScriptOutput(baseSummary, scriptOutput, limit = 1200) {
   if (!scriptOutput) return baseSummary
-  if (!baseSummary) return scriptOutput.slice(0, limit)
+  const labeled = `Background script output:\n${scriptOutput}`
+  if (!baseSummary) return labeled.slice(0, limit)
   if (baseSummary.includes(scriptOutput)) return baseSummary
-  const combined = `${baseSummary}\n\n${scriptOutput}`
+  const combined = `${baseSummary}\n\n${labeled}`
   if (combined.length <= limit) return combined
   // Preserve the post-turn script output even when the earlier progress summary was long.
-  const clippedOutput = scriptOutput.length > Math.floor(limit * 0.75)
-    ? `${scriptOutput.slice(0, Math.floor(limit * 0.75) - 1)}…`
-    : scriptOutput
+  const clippedOutput = labeled.length > Math.floor(limit * 0.75)
+    ? `${labeled.slice(0, Math.floor(limit * 0.75) - 1)}…`
+    : labeled
   const baseBudget = limit - clippedOutput.length - 3
   if (baseBudget <= 20) return clippedOutput
-  return `${baseSummary.slice(0, baseBudget)}…\n\n${clippedOutput}`
+  const clippedBase = baseSummary.length > baseBudget ? `${baseSummary.slice(0, baseBudget)}…` : baseSummary
+  return `${clippedBase}\n\n${clippedOutput}`
 }
 
 // The host observes execution. Conclusions, checks and artifact references
@@ -263,7 +265,11 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
   const final = clean(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
   const scriptInfo = detachedScriptSummary(turn, scriptOutcome, clean)
   const baseSummary = clean(candidate?.summary) || final
-  const summary = mergeSummaryWithScriptOutput(baseSummary, scriptInfo?.outputs.join('\n\n') ?? '')
+  const hasWorkerConclusion = Boolean(baseSummary)
+  const scriptOutputText = scriptInfo?.outputs.join('\n\n') ?? ''
+  const summary = hasWorkerConclusion
+    ? mergeSummaryWithScriptOutput(baseSummary, scriptOutputText)
+    : mergeSummaryWithScriptOutput('No result was returned. Check the execution before continuing.', scriptOutputText)
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()
@@ -287,10 +293,16 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
+  const scriptError = job?.status === 'failed' && scriptInfo?.errors.length
+    ? scriptInfo.errors.join('; ').slice(0, 600)
+    : ''
+  // Preserve the Worker's own decision context (`candidate.gap`) first so long
+  // script diagnostics can never crowd it out of `report.gap` or `compactResult`.
+  const candidateGap = clean(candidate?.gap)
   let gap = [
-    waiting && job.summary,
-    job?.status === 'failed' && scriptInfo?.errors.length ? scriptInfo.errors.join('; ') : '',
-    clean(candidate?.gap),
+    candidateGap,
+    waiting ? job.summary : '',
+    !waiting && scriptError ? scriptError : '',
   ].filter(Boolean).join(' ').slice(0, 1200)
   const baseArtifacts = clean(candidate?.artifacts)
   const extraLogs = (scriptInfo?.logPaths ?? [])
@@ -299,7 +311,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
   const artifacts = [baseArtifacts, ...extraLogs].filter(Boolean).join('\n').slice(0, 1200)
   const verification = clean(candidate?.verification)
   const status = job && !waiting ? job.status
-    : !summary ? 'needs_verification'
+    : !hasWorkerConclusion ? 'needs_verification'
     : candidate?.status === 'needs_input' ? 'needs_input'
     : candidate?.status === 'blocked' ? 'blocked'
     : candidate?.status === 'failed' ? 'failed'
@@ -312,17 +324,18 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
   return {
     status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
     ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
-    summary: job && !waiting ? job.summary : summary || 'No result was returned. Check the execution before continuing.',
+    summary: job && !waiting ? job.summary : summary,
     ...(gap ? { gap } : {}),
+    ...(scriptError ? { scriptError } : {}),
     ...(candidate?.askRouter && status === 'blocked' ? { askRouter: true } : {}),
     ...(verification ? { verification } : {}),
     ...(artifacts ? { artifacts } : {}),
-    reported: !!summary && (!job || !!waiting),
+    reported: hasWorkerConclusion && (!job || !!waiting),
   }
 }
 
 export function compactResult(w) {
-  const { summary, gap, verification, artifacts, tools, errors, reported } = w.report
+  const { summary, gap, scriptError, verification, artifacts, tools, errors, reported } = w.report
   // The full receipt stays accessible through worker_inspect. Keep each field
   // independently so a long summary cannot crowd out a failure or an open issue.
   const short = (text, budget = 150) => {
@@ -340,7 +353,9 @@ export function compactResult(w) {
   return {
     worker_id: w.id, title: short(w.title, 90), revision: w.revision, status: w.status,
     ...(w.edits?.length ? { queued_edits: w.edits.length } : {}),
-    summary: short(summary, 420), gap: short(gap, 180), artifacts: short(artifacts, 120),
+    summary: short(summary, 420), gap: short(gap, 180),
+    ...(scriptError ? { script_error: short(scriptError, 180) } : {}),
+    artifacts: short(artifacts, 120),
     worker_check: short(verification, 120),
     // Older SQLite receipts may still include an independently measured artifact.
     measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },

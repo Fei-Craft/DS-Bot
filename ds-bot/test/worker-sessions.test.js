@@ -14,7 +14,7 @@ import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-journal.js'
-import { detachedScriptsOf, workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { compactResult, detachedScriptsOf, workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
@@ -1937,6 +1937,45 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     { type: 'tool/result', data: { message: { toolCallId: 'w-col', toolName: 'wait_for_script', content: [{ type: 'text', text: 'done\n[Script completed · 0.1 s]' }] } } },
   ])
   assert.deepEqual([...detachedScriptsOf(workerTurn(collectedEvents, 'r-collected'))], [])
+
+  // 1b. Answer-only Worker with NO visible answer or report whose detached script prints text
+  //     must remain `needs_verification` with `reported: false` (never masquerade as Worker conclusion).
+  const silentEvents = makeTurnEvents('r-silent', 'call-silent')
+  const silentTurn = workerTurn(silentEvents, 'r-silent')
+  const silentOutcome = cid => (cid === 'call-silent' ? { status: 'completed', output: 'Downloaded the input' } : undefined)
+  const silentJob = workerJobOutcome(silentTurn, silentEvents, silentOutcome)
+  assert.equal(silentJob, undefined)
+  const silentReceipt = workerReceipt(silentTurn, undefined, v => v, { answerOnly: true, job: silentJob, scriptOutcome: silentOutcome })
+  assert.equal(silentReceipt.status, 'needs_verification', 'script output alone cannot mark answer-only work completed')
+  assert.equal(silentReceipt.reported, false, 'script output alone must not mark Worker self-reported')
+  assert.match(silentReceipt.summary, /No result was returned/)
+  assert.match(silentReceipt.summary, /Background script output:\nDownloaded the input/)
+
+  // 1c. Decision request (`worker_ask_router`) + long detached script error (>1200 chars):
+  //     decision context stays intact at the start of both persisted `report.gap` and `compactResult(w).gap`,
+  //     while diagnostics stay in bounded `report.scriptError` / `compactResult(w).script_error`.
+  const askEvents = makeTurnEvents('r-ask', 'call-ask')
+  const askTurn = workerTurn(askEvents, 'r-ask')
+  const hugeError = `Upstream timeout: ${'E'.repeat(1500)}`
+  const askOutcome = cid => (cid === 'call-ask' ? { status: 'failed', error: hugeError, logPath: '/tmp/ask.log' } : undefined)
+  const askJob = workerJobOutcome(askTurn, askEvents, askOutcome)
+  assert.equal(askJob?.status, 'failed')
+  const askReceipt = workerReceipt(
+    askTurn,
+    { status: 'blocked', askRouter: true, summary: 'Use cached dataset?', gap: 'Cached dataset is from yesterday' },
+    v => v,
+    { job: askJob, scriptOutcome: askOutcome },
+  )
+  assert.equal(askReceipt.status, 'blocked')
+  assert.equal(askReceipt.askRouter, true)
+  assert.equal(askReceipt.reported, true)
+  assert.ok(askReceipt.gap.startsWith('Cached dataset is from yesterday'), `expected decision context first in gap, got: ${askReceipt.gap}`)
+  assert.match(askReceipt.gap, /A background script failed/)
+  assert.ok(askReceipt.scriptError.startsWith('Upstream timeout:'))
+  assert.ok(askReceipt.scriptError.length <= 600)
+  const compactAsk = compactResult({ id: 'wrk-ask', title: 'Lookup', revision: 1, status: 'blocked', report: askReceipt })
+  assert.match(compactAsk.gap, /^Cached dataset is from yesterday/, 'decision context must survive compact Router receipt')
+  assert.match(compactAsk.script_error, /^Upstream timeout:/, 'compact Router receipt preserves bounded script diagnostics separately')
 
   // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
   for (const mode of ['fail', 'succeed', 'stop']) {
