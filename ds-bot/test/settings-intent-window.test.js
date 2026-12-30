@@ -2850,4 +2850,51 @@ test('useLive.go clears previous page error banner and saveFeedback when drillin
   host.remove()
 })
 
+test('Undo button in doneLine is disabled while an unrelated tracked save is in flight', async () => {
+  let resolvePageSave
+  let undoCalls = 0
+  let setPrefsCalls = 0
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    more: {
+      setPrefs(patch) {
+        setPrefsCalls += 1
+        if (patch.enterToSend !== undefined) {
+          return new Promise((resolve) => { resolvePageSave = resolve })
+        }
+        if (patch.colorMode === 'auto') undoCalls += 1
+        return Promise.resolve()
+      },
+    },
+  })
+
+  // Apply a plan so paged Settings enters phase === 'done' with an Undo button in doneLine.
+  await ui.type('dark mode')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  await ui.wait(20)
+  assert.equal(ui.phase(), 'done')
+  const undoBtn = ui.$('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button renders in doneLine')
+  assert.equal(undoBtn.disabled, false)
+
+  // Start an unrelated tracked save on GeneralPage while phase stays 'done'.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch renders on GeneralPage')
+  await act(async () => { enterSwitch.click() })
+  assert.equal(ui.$('.bt-intent-said button').disabled, true, 'Undo button is disabled while unrelated save is in flight')
+
+  // Clicking the disabled Undo button does not invoke undo.
+  await act(async () => { ui.$('.bt-intent-said button').click() })
+  assert.equal(undoCalls, 0)
+
+  // Once the unrelated save settles, Undo re-enables and works normally.
+  await act(async () => { resolvePageSave(); await new Promise(done => setTimeout(done, 20)) })
+  assert.equal(ui.$('.bt-intent-said button').disabled, false, 'Undo button re-enables after save settles')
+  assert.ok(setPrefsCalls >= 2)
+  await ui.close()
+})
+
 

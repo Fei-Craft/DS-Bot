@@ -120993,7 +120993,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     null,
     (0, import_react122.createElement)("span", { className: "bt-intent-ok", "aria-hidden": true }, (0, import_react122.createElement)(CheckIcon)),
     (0, import_react122.createElement)("span", null, doneText),
-    done?.undo?.length > 0 ? (0, import_react122.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: undo }, t("Undo")) : null
+    done?.undo?.length > 0 ? (0, import_react122.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: undo }, t("Undo")) : null
   );
   const undoable = phase === "plan" && done?.undo?.length > 0;
   const round2 = (key, label, icon4, rest) => (0, import_react122.createElement)("button", { key, type: "button", className: "bt-round bt-intent-go", "aria-label": label, title: label, ...rest }, (0, import_react122.createElement)(icon4));

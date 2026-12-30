@@ -983,7 +983,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const doneLine = h(Fragment, null,
     h('span', { className: 'bt-intent-ok', 'aria-hidden': true }, h(CheckIcon)),
     h('span', null, doneText),
-    done?.undo?.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: undo }, t('Undo')) : null)
+    done?.undo?.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: undo }, t('Undo')) : null)
   // Some of a plan was refused: what was saved can still go back.
   const undoable = phase === 'plan' && done?.undo?.length > 0
   const round = (key, label, icon, rest) => h('button', { key, type: 'button', className: 'bt-round bt-intent-go', 'aria-label': label, title: label, ...rest }, h(icon))

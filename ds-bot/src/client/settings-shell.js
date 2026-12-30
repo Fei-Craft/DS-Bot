@@ -590,6 +590,8 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
   const slots = ctx.slots
   const locale = () => ctx.get('locale')
   const request = snapshotStore(undefined)
+  // Explicit launcher/host calls only block while a save is in flight (matching closeSettings);
+  // settled error/Undo feedback only defers automatic background onboarding takeover.
   const openOnboarding = (id) => { if (ui.getSnapshot().settingsSaving) return; actions.closeSettings(); request.set(id) }
   const finishOnboarding = () => request.set(undefined)
   const carrier = globalThis.dshDesktop
