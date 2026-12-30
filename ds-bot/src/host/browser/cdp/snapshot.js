@@ -44,6 +44,7 @@ const AX_ROLE_ALIAS = Object.freeze({
   Iframe: 'iframe',
   IframePresentational: 'iframe',
   Image: 'img',
+  image: 'img',
   SVGRoot: 'svg_root',
   ListItem: 'listitem',
   ListMarker: 'ignored',
@@ -91,7 +92,7 @@ const AX_ROLE_ALIAS = Object.freeze({
 
 function normalizeAxRole(rawRole) {
   if (!rawRole) return 'generic'
-  const mapped = AX_ROLE_ALIAS[rawRole]
+  const mapped = AX_ROLE_ALIAS[rawRole] ?? AX_ROLE_ALIAS[String(rawRole).toLowerCase()]
   if (mapped) return mapped
   return String(rawRole).toLowerCase()
 }
@@ -142,12 +143,17 @@ function extractLayoutGeometry(domSnapshot) {
       let typeAttr = ''
       let autocompleteAttr = ''
       let hrefAttr = ''
+      let hasInteractiveTabindex = false
       for (let a = 0; a + 1 < attrPairs.length; a += 2) {
         const k = str(attrPairs[a]).toLowerCase()
         const v = str(attrPairs[a + 1])
         if (k === 'type') typeAttr = v.toLowerCase()
         else if (k === 'autocomplete') autocompleteAttr = v
         else if (k === 'href') hrefAttr = v
+        else if (k === 'tabindex') {
+          const parsedTab = Number.parseInt(v.trim(), 10)
+          if (Number.isInteger(parsedTab) && parsedTab >= 0) hasInteractiveTabindex = true
+        }
       }
       const isPassword = (tag === 'input' && typeAttr === 'password') || SENSITIVE_AUTOCOMPLETE_RE.test(autocompleteAttr)
       const lo = layoutByNodeIdx.get(idx)
@@ -165,6 +171,7 @@ function extractLayoutGeometry(domSnapshot) {
         rect: lo?.rect ?? null,
         isPassword,
         isClickable: clickableSet.has(idx),
+        isFocusable: hasInteractiveTabindex,
         hidden,
         href: hrefAttr,
         inputValue: inputValues.get(idx),
@@ -437,7 +444,7 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
     }
 
     const interactive = Boolean(Number.isInteger(backendNodeId) && backendNodeId > 0)
-      && (INTERACTIVE_AX_ROLES.has(role) || (geo?.isClickable === true && role !== 'document'))
+      && (INTERACTIVE_AX_ROLES.has(role) || ((geo?.isClickable === true || geo?.isFocusable === true) && role !== 'document' && role !== 'text'))
       && role !== 'iframe'
 
     if (nodeCtx.clipViewport && !ownInViewport && children.length === 0) {
@@ -535,6 +542,17 @@ function renderSemanticTree(node, { truncateUrls = false, depth = 0, lines = [] 
   if (node.provenance === 'oopif' && node.role === 'iframe') head += ' (oopif)'
 
   if (node.children.length > 0) {
+    if (node.children.length === 1
+      && node.children[0].role === 'text'
+      && !node.children[0].ref
+      && node.children[0].children.length === 0
+      && node.children[0].name
+      && !node.name
+      && !node.url
+      && !node.value) {
+      lines.push(`${head}: ${node.children[0].name}`)
+      return lines
+    }
     lines.push(`${head}:`)
     for (const child of node.children) renderSemanticTree(child, { truncateUrls, depth: depth + 1, lines })
   } else {
@@ -614,13 +632,14 @@ export class SnapshotEngine {
     const metricsPromise = this.#gateway.send('Page.getLayoutMetrics', {}, { targetId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({}))
 
     const captureFrameSession = async (sessionId, frameId, provenance) => {
+      const isRootSession = sessionId === record.sessionId
       const [axRes, domRes] = await Promise.all([
-        this.#gateway.send('Accessibility.getFullAXTree', { depth: -1 }, { targetId, sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ nodes: [] })),
+        this.#gateway.send('Accessibility.getFullAXTree', { depth: -1 }, { targetId, sessionId, isRootSession, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ nodes: [] })),
         this.#gateway.send('DOMSnapshot.captureSnapshot', {
           computedStyles: ['display', 'visibility', 'opacity'],
           includeDOMRects: true,
           includePaintOrder: true,
-        }, { targetId, sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => null),
+        }, { targetId, sessionId, isRootSession, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => null),
       ])
       const loaderId = sessionId === record.sessionId
         ? (record.frames.get(frameId)?.loaderId ?? '')

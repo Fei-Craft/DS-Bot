@@ -2203,12 +2203,24 @@ export class BotViews {
     }
     const detachNativeRoute = async route => {
       route.entry.pendingNativeDetaches += 1
+      let detachTimer
       try {
         const debuggerApi = this.#liveContents(route.entry)?.debugger
         if (debuggerApi) {
-          await debuggerApi.sendCommand('Target.detachFromTarget', { sessionId: route.nativeId }, route.parentNativeId)
+          const detachTimeoutMs = Math.min(2_000, this.#cdpCommandTimeoutMs)
+          const detachCmd = Promise.resolve(
+            debuggerApi.sendCommand('Target.detachFromTarget', { sessionId: route.nativeId }, route.parentNativeId),
+          ).catch(() => {})
+          await Promise.race([
+            detachCmd,
+            new Promise(resolve => {
+              detachTimer = setTimeout(resolve, detachTimeoutMs)
+              detachTimer.unref?.()
+            }),
+          ])
         }
       } catch {} finally {
+        if (detachTimer) clearTimeout(detachTimer)
         route.entry.pendingNativeDetaches = Math.max(0, route.entry.pendingNativeDetaches - 1)
         this.#releaseDebugger(route.entry, { resetForPreview: true })
       }

@@ -621,13 +621,22 @@ export class ActionDispatcher {
     let lastCommittedLoaderId = null
     let sawTargetCommit = false
     let sawDownload = false
+    let eventSeq = 0
+    let navResolvedSeq = 0
     const committedLoaders = new Set()
+    const commitSeqByLoader = new Map()
     const loadedLoaders = new Set()
     const errorPageLoaders = new Set()
     const noContentLoaders = new Set()
     const abortedLoaders = new Map()
     const failedLoaders = new Map()
     let abortGraceTimer = null
+    const canAdoptCandidate = (candidateLid, abortedLid) => {
+      if (!candidateLid || candidateLid === abortedLid) return false
+      const commitSeq = commitSeqByLoader.get(candidateLid) ?? 0
+      const abortSeq = abortedLoaders.get(abortedLid)?.seq ?? Infinity
+      return (navResolvedSeq > 0 && commitSeq > navResolvedSeq) || commitSeq > abortSeq
+    }
     const clearAbortGrace = () => {
       if (abortGraceTimer !== null) {
         clearTimeout(abortGraceTimer)
@@ -677,6 +686,7 @@ export class ActionDispatcher {
       if (lid) {
         lastCommittedLoaderId = lid
         committedLoaders.add(lid)
+        commitSeqByLoader.set(lid, ++eventSeq)
         if (expectedLoaderId !== null && lid !== expectedLoaderId && abortedLoaders.has(expectedLoaderId)) {
           // Competing main-frame navigation superseded our pre-commit aborted navigation;
           // adopt its loaderId so navigate() settles when the redirected document loads.
@@ -727,9 +737,9 @@ export class ActionDispatcher {
       if (!lid) return
       const errText = evt.errorText || (evt.canceled === true ? 'net::ERR_ABORTED' : 'net::ERR_FAILED')
       if (errText === 'net::ERR_ABORTED' || evt.canceled === true) {
-        abortedLoaders.set(lid, errText)
+        abortedLoaders.set(lid, { errText, seq: ++eventSeq })
         if (expectedLoaderId !== null && lid === expectedLoaderId) {
-          if (lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+          if (canAdoptCandidate(lastCommittedLoaderId, expectedLoaderId)) {
             clearAbortGrace()
             expectedLoaderId = lastCommittedLoaderId
             sawTargetCommit = true
@@ -789,12 +799,13 @@ export class ActionDispatcher {
         await this.#gateway.refreshFrameTree(targetId).catch(() => {})
         return nav
       }
+      navResolvedSeq = ++eventSeq
       expectedLoaderId = nav.loaderId
       if (abortedLoaders.has(expectedLoaderId)) {
-        if (lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+        if (canAdoptCandidate(lastCommittedLoaderId, expectedLoaderId)) {
           expectedLoaderId = lastCommittedLoaderId
         } else if (!sawDownload && !committedLoaders.has(expectedLoaderId)) {
-          scheduleAbortReject(expectedLoaderId, abortedLoaders.get(expectedLoaderId))
+          scheduleAbortReject(expectedLoaderId, abortedLoaders.get(expectedLoaderId).errText)
         }
       }
       if (committedLoaders.has(expectedLoaderId)) sawTargetCommit = true

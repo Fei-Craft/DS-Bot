@@ -583,7 +583,7 @@ export class ElementResolver {
       if (curSessionId === record.sessionId) {
         // Chromium's DOM.getContentQuads in the top-level root session already transforms through
         // all ancestor same-origin iframes up to the top-level viewport; add once and stop.
-        const delta = await this.#computeFrameOffset(record.targetId, curFrameId, record.sessionId)
+        const delta = await this.#computeFrameOffset(record.targetId, curFrameId, record.sessionId, true)
         totalX += delta.x
         totalY += delta.y
         break
@@ -592,14 +592,14 @@ export class ElementResolver {
       if (child?.frameId && curFrameId !== child.frameId) {
         // Same-origin subframe hosted inside an OOPIF session: resolve its cumulative offset
         // inside the OOPIF's local-root viewport first, then step up to the OOPIF root frame.
-        const innerDelta = await this.#computeFrameOffset(record.targetId, curFrameId, curSessionId)
+        const innerDelta = await this.#computeFrameOffset(record.targetId, curFrameId, curSessionId, false)
         totalX += innerDelta.x
         totalY += innerDelta.y
         curFrameId = child.frameId
         continue
       }
       const parentSessionId = child?.parentSessionId || record.sessionId
-      const delta = await this.#computeFrameOffset(record.targetId, curFrameId, parentSessionId)
+      const delta = await this.#computeFrameOffset(record.targetId, curFrameId, parentSessionId, parentSessionId === record.sessionId)
       totalX += delta.x
       totalY += delta.y
       if (parentSessionId === record.sessionId) {
@@ -613,11 +613,11 @@ export class ElementResolver {
     return { x: totalX, y: totalY }
   }
 
-  async #computeFrameOffset(targetId, frameId, ownerSessionId) {
+  async #computeFrameOffset(targetId, frameId, ownerSessionId, isRootSession = false) {
     try {
-      const { backendNodeId } = await this.#gateway.send('DOM.getFrameOwner', { frameId }, { targetId, sessionId: ownerSessionId })
+      const { backendNodeId } = await this.#gateway.send('DOM.getFrameOwner', { frameId }, { targetId, sessionId: ownerSessionId, isRootSession })
       if (!Number.isInteger(backendNodeId)) return { x: 0, y: 0 }
-      const { quads } = await this.#gateway.send('DOM.getContentQuads', { backendNodeId }, { targetId, sessionId: ownerSessionId })
+      const { quads } = await this.#gateway.send('DOM.getContentQuads', { backendNodeId }, { targetId, sessionId: ownerSessionId, isRootSession })
       if (Array.isArray(quads) && quads.length > 0 && quads[0].length >= 8) {
         const q = quads[0]
         return { x: Math.min(q[0], q[2], q[4], q[6]), y: Math.min(q[1], q[3], q[5], q[7]) }

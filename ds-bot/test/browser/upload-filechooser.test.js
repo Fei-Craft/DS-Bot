@@ -440,13 +440,13 @@ test('browser_upload supports direct inputs, labels, button-triggered hidden/dyn
     gateScope.run(() => {}, () => session.upload(refOf(snap, 'Shadow inside pay label'), [fileA])),
     /looks like a payment/i,
   )
-  const imgPayRef = /- button \[ref=((?:f\d+)?e\d+)\]:\n\s+- img "Pay now"/.exec(snap)?.[1]
+  const imgPayRef = /- button(?: "Pay now")? [^\n]*\[ref=((?:f\d+)?e\d+)\][^\n]*:\n\s+- img "Pay now"/.exec(snap)?.[1]
   assert.ok(imgPayRef, `missing ref for img[alt="Pay now"] button in:\n${snap}`)
   await assert.rejects(
     gateScope.run(() => {}, () => session.upload(imgPayRef, [fileA])),
     /looks like a payment/i,
   )
-  const slButtonRef = /- button \[ref=((?:f\d+)?e\d+)\]:\n\s+- img "Pay \$100"/.exec(snap)?.[1]
+  const slButtonRef = /- button(?: "Pay \$100")? [^\n]*\[ref=((?:f\d+)?e\d+)\][^\n]*:\n\s+- img "Pay \$100"/.exec(snap)?.[1]
   assert.ok(slButtonRef, `missing ref for slotted img[alt="Pay $100"] button in:\n${snap}`)
   await assert.rejects(
     gateScope.run(() => {}, () => session.upload(slButtonRef, [fileA])),
@@ -604,7 +604,7 @@ test('browser_upload supports direct inputs, labels, button-triggered hidden/dyn
   // 16. TOCTOU: initially direct `<label for="file">` mutating `label.htmlFor = 'pay-btn'` during approval is refused before click.
   const labelDone = signalPromise('label')
   const armedLabelSnap = await session.click(refOf(armedSnap, 'Arm label mutation'))
-  const labelToctouRef = /\[ref=((?:f\d+)?e\d+)\]: Label TOCTOU picker/.exec(armedLabelSnap)
+  const labelToctouRef = /\[ref=((?:f\d+)?e\d+)\][^\n]*:\s*Label TOCTOU picker/.exec(armedLabelSnap)
   assert.ok(labelToctouRef, `missing ref for Label TOCTOU picker in:\n${armedLabelSnap}`)
   await assert.rejects(
     gateScope.run(async () => {

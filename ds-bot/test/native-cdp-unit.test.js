@@ -3269,7 +3269,8 @@ test('R21 regression: attachPage _setupPromise serializes send() behind navigati
   assert.ok(sentFail.some(c => c.method === 'Runtime.terminateExecution' && c.sessionId === 's-paused-worker'))
   assert.ok(sentFail.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-paused-worker'))
   assert.equal(gwFail.getPageRecord('t-paused-page'), null)
-  assert.equal(gwFail.getPageRecord('t-parent').childSessions.has('s-paused-oopif'), false)
+  assert.equal(gwFail.getPageRecord('t-parent'), null, 'failing OOPIF/dedicated-worker guard closes owning page fail-closed')
+  assert.ok(sentFail.some(c => c.method === 'Target.closeTarget' && c.params?.targetId === 't-parent'))
   assert.equal(gwFail.getWorkerSession('s-paused-worker'), null)
 
   // 3. P2: guardChildFrames() must NOT cache cross-origin WindowProxy that initially threw SecurityError.
@@ -4771,4 +4772,232 @@ test('R30 regression: CdpGateway.send() auto-reattaches root session even when T
   const world = await gw.ensureIsolatedWorld('t-r30')
   assert.equal(world.executionContextId, 606)
   assert.equal(world.sessionId, 's-r30-2', 'must transparently auto-reattach to live root session S2')
+})
+
+test('R31 regression: pacOnly guard failure terminates & closes sequentially BEFORE detaching via parentSessionId, child OOPIF sessionId never rebinds to root after transient detach, navigate ignores pre-request L1 on L2 ERR_ABORTED, and evaluateFocusedWriteTarget uses world.sessionId', async () => {
+  // 1. P1 #1: Sequential fail-closed order (terminate -> closeTarget -> detach via parentSessionId) for shared_worker, dedicated worker, and OOPIF.
+  const order = []
+  const trSeq = new EventEmitter()
+  trSeq.closed = false
+  trSeq.isSessionFresh = () => true
+  trSeq.forgetSession = () => {}
+  trSeq.rejectSessionPending = () => {}
+  trSeq.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      return { sessionId: params?.targetId === 't-owner-oopif' ? 's-owner-oopif' : 's-owner-worker' }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-owner', loaderId: 'L1', url: 'https://r31.example/' }, childFrames: [] } }
+    }
+    // Add slight delay on terminate & closeTarget so concurrent detach would visibly race ahead.
+    if (method === 'Runtime.terminateExecution' || method === 'Target.closeTarget') {
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    order.push({ method, params, sessionId: opts?.sessionId ?? null })
+    return {}
+  }
+  const gwSeq = new CdpGateway(trSeq)
+  await gwSeq.attachPage('t-owner-oopif', { url: 'https://r31.example/a' })
+  await gwSeq.attachPage('t-owner-worker', { url: 'https://r31.example/b' })
+  gwSeq.setNavigationGuard(async () => { throw new Error('nav guard failed') })
+  gwSeq.setWorkerGuard(async () => { throw new Error('worker guard failed') })
+
+  trSeq.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-owner-oopif',
+    params: {
+      sessionId: 's-child-oopif',
+      targetInfo: { targetId: 'f-child-oopif', type: 'iframe', url: 'https://evil-frame.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  trSeq.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-owner-worker',
+    params: {
+      sessionId: 's-child-worker',
+      targetInfo: { targetId: 'w-child-ded', type: 'worker', url: 'https://r31.example/w.js' },
+      waitingForDebugger: true,
+    },
+  })
+  trSeq.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-child-sw',
+      targetInfo: { targetId: 'sw-target-1', type: 'service_worker', url: 'https://r31.example/sw.js' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(order.some(e => e.method === 'Runtime.runIfWaitingForDebugger'), false)
+  const idxOf = (pred) => order.findIndex(pred)
+  // OOPIF: terminate -> closeTarget(t-owner-oopif) -> detach(s-child-oopif, sessionId: s-owner-oopif)
+  const oTerm = idxOf(e => e.method === 'Runtime.terminateExecution' && e.sessionId === 's-child-oopif')
+  const oClose = idxOf(e => e.method === 'Target.closeTarget' && e.params?.targetId === 't-owner-oopif')
+  const oDetach = idxOf(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-child-oopif')
+  assert.ok(oTerm >= 0 && oClose > oTerm && oDetach > oClose, `OOPIF must terminate -> closeTarget -> detach sequentially, got ${JSON.stringify(order)}`)
+  assert.equal(order[oDetach].sessionId, 's-owner-oopif', 'OOPIF detach must route via parentSessionId, never childSessionId')
+  // Dedicated worker: terminate -> closeTarget(t-owner-worker) -> detach(s-child-worker, sessionId: s-owner-worker)
+  const wTerm = idxOf(e => e.method === 'Runtime.terminateExecution' && e.sessionId === 's-child-worker')
+  const wClose = idxOf(e => e.method === 'Target.closeTarget' && e.params?.targetId === 't-owner-worker')
+  const wDetach = idxOf(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-child-worker')
+  assert.ok(wTerm >= 0 && wClose > wTerm && wDetach > wClose, 'dedicated worker must terminate -> close owning page -> detach sequentially')
+  assert.equal(order[wDetach].sessionId, 's-owner-worker')
+  // ServiceWorker: terminate -> closeTarget(sw-target-1) -> detach(s-child-sw, sessionId: null)
+  const swTerm = idxOf(e => e.method === 'Runtime.terminateExecution' && e.sessionId === 's-child-sw')
+  const swClose = idxOf(e => e.method === 'Target.closeTarget' && e.params?.targetId === 'sw-target-1')
+  const swDetach = idxOf(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-child-sw')
+  assert.ok(swTerm >= 0 && swClose > swTerm && swDetach > swClose, 'service_worker must terminate -> closeTarget(sw) -> detach sequentially')
+  assert.equal(order[swDetach].sessionId, null)
+
+  // 2. P2 #1: Child OOPIF sessionId is NEVER misclassified as root session when root transiently detaches.
+  let reattachCount = 0
+  const dispatchedAxSessions = []
+  const trChild = new EventEmitter()
+  trChild.closed = false
+  trChild.isSessionFresh = () => true
+  trChild.forgetSession = () => {}
+  trChild.rejectSessionPending = () => {}
+  trChild.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      reattachCount += 1
+      return { sessionId: `s-r31-root-${reattachCount}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r31-main', loaderId: 'L1', url: 'https://r31.example/' }, childFrames: [] } }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      dispatchedAxSessions.push(opts?.sessionId)
+      if (opts?.sessionId === 's-r31-oopif') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return { nodes: [] }
+    }
+    return {}
+  }
+  const gwChild = new CdpGateway(trChild)
+  await gwChild.attachPage('t-r31-child', { url: 'https://r31.example/' })
+  trChild.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-r31-root-1',
+    params: {
+      sessionId: 's-r31-oopif',
+      targetInfo: { targetId: 'f-r31-oopif', type: 'iframe', url: 'https://cross.example/' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  // Transiently detach root session s-r31-root-1 so currentRec becomes null:
+  trChild.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r31-root-1' } })
+  assert.equal(gwChild.getPageRecord('t-r31-child'), null)
+  // Calling an idempotent command with the OOPIF child sessionId (even without explicit isRootSession: false)
+  // must NOT reattach and rebind to the root session:
+  await assert.rejects(
+    () => gwChild.send('Accessibility.getFullAXTree', {}, { targetId: 't-r31-child', sessionId: 's-r31-oopif' }),
+    /Session with given id not found/,
+  )
+  assert.equal(reattachCount, 1, 'child OOPIF sessionId must never trigger root auto-reattach')
+  assert.deepEqual(dispatchedAxSessions, ['s-r31-oopif'])
+  // Calling with the genuinely detached root sessionId s-r31-root-1 DOES auto-reattach:
+  await gwChild.send('Accessibility.getFullAXTree', {}, { targetId: 't-r31-child', sessionId: 's-r31-root-1' })
+  assert.equal(reattachCount, 2, 'detached root sessionId still auto-reattaches cleanly')
+  assert.deepEqual(dispatchedAxSessions, ['s-r31-oopif', 's-r31-root-2'])
+
+  // 3. P2 #2: navigate(urlB) must NOT adopt an older pre-request commit L1 when L2 aborts with ERR_ABORTED.
+  const trNav = new EventEmitter()
+  trNav.closed = false
+  trNav.isSessionFresh = () => true
+  trNav.forgetSession = () => {}
+  trNav.rejectSessionPending = () => {}
+  trNav.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-r31-nav' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r31-nav', loaderId: 'L1', url: 'https://r31.example/old' }, childFrames: [] } }
+    }
+    if (method === 'Page.navigate') {
+      // Simulate prior in-flight navigation L1 committing & loading BEFORE Page.navigate returns L2:
+      trNav.emit('event', {
+        sessionId: 's-r31-nav',
+        method: 'Page.frameNavigated',
+        params: { frame: { id: 'f-r31-nav', loaderId: 'L1', url: 'https://r31.example/old' } },
+      })
+      trNav.emit('event', {
+        sessionId: 's-r31-nav',
+        method: 'Page.domContentEventFired',
+        params: {},
+      })
+      setTimeout(() => {
+        trNav.emit('event', {
+          sessionId: 's-r31-nav',
+          method: 'Network.loadingFailed',
+          params: { loaderId: 'L2', type: 'Document', errorText: 'net::ERR_ABORTED', canceled: true },
+        })
+      }, 15)
+      return { frameId: 'f-r31-nav', loaderId: 'L2' }
+    }
+    return {}
+  }
+  const gwNav = new CdpGateway(trNav)
+  await gwNav.attachPage('t-r31-nav', { url: 'about:blank' })
+  const actNav = new ActionDispatcher(gwNav, new ElementResolver(gwNav, new PageRefRegistry()))
+  await assert.rejects(
+    () => actNav.navigate('t-r31-nav', 'https://r31.example/new', { timeoutMs: 3_000 }),
+    /ERR_ABORTED/,
+    'navigate(urlB) must reject on L2 ERR_ABORTED instead of falsely resolving on stale prior L1',
+  )
+
+  // 4. P2 #3: evaluateFocusedWriteTarget dispatches Runtime.evaluate / DOM.describeNode / Runtime.releaseObject to world.sessionId after root reattach.
+  let focusAttach = 0
+  const focusRpcSessions = []
+  const trFocus = new EventEmitter()
+  trFocus.closed = false
+  trFocus.isSessionFresh = () => true
+  trFocus.forgetSession = () => {}
+  trFocus.rejectSessionPending = () => {}
+  trFocus.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      focusAttach += 1
+      return { sessionId: `s-r31-focus-${focusAttach}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r31-focus', loaderId: 'L1', url: 'https://r31.example/form' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      return { executionContextId: opts?.sessionId === 's-r31-focus-2' ? 777 : 776 }
+    }
+    if (method === 'Runtime.evaluate') {
+      focusRpcSessions.push({ method, sessionId: opts?.sessionId, returnByValue: params?.returnByValue })
+      if (params?.returnByValue === true) {
+        // First hop sees a cross-origin iframe, then transiently detaches root session S1:
+        if (opts?.sessionId === 's-r31-focus-1') {
+          trFocus.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r31-focus-1' } })
+          return { result: { value: { kind: 'cross-origin-frame' } } }
+        }
+        return { result: { value: { kind: 'result', action: { kind: 'post', label: 'Submit' } } } }
+      }
+      assert.equal(opts?.sessionId, 's-r31-focus-2', 'Runtime.evaluate must dispatch to reattached world.sessionId S2')
+      return { result: { objectId: 'obj-frame-1' } }
+    }
+    if (method === 'DOM.describeNode') {
+      focusRpcSessions.push({ method, sessionId: opts?.sessionId })
+      assert.equal(opts?.sessionId, 's-r31-focus-2', 'DOM.describeNode must dispatch to reattached world.sessionId S2')
+      return { node: { frameId: 'f-r31-focus', backendNodeId: 99 } }
+    }
+    if (method === 'Runtime.releaseObject') {
+      focusRpcSessions.push({ method, sessionId: opts?.sessionId })
+      assert.equal(opts?.sessionId, 's-r31-focus-2', 'Runtime.releaseObject must dispatch to reattached world.sessionId S2')
+      return {}
+    }
+    return {}
+  }
+  const gwFocus = new CdpGateway(trFocus)
+  await gwFocus.attachPage('t-r31-focus', { url: 'https://r31.example/form' })
+  const ctxFocus = createCdpContext({ gateway: gwFocus, botId: 'b-r31' })
+  const pageFocus = ctxFocus.pageByTargetId('t-r31-focus')
+  await pageFocus.evaluateFocusedWriteTarget(() => null, 'https://r31.example/form')
+  assert.ok(focusRpcSessions.some(r => r.method === 'Runtime.evaluate' && r.returnByValue === false && r.sessionId === 's-r31-focus-2'))
+  assert.ok(focusRpcSessions.some(r => r.method === 'DOM.describeNode' && r.sessionId === 's-r31-focus-2'))
+  assert.ok(focusRpcSessions.some(r => r.method === 'Runtime.releaseObject' && r.sessionId === 's-r31-focus-2'))
 })

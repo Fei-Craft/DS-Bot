@@ -1088,16 +1088,19 @@ function createSemaphore(limit) {
 const NATIVE_DEVTOOLS_WS_RE = /DevTools listening on (ws:\/\/[^\s]+)/i
 
 function killNativeFetchChild(child) {
-  if (!child || child.exitCode !== null || child.killed) return
+  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) return
   if (process.platform === 'win32') {
     try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 3_000, windowsHide: true }) } catch {}
     try { child.kill('SIGKILL') } catch {}
     return
   }
   try { process.kill(-child.pid, 'SIGTERM') } catch {}
-  setTimeout(() => {
+  const killTimer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return
     try { process.kill(-child.pid, 'SIGKILL') } catch {}
-  }, 500).unref?.()
+  }, 500)
+  killTimer.unref?.()
+  child.once?.('exit', () => clearTimeout(killTimer))
 }
 
 function isHeadlessShellPath(executablePath) {

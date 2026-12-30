@@ -191,7 +191,7 @@ function parseSnapshotItems(snap) {
     const [, type, quoted, , ref, tail] = match
     let name = quoted !== undefined ? quoted.replace(/\\(["\\])/g, '$1') : ''
     if (!name) {
-      const inline = /^(?:\s*\[[^\]]+\])*:\s*(.+)$/.exec(tail)
+      const inline = /^(?:\s*(?:\[[^\]]+\]|loc=\S+))*:\s*(.+)$/.exec(tail)
       if (inline) name = inline[1].trim()
     }
     list.push({ role: type === 'textbox' ? 'input' : type, type, name, ref })

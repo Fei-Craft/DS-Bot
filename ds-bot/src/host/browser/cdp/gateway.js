@@ -64,7 +64,8 @@ export class CdpGateway extends EventEmitter {
   #openDialogs = new Map() // targetId -> { type, message, url, defaultPrompt, hasBrowserHandler, sessionId, openedAt }
   #attachingPages = new Map() // targetId -> Promise<record>
   #destroyedTargets = new Set() // bounded set of destroyed targetIds (blocks reattach after Target.targetDestroyed)
-  #workerSessions = new Map() // sessionId -> { targetId, parentSessionId, type, url }
+  #detachedRootSessions = new Map() // bounded sessionId -> targetId of recently detached root sessions
+  #workerSessions = new Map() // sessionId -> { targetId, parentSessionId, ownerPageTargetId, type, url }
   #browserAutoAttach = false
   #onNavigationGuard = null
   #onWorkerGuard = null
@@ -92,6 +93,7 @@ export class CdpGateway extends EventEmitter {
       this.#isolatedWorlds.clear()
       this.#openDialogs.clear()
       this.#workerSessions.clear()
+      this.#detachedRootSessions.clear()
       this.emit('disconnected', err)
     })
   }
@@ -323,6 +325,7 @@ export class CdpGateway extends EventEmitter {
       }
       this.#pageSessions.set(targetId, record)
       this.#sessionToTarget.set(sessionId, targetId)
+      this.#detachedRootSessions.delete(sessionId)
 
       try {
         const strictWorkerAutoAttach = typeof this.#onWorkerGuard === 'function'
@@ -355,17 +358,14 @@ export class CdpGateway extends EventEmitter {
           const shouldClose = closeOnGuardFailure || record._pausedDuplicate || strictWorkerAutoAttach
           if (shouldClose) this.#markTargetDestroyed(targetId)
           this.#cleanupTarget(targetId)
-          const teardownCmds = [
-            this.#transport.send('Target.detachFromTarget', { sessionId }, {
-              timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}),
-          ]
           if (shouldClose) {
-            teardownCmds.push(this.#transport.send('Target.closeTarget', { targetId }, {
+            await this.#transport.send('Target.closeTarget', { targetId }, {
               timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}))
+            }).catch(() => {})
           }
-          await Promise.all(teardownCmds)
+          await this.#transport.send('Target.detachFromTarget', { sessionId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
           throw guardErr
         } finally {
           if (record._guardPromise === guardPhase) record._guardPromise = null
@@ -547,24 +547,28 @@ export class CdpGateway extends EventEmitter {
     }
 
     const currentRec = resolvedTargetId ? this.#pageSessions.get(resolvedTargetId) : null
+    const isDetachedRoot = Boolean(resolvedTargetId && sessionId && this.#detachedRootSessions.get(sessionId) === resolvedTargetId)
     const isRootSession = typeof explicitRoot === 'boolean'
       ? explicitRoot
       : (Boolean(resolvedTargetId)
         && (!sessionId
           || sessionId === currentRec?.sessionId
-          || (!currentRec && !this.#workerSessions.has(sessionId))))
+          || isDetachedRoot))
 
     if (
       isRootSession
       && resolvedTargetId
-      && !currentRec
       && !isBrowserLevelMethod(method)
       && IDEMPOTENT_REATTACH_METHODS.has(method)
       && !this.#destroyedTargets.has(resolvedTargetId)
       && !this.#transport.closed
     ) {
-      const reattached = await this.attachPage(resolvedTargetId)
-      resolvedSessionId = reattached.sessionId
+      if (!currentRec) {
+        const reattached = await this.attachPage(resolvedTargetId)
+        resolvedSessionId = reattached.sessionId
+      } else if (isDetachedRoot && resolvedSessionId !== currentRec.sessionId) {
+        resolvedSessionId = currentRec.sessionId
+      }
     }
 
     try {
@@ -660,8 +664,11 @@ export class CdpGateway extends EventEmitter {
    * Lazily create (or reuse) an isolated V8 world for `(sessionId, frameId)` WITHOUT calling Runtime.enable.
    */
   async ensureIsolatedWorld(targetId, { sessionId, frameId } = {}) {
+    const wasDetachedRoot = Boolean(sessionId && this.#detachedRootSessions.get(sessionId) === targetId)
     const record = this.#pageSessions.get(targetId) ?? await this.attachPage(targetId)
-    const effectiveSession = sessionId ?? record.sessionId
+    const effectiveSession = (!sessionId || wasDetachedRoot || this.#detachedRootSessions.get(sessionId) === targetId)
+      ? record.sessionId
+      : sessionId
     let effectiveFrameId = frameId
     if (!effectiveFrameId) {
       if (effectiveSession === record.sessionId) {
@@ -947,8 +954,39 @@ export class CdpGateway extends EventEmitter {
     }
   }
 
+  #rememberDetachedRootSession(sessionId, targetId) {
+    if (!sessionId || !targetId) return
+    this.#detachedRootSessions.delete(sessionId)
+    this.#detachedRootSessions.set(sessionId, targetId)
+    if (this.#detachedRootSessions.size > 200) {
+      const oldest = this.#detachedRootSessions.keys().next().value
+      if (oldest !== undefined) this.#detachedRootSessions.delete(oldest)
+    }
+  }
+
+  #clearDetachedRootSessionsFor(targetId) {
+    if (!targetId) return
+    for (const [sid, tid] of Array.from(this.#detachedRootSessions.entries())) {
+      if (tid === targetId) this.#detachedRootSessions.delete(sid)
+    }
+  }
+
+  #resolveOwnerPageTargetId(sessionId) {
+    let cur = sessionId
+    for (let depth = 0; depth < 16 && cur; depth += 1) {
+      const directTarget = this.#sessionToTarget.get(cur)
+      if (directTarget) return directTarget
+      const workerInfo = this.#workerSessions.get(cur)
+      if (!workerInfo) break
+      if (workerInfo.ownerPageTargetId) return workerInfo.ownerPageTargetId
+      cur = workerInfo.parentSessionId
+    }
+    return null
+  }
+
   #markTargetDestroyed(targetId) {
     if (!targetId) return
+    this.#clearDetachedRootSessionsFor(targetId)
     this.#destroyedTargets.add(targetId)
     if (this.#destroyedTargets.size > 500) {
       const oldest = this.#destroyedTargets.values().next().value
@@ -965,6 +1003,9 @@ export class CdpGateway extends EventEmitter {
       { retryability: 'transient' },
     )
     this.#pageSessions.delete(targetId)
+    if (!this.#destroyedTargets.has(targetId)) {
+      this.#rememberDetachedRootSession(record.sessionId, targetId)
+    }
     const hadOpenDialog = this.#openDialogs.delete(targetId)
     if (hadOpenDialog) {
       this.emit('dialogClosed', { targetId, result: false, userInput: '' })
@@ -1275,6 +1316,7 @@ export class CdpGateway extends EventEmitter {
           }
           this.#pageSessions.set(info.targetId, record)
           this.#sessionToTarget.set(childSessionId, info.targetId)
+          this.#detachedRootSessions.delete(childSessionId)
 
           // Notify CdpContext synchronously BEFORE resuming the paused popup so write-safety
           // listeners (request/requestfailed/download) are wired before the first byte leaves.
@@ -1322,14 +1364,15 @@ export class CdpGateway extends EventEmitter {
             } catch {
               this.#markTargetDestroyed(info.targetId)
               this.#cleanupTarget(info.targetId)
-              await Promise.all([
-                this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
-                  timeoutMs: SESSION_SETUP_WAIT_MS,
-                }).catch(() => {}),
-                this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-                  timeoutMs: SESSION_SETUP_WAIT_MS,
-                }).catch(() => {}),
-              ])
+              // Fail closed sequentially: close the target BEFORE detaching so a paused
+              // waitForDebuggerOnStart target can never resume unguarded upon detach.
+              await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {})
+              await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+                sessionId: parentSessionId ?? undefined,
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {})
               return record
             } finally {
               if (record._guardPromise === guardPhase) record._guardPromise = null
@@ -1381,15 +1424,13 @@ export class CdpGateway extends EventEmitter {
           && !this.#destroyedTargets.has(info.targetId)
         if (!stillGuarded) {
           this.#markTargetDestroyed(info.targetId)
-          await Promise.all([
-            this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
-              timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}),
-            this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-              sessionId: parentSessionId ?? undefined,
-              timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}),
-          ])
+          await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+          await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            sessionId: parentSessionId ?? undefined,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
           return
         }
         if (isSameRootSession) {
@@ -1406,9 +1447,11 @@ export class CdpGateway extends EventEmitter {
       }
       if (typeof this.#onWorkerGuard === 'function'
         && (info.type === 'worker' || info.type === 'shared_worker' || info.type === 'service_worker')) {
+        const ownerPageTargetId = this.#resolveOwnerPageTargetId(parentSessionId)
         this.#workerSessions.set(childSessionId, {
           targetId: info.targetId,
           parentSessionId: parentSessionId ?? null,
+          ownerPageTargetId,
           type: info.type,
           url: info.url || '',
         })
@@ -1441,15 +1484,35 @@ export class CdpGateway extends EventEmitter {
         }
         if (workerGuardFailed) {
           this.#cleanupChildSession(childSessionId)
-          await Promise.all([
-            this.#transport.send('Runtime.terminateExecution', {}, {
-              sessionId: childSessionId,
+          // Fail closed sequentially: NEVER detach concurrently with terminate/close because
+          // Target.detachFromTarget unpauses a waitForDebuggerOnStart target.
+          await this.#transport.send('Runtime.terminateExecution', {}, {
+            sessionId: childSessionId,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+          if (info.type === 'shared_worker' || info.type === 'service_worker') {
+            if (info.targetId) {
+              await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {})
+            }
+          } else if (ownerPageTargetId) {
+            // Dedicated workers cannot be closed independently via Target.closeTarget; close
+            // the owning page target to guarantee the unguarded worker cannot resume on detach.
+            this.#markTargetDestroyed(ownerPageTargetId)
+            this.#cleanupTarget(ownerPageTargetId)
+            await this.#transport.send('Target.closeTarget', { targetId: ownerPageTargetId }, {
               timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}),
-            this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            }).catch(() => {})
+          } else if (info.targetId) {
+            await this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
               timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {}),
-          ])
+            }).catch(() => {})
+          }
+          await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            sessionId: parentSessionId ?? undefined,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
           return
         }
         if (waiting) {
@@ -1529,15 +1592,22 @@ export class CdpGateway extends EventEmitter {
         await Promise.all(oopifGuardCmds)
       } catch {
         this.#cleanupChildSession(childSessionId, record)
-        await Promise.all([
-          this.#transport.send('Runtime.terminateExecution', {}, {
-            sessionId: childSessionId,
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {}),
-          this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-            timeoutMs: SESSION_SETUP_WAIT_MS,
-          }).catch(() => {}),
-        ])
+        // Fail closed sequentially: terminate execution and close the owning page target BEFORE
+        // detaching the paused OOPIF session (via parent/browser session, never childSessionId),
+        // because Target.detachFromTarget unpauses waitForDebuggerOnStart targets.
+        await this.#transport.send('Runtime.terminateExecution', {}, {
+          sessionId: childSessionId,
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        }).catch(() => {})
+        this.#markTargetDestroyed(ownerTargetId)
+        this.#cleanupTarget(ownerTargetId)
+        await this.#transport.send('Target.closeTarget', { targetId: ownerTargetId }, {
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        }).catch(() => {})
+        await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+          sessionId: parentSessionId ?? undefined,
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        }).catch(() => {})
         return
       }
     }

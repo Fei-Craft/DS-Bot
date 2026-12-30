@@ -388,8 +388,10 @@ export class CdpPage extends EventEmitter {
     let curUrl = fallbackUrl || this.url()
 
     const resolveTargetForFrame = async (childFrameId, ownerBackendId) => {
+      const liveRecord = gw.getPageRecord(this.#targetId) ?? record
+      const isRootLookup = curSessionId === liveRecord.sessionId
       if (childFrameId) {
-        for (const child of record.childSessions.values()) {
+        for (const child of liveRecord.childSessions.values()) {
           if (child.frameId === childFrameId || child.targetId === childFrameId) {
             return {
               sessionId: child.sessionId,
@@ -398,7 +400,7 @@ export class CdpPage extends EventEmitter {
             }
           }
         }
-        const frameInfo = record.frames.get(childFrameId)
+        const frameInfo = liveRecord.frames.get(childFrameId)
         if (frameInfo) {
           return {
             sessionId: frameInfo.sessionId || curSessionId,
@@ -409,23 +411,25 @@ export class CdpPage extends EventEmitter {
         return { sessionId: curSessionId, frameId: childFrameId, url: '' }
       }
       if (ownerBackendId) {
-        for (const child of record.childSessions.values()) {
+        for (const child of liveRecord.childSessions.values()) {
           const fid = child.frameId || child.targetId
           if (!fid || visitedFrames.has(`${child.sessionId}:${fid}`)) continue
           const owner = await gw.send('DOM.getFrameOwner', { frameId: fid }, {
             targetId: this.#targetId,
             sessionId: curSessionId,
+            isRootSession: isRootLookup,
           }).catch(() => null)
           if (owner?.backendNodeId === ownerBackendId) {
             return { sessionId: child.sessionId, frameId: fid, url: child.url }
           }
         }
-        for (const [fid, frameInfo] of record.frames.entries()) {
-          const sid = frameInfo.sessionId || record.sessionId
+        for (const [fid, frameInfo] of liveRecord.frames.entries()) {
+          const sid = frameInfo.sessionId || liveRecord.sessionId
           if (fid === curFrameId || visitedFrames.has(`${sid}:${fid}`)) continue
           const owner = await gw.send('DOM.getFrameOwner', { frameId: fid }, {
             targetId: this.#targetId,
             sessionId: curSessionId,
+            isRootSession: isRootLookup,
           }).catch(() => null)
           if (owner?.backendNodeId === ownerBackendId) {
             return { sessionId: sid, frameId: fid, url: frameInfo.url }
@@ -451,18 +455,21 @@ export class CdpPage extends EventEmitter {
       let nextTarget = null
       try {
         const world = await gw.ensureIsolatedWorld(this.#targetId, { sessionId: curSessionId, frameId: curFrameId })
+        curSessionId = world.sessionId
+        const isRootHop = curSessionId === gw.getPageRecord(this.#targetId)?.sessionId
         const evalRes = await gw.send('Runtime.evaluate', {
           expression: focusedFrameElExpr,
           contextId: world.executionContextId,
           returnByValue: false,
           awaitPromise: false,
-        }, { targetId: this.#targetId, sessionId: curSessionId })
+        }, { targetId: this.#targetId, sessionId: curSessionId, isRootSession: isRootHop })
         const objectId = evalRes?.result?.objectId
         if (objectId) {
           try {
             const desc = await gw.send('DOM.describeNode', { objectId, depth: 0 }, {
               targetId: this.#targetId,
               sessionId: curSessionId,
+              isRootSession: isRootHop,
             }).catch(() => null)
             const childFrameId = desc?.node?.frameId || desc?.node?.contentDocument?.frameId || ''
             const ownerBackendId = desc?.node?.backendNodeId
@@ -471,6 +478,7 @@ export class CdpPage extends EventEmitter {
             await gw.send('Runtime.releaseObject', { objectId }, {
               targetId: this.#targetId,
               sessionId: curSessionId,
+              isRootSession: isRootHop,
             }).catch(() => {})
           }
         }
@@ -487,16 +495,17 @@ export class CdpPage extends EventEmitter {
 
       // Fallback when DOM.describeNode/getFrameOwner cannot match the exact child:
       // probe attached OOPIF sessions and subframes whose document holds focus or a non-body activeElement.
+      const liveRecord = gw.getPageRecord(this.#targetId) ?? record
       const candidates = []
-      for (const child of record.childSessions.values()) {
+      for (const child of liveRecord.childSessions.values()) {
         const fid = child.frameId || child.targetId
         if (!visitedFrames.has(`${child.sessionId}:${fid ?? ''}`)) {
           candidates.push({ sessionId: child.sessionId, frameId: fid, url: child.url })
         }
       }
-      for (const [fid, frameInfo] of record.frames.entries()) {
-        const sid = frameInfo.sessionId || record.sessionId
-        if (fid !== record.mainFrameId && !visitedFrames.has(`${sid}:${fid}`)) {
+      for (const [fid, frameInfo] of liveRecord.frames.entries()) {
+        const sid = frameInfo.sessionId || liveRecord.sessionId
+        if (fid !== liveRecord.mainFrameId && !visitedFrames.has(`${sid}:${fid}`)) {
           candidates.push({ sessionId: sid, frameId: fid, url: frameInfo.url })
         }
       }

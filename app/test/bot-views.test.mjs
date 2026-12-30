@@ -2982,3 +2982,41 @@ test('R30 regression: release() tears down destroyed views with CDP Target.targe
     'release() on destroyed view must notify onChange closed',
   )
 })
+
+test('R31 regression: user takeover hold() finishes promptly when Target.detachFromTarget stalls on a child route', async t => {
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 400 })
+  t.after(() => manager.dispose())
+  const tab = manager.create('a', { tabId: 'T-STALL-DETACH', url: 'https://example.test/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: tab.tabId, flatten: true })
+  const rootSid = attached.sessionId
+  await request(socket, 2, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, rootSid)
+
+  // Attach a native child OOPIF session under the tab:
+  const dbg = views[0].webContents.debugger
+  dbg.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'native-oopif-stall',
+    targetInfo: { targetId: 'iframe-stall', type: 'iframe', title: '', url: 'https://other.example/', attached: true },
+    waitingForDebugger: false,
+  }, '')
+
+  // Stall Target.detachFromTarget forever when hold(botId, true) tries to detach the child session:
+  const origSend = dbg.sendCommand.bind(dbg)
+  let sawDetach = false
+  dbg.sendCommand = (method, params, childSid) => {
+    if (method === 'Target.detachFromTarget' && params?.sessionId === 'native-oopif-stall') {
+      sawDetach = true
+      return new Promise(() => {})
+    }
+    return origSend(method, params, childSid)
+  }
+
+  const closedP = closed(socket)
+  const t0 = Date.now()
+  await manager.hold('a', true)
+  await closedP
+  assert.equal(sawDetach, true, 'hold() must attempt Target.detachFromTarget on the child route')
+  assert.ok(Date.now() - t0 < 2_000, 'hold() must bound stalled child Target.detachFromTarget and close the CDP socket promptly')
+})
