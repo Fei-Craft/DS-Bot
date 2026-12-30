@@ -2,9 +2,7 @@
 
 export const JA = {
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
-  "DS Bot models": "DS Bot モデル",
   "Profile id": "プロファイル ID",
-  "Choose a model or local agent": "モデルまたはローカルエージェントを選択",
   "When should Router pick this profile?": '使う場面',
   "Use lowercase letters, digits, \"-\" or \"_\" for profile id.": "プロファイル ID には小文字、数字、「-」「_」のみ使用できます。",
   "A profile with that id already exists.": "同じ ID のプロファイルが既に存在します。",
