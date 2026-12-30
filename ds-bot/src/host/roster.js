@@ -3395,60 +3395,141 @@ export function install(rt) {
           // and pending archiveSessions) BEFORE the final deferred privacy check so no
           // `await` ever sits between `verifyPrivacy()` and committing `state.bots[targetId]`.
           if (!isPendingCleanupEmpty(restoredPendingCleanup)) {
-            const pendingArchiveSet = new Set(
-              Array.isArray(restoredPendingCleanup.archiveSessions) ? restoredPendingCleanup.archiveSessions : [],
-            )
-            if (restoredPendingCleanup.coordWorks === true) {
-              await stopCoordWorks({
+            const pendingCopy = structuredClone(restoredPendingCleanup)
+            let pendingChanged = false
+            const extraSessionIds = []
+            if (pendingCopy.coordWorks === true) {
+              assertWriteLease(lease, 'roster/restore-bot')
+              const stopRes = await stopCoordWorks({
                 botId: targetId,
                 reason: `${stillThere.name || restoredName} was deleted from the team before it could finish.`,
                 by: 'roster:restoreBot:pendingCleanup',
                 deletingBotId: targetId,
                 deletingBotName: stillThere.name || restoredName,
-              }).catch(err => rt.warn('ds-bot: flushing pending coord work cleanup before restoring %s failed: %s', restoredName, err))
+              }).catch(error => ({ error }))
+              if (stopRes?.error !== undefined) {
+                rt.warn('ds-bot: flushing pending coord work cleanup before restoring %s failed: %s', restoredName, stopRes.error)
+              }
+              assertWriteLease(lease, 'roster/restore-bot')
+              let retireFailed = false
               const extraWorkers = await Promise.resolve(rt.retireWorkers?.(targetId))
                 .catch((err) => {
+                  retireFailed = true
                   rt.warn('ds-bot: flushing pending worker retirement before restoring %s failed: %s', restoredName, err)
                   return []
                 }) ?? []
-              for (const sid of extraWorkers) {
-                if (typeof sid === 'string' && sid !== '') pendingArchiveSet.add(sid)
+              const validExtra = extraWorkers.filter(sid => typeof sid === 'string' && sid !== '')
+              if (validExtra.length > 0) {
+                const sids = new Set(Array.isArray(pendingCopy.archiveSessions) ? pendingCopy.archiveSessions : [])
+                for (const sid of validExtra) sids.add(sid)
+                pendingCopy.archiveSessions = [...sids]
+                extraSessionIds.push(...validExtra)
+                pendingChanged = true
+              }
+              if (stopRes?.error === undefined && !retireFailed) {
+                delete pendingCopy.coordWorks
+                pendingChanged = true
               }
             }
-            if (restoredPendingCleanup.secrets === true) {
-              await rt.forgetBotSecrets(targetId)
-                .catch(err => rt.warn('ds-bot: flushing pending secret cleanup before restoring %s failed: %s', restoredName, err))
-            }
-            if (Array.isArray(restoredPendingCleanup.rooms) && restoredPendingCleanup.rooms.length > 0) {
-              const pendingRooms = restoredPendingCleanup.rooms
-                .map(item => rt.roomOf?.(item.roomId))
-                .filter(Boolean)
-              if (pendingRooms.length > 0) {
-                await rt.forgetBotRoomReports?.(targetId, pendingRooms)
-                  .catch(err => rt.warn('ds-bot: flushing pending room-report cleanup before restoring %s failed: %s', restoredName, err))
-                await followMemberNames(pendingRooms)
-                  .catch(err => rt.warn('ds-bot: flushing pending group-name update before restoring %s failed: %s', restoredName, err))
+            if (pendingCopy.secrets === true) {
+              assertWriteLease(lease, 'roster/restore-bot')
+              try {
+                await rt.forgetBotSecrets(targetId)
+                delete pendingCopy.secrets
+                pendingChanged = true
+              } catch (err) {
+                rt.warn('ds-bot: flushing pending secret cleanup before restoring %s failed: %s', restoredName, err)
               }
             }
-            if (pendingArchiveSet.size > 0 && typeof ctx.workspaceRegistry?.archiveSession === 'function') {
-              const canUnarchivePrimary = typeof ctx.workspaceRegistry?.unarchiveSession === 'function'
-              const restoredPrimarySid = bot.sessionId ?? targetId
-              for (const sid of pendingArchiveSet) {
-                if (typeof sid !== 'string' || sid === '') continue
-                if (sid === restoredPrimarySid && !canUnarchivePrimary) continue
-                // Re-compute active ownership before each await so a concurrently created
-                // Bot or room session is never archived.
-                if (collectActiveOwnedSessionIds(targetId).has(sid)) continue
-                await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
-                  .then(() => {
-                    try {
-                      rt.releaseSession?.(sid, { reason: 'bot-deleted' })
-                    } catch (err) {
-                      rt.warn('ds-bot: releasing pending session %s before restoring %s failed: %s', sid, restoredName, err)
-                    }
+            if (Array.isArray(pendingCopy.rooms) && pendingCopy.rooms.length > 0) {
+              const remainingRooms = []
+              for (const item of pendingCopy.rooms) {
+                assertWriteLease(lease, 'roster/restore-bot')
+                const room = rt.roomOf?.(item.roomId)
+                if (room === undefined) {
+                  pendingChanged = true
+                  continue
+                }
+                if (item.wasAdmin === true) rt.goalAdminCleared?.(room, 'the admin was deleted')
+                rt.goalMemberRemoved?.(room, targetId)
+                rt.cancelMemberTasks?.(room, targetId, 'Bot was deleted')
+                let roomFailed = false
+                await rt.forgetBotRoomReports?.(targetId, [room])
+                  .catch((err) => {
+                    roomFailed = true
+                    rt.warn('ds-bot: flushing pending room-report cleanup before restoring %s failed: %s', restoredName, err)
                   })
-                  .catch(err => rt.warn('ds-bot: flushing pending session archive %s before restoring %s failed: %s', sid, restoredName, err))
+                assertWriteLease(lease, 'roster/restore-bot')
+                try {
+                  await followMemberNames([room])
+                } catch (err) {
+                  roomFailed = true
+                  rt.warn('ds-bot: flushing pending group-name update before restoring %s failed: %s', restoredName, err)
+                }
+                if (roomFailed) remainingRooms.push(item)
+                else pendingChanged = true
               }
+              if (remainingRooms.length === 0) delete pendingCopy.rooms
+              else pendingCopy.rooms = remainingRooms
+            }
+            if (Array.isArray(pendingCopy.archiveSessions) && pendingCopy.archiveSessions.length > 0) {
+              if (typeof ctx.workspaceRegistry?.archiveSession === 'function') {
+                const canUnarchivePrimary = typeof ctx.workspaceRegistry?.unarchiveSession === 'function'
+                const restoredPrimarySid = bot.sessionId ?? targetId
+                const remainingSessions = []
+                for (const sid of pendingCopy.archiveSessions) {
+                  assertWriteLease(lease, 'roster/restore-bot')
+                  if (typeof sid !== 'string' || sid === '' || collectActiveOwnedSessionIds(targetId).has(sid)) {
+                    pendingChanged = true
+                    continue
+                  }
+                  if (sid === restoredPrimarySid && !canUnarchivePrimary) {
+                    pendingChanged = true
+                    continue
+                  }
+                  let archived = true
+                  await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
+                    .catch((err) => {
+                      archived = false
+                      rt.warn('ds-bot: flushing pending session archive %s before restoring %s failed: %s', sid, restoredName, err)
+                    })
+                  if (archived) {
+                    pendingChanged = true
+                    if (isSameLease(lease) && !collectActiveOwnedSessionIds(targetId).has(sid)) {
+                      try {
+                        rt.releaseSession?.(sid, { reason: 'bot-deleted' })
+                      } catch (err) {
+                        rt.warn('ds-bot: releasing pending session %s before restoring %s failed: %s', sid, restoredName, err)
+                      }
+                    }
+                  } else {
+                    remainingSessions.push(sid)
+                  }
+                }
+                if (remainingSessions.length === 0) delete pendingCopy.archiveSessions
+                else pendingCopy.archiveSessions = remainingSessions
+              } else {
+                delete pendingCopy.archiveSessions
+                pendingChanged = true
+              }
+            }
+            if (!isPendingCleanupEmpty(pendingCopy)) {
+              if (isSameLease(lease)) {
+                const liveDeleted = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, stillThere))
+                if (liveDeleted !== undefined) {
+                  if (extraSessionIds.length > 0) {
+                    const merged = new Set(liveDeleted.sessionIds ?? [])
+                    for (const sid of extraSessionIds) merged.add(sid)
+                    liveDeleted.sessionIds = [...merged]
+                  }
+                  if (pendingChanged || extraSessionIds.length > 0) {
+                    liveDeleted.pendingCleanup = pendingCopy
+                    await rt.save(lease === undefined ? undefined : { lease })
+                      .catch(err => rt.warn('ds-bot: could not persist remaining pendingCleanup for %s: %s', restoredName, err))
+                  }
+                }
+              }
+              throw new Error(`Could not finish pending delete cleanup for ${stillThere.name || targetId}. Try again.`)
             }
           }
           // Final privacy verification must be the last `await` before committing
@@ -3518,15 +3599,6 @@ export function install(rt) {
         }
         const allowedSessionIds = collectBotOwnSessionIds(stillThere, bot)
         const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
-        if (Array.isArray(restoredPendingCleanup?.rooms) && restoredPendingCleanup.rooms.length > 0) {
-          for (const item of restoredPendingCleanup.rooms) {
-            const room = rt.roomOf?.(item.roomId)
-            if (room === undefined) continue
-            if (item.wasAdmin === true) rt.goalAdminCleared?.(room, 'the admin was deleted')
-            rt.goalMemberRemoved?.(room, targetId)
-            rt.cancelMemberTasks?.(room, targetId, 'Bot was deleted')
-          }
-        }
         Object.defineProperty(state.bots, targetId, { value: bot, writable: true, enumerable: true, configurable: true })
         if (!Object.hasOwn(state.bots, targetId)) throw new Error('Could not restore Bot record')
         const sessionStateRollback = applyRestoredSessionState(restoredSessionState, allowedSessionIds, ownedByOthers)
@@ -3570,8 +3642,11 @@ export function install(rt) {
             await ctx.workspaceRegistry.unarchiveSession(primarySessionId)
           } catch (error) {
             sessionWarning = true
-            bot.sessionMissing = primarySessionId
-            await rt.save().catch(saveErr => rt.warn('ds-bot: could not persist sessionMissing for restored Bot %s: %s', restoredName, saveErr))
+            if (isSameLease(lease) && Object.hasOwn(state.bots, targetId) && state.bots[targetId] === bot) {
+              bot.sessionMissing = primarySessionId
+              await rt.save(lease === undefined ? undefined : { lease })
+                .catch(saveErr => rt.warn('ds-bot: could not persist sessionMissing for restored Bot %s: %s', restoredName, saveErr))
+            }
             rt.warn('ds-bot: session %s for restored Bot %s could not be unarchived: %s', primarySessionId, restoredName, error)
           }
         }
@@ -3858,17 +3933,57 @@ export function install(rt) {
   async function finishPurgeCleanup(record, lease) {
     const purgedEntries = new Map([[record.id, record]])
     if (!isSameLease(lease)) return
+    let sessionIds = Array.isArray(record.sessionIds) ? [...record.sessionIds] : []
     if (!isPendingCleanupEmpty(record.pendingCleanup)) {
-      await runPendingDeleteCleanup(record.id, record.name || record.id, structuredClone(record.pendingCleanup))
-        .catch(err => rt.warn('ds-bot: pending delete cleanup during purge for %s failed: %s', record.name || record.id, err))
+      const pendingCopy = structuredClone(record.pendingCleanup)
+      const extraSessionIds = []
+      const { changed, empty, aborted } = await runPendingDeleteCleanup(
+        record.id,
+        record.name || record.id,
+        pendingCopy,
+        {
+          recordExtraSessions: sids => extraSessionIds.push(...sids),
+          shouldAbort: () => !isSameLease(lease) || deleting.has(record.id),
+        },
+      )
       if (!isSameLease(lease)) return
+      if (extraSessionIds.length > 0) {
+        const merged = new Set(sessionIds)
+        for (const sid of extraSessionIds) merged.add(sid)
+        sessionIds = [...merged]
+      }
+      if (aborted) return
+      if (!empty) {
+        const livePending = (state.pendingPurges ?? []).find(item => samePendingPurge(item, record))
+        let stateMutated = false
+        if (livePending !== undefined) {
+          if (livePending.archivePath !== undefined) {
+            delete livePending.archivePath
+            stateMutated = true
+          }
+          if (extraSessionIds.length > 0) {
+            livePending.sessionIds = sessionIds
+            stateMutated = true
+          }
+          if (changed) {
+            livePending.pendingCleanup = pendingCopy
+            stateMutated = true
+          }
+        }
+        const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
+        if (stateMutated || clearedArchives.size > 0) {
+          await rt.save(lease === undefined ? undefined : { lease })
+            .catch(err => rt.warn('ds-bot: could not persist remaining purge cleanup for %s: %s', record.name || record.id, err))
+        }
+        return
+      }
     }
     removePendingPurge(record)
     clearPurgedPrivateArchivePaths(purgedEntries)
-    const unreferencedSessionIds = Array.isArray(record.sessionIds) && record.sessionIds.length > 0
+    const unreferencedSessionIds = sessionIds.length > 0
       ? (() => {
           const stillReferenced = collectReferencedSegmentSessionIds()
-          return record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
+          return sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
         })()
       : []
     const localAgentSessions = state.localAgents?.sessions
@@ -3877,7 +3992,8 @@ export function install(rt) {
         if (Object.hasOwn(localAgentSessions, sid)) delete localAgentSessions[sid]
       }
     }
-    await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
+    await rt.save(lease === undefined ? undefined : { lease })
+      .catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
     if (!isSameLease(lease)) return
     if (record.avatarImageFile !== undefined) {
       await removeDeletedAvatarIfUnreferenced(record.avatarImageFile)

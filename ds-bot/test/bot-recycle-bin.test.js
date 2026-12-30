@@ -5907,6 +5907,188 @@ test('deletedBotsView strips internal persistence fields and non-finite deletedA
   assert.equal(host.rt.state.deletedBots.some(item => item.id === 'internal'), true)
 })
 
+test('finishPurgeCleanup keeps failed pendingCleanup in pendingPurges for retry and aborts on write-lease loss', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      beta: { id: 'beta', name: 'Beta', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Seed memory so purgeBotMemory removes a real archive directory on disk.
+  const betaMemDir = join(host.home, 'memory', 'bots', 'beta')
+  mkdirSync(betaMemDir, { recursive: true })
+  writeFileSync(join(betaMemDir, 'MEMORY.md'), '# beta memory\n')
+
+  await host.rt.deleteBot('beta')
+  const betaDeleted = host.rt.state.deletedBots.find(item => item.id === 'beta')
+  assert.ok(betaDeleted?.archivePath && existsSync(betaDeleted.archivePath), 'deleted Bot must have archived memory')
+  const originalArchivePath = betaDeleted.archivePath
+
+  // Simulate interrupted post-commit cleanup leaving secrets + 2 sessions in pendingCleanup.
+  betaDeleted.pendingCleanup = {
+    secrets: true,
+    archiveSessions: ['beta-seg-1', 'beta'],
+  }
+
+  let failOldSeg = true
+  const archived = []
+  host.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    archived.push({ sid, stopActivity: opts?.stopActivity })
+    if (sid === 'beta-seg-1' && failOldSeg) throw new Error('transient-archive-boom')
+  }
+  const origForgetSecrets = host.rt.forgetBotSecrets.bind(host.rt)
+  const wipedSecrets = []
+  host.rt.forgetBotSecrets = async (botId) => {
+    wipedSecrets.push(botId)
+    return origForgetSecrets(botId)
+  }
+
+  await host.rt.purgeDeletedBot('beta')
+  assert.equal(existsSync(originalArchivePath), false, 'archived memory directory must be purged on disk')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'beta'), false)
+  assert.deepEqual(wipedSecrets, ['beta'], 'secrets step should succeed during first purge attempt')
+
+  // Because beta-seg-1 failed transiently, state.pendingPurges must retain beta with archivePath cleared
+  // and only the remaining failed archiveSession persisted on disk.
+  const diskAfterFail = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const remainingPurge = (diskAfterFail.pendingPurges ?? []).find(item => item.id === 'beta')
+  assert.ok(remainingPurge, 'failed pendingCleanup must keep record in state.pendingPurges for retry')
+  assert.equal(remainingPurge.archivePath, undefined, 'cleared archivePath must be persisted once disk archive is removed')
+  assert.equal(remainingPurge.pendingCleanup?.secrets, undefined, 'succeeded secrets step must be cleared')
+  assert.deepEqual(remainingPurge.pendingCleanup?.archiveSessions, ['beta-seg-1'])
+
+  // Once the transient failure clears, drainPendingPurges (via purgeExpiredDeletedBots) retries and finishes.
+  failOldSeg = false
+  archived.length = 0
+  await host.rt.purgeExpiredDeletedBots()
+  assert.ok(
+    archived.some(item => item.sid === 'beta-seg-1' && item.stopActivity === true),
+    'drainPendingPurges must retry remaining pendingCleanup archiveSessions',
+  )
+  const diskAfterRetry = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  assert.equal(diskAfterRetry.pendingPurges, undefined, 'pendingPurges must be removed once pendingCleanup empties')
+
+  // Verify write-lease loss inside finishPurgeCleanup aborts runPendingDeleteCleanup before later side effects.
+  host.rt.state.pendingPurges = [
+    {
+      id: 'gamma',
+      deletedAt: Date.now() - 5_000,
+      pendingCleanup: {
+        secrets: true,
+        archiveSessions: ['gamma-seg-1'],
+      },
+    },
+  ]
+  let leaseValid = true
+  const origLease = host.rt.teamWriteLease
+  const origAssertLease = host.rt.assertTeamWriteLease
+  host.rt.teamWriteLease = () => ({ epoch: 1 })
+  host.rt.assertTeamWriteLease = () => {
+    if (!leaseValid) throw new Error('ELOCKLOST')
+  }
+  const gammaArchived = []
+  host.ctx.workspaceRegistry.archiveSession = async (sid) => {
+    gammaArchived.push(sid)
+  }
+  host.rt.forgetBotSecrets = async () => {
+    leaseValid = false
+  }
+  try {
+    await host.rt.purgeExpiredDeletedBots()
+  } finally {
+    host.rt.teamWriteLease = origLease
+    host.rt.assertTeamWriteLease = origAssertLease
+  }
+  assert.deepEqual(gammaArchived, [], 'finishPurgeCleanup must abort runPendingDeleteCleanup immediately on lease loss')
+  assert.equal(
+    (host.rt.state.pendingPurges ?? []).some(item => item.id === 'gamma'),
+    true,
+    'finishPurgeCleanup must not remove pendingPurges after write-lease loss',
+  )
+})
+
+test('restoreBot retains failed pendingCleanup items with memory rollback and guards sessionMissing with write lease', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      alpha: { id: 'alpha', name: 'Alpha', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const alphaMemDir = join(host.home, 'memory', 'bots', 'alpha')
+  mkdirSync(alphaMemDir, { recursive: true })
+  writeFileSync(join(alphaMemDir, 'MEMORY.md'), '# alpha memory\n')
+
+  await host.rt.deleteBot('alpha')
+  const alphaDeleted = host.rt.state.deletedBots.find(item => item.id === 'alpha')
+  assert.ok(alphaDeleted?.archivePath && existsSync(alphaDeleted.archivePath))
+  alphaDeleted.pendingCleanup = {
+    secrets: true,
+    archiveSessions: ['alpha-seg-1', 'alpha'],
+  }
+
+  let failOldSeg = true
+  host.ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'alpha-seg-1' && failOldSeg) throw new Error('archive-seg-failed')
+  }
+
+  await assert.rejects(
+    () => host.rt.restoreBot('alpha'),
+    /pending delete cleanup/i,
+    'restoreBot must not silently discard failed pendingCleanup items',
+  )
+  assert.equal(host.rt.botOf('alpha'), undefined, 'failed pendingCleanup must abort restoreBot commit')
+  assert.equal(existsSync(alphaDeleted.archivePath), true, 'restored memory must roll back to archivePath')
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const stillDeleted = (disk.deletedBots ?? []).find(item => item.id === 'alpha')
+  assert.equal(stillDeleted?.pendingCleanup?.secrets, undefined, 'succeeded secrets step must be cleared on disk')
+  assert.deepEqual(stillDeleted?.pendingCleanup?.archiveSessions, ['alpha-seg-1'])
+
+  // Once the transient archive error clears, restoreBot succeeds and tests unarchiveSession lease guard.
+  failOldSeg = false
+  let leaseValid = true
+  const origLease = host.rt.teamWriteLease
+  const origAssertLease = host.rt.assertTeamWriteLease
+  const origSave = host.rt.save
+  const saveCalls = []
+  const realLease = origLease()
+  host.rt.teamWriteLease = () => realLease
+  host.rt.assertTeamWriteLease = (lease) => {
+    if (!leaseValid) throw new Error('ELOCKLOST')
+    return origAssertLease(lease)
+  }
+  host.rt.save = async (opts) => {
+    saveCalls.push(opts)
+    return origSave(opts)
+  }
+  host.ctx.workspaceRegistry.unarchiveSession = async () => {
+    // Lose write lease right before unarchiveSession rejects.
+    leaseValid = false
+    throw new Error('unarchive-failed-after-lease-loss')
+  }
+  let res
+  try {
+    res = await host.rt.restoreBot('alpha')
+  } finally {
+    host.rt.teamWriteLease = origLease
+    host.rt.assertTeamWriteLease = origAssertLease
+    host.rt.save = origSave
+  }
+  assert.equal(res.sessionWarning, true)
+  assert.equal(res.bot.sessionMissing, undefined, 'sessionMissing must not be mutated after write-lease loss')
+  assert.equal(saveCalls.length, 1, 'rt.save must not be called for sessionMissing after write-lease loss')
+  assert.deepEqual(saveCalls[0]?.lease, realLease, 'restoreBot commit save must pass write lease')
+})
+
 
 
 
