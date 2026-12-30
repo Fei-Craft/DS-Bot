@@ -1832,6 +1832,8 @@ export interface HostRuntime {
   saveProviderModels: any
   /** @owner src/host/roster.js */
   saveSection: any
+  /** @owner src/host/groups.js */
+  sayWorkerStarted: any
   /** @owner src/host/handoffs.js */
   scanDuplicateAdmission: any
   /** @owner src/host/groups.js */
