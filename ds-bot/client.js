@@ -53823,13 +53823,14 @@ function useIslandLiveRegion() {
     };
     return {
       report(token, politeness, text, priority = 0) {
-        if (politeness !== "polite" && politeness !== "assertive") {
+        const normalized2 = text === null || text === void 0 ? "" : String(text);
+        if (politeness !== "polite" && politeness !== "assertive" || !normalized2) {
           this.clear(token);
           return;
         }
         const prev = entriesRef.current.get(token);
-        if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return;
-        entriesRef.current.set(token, { token, politeness, text, priority, seq: ++seqRef.current, announced: false });
+        if (prev && prev.politeness === politeness && prev.text === normalized2 && prev.priority === priority) return;
+        entriesRef.current.set(token, { token, politeness, text: normalized2, priority, seq: ++seqRef.current, announced: false });
         if (prev && prev.politeness !== politeness) {
           if (prev.politeness === "polite") settleClearedPolite(token);
           else commit("assertive");

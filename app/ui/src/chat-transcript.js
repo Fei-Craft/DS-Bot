@@ -1938,8 +1938,9 @@ export const Transcript = memo(function Transcript({
     sessionId: sid, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null,
     count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null, ...extra,
   })
+  const dmSynced = !dmChat.loading && !dmChat.failed && !dmChat.terminalError
   const dmReplyRef = useRef(makeDmReply(viewedSessionId, dmMatches ? {
-    synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting,
+    synced: dmSynced, paging: Boolean(dmChat.paging), writing: dmWriting,
     turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
   } : null))
   useEffect(() => {
@@ -1947,7 +1948,7 @@ export const Transcript = memo(function Transcript({
     const prev = dmReplyRef.current
     const { count, maxSeq, allMaxSeq, maxEventSeq } = dmAssistantMeta
     const liveSnap = {
-      synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting,
+      synced: dmSynced, paging: Boolean(dmChat.paging), writing: dmWriting,
       turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq,
     }
     if (prev.sessionId !== viewedSessionId) {
@@ -1956,7 +1957,7 @@ export const Transcript = memo(function Transcript({
       return
     }
     if (!dmMatches) { dmReplyRef.current = makeDmReply(viewedSessionId); return }
-    if (!prev.synced) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
+    if (!prev.synced || dmChat.failed) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
     let pending = dmChat.terminalError ? null : prev.pending
     let baseCount = prev.count
     let baseSeq = prev.maxSeq
@@ -2032,7 +2033,7 @@ export const Transcript = memo(function Transcript({
       startedAfterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.startedAfterSeq) : null,
       count: baseCount, maxSeq: baseSeq, allMaxSeq: baseAllSeq, maxEventSeq: baseEventSeq, pending,
     })
-  }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
+  }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmSynced, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.failed, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
 
   const freshRoomReplyState = (roomId = null) => ({
     roomId, seeded: false, seen: new Set(), seenSessions: new Set(),

@@ -149,10 +149,11 @@ export function useIslandLiveRegion() {
     }
     return {
       report(token, politeness, text, priority = 0) {
-        if (politeness !== 'polite' && politeness !== 'assertive') { this.clear(token); return }
+        const normalized = text === null || text === undefined ? '' : String(text)
+        if ((politeness !== 'polite' && politeness !== 'assertive') || !normalized) { this.clear(token); return }
         const prev = entriesRef.current.get(token)
-        if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return
-        entriesRef.current.set(token, { token, politeness, text, priority, seq: ++seqRef.current, announced: false })
+        if (prev && prev.politeness === politeness && prev.text === normalized && prev.priority === priority) return
+        entriesRef.current.set(token, { token, politeness, text: normalized, priority, seq: ++seqRef.current, announced: false })
         if (prev && prev.politeness !== politeness) {
           if (prev.politeness === 'polite') settleClearedPolite(token)
           else commit('assertive')

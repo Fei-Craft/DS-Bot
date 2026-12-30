@@ -4,6 +4,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
 const code = await loadClientBundle(`
   export * from './src/client/ui/index.js'
+  export { IslandLiveNodes, useIslandLiveRegion } from './src/client/ui/island-live.js'
   export { BlueprintCard } from './src/client/deep-view-blueprint.js'
   export { ESCAPE_PRIORITY, useEscape } from './src/client/overlay-hooks.js'
 `)
@@ -1631,6 +1632,41 @@ test('DynamicIsland pointer-dismiss defers focus containment blur only when acti
   } finally {
     globalThis.setTimeout = prevSetTimeout
     globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('useIslandLiveRegion.report() with empty text clears displayed polite token even when another announced polite token exists', () => {
+  const { ui, h, render } = loadUi()
+  let liveChannel = null
+  function Harness() {
+    const live = ui.useIslandLiveRegion()
+    liveChannel = live.channel
+    return h(ui.IslandLiveNodes, { polite: live.polite, assertive: live.assertive })
+  }
+
+  const tokenA = Symbol('polite-a')
+  const tokenB = Symbol('polite-b')
+  const prevNow = Date.now
+  let now = 50_000
+  Date.now = () => now
+  try {
+    let tree = render(Harness, {})
+    liveChannel.report(tokenB, 'polite', 'Message B', 1)
+    tree = render(Harness, {})
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Message B')
+
+    now += 1500
+    liveChannel.report(tokenA, 'polite', 'Message A', 2)
+    tree = render(Harness, {})
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Message A')
+
+    // Calling report(tokenA, 'polite', '') must delegate to clear(tokenA) and clear the displayed polite text.
+    liveChannel.report(tokenA, 'polite', '', 2)
+    tree = render(Harness, {})
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '',
+      'reporting empty text clears displayed polite token instead of leaving stale Message A')
+  } finally {
+    Date.now = prevNow
   }
 })
 

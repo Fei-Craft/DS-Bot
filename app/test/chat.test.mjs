@@ -3905,5 +3905,53 @@ test('ChatTranscript does not falsely announce prepended DM history after loadEa
   }
 })
 
+test('ChatTranscript does not announce historical DM replies when retrying after an initial load failure', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    // Initial session follow fails before snapshot opens (loading=false, failed=true, empty log).
+    sse.get('b1').close()
+    await tick()
+    await tick()
+    const failedTree = tree()
+    assert.ok(all(failedTree, node => node.props?.className === 'dsb-session-error').length, 'renders session error state')
+    assert.equal(liveText(failedTree), '', 'failed open must not announce')
+
+    // User clicks Retry -> follow reopens and returns historical snapshot with seq 42.
+    const [retryBtn] = all(failedTree, node => node.type === 'button' && node.props.children.includes('Retry'))
+    assert.ok(retryBtn, 'Retry button renders in failed state')
+    retryBtn.props.onClick()
+    await tick()
+    tree()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 42,
+      hasMore: false,
+      records: [
+        { event: { type: 'turn/start', seq: 41, time: 100, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 42, time: 110, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Historical reply' }] } } } },
+      ],
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'retrying after failed open must seed history without announcing it')
+
+    // A subsequent genuinely new reply (seq 43) announces normally.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 43, time: 200, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Fresh reply after retry' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'new reply after retry announces normally')
+  } finally {
+    unmount()
+  }
+})
+
 
 
