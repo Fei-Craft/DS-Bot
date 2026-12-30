@@ -529,7 +529,12 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     || rawResult !== ''
 
   const rowTone = toolName === 'job_list'
-    ? (phase === 'result' && activeCount > 0 ? (watchJobList ? 'working' : 'muted') : undefined)
+    ? (phase === 'result'
+      ? (activeCount > 0 ? (watchJobList ? 'working' : 'muted')
+        : shownList.some(item => item?.status === 'failed') ? 'danger'
+          : shownList.some(item => item?.status === 'killed') ? 'warn'
+            : undefined)
+      : undefined)
     : toolName === 'job_output'
       ? (effectiveOutputStatus === 'failed' ? 'danger'
         : effectiveOutputStatus === 'running' || effectiveOutputStatus === 'stopping' ? (showLivePanel ? 'working' : 'muted')

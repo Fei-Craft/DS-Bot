@@ -1039,8 +1039,32 @@ test('Subagent card opens child session in viewer, and background job card strea
     const stopDoneTree = stopRaceInst.render()
     assert.match(h.textOf(stopDoneTree), /Stopped/)
     const [stopDoneDot] = h.all(stopDoneTree, n => n.props?.['data-status-ind'] !== undefined)
-    assert.equal(stopDoneDot?.props?.['data-state'], 'ok')
+    assert.equal(stopDoneDot?.props?.['data-state'], 'alert', 'job_list ending with a killed job must render alert rather than ok')
     stopRaceInst.unmount()
+
+    // 6c4. Terminal job_list cards containing failed jobs render 'error' (taking precedence over killed/completed),
+    //      and killed-only terminal lists render 'alert', rather than falling through to 'ok'.
+    const failedListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-bad [bash] failed — test\nj-stop [bash] killed — watch' }],
+      }),
+    })
+    const [failedListDot] = h.all(failedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(failedListDot?.props?.['data-state'], 'error', 'terminal job_list with a failed job must render error')
+    failedListInst.unmount()
+
+    const killedListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-stop [bash] killed — watch' }],
+      }),
+    })
+    const [killedListDot] = h.all(killedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(killedListDot?.props?.['data-state'], 'alert', 'terminal job_list with a killed job and no failed/active jobs must render alert')
+    killedListInst.unmount()
 
     // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.
     h.sandbox.__testCall = async () => ({
