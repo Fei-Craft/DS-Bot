@@ -38357,7 +38357,8 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
       if (!event) return;
       const key = event.key;
       if (!key || MODIFIER_KEYS.has(key)) return;
-      const editable = isEditable(event.target);
+      const eventTarget = typeof event.composedPath === "function" ? event.composedPath()[0] ?? event.target : event.target;
+      const editable = isEditable(eventTarget);
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
           const lowerKey = key.toLowerCase();
@@ -38365,12 +38366,12 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
           if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return;
           if (!event.altKey && EDIT_SHORTCUT_KEYS.has(lowerKey)) return;
           if (EDIT_INLINE_KEYS.has(key)) return;
-          if (!isCombobox(event.target) && EDIT_NAV_KEYS.has(key)) return;
+          if (!isCombobox(eventTarget) && EDIT_NAV_KEYS.has(key)) return;
         }
         root.setAttribute("data-bt-kbd", "");
         return;
       }
-      if (key === "Tab" || key === "F6" || !editable || isCombobox(event.target) && COMBOBOX_NAV_KEYS.has(key)) {
+      if (key === "Tab" || key === "F6" || !editable || isCombobox(eventTarget) && COMBOBOX_NAV_KEYS.has(key)) {
         root.setAttribute("data-bt-kbd", "");
       }
     };
@@ -38380,6 +38381,7 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
     const target = typeof doc.defaultView?.addEventListener === "function" ? doc.defaultView : doc;
     target.addEventListener("keydown", onKeyDown, true);
     target.addEventListener("pointerdown", onPointerDown, true);
+    root.setAttribute("data-bt-modality", "");
     state = { count: 0, target, onKeyDown, onPointerDown };
     activeByDoc.set(doc, state);
   }
@@ -38393,6 +38395,7 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
       state.target.removeEventListener("keydown", state.onKeyDown, true);
       state.target.removeEventListener("pointerdown", state.onPointerDown, true);
       root.removeAttribute("data-bt-kbd");
+      root.removeAttribute("data-bt-modality");
       activeByDoc.delete(doc);
     }
   };
@@ -59080,7 +59083,7 @@ var viewStyles = `
 .dvui-root .dvui-input { width: 100%; min-width: 0; min-height: 32px; padding: 5px 11px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 8px; outline: none; background: none; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; transition: border-color var(--dvui-dur-fast) ease-out; }
 .dvui-root .dvui-input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dvui-root .dvui-input:focus-visible { border-color: color-mix(in srgb,var(--dsw-alias-label-primary) 30%,transparent); outline: none; }
-:where(html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 @media (forced-colors: active) { .dvui-root .dvui-input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }
 .dvui-root .dvui-option-custom .dvui-custom-input,.dvui-root .dvui-option-custom .dvui-custom-input:focus-visible { flex: 1 1 auto; min-height: 24px; padding: 0; border: 0; border-radius: 0; }
 .dvui-root .dvui-option-custom:focus-within .dvui-key { background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary-foreground); }
@@ -60050,8 +60053,8 @@ var COMPAT_CSS = `
 .dv-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--dv-line-2);color:var(--dv-ink-2);font-size:12px;line-height:18px;box-sizing:border-box;display:inline-flex;align-items:center}
 .dv-q-field{flex:1 1 0;min-width:0;display:flex;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:8px;border:.5px solid var(--dv-line-2);background:none;cursor:text;transition:border-color .12s ease}
 .dv-q-field:focus-within{border-color:color-mix(in srgb,var(--dv-ink) 30%,transparent)}
-:where(html[data-bt-kbd]) .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid var(--dv-accent);outline-offset:2px}
-@supports not selector(:has(*)){:where(html[data-bt-kbd]) .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
+:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid var(--dv-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
 @media (forced-colors:active){.dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.dv-q-field:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .dv-q-input{flex:1;width:100%;min-width:0;max-height:120px;margin:0;padding:0;border:0;outline:none;background:transparent;color:var(--dv-ink);font:inherit;font-size:14px;line-height:20px;resize:none;overflow-y:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .dvui-root .dv-q-input:focus-visible{outline:none}
@@ -146256,8 +146259,8 @@ var QUEUE_CSS = `
 .bt-queue-thumb{width:24px;height:24px;border:.5px solid var(--bt-line);border-radius:var(--dsw-radius-xs,4px);background:var(--bt-main);object-fit:cover}
 .bt-queue-preview{min-width:0;flex:auto;font-size:13px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-queue-edit{min-width:0;flex:auto;box-sizing:border-box;border:0;border-radius:6px;outline:none;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;max-height:120px;padding:4px 0}
-:where(html[data-bt-kbd]) .bt-queue-edit:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-@media (forced-colors:active){.bt-queue-edit:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
+:where(html[data-bt-kbd]) .bt-queue-edit:focus-visible{outline:2px solid var(--bt-accent);outline-offset:0}
+@media (forced-colors:active){.bt-queue-edit:focus-visible{outline:2px solid Highlight;outline-offset:0}}
 .bt-queue-actions{flex:none;display:flex;align-items:center;gap:10px}
 .bt-queue-status{flex:none;font-size:13px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-queue-action{width:28px;height:28px;border:0;border-radius:999px;background:none;color:var(--bt-ink-3);cursor:pointer;display:grid;place-items:center;padding:0}

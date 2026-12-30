@@ -48,6 +48,7 @@ export function primeFocusModality(doc = globalThis.document) {
   }
   target.addEventListener('keydown', onKeyDown, true)
   target.addEventListener('pointerdown', onPointerDown, true)
+  root.setAttribute('data-bt-modality', '')
   return () => {
     target.removeEventListener('keydown', onKeyDown, true)
     target.removeEventListener('pointerdown', onPointerDown, true)

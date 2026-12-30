@@ -11,7 +11,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseModule, walkAst } from './lib/acorn.mjs'
+import { loadAcorn, parseModule, walkAst } from './lib/acorn.mjs'
 
 const PLUGIN = resolve(import.meta.dirname, '..')
 const REPO = resolve(PLUGIN, '..')
@@ -346,45 +346,48 @@ function extractCssFromJsFallback(source) {
 // Extracts template-literal CSS chunks from JS/JSX modules using acorn AST (falling
 // back to a regex-literal-aware scanner for JSX) so JS syntax never confuses CSS parsing.
 function extractCssFromJs(source) {
+  // Fail loud if acorn itself cannot be resolved; only JSX/syntax parse failures fall back.
+  loadAcorn()
+  let ast
   try {
-    const ast = parseModule(source)
-    const constStrings = new Map()
-    walkAst(ast, (node) => {
-      if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return
-      for (const decl of node.declarations) {
-        if (decl.id?.type !== 'Identifier' || !decl.init) continue
-        let val = null
-        if (decl.init.type === 'Literal' && typeof decl.init.value === 'string') {
-          val = decl.init.value
-        } else if (decl.init.type === 'TemplateLiteral' && decl.init.expressions.length === 0) {
-          val = decl.init.quasis[0]?.value.cooked ?? decl.init.quasis[0]?.value.raw ?? ''
-        }
-        if (val !== null) {
-          constStrings.set(decl.id.name, constStrings.has(decl.id.name) ? null : val)
-        }
-      }
-    })
-    const chunks = []
-    walkAst(ast, (node) => {
-      if (node.type !== 'TemplateLiteral') return
-      let buf = ''
-      for (let i = 0; i < node.quasis.length; i += 1) {
-        buf += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
-        if (i < node.expressions.length) {
-          const expr = node.expressions[i]
-          if (expr.type === 'Identifier' && typeof constStrings.get(expr.name) === 'string') {
-            buf += constStrings.get(expr.name)
-          } else if (expr.type === 'Literal' && typeof expr.value === 'string') {
-            buf += expr.value
-          }
-        }
-      }
-      if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
-    })
-    return chunks
+    ast = parseModule(source)
   } catch {
     return extractCssFromJsFallback(source)
   }
+  const constStrings = new Map()
+  walkAst(ast, (node) => {
+    if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return
+    for (const decl of node.declarations) {
+      if (decl.id?.type !== 'Identifier' || !decl.init) continue
+      let val = null
+      if (decl.init.type === 'Literal' && typeof decl.init.value === 'string') {
+        val = decl.init.value
+      } else if (decl.init.type === 'TemplateLiteral' && decl.init.expressions.length === 0) {
+        val = decl.init.quasis[0]?.value.cooked ?? decl.init.quasis[0]?.value.raw ?? ''
+      }
+      if (val !== null) {
+        constStrings.set(decl.id.name, constStrings.has(decl.id.name) ? null : val)
+      }
+    }
+  })
+  const chunks = []
+  walkAst(ast, (node) => {
+    if (node.type !== 'TemplateLiteral') return
+    let buf = ''
+    for (let i = 0; i < node.quasis.length; i += 1) {
+      buf += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
+      if (i < node.expressions.length) {
+        const expr = node.expressions[i]
+        if (expr.type === 'Identifier' && typeof constStrings.get(expr.name) === 'string') {
+          buf += constStrings.get(expr.name)
+        } else if (expr.type === 'Literal' && typeof expr.value === 'string') {
+          buf += expr.value
+        }
+      }
+    }
+    if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+  })
+  return chunks
 }
 
 function splitTopLevel(str, delimiter) {
@@ -516,10 +519,11 @@ function parseCssBlock(css, atScopes, parentSelectors, out) {
       } else {
         const selectors = resolveNestedSelectors(parentSelectors, splitTopLevel(header, ','))
         if (body.includes('{')) {
+          const insertAt = out.length
           const declPart = parseCssBlock(body, atScopes, selectors, out)
           if (declPart) {
             const decls = parseDeclarations(declPart)
-            if (decls.length) out.push({ selectors, decls, atScopes: [...atScopes] })
+            if (decls.length) out.splice(insertAt, 0, { selectors, decls, atScopes: [...atScopes] })
           }
         } else {
           const decls = parseDeclarations(body)
@@ -735,9 +739,12 @@ function unwrapPseudo(sel) {
   return depth === 0 && i === s.length ? s.slice(open + 1, -1).trim() : s
 }
 
+const OPT_IN_MODALITY_PREFIX_RE = /^:where\(\s*html:not\(\[data-bt-modality\]\)\s*,\s*html\[data-bt-kbd\]\s*\)\s+/i
+
 function stripModalityPrefix(sel, allowModality = true) {
-  if (!allowModality) return sel.trim()
-  return sel
+  const s = sel.trim().replace(OPT_IN_MODALITY_PREFIX_RE, '')
+  if (!allowModality) return s.trim()
+  return s
     .replace(/^:where\(\s*html\[data-bt-kbd\]\s*\)\s+/i, '')
     .replace(/^html\[data-bt-kbd\]\s+/i, '')
     .trim()
@@ -793,13 +800,54 @@ function compoundTag(compound) {
   return m ? m[0].toLowerCase() : ''
 }
 
+function compoundAttrs(compound) {
+  const cleaned = stripNegationAndHas(compound)
+  const attrs = []
+  let i = 0
+  while (i < cleaned.length) {
+    if (cleaned[i] === '[') {
+      let j = i + 1
+      let quote = ''
+      while (j < cleaned.length) {
+        const ch = cleaned[j]
+        if (quote) {
+          if (ch === '\\') { j += 2; continue }
+          if (ch === quote) quote = ''
+        } else if (ch === '\'' || ch === '"') {
+          quote = ch
+        } else if (ch === ']') {
+          j += 1
+          break
+        }
+        j += 1
+      }
+      const norm = cleaned.slice(i, j).trim()
+        .replace(/\s*([~|^$*]?=)\s*/g, '$1')
+        .replace(/=\s*["']([^"'\\\s]+)["'](\s+[is])?\]$/i, '=$1$2]')
+        .replace(/\s+/g, ' ')
+        .toLowerCase()
+      if (norm) attrs.push(norm)
+      i = j
+      continue
+    }
+    i += 1
+  }
+  return attrs
+}
+
 function compoundCovers(focusCompound, resetCompound) {
   const fTag = compoundTag(focusCompound)
   const rTag = compoundTag(resetCompound)
   if (fTag && fTag !== rTag) return false
   const fClasses = compoundClasses(focusCompound)
   const rClasses = compoundClasses(resetCompound)
-  if (fClasses.length === 0) return fTag !== '' && fTag === rTag
+  const fAttrs = compoundAttrs(focusCompound)
+  const rAttrs = compoundAttrs(resetCompound)
+  if (!fAttrs.every(a => rAttrs.includes(a))) return false
+  if (fClasses.length === 0) {
+    if (fTag !== '') return fTag === rTag
+    return fAttrs.length > 0
+  }
   return fClasses.every(c => rClasses.includes(c))
 }
 
@@ -1130,12 +1178,12 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
     for (const fr of focusRules) {
       for (const fs of fr.selectors) {
         if (!FOCUS_PSEUDO_RE.test(fs)) continue
-        if (!allowModality && /\[data-bt-kbd\b/i.test(fs)) continue
+        if (!allowModality && /\[data-bt-kbd\b/i.test(fs) && !OPT_IN_MODALITY_PREFIX_RE.test(fs.trim())) continue
         // A narrower or disjoint restricted scope cannot satisfy this reset rule.
         if (!scopeCovers(fr.atScopes, fs, rule.atScopes, sel)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-        const directMatch = selectorCovers(fBase, base)
+        const directMatch = /:(?:focus-visible|focus)(?!-within)\b/.test(fs) && selectorCovers(fBase, base)
         if (directMatch) {
           const style = describeFocusStyle(fr.decls, baseState.border, baseState.outline)
           if (style.visible) {
@@ -1172,7 +1220,7 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
       const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
       const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
       const baseState = baseStateFor(base)
-      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
+      if (/:(?:focus-visible|focus)(?!-within)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
       if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
     }
   }

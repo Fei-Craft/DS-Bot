@@ -31,12 +31,24 @@ function createMockDoc({ platform = 'Win32' } = {}) {
 test('installFocusModality sets data-bt-kbd on Tab/nav keys and clears on pointerdown', () => {
   const doc = createMockDoc()
   const off = installFocusModality(doc)
+  assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), true)
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 
   // Typing or arrow-keying inside a clicked textarea must not enable keyboard focus rings.
   const textarea = { tagName: 'TEXTAREA' }
   doc.dispatch('keydown', { key: 'a', target: textarea })
   doc.dispatch('keydown', { key: 'ArrowLeft', target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Shadow-DOM-hosted inputs use composedPath()[0] rather than retargeted shadow host.
+  const shadowHost = { tagName: 'DIV' }
+  const shadowInput = { tagName: 'INPUT', type: 'text' }
+  const shadowCombo = { tagName: 'INPUT', type: 'text', getAttribute: name => (name === 'role' ? 'combobox' : null) }
+  doc.dispatch('keydown', { key: 'a', target: shadowHost, composedPath: () => [shadowInput, shadowHost] })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  doc.dispatch('keydown', { key: 'ArrowDown', target: shadowHost, composedPath: () => [shadowCombo, shadowHost] })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: shadowHost })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 
   // Tab always activates keyboard modality, even from inside a text input.
@@ -54,8 +66,10 @@ test('installFocusModality sets data-bt-kbd on Tab/nav keys and clears on pointe
   // Ref-counted installs keep listeners active until the last disposer runs.
   const off2 = installFocusModality(doc)
   off()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), true)
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
   off2()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), false)
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 })
 

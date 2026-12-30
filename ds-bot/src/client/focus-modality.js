@@ -101,7 +101,10 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
       if (!event) return
       const key = event.key
       if (!key || MODIFIER_KEYS.has(key)) return
-      const editable = isEditable(event.target)
+      const eventTarget = typeof event.composedPath === 'function'
+        ? (event.composedPath()[0] ?? event.target)
+        : event.target
+      const editable = isEditable(eventTarget)
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
           const lowerKey = key.toLowerCase()
@@ -115,7 +118,7 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
           // Standard word/line deletion and horizontal cursor movement inside any editable field.
           if (EDIT_INLINE_KEYS.has(key)) return
           // Vertical cursor/line-boundary movement inside non-combobox editable fields.
-          if (!isCombobox(event.target) && EDIT_NAV_KEYS.has(key)) return
+          if (!isCombobox(eventTarget) && EDIT_NAV_KEYS.has(key)) return
         }
         // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[/] switch)
         // engage keyboard modality.
@@ -126,7 +129,7 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
         key === 'Tab'
         || key === 'F6'
         || !editable
-        || (isCombobox(event.target) && COMBOBOX_NAV_KEYS.has(key))
+        || (isCombobox(eventTarget) && COMBOBOX_NAV_KEYS.has(key))
       ) {
         root.setAttribute('data-bt-kbd', '')
       }
@@ -139,6 +142,7 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
     const target = typeof doc.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
     target.addEventListener('keydown', onKeyDown, true)
     target.addEventListener('pointerdown', onPointerDown, true)
+    root.setAttribute('data-bt-modality', '')
     state = { count: 0, target, onKeyDown, onPointerDown }
     activeByDoc.set(doc, state)
   }
@@ -152,6 +156,7 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
       state.target.removeEventListener('keydown', state.onKeyDown, true)
       state.target.removeEventListener('pointerdown', state.onPointerDown, true)
       root.removeAttribute('data-bt-kbd')
+      root.removeAttribute('data-bt-modality')
       activeByDoc.delete(doc)
     }
   }

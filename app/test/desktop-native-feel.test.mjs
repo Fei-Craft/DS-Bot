@@ -167,6 +167,7 @@ test('primeFocusModality captures cold-start Tab/F6 and hands off without cleari
     for (const fn of [...(listeners.get(type) ?? [])]) fn(ev)
   }
   const stop = primeFocusModality(doc)
+  assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), true)
   dispatch('keydown', { key: 'a' })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
   dispatch('keydown', { key: 'Tab' })
@@ -175,8 +176,9 @@ test('primeFocusModality captures cold-start Tab/F6 and hands off without cleari
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
   dispatch('keydown', { key: 'F6' })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
-  // Handoff removes bootstrap listeners but keeps active data-bt-kbd intact for installFocusModality.
+  // Handoff removes bootstrap listeners but keeps active data-bt-kbd/data-bt-modality intact for installFocusModality.
   stop()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), true)
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
   assert.equal(listeners.get('keydown')?.size ?? 0, 0)
   assert.equal(listeners.get('pointerdown')?.size ?? 0, 0)

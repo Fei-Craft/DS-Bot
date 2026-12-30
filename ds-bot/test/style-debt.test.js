@@ -313,4 +313,28 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     findUnreplacedFocusOutlines('.panel-a .bt-foo input{outline:none}.panel-a .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'),
     [],
   )
+  // Nested equal-specificity override must preserve parent-before-child cascade order.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:none;:where(html[data-bt-kbd]) &{outline:2px solid var(--bt-accent)}}'),
+    [],
+  )
+  // :focus-within resets with non-outline styles must not be skipped by the :focus/:focus-visible early continue.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-within{outline:none;background:var(--bt-hover)}'),
+    ['.bt-foo-input:focus-within'],
+  )
+  // Attribute-constrained focus rules must not satisfy unconstrained resets.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input{outline:none}.bt-input[disabled]:focus-visible{outline:2px solid var(--bt-accent)}'),
+    ['.bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-input[data-foo="bar"]{outline:none}.bt-input[data-foo=bar]:focus-visible{outline:2px solid var(--bt-accent)}'),
+    [],
+  )
+  // Opt-in modality selector works even in standalone runtimes without installFocusModality (allowModality: false).
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.dvui-root .dvui-input:focus-visible{outline:none}:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible{outline:2px solid var(--bt-accent)}', { allowModality: false }),
+    [],
+  )
 })
