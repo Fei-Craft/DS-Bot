@@ -1,7 +1,7 @@
 // Tool cards for Subagents (`subagent`, `subagent_fork`, `list_agents`, `list_subagent_models`,
 // `wait_agent`, `send_message`, `interrupt_agent`, `spawn_teammate`) and Background Jobs
 // (`job_list`, `job_output`, `job_kill`, plus backgrounded/promoted `bash` / `pwsh` shells).
-import { createElement as h, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { PeopleIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -342,6 +342,17 @@ export function parseJobKillText(text) {
 
 const isActiveJob = item => item?.status === 'running' || item?.status === 'stopping'
 
+const inFlightJobLists = new Map()
+function fetchSessionJobs(sessionId) {
+  const pending = inFlightJobLists.get(sessionId)
+  if (pending) return pending
+  const req = Promise.resolve(call('job-list', { sessionId })).finally(() => {
+    if (inFlightJobLists.get(sessionId) === req) inFlightJobLists.delete(sessionId)
+  })
+  inFlightJobLists.set(sessionId, req)
+  return req
+}
+
 /**
  * Tool card for `job_list`, `job_output`, and `job_kill`.
  */
@@ -369,11 +380,23 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     [toolName, phase, rawResult],
   )
 
+  const mountedRef = useRef(true)
+  const listReqSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      listReqSeqRef.current += 1
+    }
+  }, [])
+
   const refreshList = useCallback(async () => {
     if (!sessionId || toolName !== 'job_list') return
+    const seq = ++listReqSeqRef.current
+    const stale = () => !mountedRef.current || listReqSeqRef.current !== seq
     try {
-      const res = await call('job-list', { sessionId })
-      if (!Array.isArray(res?.jobs)) return
+      const res = await fetchSessionJobs(sessionId)
+      if (stale() || !Array.isArray(res?.jobs)) return
       if (res.jobs.length === 0 && parsedList.length > 0) {
         // Keep the historical snapshot intact once live jobs have been pruned or after restart.
         setListUnavailable(true)
@@ -381,6 +404,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       }
       setLiveJobs(res.jobs)
     } catch (error) {
+      if (stale()) return
       if (error?.code === 'bot/not-found' || error?.code === 'bot/refused') setListUnavailable(true)
     }
   }, [sessionId, toolName, parsedList.length])
@@ -397,10 +421,13 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
   useEffect(() => {
     if (!watchJobList) return undefined
     void refreshList()
-    if (!feed) return undefined
-    return feed.on((event, data) => {
+    const off = feed?.on((event, data) => {
       if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refreshList()
     })
+    return () => {
+      listReqSeqRef.current += 1
+      off?.()
+    }
   }, [watchJobList, sessionId, feed, refreshList])
 
   const snapshotInProgress = parsedOutput?.status === 'running' || parsedOutput?.status === 'stopping'
@@ -419,7 +446,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     let alive = true
     const syncStatus = async () => {
       try {
-        const res = await call('job-list', { sessionId })
+        const res = await fetchSessionJobs(sessionId)
         if (!alive || !Array.isArray(res?.jobs)) return
         const match = res.jobs.find(item => item?.id === jobId)
         if (match?.status) setLiveOutputStatus(match.status)
@@ -484,8 +511,8 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     ? (phase === 'result' && activeCount > 0 ? (watchJobList ? 'working' : 'muted') : undefined)
     : toolName === 'job_output'
       ? (effectiveOutputStatus === 'failed' ? 'danger'
-        : effectiveOutputStatus === 'running' ? (showLivePanel ? 'working' : 'muted')
-          : effectiveOutputStatus === 'killed' || effectiveOutputStatus === 'stopping' || parsedOutput?.truncated ? 'warn'
+        : effectiveOutputStatus === 'running' || effectiveOutputStatus === 'stopping' ? (showLivePanel ? 'working' : 'muted')
+          : effectiveOutputStatus === 'killed' || parsedOutput?.truncated ? 'warn'
             : undefined)
       : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'
         ? 'warn'

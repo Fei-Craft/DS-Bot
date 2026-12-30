@@ -924,6 +924,81 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.equal(unmonitoredOutDot?.props?.['data-state'], 'muted', 'unmonitored job_output snapshot without sessionId/jobId must be muted')
     unmonitoredOutInst.unmount()
 
+    // 6c. Concurrent job_list mounts for the same session share a single in-flight job-list RPC,
+    //     and unmounting before resolution ignores late results safely.
+    let dedupCalls = 0
+    let resolveDedup = null
+    h.sandbox.__testCall = () => {
+      dedupCalls += 1
+      return new Promise((resolve) => { resolveDedup = resolve })
+    }
+    const dedupInstA = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-dedup',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-dup [bash] running — server' }],
+      }),
+    })
+    const dedupInstB = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-dedup',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-dup [bash] running — server' }],
+      }),
+    })
+    dedupInstA.render()
+    dedupInstB.render()
+    assert.equal(dedupCalls, 1, 'concurrent job_list cards for the same session must deduplicate in-flight job-list RPCs')
+    dedupInstB.unmount()
+    resolveDedup({ jobs: [{ id: 'j-dup', kind: 'bash', status: 'completed', label: 'server' }] })
+    await tick()
+    const [dedupDoneDot] = h.all(dedupInstA.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(dedupDoneDot?.props?.['data-state'], 'ok')
+    dedupInstA.unmount()
+
+    // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.
+    h.sandbox.__testCall = async () => ({
+      jobs: [{ id: 'j-stop', kind: 'bash', status: 'stopping', label: 'build' }],
+    })
+    const stoppingListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-stop [bash] stopping — build' }],
+      }),
+    })
+    const stoppingOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop',
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'j-stop' }, {
+        content: [{ type: 'text', text: 'Cancelling...\n[status: stopping]' }],
+      }),
+    })
+    stoppingListInst.render()
+    stoppingOutInst.render()
+    await tick()
+    const [stoppingListDot] = h.all(stoppingListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const [stoppingOutDot] = h.all(stoppingOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(stoppingListDot?.props?.['data-state'], 'working', 'live stopping job_list must render working')
+    assert.equal(stoppingOutDot?.props?.['data-state'], 'working', 'live stopping job_output must match job_list and render working')
+    stoppingListInst.unmount()
+    stoppingOutInst.unmount()
+
+    const frozenStoppingOutInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_output', {}, {
+        content: [{ type: 'text', text: 'Cancelling...\n[status: stopping]' }],
+      }),
+    })
+    const [frozenStoppingOutDot] = h.all(frozenStoppingOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(frozenStoppingOutDot?.props?.['data-state'], 'muted', 'unmonitored stopping job_output snapshot must render muted')
+    frozenStoppingOutInst.unmount()
+
     // 7. JobStopButton localizes host errors via hostText in non-English locales.
     const { JobStopButton, ensureLocale, installLocale } = h.exports
     await ensureLocale('zh')
