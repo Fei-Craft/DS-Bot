@@ -6390,6 +6390,8 @@ export function install(rt) {
     // Consume only the pause we inspected, after all guards and with no await before taking the switch.
     if (retryPause !== undefined) clearAutoSwitchChain(agent.id, { retryPrecommit: true })
     switches.set(agent.id, job)
+    // Input already queued is on the move from now on.
+    rt.notifyLive?.('sessionQueues')
     cancelRestNote(agent.id)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -6437,6 +6439,8 @@ export function install(rt) {
           return
         }
         switches.delete(agent.id)
+        // Input that stayed behind is no longer on the move.
+        rt.notifyLive?.('sessionQueues')
         if (job.moved) {
           switchFailures.delete(agent.id)
           const retainedOrigin = job.kept === true && job.resumeOrigin !== undefined && (
