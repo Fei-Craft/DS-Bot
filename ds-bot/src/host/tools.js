@@ -5612,11 +5612,12 @@ export function install(rt) {
       || Boolean(botId && (rt.isPluginToolBlockedForBot?.(botId, name) === true || scopedDenied.has(name) || isConnectorDeniedTool(botId, name)))
     const extraMap = new Map()
     const held = scoped.get(sessionId)
+    const agentTools = agentToolsOf(agent)
     if (held?.taskGlobalDenied?.size > 0
       && held.taskGlobalLifts?.length > 0
       && toolsSvc !== undefined
       && agent !== undefined
-      && typeof agent.ctx?.tools?.restrict === 'function'
+      && typeof agentTools?.restrict === 'function'
       && !maskingTaskGlobals.has(agent)) {
       const deniedNames = [...held.taskGlobalDenied]
       withToolMutation(sessionId, () => {
@@ -5655,13 +5656,13 @@ export function install(rt) {
           const restoredLifts = []
           const restoredDenied = new Set()
           try {
-            const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: deniedNames }))
+            const lift = runSelfToolOp(() => agentTools.restrict({ deny: deniedNames }))
             if (typeof lift === 'function') restoredLifts.push(lift)
             for (const name of deniedNames) restoredDenied.add(name)
           } catch {
             for (const name of deniedNames) {
               try {
-                const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: [name] }))
+                const lift = runSelfToolOp(() => agentTools.restrict({ deny: [name] }))
                 if (typeof lift === 'function') restoredLifts.push(lift)
                 restoredDenied.add(name)
               } catch { /* scoped tool cannot be restricted via inherited deny */ }

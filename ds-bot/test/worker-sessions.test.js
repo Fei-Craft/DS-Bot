@@ -1276,6 +1276,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     ]
     assert.equal(workerReceipt(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact).truncated, undefined, 'CJK boilerplate closing ack must not false-positive as truncated')
+    assert.equal(workerFullOutput(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact), '已完成配置更新。', 'CJK closing ack must not pollute verbatim workerFullOutput')
 
     // Repetitive CJK text near the 120-char cap must match in linear time with zero ReDoS.
     const repeatCjk = `已完成${'并已完成'.repeat(28)}X`
@@ -1313,6 +1314,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     ]
     const ackReport = workerReceipt(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact)
     assert.equal(ackReport.truncated, undefined, 'short single-line post-report ack must not false-positive as truncated')
+    assert.equal(workerFullOutput(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact), 'Updated config.json.', 'closing ack must not pollute verbatim workerFullOutput')
 
     const preNarrationTurn = [
       { type: 'user/message', data: { source: { idempotencyKey: 'pre-narr' } } },
@@ -1343,6 +1345,11 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       workerReceipt(containingAckTurn, { status: 'completed', summary: 'Done.' }, redact).truncated,
       undefined,
       'short single-line post-report ack containing summary must not false-positive as truncated',
+    )
+    assert.equal(
+      workerFullOutput(containingAckTurn, { status: 'completed', summary: 'Done.' }, redact),
+      'Done.',
+      'trailing closing ack clause after summary must not pollute workerFullOutput',
     )
 
     const multilinePostTurn = [
@@ -1388,7 +1395,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       cliAssembled += page.output
       cliNext = page.has_more ? page.next_offset : undefined
     }
-    assert.equal(cliAssembled, `${fullRedacted}\n\nDone, reported.`)
+    assert.equal(cliAssembled, fullRedacted, 'closing ack must not be appended onto verbatim CLI worker deliverable')
 
     // 3e. Pre-upgrade truncated Worker lacking persisted output AND unreadable session evidence
     //     signals output_unavailable: true explicitly instead of silently returning capped summary.
@@ -1413,8 +1420,30 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     rt.readSessionEvidence = async sid => (sid === 'ws-preupgrade-cli' ? { status: 'ok', events: preUpgradeEvents } : prevReadEv(sid))
     db.workers.settle(preUpgradeLive, { status: 'reported', summary: 'R'.repeat(RECEIPT_SUMMARY_MAX), truncated: true, fullChars: 9999, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
     const preUpgradeInspect = JSON.parse(await cliInspectTool.execute({ worker_id: preUpgradeLive.id }, { agent: { id: 'dm' }, callId: 'legacy-cli-i' }))
-    assert.ok(preUpgradeInspect.output.startsWith('R'.repeat(100)), 'must recover preserved report.summary instead of returning only Done.')
-    assert.equal(preUpgradeInspect.output_unavailable, true, 'shortened fallback output vs fullChars must flag output_unavailable')
+    assert.equal(preUpgradeInspect.output, 'R'.repeat(RECEIPT_SUMMARY_MAX), 'must recover preserved report.summary cleanly without Done. appended')
+    assert.equal(preUpgradeInspect.output_unavailable, true, 'fallback to capped summary without tool/call evidence must flag output_unavailable')
+
+    // 3e2b. Transcript fallback with a real worker_report tool/call does NOT falsely flag
+    //       output_unavailable: true even if a newly registered secret shortens re-redacted text.
+    const laterMarker = 'NEW_LATER_REDACTED_VALUE_1234567890_ABCDEFGH'
+    const fullWithLaterMarker = `${'L'.repeat(5000)}-${laterMarker}-${'M'.repeat(1000)}`
+    const dshEvicted = db.workers.accept({ ...brief, delivery: 'direct' }, 'dsh-evicted-secret').worker
+    const dshEvictedLive = db.workers.change(dshEvicted, ['queued'], { sessionId: 'ws-evicted-secret', status: 'running' })
+    const dshEvictedEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: dshEvictedLive.runId } } },
+      { type: 'tool/call', data: { callId: 'rep-ev', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: fullWithLaterMarker }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-ev', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    rt.readSessionEvidence = async sid => (sid === 'ws-evicted-secret' ? { status: 'ok', events: dshEvictedEvents } : prevReadEv(sid))
+    const origRedactSecrets = rt.redactSecrets
+    rt.redactSecrets = value => origRedactSecrets(String(value).replaceAll(laterMarker, '•••'))
+    db.workers.settle(dshEvictedLive, { status: 'reported', summary: fullWithLaterMarker.slice(0, RECEIPT_SUMMARY_MAX), truncated: true, fullChars: fullWithLaterMarker.length, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const evictedInspect = JSON.parse(await cliInspectTool.execute({ worker_id: dshEvictedLive.id }, { agent: { id: 'dm' }, callId: 'evicted-i' }))
+    assert.equal(evictedInspect.output_unavailable, undefined, 'real transcript fallback must not falsely flag output_unavailable when newer secret shortens output')
+    assert.equal(evictedInspect.output.includes(laterMarker), false)
+    assert.equal(evictedInspect.output, fullWithLaterMarker.replaceAll(laterMarker, '•••'))
+    rt.redactSecrets = origRedactSecrets
     rt.readSessionEvidence = prevReadEv
 
     // 3e3. worker_inspect pagination never splits UTF-16 surrogate pairs (e.g. emoji) across pages.

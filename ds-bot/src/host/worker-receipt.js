@@ -212,7 +212,10 @@ function extractFullOutputParts(turn, candidate, redact = value => value, { fall
       }
     }
   }
-  const reportText = preserve(candidate?.summary) || lastReportText || preserve(fallbackSummary)
+  const directReportText = preserve(candidate?.summary) || lastReportText
+  const fallbackText = !directReportText ? preserve(fallbackSummary) : ''
+  const reportText = directReportText || fallbackText
+  const usedFallbackSummary = Boolean(fallbackText)
   const answerOf = event => preserve(closingText(event?.data?.message?.content))
   const lastAssistantIndex = Array.isArray(turn)
     ? turn.findLastIndex(e => e.type === 'assistant/message' && !replaced(e))
@@ -254,7 +257,6 @@ function extractFullOutputParts(turn, candidate, redact = value => value, { fall
   } else if (reportTrim.includes(answerTrim)) {
     fullOutput = reportText
   } else if (answerTrim.includes(reportTrim)) {
-    fullOutput = bestAnswer
     if (answerTrim.length > reportTrim.length) {
       let residual = answerTrim
       if (answerTrim.startsWith(reportTrim)) {
@@ -262,13 +264,27 @@ function extractFullOutputParts(turn, candidate, redact = value => value, { fall
       } else if (answerTrim.endsWith(reportTrim)) {
         residual = answerTrim.slice(0, answerTrim.length - reportTrim.length).replace(/[\s.,!;，。！？；:-]+$/, '')
       }
-      hasUnreportedAnswer = residual.length > 0 && !isClosingAck(residual)
+      if (residual.length > 0 && !isClosingAck(residual)) {
+        fullOutput = bestAnswer
+        hasUnreportedAnswer = true
+      } else {
+        fullOutput = reportText
+      }
+    } else {
+      fullOutput = reportText
     }
+  } else if (isClosingAck(answerTrim)) {
+    fullOutput = reportText
   } else {
     fullOutput = `${reportText}\n\n${bestAnswer}`
-    hasUnreportedAnswer = !isClosingAck(answerTrim)
+    hasUnreportedAnswer = true
   }
-  return { fullOutput, hasUnreportedAnswer }
+  return { fullOutput, hasUnreportedAnswer, usedFallbackSummary }
+}
+
+export function workerFullOutputDetail(turn, candidate, redact = value => value, options) {
+  const { fullOutput, usedFallbackSummary } = extractFullOutputParts(turn, candidate, redact, options)
+  return { fullOutput, usedFallbackSummary }
 }
 
 export function workerFullOutput(turn, candidate, redact = value => value, options) {

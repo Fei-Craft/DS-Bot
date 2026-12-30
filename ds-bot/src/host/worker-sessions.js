@@ -13,6 +13,7 @@ import {
   compactResult,
   workerCurrentTurn,
   workerFullOutput,
+  workerFullOutputDetail,
   workerHistory,
   workerJobOutcome,
   workerReceipt,
@@ -979,6 +980,7 @@ export function install(rt) {
     let outputUnavailable = false
     const persistedOutput = !activeWorker(w) ? journal()?.readOutput?.(w.id, w.runId) : undefined
     const hasPersisted = typeof persistedOutput === 'string' && persistedOutput.length > 0
+    const vaultLocked = Boolean(w.roomId && rt.groupVaultUnavailable?.())
     if (hasPersisted) {
       full = redact(w, persistedOutput)
     } else if (w.sessionId && typeof rt.readSessionEvidence === 'function') {
@@ -990,21 +992,23 @@ export function install(rt) {
       if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
         const turn = workerCurrentTurn(evidence.events, w.runId)
         if (turn) {
-          full = workerFullOutput(turn, w.candidate, value => redact(w, value), { fallbackSummary: w.report?.summary })
+          const detail = workerFullOutputDetail(turn, w.candidate, value => redact(w, value), { fallbackSummary: w.report?.summary })
+          full = detail.fullOutput
+          if (detail.usedFallbackSummary && w.report?.truncated === true && !vaultLocked) {
+            outputUnavailable = true
+          }
+        } else if (w.report?.truncated === true && !vaultLocked) {
+          outputUnavailable = true
         }
-      } else if (w.report?.truncated === true) {
+      } else if (w.report?.truncated === true && !vaultLocked) {
         outputUnavailable = true
       }
-    } else if (w.report?.truncated === true) {
+    } else if (w.report?.truncated === true && !vaultLocked) {
       outputUnavailable = true
     }
     if (!full) {
       full = redact(w, w.candidate?.summary ?? w.report?.summary ?? '')
-      if (w.report?.truncated === true) outputUnavailable = true
-    }
-    if (!hasPersisted && w.report?.truncated === true && !(w.roomId && rt.groupVaultUnavailable?.())
-      && Number.isInteger(w.report.fullChars) && full.length < w.report.fullChars) {
-      outputUnavailable = true
+      if (w.report?.truncated === true && !vaultLocked) outputUnavailable = true
     }
     let start = Math.min(offset, full.length)
     if (start > 0 && start < full.length) {
