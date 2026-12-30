@@ -22,7 +22,8 @@ export function createGroupMessage(Bubbles, PresentedFiles) {
   function GroupMessage(props) {
     return h(GroupMessageView, { ...props, Bubbles, PresentedFiles })
   }
-  GroupMessage.preload = GroupMessageView.preload
+  // Earlier pages must measure the folded disclosure, not a frame of individual posts.
+  GroupMessage.preload = () => prepareProgress().catch(() => null)
   return GroupMessage
 }
 
@@ -40,7 +41,8 @@ async function prepareProgress() {
 
 export function useProgressFolding(enabled, sessionId) {
   const [result, setResult] = useState(() => ({ mod: progressFolding, sessionId }))
-  let { mod } = result
+  // An earlier page can finish warming the shared chunk after ChatRows has mounted.
+  let mod = progressFolding ?? result.mod
   // A failed load releases this transcript. Another session gets a fresh
   // attempt before its first scroll restore, even when the view stays mounted.
   if (mod === null && result.sessionId !== sessionId) {

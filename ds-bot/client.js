@@ -86732,7 +86732,7 @@ function foldBotProgress(rows2, events, firstUnreadKey, showThinking = false) {
       }
     }
   }
-  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, (row) => row.unreadHere === true || firstUnreadKey != null && row.key === firstUnreadKey, checkpoints);
+  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !checkpoints.has(row) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, (row) => row.unreadHere === true || firstUnreadKey != null && row.key === firstUnreadKey, checkpoints);
 }
 function roomProgressKey(row) {
   const id = row.transcriptProgress?.id;
@@ -89986,7 +89986,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   let newShown = false;
   let prevBotRun = null;
   const seenKeys = /* @__PURE__ */ new Map();
-  const localFolding = useProgressFolding(suppliedFolding === void 0 && rows2.some((row) => row.transcriptProgress !== void 0));
+  const localFolding = useProgressFolding(suppliedFolding === void 0 && rows2.some((row) => row.transcriptProgress !== void 0), sessionId);
   const progressFolding2 = suppliedFolding === void 0 ? localFolding : suppliedFolding;
   const displayed = (0, import_react76.useMemo)(() => progressFolding2?.foldRoomProgress(
     rows2,

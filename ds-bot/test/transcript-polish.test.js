@@ -204,6 +204,11 @@ test('Bot DM folds only text followed by work in a completed turn', () => {
   const withThinking = [steps[0], thinking, ...steps.slice(2)]
   assert.equal(foldBotProgress(withThinking, withWork)[0].endTime, 2000)
   assert.deepEqual(foldBotProgress(withThinking, withWork, null, true).map(r => r.key), split.map(r => r.key))
+  for (const detail of [{ reasoning: 'Checking the file.' }, { activity: ['Reading'] }]) {
+    const mixed = [{ ...stepText, ...detail }, final]
+    assert.equal(foldBotProgress(mixed, events)[0].kind, 'progress-group')
+    assert.equal(foldBotProgress(mixed, events, null, true), mixed, 'keep explicitly requested details visible')
+  }
   for (const boundary of [{ kind: 'answer' }, { kind: 'deliverables' }, cardLeadIn,
     { kind: 'tool', turn: 1, step: 3, block: { name: 'ask_user' } }]) {
     const separated = foldBotProgress([stepText, boundary, independent, final], withWork)

@@ -1581,7 +1581,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  const localFolding = useProgressFolding(suppliedFolding === undefined && rows.some(row => row.transcriptProgress !== undefined))
+  const localFolding = useProgressFolding(suppliedFolding === undefined && rows.some(row => row.transcriptProgress !== undefined), sessionId)
   const progressFolding = suppliedFolding === undefined ? localFolding : suppliedFolding
   const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey,
     row => unseenSince(visit, row.time)) ?? rows, [rows, progressFolding, visit?.seen, visit?.entered])

@@ -103,7 +103,7 @@ export function foldBotProgress(rows, events, firstUnreadKey, showThinking = fal
     }
   }
   return foldProgress(rows, row => (
-    row.kind === 'assistant' && row.texts?.length > 0 && eligibleText.has(row.seq)
+    row.kind === 'assistant' && row.texts?.length > 0 && eligibleText.has(row.seq) && !checkpoints.has(row)
     && !row.texts.some(hasLink)
     && row.seq < lastReply.get(row.turn)?.seq
     && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null

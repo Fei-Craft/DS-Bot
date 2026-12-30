@@ -2413,14 +2413,14 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    // Expanded progress groups measure their assistant rows under the group key.
+    // A thinking-only row can split or merge a group without changing its first item's key.
     const keep = measuredHeightsRef.current.map
     const hasThinking = row => row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)
     for (const row of [...rowParts.committed, ...rowParts.live]) {
       if (hasThinking(row)) keep.delete(row.key)
     }
     for (const row of displayCommitted) {
-      if (row.kind === 'progress-group' && row.items.some(hasThinking)) keep.delete(row.key)
+      if (row.kind === 'progress-group') keep.delete(row.key)
     }
     measuredHeightsRef.current.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()

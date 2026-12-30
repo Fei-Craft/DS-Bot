@@ -1282,7 +1282,10 @@ test('a cold earlier page waits for group posts before reporting its final heigh
   gate.match = /transcript-grouping/
   gate.mode = 'hold'
   const earlier = {
-    items: [{ kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 1, time: 1699990000000, text: 'Earlier group reply' }],
+    items: [
+      { kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 1, time: 1699990000000, text: 'Earlier step', transcriptProgress: { id: 'work', phase: 'step' } },
+      { kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 2, time: 1699990001000, text: 'Earlier group reply', transcriptProgress: { id: 'work', phase: 'complete' } },
+    ],
     cursor: null, btw: [], startedAt: 1699990000000,
   }
   await openChat(page, 'cold-post', false, { parts: ['part-0'], earlier })
@@ -1291,11 +1294,20 @@ test('a cold earlier page waits for group posts before reporting its final heigh
   await position(page)
   assert.ok(gate.held.length > 0)
   assert.equal(await page.locator('.bt-earlier').getAttribute('aria-busy'), 'true')
+  await page.locator('.bt-earlier').evaluate(feed => {
+    const observer = new MutationObserver(() => {
+      if (feed.getAttribute('aria-busy') !== 'false') return
+      window.foldedAtFirstLayout = !!feed.querySelector('.bt-event-group-toggle')
+      observer.disconnect()
+    })
+    observer.observe(feed, { attributes: true, attributeFilter: ['aria-busy'] })
+  })
   gate.mode = 'allow'
   for (const route of gate.held.splice(0)) {
     await route.fulfill({ body: files.get(new URL(route.request().url()).pathname), contentType: 'text/javascript' })
   }
   await page.waitForSelector('.bt-earlier[aria-busy="false"]')
+  assert.equal(await page.evaluate(() => window.foldedAtFirstLayout), true)
   assert.match(await page.locator('.bt-earlier').innerText(), /Earlier group reply/)
 })
 
