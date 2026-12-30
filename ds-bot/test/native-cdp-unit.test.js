@@ -2680,3 +2680,104 @@ test('R16 regression: attachPage reuses same-sessionId autoAttach record without
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('R17 regression: resolver rebinds cached refs after root reattach, OOPIF documentUpdated invalidates nested subframes, dialogClosed checks sessionId, and ledger stages atomically', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r17-'))
+  try {
+    // 1. P1 + P2 #2 + P2 #3: Root reattach ref sessionId rebind, OOPIF nested subframe documentUpdated invalidation,
+    // and Page.javascriptDialogClosed sessionId matching.
+    let attachSeq = 0
+    const tr = new EventEmitter()
+    tr.closed = false
+    tr.isSessionFresh = () => true
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = () => {}
+    tr.send = async (method, params, opts) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-r17', type: 'page', url: 'https://r17.test/' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: `s-root-${++attachSeq}` }
+      if (method === 'Page.getFrameTree') {
+        if (opts?.sessionId === 's-oopif') {
+          return { frameTree: { frame: { id: 'f-oopif', loaderId: 'Lo', url: 'https://cross.test/' }, childFrames: [] } }
+        }
+        return {
+          frameTree: {
+            frame: { id: 'f-main', loaderId: 'Lm', url: 'https://r17.test/' },
+            childFrames: [
+              { frame: { id: 'f-same', parentId: 'f-main', loaderId: 'Ls', url: 'https://r17.test/sub' } },
+            ],
+          },
+        }
+      }
+      return {}
+    }
+    const gw = new CdpGateway(tr)
+    await gw.attachPage('t-r17', { url: 'https://r17.test/' })
+    tr.emit('event', {
+      method: 'Target.attachedToTarget',
+      sessionId: 's-root-1',
+      params: { sessionId: 's-oopif', targetInfo: { targetId: 'f-oopif', type: 'iframe', url: 'https://cross.test/' }, waitingForDebugger: false },
+    })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    tr.emit('event', {
+      method: 'Page.frameNavigated',
+      sessionId: 's-oopif',
+      params: { frame: { id: 'f-oopif-sub', parentId: 'f-oopif', loaderId: 'Lsub', url: 'https://cross.test/inner' } },
+    })
+
+    const cdpCtx = createCdpContext({ gateway: gw, botId: 'r17-bot', ledgerDir: dir, browserInstanceId: 'inst-r17' })
+    await cdpCtx.initializeLedger()
+
+    // Register refs across main, same-origin subframe, OOPIF root, and nested OOPIF subframe.
+    cdpCtx.refRegistry.replace('t-r17', [
+      { backendNodeId: 11, frameId: 'f-main', sessionId: 's-root-1', documentId: 'doc-m', frameProvenance: 'main', role: 'button', name: 'Main' },
+      { backendNodeId: 12, frameId: 'f-same', sessionId: 's-root-1', documentId: 'doc-s', frameProvenance: 'same-origin', role: 'button', name: 'Sub' },
+      { backendNodeId: 13, frameId: 'f-oopif', sessionId: 's-oopif', documentId: 'doc-o', frameProvenance: 'oopif', role: 'button', name: 'Cross' },
+      { backendNodeId: 14, frameId: 'f-oopif-sub', sessionId: 's-oopif', documentId: 'doc-os', frameProvenance: 'same-origin', role: 'button', name: 'CrossSub' },
+    ])
+
+    // P2 #2: DOM.documentUpdated on s-oopif must invalidate BOTH f-oopif (e3) AND nested f-oopif-sub (e4), keeping e1/e2 intact.
+    tr.emit('event', { method: 'DOM.documentUpdated', sessionId: 's-oopif', params: {} })
+    assert.equal(cdpCtx.refRegistry.hasActive('t-r17', 'e1'), true)
+    assert.equal(cdpCtx.refRegistry.hasActive('t-r17', 'e2'), true)
+    assert.equal(cdpCtx.refRegistry.hasActive('t-r17', 'e3'), false, 'OOPIF root ref must be invalidated on OOPIF documentUpdated')
+    assert.equal(cdpCtx.refRegistry.hasActive('t-r17', 'e4'), false, 'nested OOPIF subframe ref must be invalidated on OOPIF documentUpdated')
+
+    // P2 #3: Stale Page.javascriptDialogClosed from another session (s-oopif) must NOT clear open dialog on s-root-1.
+    tr.emit('event', {
+      method: 'Page.javascriptDialogOpening',
+      sessionId: 's-root-1',
+      params: { type: 'confirm', message: 'Confirm?', url: 'https://r17.test/' },
+    })
+    assert.ok(gw.getOpenDialog('t-r17'))
+    tr.emit('event', { method: 'Page.javascriptDialogClosed', sessionId: 's-oopif', params: { result: false } })
+    assert.ok(gw.getOpenDialog('t-r17'), 'dialogClosed from unrelated session must not clear active dialog')
+    tr.emit('event', { method: 'Page.javascriptDialogClosed', sessionId: 's-root-1', params: { result: true } })
+    assert.equal(gw.getOpenDialog('t-r17'), null, 'dialogClosed from owning session must clear active dialog')
+
+    // P1: Transient root detach + reattach moves root sessionId s-root-1 -> s-root-2;
+    // resolver.resolve() must rebind live main & same-origin refs to s-root-2 and fail detached OOPIF ref with STALE_REF.
+    cdpCtx.refRegistry.merge('t-r17', [
+      { backendNodeId: 15, frameId: 'f-oopif', sessionId: 's-oopif', documentId: 'doc-o2', frameProvenance: 'oopif', role: 'button', name: 'Cross2' },
+    ])
+    tr.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-root-1', targetId: 't-r17' } })
+    const rMain = await cdpCtx.resolver.resolve('t-r17', 'e1')
+    const rSame = await cdpCtx.resolver.resolve('t-r17', 'e2')
+    assert.equal(rMain.sessionId, 's-root-2', 'main-frame ref must rebind to live reattached root session s-root-2')
+    assert.equal(rSame.sessionId, 's-root-2', 'same-origin subframe ref must rebind to live reattached root session s-root-2')
+    await assert.rejects(
+      () => cdpCtx.resolver.resolve('t-r17', 'e5'),
+      err => err?.code === BROWSER_ERROR_CODES.STALE_REF && err?.retryability === 'permanent',
+      'detached OOPIF ref must throw permanent DSB_BROWSER_STALE_REF rather than dispatching to dead session',
+    )
+
+    // 2. P2 #1: Atomic hard-link ledger commit leaves zero stray .tmp files on disk.
+    const { readdirSync } = await import('node:fs')
+    const ledger = new PageLedgerStore({ dir, botId: 'r17-atomic', browserInstanceId: 'inst-atomic' })
+    await ledger.syncTargets([{ targetId: 't-a', url: 'https://a.test/', openedBy: 'agent', createdInTask: true }])
+    await ledger.flush()
+    const files = readdirSync(dir)
+    assert.equal(files.some(f => f.endsWith('.tmp')), false, `ledger must leave zero .tmp files, found: ${files.join(', ')}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

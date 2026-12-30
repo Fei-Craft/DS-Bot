@@ -1190,6 +1190,12 @@ export class CdpContext extends EventEmitter {
       if (rec && sessionId && sessionId !== rec.sessionId) {
         const child = rec.childSessions.get(sessionId)
         if (child?.frameId) this.#refRegistry.invalidateFrame(targetId, child.frameId)
+        for (const [fid, frameInfo] of rec.frames.entries()) {
+          if (frameInfo?.sessionId === sessionId) {
+            this.#refRegistry.invalidateFrame(targetId, fid)
+          }
+        }
+        this.#refRegistry.invalidateSession(targetId, sessionId)
         return
       }
       this.#refRegistry.invalidateChangedDocuments(targetId, new Set())

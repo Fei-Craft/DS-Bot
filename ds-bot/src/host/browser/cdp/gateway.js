@@ -954,8 +954,11 @@ export class CdpGateway extends EventEmitter {
     if (method === 'Page.javascriptDialogClosed') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
       if (targetId) {
-        this.#openDialogs.delete(targetId)
-        this.emit('dialogClosed', { targetId, result: Boolean(params?.result), userInput: params?.userInput ?? '' })
+        const openDlg = this.#openDialogs.get(targetId)
+        if (openDlg && openDlg.sessionId === sessionId) {
+          this.#openDialogs.delete(targetId)
+          this.emit('dialogClosed', { targetId, result: Boolean(params?.result), userInput: params?.userInput ?? '' })
+        }
       }
       return
     }

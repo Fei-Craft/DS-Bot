@@ -207,8 +207,46 @@ export class ElementResolver {
 
     if (spec.kind === 'ref') {
       const entry = this.#refRegistry.resolve(targetId, spec.ref.canonical)
-      // Verify backendNodeId is still resolvable in its session before returning.
-      const sessionId = entry.sessionId ?? record.sessionId
+      // Rebind cached sessionId against currently live gateway sessions so a transient root detach
+      // or >60s idle reattach (S1 -> S2) never dispatches cached refs onto a dead sessionId, while
+      // refs from detached OOPIFs / detached OOPIF subframes fail permanently with STALE_REF.
+      let sessionId = null
+      if (!entry.sessionId || entry.sessionId === record.sessionId || record.childSessions.has(entry.sessionId)) {
+        sessionId = entry.sessionId ?? record.sessionId
+      } else if (entry.frameProvenance === 'oopif') {
+        for (const child of record.childSessions.values()) {
+          if (child.frameId === entry.frameId || child.targetId === entry.frameId) {
+            sessionId = child.sessionId
+            break
+          }
+        }
+        if (!sessionId) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.STALE_REF,
+            `No element ${entry.canonical}. Take a new snapshot; refs change when the page changes.`,
+            { retryability: 'permanent', details: { ref: entry.canonical, reason: 'session-detached', frameId: entry.frameId } },
+          )
+        }
+      } else {
+        const frameInfo = entry.frameId ? record.frames?.get?.(entry.frameId) : null
+        if (frameInfo?.sessionId && (frameInfo.sessionId === record.sessionId || record.childSessions.has(frameInfo.sessionId))) {
+          sessionId = frameInfo.sessionId
+        } else if (
+          entry.frameProvenance === 'main'
+          || !entry.frameId
+          || entry.frameId === record.mainFrameId
+          || frameInfo
+          || !record.frames?.size
+        ) {
+          sessionId = record.sessionId
+        } else {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.STALE_REF,
+            `No element ${entry.canonical}. Take a new snapshot; refs change when the page changes.`,
+            { retryability: 'permanent', details: { ref: entry.canonical, reason: 'frame-detached', frameId: entry.frameId } },
+          )
+        }
+      }
       return {
         targetId,
         sessionId,

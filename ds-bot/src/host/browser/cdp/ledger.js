@@ -2,7 +2,8 @@
 // and Windows transient file-lock backoff. Keeps stable p1/p2 labels across
 // independent browser_exec rounds and guarantees finish({ keep: false }) only
 // closes tabs created during the current task.
-import { mkdir, readdir, readFile, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { link, mkdir, readdir, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeFileFlushed } from '../../files.js'
 
@@ -11,6 +12,7 @@ const LOCK_MAX_RETRIES = 10
 const LOCK_BASE_DELAY_MS = 20
 const LOCK_MAX_DELAY_MS = 250
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const HARDLINK_UNSUPPORTED_CODES = new Set(['EXDEV', 'ENOTSUP', 'ENOSYS', 'EOPNOTSUPP'])
 
 function sleep(ms) {
   return new Promise(resolve => {
@@ -155,22 +157,50 @@ export class PageLedgerStore {
 
         let wrote = false
         let conflicted = false
-        for (let lockAttempt = 0; lockAttempt <= LOCK_MAX_RETRIES; lockAttempt += 1) {
-          try {
-            await writeFileFlushed(targetPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-            wrote = true
-            break
-          } catch (error) {
-            if (error?.code === 'EEXIST') {
-              conflicted = true
+        // Stage full JSON in a private sibling temp file and atomically publish via hard link
+        // so cross-process readers can never observe partial JSON while EEXIST still enforces
+        // optimistic-lock conflict detection.
+        const tmpPath = join(this.#dir, `${this.#prefix}${nextSeq}.${process.pid}.${randomUUID()}.tmp`)
+        let staged = false
+        try {
+          await writeFileFlushed(tmpPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+          staged = true
+          for (let lockAttempt = 0; lockAttempt <= LOCK_MAX_RETRIES; lockAttempt += 1) {
+            try {
+              await link(tmpPath, targetPath)
+              wrote = true
               break
+            } catch (error) {
+              if (error?.code === 'EEXIST') {
+                conflicted = true
+                break
+              }
+              if (HARDLINK_UNSUPPORTED_CODES.has(error?.code)) {
+                try {
+                  await writeFileFlushed(targetPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+                  wrote = true
+                  break
+                } catch (fallbackErr) {
+                  if (fallbackErr?.code === 'EEXIST') {
+                    conflicted = true
+                    break
+                  }
+                  if (TRANSIENT_FS_CODES.has(fallbackErr?.code) && lockAttempt < LOCK_MAX_RETRIES) {
+                    await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** lockAttempt)))
+                    continue
+                  }
+                  throw fallbackErr
+                }
+              }
+              if (TRANSIENT_FS_CODES.has(error?.code) && lockAttempt < LOCK_MAX_RETRIES) {
+                await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** lockAttempt)))
+                continue
+              }
+              throw error
             }
-            if (TRANSIENT_FS_CODES.has(error?.code) && lockAttempt < LOCK_MAX_RETRIES) {
-              await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** lockAttempt)))
-              continue
-            }
-            throw error
           }
+        } finally {
+          if (staged) await unlink(tmpPath).catch(() => {})
         }
 
         if (conflicted) continue

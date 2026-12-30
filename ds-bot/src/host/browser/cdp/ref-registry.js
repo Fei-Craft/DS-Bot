@@ -290,6 +290,42 @@ export class PageRefRegistry {
   }
 
   /**
+   * Invalidate all active refs associated with a specific CDP sessionId (e.g. OOPIF
+   * DOM.documentUpdated invalidating both the OOPIF root and nested same-origin subframes).
+   */
+  invalidateSession(targetId, sessionId) {
+    const state = this.#targets.get(targetId)
+    if (!state || !sessionId) return 0
+    const now = Date.now()
+    let count = 0
+    const invalidatedIdentities = new Set()
+    for (const [canonical, entry] of Array.from(state.active)) {
+      if (entry.sessionId === sessionId) {
+        state.active.delete(canonical)
+        if (entry.identity) {
+          invalidatedIdentities.add(entry.identity)
+          if (state.byIdentity.get(entry.identity) === canonical) {
+            state.byIdentity.delete(entry.identity)
+          }
+        }
+        state.invalidated.set(canonical, {
+          reason: 'document-changed',
+          documentId: entry.documentId ?? '',
+          role: entry.role ?? '',
+          name: entry.name ?? '',
+          ts: now,
+        })
+        count += 1
+      }
+    }
+    capMapOldest(state.invalidated, MAX_INVALIDATED_TOMBSTONES)
+    if (this.#pendingDelete?.targetId === targetId && invalidatedIdentities.has(this.#pendingDelete.nodeIdentity)) {
+      this.#pendingDelete = null
+    }
+    return count
+  }
+
+  /**
    * Resolve a ref token for `targetId`. Never falls back to fuzzy matching.
    * Throws `DSB_BROWSER_STALE_REF` (permanent) when tombstoned or unknown.
    */
