@@ -19,7 +19,7 @@ function abortError() {
 export function createSecretResolver({ registry }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
-  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }>} */
+  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> } }>} */
   const inflight = new Map()
   /** @type {Map<string, Promise<void>>} */
   const groupLocks = new Map()
@@ -38,6 +38,11 @@ export function createSecretResolver({ registry }) {
   )
   const clearInflight = (item) => {
     if (inflight.get(item.key) === item.entry) inflight.delete(item.key)
+  }
+  const clearBatchInflight = (batch) => {
+    for (const item of batch.entries) {
+      clearInflight(item)
+    }
   }
 
   function getCached(providerId, config, reference) {
@@ -116,7 +121,7 @@ export function createSecretResolver({ registry }) {
     const waits = []
     const attachedBatches = new Set()
     const waiterToken = {}
-    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }, resolve: Function }> }>} */
+    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> } }, resolve: Function }> }>} */
     const freshGroups = new Map()
 
     const attachBatch = (batch) => {
@@ -127,7 +132,7 @@ export function createSecretResolver({ registry }) {
 
     for (const item of missed) {
       const existing = inflight.get(item.key)
-      if (existing !== undefined) {
+      if (existing !== undefined && !existing.batch.controller.signal.aborted) {
         attachBatch(existing.batch)
         waits.push(existing.promise.then(res => results.set(item.reference, res)))
         continue
@@ -135,7 +140,7 @@ export function createSecretResolver({ registry }) {
       const groupKey = `${item.providerId}\0${item.configKey}`
       let group = freshGroups.get(groupKey)
       if (group === undefined) {
-        const batch = { controller: new AbortController(), waiters: new Set(), settled: false }
+        const batch = { controller: new AbortController(), waiters: new Set(), settled: false, entries: [] }
         group = {
           providerId: item.providerId,
           config: item.config,
@@ -153,6 +158,7 @@ export function createSecretResolver({ registry }) {
       const promise = new Promise(resolveItem => { done = resolveItem })
       const entry = { promise, batch: group.batch }
       inflight.set(item.key, entry)
+      group.batch.entries.push({ key: item.key, entry })
       group.items.set(item.key, {
         reference: item.reference,
         key: item.key,
@@ -260,6 +266,7 @@ export function createSecretResolver({ registry }) {
       for (const batch of attachedBatches) {
         batch.waiters.delete(waiterToken)
         if (propagateAbort && !batch.settled && batch.waiters.size === 0) {
+          clearBatchInflight(batch)
           batch.controller.abort()
         }
       }
