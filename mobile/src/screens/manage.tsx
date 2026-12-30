@@ -1176,13 +1176,15 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   const readOnly = Boolean(team?.readOnly)
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<{ botId: string; message: string } | null>(null)
+  const [actionError, setActionError] = useState<{ scope: string; message: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const pollerRef = useRef<ChainedPoller | null>(null)
   const mountedRef = useRef(true)
   const fetchSeqRef = useRef(0)
   const actionSeqRef = useRef(0)
+  const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
+  const actionScope = `${bot.id}:${hold?.callId ?? ''}`
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
@@ -1190,8 +1192,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   useEffect(() => {
     actionSeqRef.current += 1
     setActionError(null)
-  }, [bot.id])
-  const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
+  }, [actionScope])
   useEffect(() => {
     let cancelled = false
     const poller = startChainedPoll({
@@ -1223,11 +1224,11 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
     pollerRef.current?.setActive(active, { immediate: true })
   }, [active, call, bot.id])
   const disabled = busy || readOnly
-  const visibleActionError = actionError?.botId === bot.id ? actionError.message : null
+  const visibleActionError = actionError?.scope === actionScope ? actionError.message : null
   const act = (endpoint: string, payload: Record<string, unknown>) => {
     if (busyRef.current || readOnly) return
     const seq = ++actionSeqRef.current
-    const requestBotId = bot.id
+    const requestScope = actionScope
     busyRef.current = true
     setBusy(true)
     setActionError(null)
@@ -1236,7 +1237,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
         if (!mountedRef.current || actionSeqRef.current !== seq) return
         const err = failure as { code?: string; message?: string }
         if (err?.code === 'unlock/canceled') return
-        setActionError({ botId: requestBotId, message: err?.message ? err.message : String(failure) })
+        setActionError({ scope: requestScope, message: err?.message ? err.message : String(failure) })
       })
       .finally(() => {
         busyRef.current = false

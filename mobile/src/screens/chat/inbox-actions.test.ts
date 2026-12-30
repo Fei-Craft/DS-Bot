@@ -467,7 +467,7 @@ function mountQuestion(options: {
     if (renderOpts?.flushEffects !== false) runner.flushEffects()
     return tree
   }
-  return { render, drafts, flushEffects: runner.flushEffects, replayEffects: runner.replayEffects, unmount: runner.unmount }
+  return { render, drafts, flushEffects: runner.flushEffects, replayEffects: runner.replayEffects, unmount: runner.unmount, getPostUnmountSetStateCalls: runner.getPostUnmountSetStateCalls }
 }
 
 function mountNeedsYou(options: {
@@ -1187,11 +1187,12 @@ test('BotBrowser enforces team.readOnly on action buttons and surfaces non-cance
   assert.match(botBrowser, /if \(busyRef\.current \|\| readOnly\) return/)
   assert.doesNotMatch(botBrowser, /\.catch\(\(\) => \{\}\)/)
   assert.match(botBrowser, /err\?\.code === 'unlock\/canceled'/)
-  assert.match(botBrowser, /useEffect\(\(\) => \{\s*actionSeqRef\.current \+= 1\s*setActionError\(null\)\s*\}, \[bot\.id\]\)/)
+  assert.match(botBrowser, /const actionScope = `\$\{bot\.id\}:\$\{hold\?\.callId \?\? ''\}`/)
+  assert.match(botBrowser, /useEffect\(\(\) => \{\s*actionSeqRef\.current \+= 1\s*setActionError\(null\)\s*\}, \[actionScope\]\)/)
   assert.match(botBrowser, /const seq = \+\+actionSeqRef\.current/)
   assert.match(botBrowser, /actionSeqRef\.current !== seq/)
   assert.match(botBrowser, /if \(actionSeqRef\.current === seq\) pollerRef\.current\?\.trigger\(\)/)
-  assert.match(botBrowser, /const visibleActionError = actionError\?\.botId === bot\.id \? actionError\.message : null/)
+  assert.match(botBrowser, /const visibleActionError = actionError\?\.scope === actionScope \? actionError\.message : null/)
   assert.match(botBrowser, /accessibilityRole="alert"[^>]*>\{visibleActionError\}/)
   for (const label of ['Done', 'Skip', 'Give back', 'Take over', 'Stop']) {
     assert.match(
@@ -1824,4 +1825,67 @@ test('BlockedBody and FailureBody disable Pick another model in readOnly mode an
   assert.match(modelMenuSrc, /const readOnly = bot !== undefined && Boolean\(team\?\.readOnly\)/)
   assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| savingLockRef\.current\)/)
   assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| pending === null \|\| savingLockRef\.current\) return/)
+})
+
+test('QuestionBody.send guards in-flight double-tap and mountedRef prevents post-unmount setState', async () => {
+  // 1. QuestionBody.send in-flight double-tap guard (Submit twice + Dismiss while send is pending).
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let releaseSend!: () => void
+  const mounted = mountQuestion({
+    question: { id: 'q-send', question: 'Pick one', multiSelect: true, options: [{ label: 'A' }] },
+    sessionId: 's-send',
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      await new Promise<void>(resolve => { releaseSend = resolve })
+    },
+  })
+  try {
+    const tree = mounted.render()
+    const submitBtn = findNodes(tree, n => n.type === 'DeepViewButton' && n.props?.label === 'Submit')[0]
+    const dismissBtn = findNodes(tree, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+    assert.ok(submitBtn && dismissBtn)
+
+    submitBtn.props.onPress()
+    submitBtn.props.onPress()
+    dismissBtn.props.onPress()
+    assert.equal(calls.length, 1, 'QuestionBody.send must block second in-flight click and concurrent dismiss')
+    assert.equal(calls[0].endpoint, 'answer-question')
+
+    releaseSend()
+    await new Promise(resolve => setTimeout(resolve, 10))
+  } finally {
+    mounted.unmount()
+  }
+
+  // 2. Unmounting mid-request skips all setState calls via mountedRef for both resolve and reject.
+  for (const action of ['send', 'dismiss'] as const) {
+    for (const outcome of ['resolve', 'reject'] as const) {
+      let settle!: () => void
+      const q = mountQuestion({
+        question: { id: `q-${action}-${outcome}`, question: 'Unmount?', multiSelect: true, options: [{ label: 'A' }] },
+        sessionId: 's-unmount',
+        call: () => new Promise<void>((resolve, reject) => {
+          settle = () => {
+            if (outcome === 'resolve') resolve()
+            else reject(new Error('Host offline'))
+          }
+        }),
+      })
+      const tree = q.render()
+      const btn = findNodes(
+        tree,
+        n => n.type === 'DeepViewButton' && n.props?.label === (action === 'send' ? 'Submit' : 'Dismiss'),
+      )[0]
+      assert.ok(btn)
+      btn.props.onPress()
+      q.unmount()
+      settle()
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(
+        q.getPostUnmountSetStateCalls(),
+        0,
+        `QuestionBody.${action} (${outcome}) must not call setState after unmount`,
+      )
+    }
+  }
 })
