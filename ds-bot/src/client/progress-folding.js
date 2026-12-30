@@ -94,6 +94,7 @@ export function foldBotProgress(rows, events, firstUnreadKey, showThinking = fal
   const checkpoints = new Set()
   for (const row of rows) {
     if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row)
+    if (row.kind === 'event' || row.kind === 'event-group') checkpoints.add(row)
     if (showThinking && row.kind === 'assistant' && (row.reasoning || row.activity?.length)) checkpoints.add(row)
     for (const item of row.kind === 'event-group' ? row.items : [row]) {
       if (item.kind !== 'tool') continue

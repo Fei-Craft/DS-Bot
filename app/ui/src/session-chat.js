@@ -27,6 +27,7 @@ import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { isCua, walkCalls } from '../../../ds-bot/src/client/transcript-compaction.js'
+import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
@@ -1733,7 +1734,7 @@ function renderTranscriptRows(props) {
             firstUnreadKey: null,
           })
           const group = { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }
-          if (row.kind === 'progress-group') return h(progressFolding.EventGroup, {
+          if (row.kind === 'progress-group') return h(EventGroup, {
             ...group,
             progress: { bot },
             dataAttrs: { 'data-bt-row-key': rowKey, 'data-bt-row-session': sessionId },
