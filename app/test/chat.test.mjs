@@ -396,7 +396,7 @@ test('the inline quote-note editor uses the row focus ring instead of a textarea
 test('Composer Send and Stop have enabled-only press feedback without scale under reduced motion', () => {
   const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
   assert.match(appCss, /\.dsb-send,\.dsb-stop\{[^}]*transition:[^}]*var\(--bt-tap-scale-transition,scale \.15s ease\)/)
-  assert.match(appCss, /\.dsb-send:not\(:disabled\):active,\.dsb-stop:not\(:disabled\):active\{scale:\.9\}/)
+  assert.match(appCss, /\.dsb-send:not\(:disabled\):active,\.dsb-stop:not\(:disabled\):active\{scale:var\(--bt-press-icon,\.9\)\}/)
   assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{\.dsb-send:not\(:disabled\):active,\.dsb-stop:not\(:disabled\):active\{scale:none;opacity:\.8\}\}/)
   assert.match(appCss, /body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\],\[data-bt-motion=quiet\]\) :is\(\.dsb-send,\.dsb-stop\)\{transition:none\}/)
   assert.match(appCss, /body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\],\[data-bt-motion=quiet\]\) :is\(\.dsb-send,\.dsb-stop\):not\(:disabled\):active\{scale:none;opacity:\.8\}/)

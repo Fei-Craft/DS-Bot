@@ -1179,10 +1179,19 @@ function stableChatRowBaseKey(row) {
     case 'bot': return `${seg}bot:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     case 'relay': return `${seg}relay:${safeKeyPart(row.reply?.botId)}:${safeKeyPart(row.reply?.kind)}:${safeKeyPart(row.time) || safeKeyPart(row.reply?.time)}`
     case 'event': return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.botId) || safeKeyPart(row.roomId)}:${safeKeyPart(row.time)}`
-    case 'progress-group': return row.key
     case 'event-group': return `${seg}event-group:${stableChatRowBaseKey(row.items?.[0])}`
     case 'user': return `${seg}user:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     default: return `${seg}${kind}:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
+  }
+}
+
+function createChatRowKeyer() {
+  const seen = new Map()
+  return row => {
+    const base = stableChatRowBaseKey(row)
+    const count = seen.get(base) ?? 0
+    seen.set(base, count + 1)
+    return count === 0 ? base : `${base}#${count}`
   }
 }
 
@@ -1580,10 +1589,10 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let before
   let newShown = false
   let prevBotRun = null
-  const seenKeys = new Map()
   const localFolding = useProgressFolding(suppliedFolding === undefined && rows.some(row => row.transcriptProgress !== undefined), sessionId)
   const progressFolding = suppliedFolding === undefined ? localFolding : suppliedFolding
-  const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey,
+  // Resolve duplicate disclosure keys before scroll restoration and rendering share them.
+  const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, createChatRowKeyer(),
     row => unseenSince(visit, row.time)) ?? rows, [rows, progressFolding, visit?.seen, visit?.entered])
   useLayoutEffect(() => {
     if (!resolveAnchorRef || !progressFolding) return
@@ -1593,12 +1602,10 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       if (resolveAnchorRef.current === resolve) resolveAnchorRef.current = null
     }
   }, [resolveAnchorRef, progressFolding, displayed, sessionId])
+  const rowKey = createChatRowKeyer()
   return displayed.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
-    const baseKey = stableChatRowBaseKey(row)
-    const count = seenKeys.get(baseKey) ?? 0
-    seenKeys.set(baseKey, count + 1)
-    const key = count === 0 ? baseKey : `${baseKey}#${count}`
+    const key = row.kind === 'progress-group' ? row.key : rowKey(row)
     // A part's first entry shows its time under the part's line, as a chat's first one does.
     if (row.kind === 'divider') {
       before = undefined
