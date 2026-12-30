@@ -562,6 +562,8 @@ export function install(rt) {
     rt.logRoom?.(room, { who: 'DS Bot', kind: 'notice', reason: 'goal', ...reply })
   }
 
+  const isLiveRoom = room => room !== undefined && (typeof rt.roomOf !== 'function' || rt.roomOf(room.id) === room)
+
   // A goal message into the room's own Session, which relays it as a new round:
   // the user's draft request, a resume after the user continues, or an idle nudge.
   async function queueGoalRelay(room, goal, text, senderName = 'You', origin, { stopGen: capturedStopGen, goalId: capturedGoalId } = {}) {
@@ -569,10 +571,11 @@ export function install(rt) {
     const stopGen = Number.isInteger(capturedStopGen) ? capturedStopGen : (rt.roomStopGenOf?.(room.id) ?? 0)
     const goalId = capturedGoalId ?? room.goal?.id
     const isStaleGoalRelay = () => (
-      goal !== 'draft'
-      && ((rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
-        || room.goal?.id !== goalId
-        || room.goal?.status !== 'active')
+      !isLiveRoom(room)
+      || (goal !== 'draft'
+        && ((rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
+          || room.goal?.id !== goalId
+          || room.goal?.status !== 'active'))
     )
     if (isStaleGoalRelay()) return
     if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
@@ -602,11 +605,12 @@ export function install(rt) {
   // in a room where nobody else was told anything.
   function notifyMainGoalOutcome(room, goal, { by, fromOwnChat = false, skip = false, parked = false } = {}) {
     if (skip) return
+    if (!isLiveRoom(room)) return
     if (!parked && goal.status !== 'complete' && goal.status !== 'stopped') return
     // A parked report waits on an await before it is sent, so the state it describes can move
     // out from under it: the user speaks, the goal is resumed, cleared or deleted. Only report
     // a park that is still a park.
-    if (parked && !(goal.status === 'active' && goal.idle === true && rt.roomOf?.(room.id) === room && room.goal === goal)) return
+    if (parked && !(goal.status === 'active' && goal.idle === true && room.goal === goal)) return
     const mainBotId = rt.state?.mainBotIds?.[0]
     if (mainBotId === undefined || rt.botOf(mainBotId) === undefined) return
     if (fromOwnChat && by === mainBotId) return
@@ -632,15 +636,22 @@ export function install(rt) {
   }
 
   const roomGoalQueues = new Map()
-  const withRoomGoalLock = (roomId, operation) => {
-    const prev = roomGoalQueues.get(roomId) ?? Promise.resolve()
-    const run = prev.then(() => operation())
-    const tail = run.catch(() => {})
+  // Async mutex per roomId. Runs uncontended operations synchronously into the
+  // caller's frame (and keeps full async stack traces when contended) while
+  // strictly serializing overlapping goal transactions on the same room.
+  const withRoomGoalLock = async (roomId, operation) => {
+    const prev = roomGoalQueues.get(roomId)
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const tail = prev === undefined ? gate : prev.then(() => gate)
     roomGoalQueues.set(roomId, tail)
-    void tail.finally(() => {
+    try {
+      if (prev !== undefined) await prev
+      return await operation()
+    } finally {
+      release()
       if (roomGoalQueues.get(roomId) === tail) roomGoalQueues.delete(roomId)
-    })
-    return run
+    }
   }
 
   const snapshotGoalState = (room) => ({
@@ -665,111 +676,213 @@ export function install(rt) {
     return shadow
   }
 
-  const STAGE_REFUSED = Symbol('goal-stage-refused')
+  const TX_STAGE_REFUSED = Symbol('goal-stage-refused')
+  const TX_STAGE_SUPERSEDED = Symbol('goal-stage-superseded')
+  const TX_CONFLICT_RETRY = Symbol('goal-conflict-retry')
+  const MAX_GOAL_TX_ATTEMPTS = 4
 
-  // Persist a goal mutation transactionally through store.js's stage/commit
-  // contract so uncommitted edits are never exposed to concurrent readers or
-  // coalesced saves, and failed saves never leak into room.goal/room.pastGoals.
-  // Minimal test doubles whose rt.save ignores stage/commit still commit cleanly
-  // after rt.save({ required: true, ... }) resolves while never mutating room on error.
+  // Structural fingerprint of every room field that affects goal invariants or
+  // can be mutated in place by unlocked synchronous helpers (`goalAdminCleared`,
+  // `goalUserStopped`, `goalMemberRemoved`, `goalTask*`, `goalUserMessage`,
+  // `updateRoom`, `deleteBot`) during `store.js`'s async writeFile window.
+  const goalTxFingerprint = (room) => JSON.stringify({
+    hasGoal: Object.hasOwn(room, 'goal'),
+    goal: room.goal,
+    hasPastGoals: Object.hasOwn(room, 'pastGoals'),
+    pastGoals: room.pastGoals,
+    admin: room.admin ?? null,
+    adminAlive: room.admin !== undefined && room.admin !== null && typeof rt.botOf === 'function'
+      ? rt.botOf(room.admin) !== undefined
+      : null,
+    members: Array.isArray(room.members) ? room.members : null,
+  })
+
+  // Persist a goal mutation transactionally through store.js's stage /
+  // beforeCommit / commit (`syncRename: true`) contract so:
+  // 1) uncommitted edits are never exposed to concurrent readers or coalesced saves,
+  // 2) failed saves never leak into room.goal / room.pastGoals,
+  // 3) unlocked synchronous mutators or room deletion/adopt() racing during the
+  //    async writeFile window abort `replaceFile` in `beforeCommit` with zero
+  //    disk overwrite and zero memory clobber (retrying boundedly against live
+  //    state when `abortIfStale` is false, or exiting cleanly when true).
+  // Minimal test doubles whose rt.save ignores stage/beforeCommit/commit still
+  // commit cleanly after rt.save({ required: true, ... }) resolves while never
+  // mutating room on error or stale/deleted room.
   async function commitGoalTransaction(room, mutate, { abortIfStale = false } = {}) {
-    const baseGoalRef = room.goal
-    const baseGoalId = baseGoalRef?.id
-    const baseRevision = baseGoalRef?.revision
-    const basePastRef = room.pastGoals
-    const basePastLen = Array.isArray(basePastRef) ? basePastRef.length : -1
-    const basePastTailId = basePastLen > 0 ? basePastRef[basePastLen - 1]?.id : undefined
-    const isStillBase = () => {
-      const curGoal = room.goal
-      const curPast = room.pastGoals
-      const curPastLen = Array.isArray(curPast) ? curPast.length : -1
-      const curPastTailId = curPastLen > 0 ? curPast[curPastLen - 1]?.id : undefined
-      return curGoal === baseGoalRef
-        && curGoal?.id === baseGoalId
-        && curGoal?.revision === baseRevision
-        && curPast === basePastRef
-        && curPastLen === basePastLen
-        && curPastTailId === basePastTailId
-    }
+    const maxAttempts = abortIfStale ? 1 : MAX_GOAL_TX_ATTEMPTS
 
-    const initialShadow = shadowRoomForGoal(room)
-    let currentOutcome = mutate(initialShadow)
-    if (currentOutcome?.error !== undefined || currentOutcome?.skip === true) {
-      return { outcome: currentOutcome, committed: false, superseded: false }
-    }
-    let nextSnap = snapshotGoalState(initialShadow)
-
-    const applyNext = () => {
-      if (nextSnap.hasGoal) room.goal = nextSnap.goal === undefined ? undefined : structuredClone(nextSnap.goal)
-      else delete room.goal
-      if (nextSnap.hasPastGoals) room.pastGoals = nextSnap.pastGoals === undefined ? undefined : structuredClone(nextSnap.pastGoals)
-      else delete room.pastGoals
-    }
-
-    let staged = false
-    let committed = false
-    let superseded = false
-    let stageRefusedOutcome
-    let activeRevert
-
-    const stage = () => {
-      if (!isStillBase()) {
-        if (abortIfStale) {
-          superseded = true
-          return undefined
-        }
-        const liveShadow = shadowRoomForGoal(room)
-        const recomputed = mutate(liveShadow)
-        if (recomputed?.error !== undefined || recomputed?.skip === true) {
-          stageRefusedOutcome = recomputed
-          throw Object.assign(new Error('goal mutation no longer applicable'), { [STAGE_REFUSED]: true })
-        }
-        currentOutcome = recomputed
-        nextSnap = snapshotGoalState(liveShadow)
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (!isLiveRoom(room)) {
+        return abortIfStale
+          ? { outcome: { skip: true }, committed: false, superseded: true }
+          : { outcome: { error: 'Unknown group chat' }, committed: false, superseded: false }
       }
-      if (staged) return activeRevert
-      const hadGoal = Object.hasOwn(room, 'goal')
-      const prevGoal = room.goal
-      const hadPastGoals = Object.hasOwn(room, 'pastGoals')
-      const prevPastGoals = room.pastGoals
-      staged = true
-      applyNext()
-      activeRevert = () => {
-        if (!staged) return
-        staged = false
-        activeRevert = undefined
-        if (hadGoal) room.goal = prevGoal
+      if (attempt > 0) {
+        const readOnly = rt.readOnly?.()
+        if (readOnly !== undefined) {
+          return { outcome: { error: readOnly, code: 'bot/read-only' }, committed: false, superseded: false }
+        }
+      }
+
+      const attemptGoalRef = room.goal
+      const attemptPastRef = room.pastGoals
+      const attemptFingerprint = goalTxFingerprint(room)
+      const initialShadow = shadowRoomForGoal(room)
+      let currentOutcome = mutate(initialShadow)
+      if (currentOutcome?.error !== undefined || currentOutcome?.skip === true) {
+        return { outcome: currentOutcome, committed: false, superseded: false }
+      }
+      let nextSnap = snapshotGoalState(initialShadow)
+
+      const applyNext = () => {
+        if (nextSnap.hasGoal) room.goal = nextSnap.goal === undefined ? undefined : structuredClone(nextSnap.goal)
         else delete room.goal
-        if (hadPastGoals) room.pastGoals = prevPastGoals
+        if (nextSnap.hasPastGoals) room.pastGoals = nextSnap.pastGoals === undefined ? undefined : structuredClone(nextSnap.pastGoals)
         else delete room.pastGoals
       }
-      return activeRevert
-    }
 
-    const commit = () => {
-      if (committed || superseded) return
-      if (abortIfStale && !isStillBase()) {
-        superseded = true
-        return
+      let staged = false
+      let stagedGoalRef = attemptGoalRef
+      let stagedPastRef = attemptPastRef
+      let stagedFingerprint = attemptFingerprint
+      let committed = false
+      let superseded = false
+      let conflict = false
+      let stageRefusedOutcome
+      let activeRevert
+
+      const matchesExpected = (goalRef, pastRef, fingerprint) => (
+        room.goal === goalRef
+        && room.pastGoals === pastRef
+        && goalTxFingerprint(room) === fingerprint
+      )
+
+      const stage = () => {
+        if (staged) return activeRevert
+        if (!isLiveRoom(room)) {
+          if (abortIfStale) {
+            superseded = true
+            throw Object.assign(new Error('goal room is no longer live'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+          }
+          stageRefusedOutcome = { error: 'Unknown group chat' }
+          throw Object.assign(new Error('goal room is no longer live'), { [TX_STAGE_REFUSED]: true, retryStage: true })
+        }
+        if (!matchesExpected(attemptGoalRef, attemptPastRef, attemptFingerprint)) {
+          if (abortIfStale) {
+            superseded = true
+            throw Object.assign(new Error('goal state superseded before stage'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+          }
+          const liveShadow = shadowRoomForGoal(room)
+          const recomputed = mutate(liveShadow)
+          if (recomputed?.error !== undefined || recomputed?.skip === true) {
+            stageRefusedOutcome = recomputed
+            throw Object.assign(new Error('goal mutation no longer applicable'), { [TX_STAGE_REFUSED]: true, retryStage: true })
+          }
+          currentOutcome = recomputed
+          nextSnap = snapshotGoalState(liveShadow)
+        }
+        stagedGoalRef = room.goal
+        stagedPastRef = room.pastGoals
+        stagedFingerprint = goalTxFingerprint(room)
+
+        const hadGoal = Object.hasOwn(room, 'goal')
+        const prevGoal = room.goal
+        const hadPastGoals = Object.hasOwn(room, 'pastGoals')
+        const prevPastGoals = room.pastGoals
+        staged = true
+        applyNext()
+        activeRevert = () => {
+          if (!staged) return
+          staged = false
+          activeRevert = undefined
+          if (hadGoal) room.goal = prevGoal
+          else delete room.goal
+          if (hadPastGoals) room.pastGoals = prevPastGoals
+          else delete room.pastGoals
+        }
+        return activeRevert
       }
-      committed = true
-      applyNext()
-    }
 
-    try {
-      await rt.save({ required: true, stage, commit, syncRename: true })
-    } catch (error) {
-      if (staged) activeRevert?.()
-      if (error?.[STAGE_REFUSED] === true) {
+      const beforeCommit = () => {
+        if (!isLiveRoom(room)) {
+          if (abortIfStale) {
+            superseded = true
+            throw Object.assign(new Error('goal room is no longer live before commit'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+          }
+          stageRefusedOutcome = { error: 'Unknown group chat' }
+          throw Object.assign(new Error('goal room is no longer live before commit'), { [TX_STAGE_REFUSED]: true, retryStage: true })
+        }
+        if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
+          if (abortIfStale) {
+            superseded = true
+            throw Object.assign(new Error('goal state superseded before commit'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+          }
+          conflict = true
+          throw Object.assign(new Error('goal state changed concurrently before commit'), { [TX_CONFLICT_RETRY]: true, retryStage: true })
+        }
+      }
+
+      const commit = () => {
+        if (committed || superseded || conflict) return
+        if (!isLiveRoom(room)) {
+          if (abortIfStale) {
+            superseded = true
+            return
+          }
+          stageRefusedOutcome = { error: 'Unknown group chat' }
+          return
+        }
+        if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
+          if (abortIfStale) {
+            superseded = true
+            return
+          }
+          conflict = true
+          return
+        }
+        committed = true
+        applyNext()
+      }
+
+      try {
+        await rt.save({ required: true, stage, beforeCommit, commit, syncRename: true })
+      } catch (error) {
+        if (staged) activeRevert?.()
+        if (error?.[TX_STAGE_SUPERSEDED] === true) {
+          return { outcome: { ...currentOutcome, goal: room.goal }, committed: false, superseded: true }
+        }
+        if (error?.[TX_STAGE_REFUSED] === true) {
+          return { outcome: stageRefusedOutcome, committed: false, superseded: false }
+        }
+        if (error?.[TX_CONFLICT_RETRY] === true) {
+          continue
+        }
+        throw error
+      }
+
+      if (!committed && !superseded && !conflict && stageRefusedOutcome === undefined) {
+        commit()
+      }
+      if (superseded) {
+        return { outcome: { ...currentOutcome, goal: room.goal }, committed: false, superseded: true }
+      }
+      if (stageRefusedOutcome !== undefined) {
         return { outcome: stageRefusedOutcome, committed: false, superseded: false }
       }
-      throw error
+      if (conflict) {
+        continue
+      }
+      return {
+        outcome: { ...currentOutcome, goal: room.goal },
+        committed: true,
+        superseded: false,
+      }
     }
-    if (!committed && !superseded) commit()
+
     return {
-      outcome: { ...currentOutcome, goal: room.goal },
-      committed: !superseded,
-      superseded,
+      outcome: { error: 'The goal changed concurrently. Try again.', code: 'bot/stale' },
+      committed: false,
+      superseded: false,
     }
   }
 
@@ -797,14 +910,18 @@ export function install(rt) {
       if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
       const room = rt.roomOf(roomId)
       if (room === undefined) return { error: 'Unknown group chat' }
-      const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
-      if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
-      if (room.goal !== undefined && (room.goal.status === 'active' || room.goal.status === 'paused')) {
-        return { error: 'This group already has a goal. Stop it first.' }
-      }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
-      const tx = await commitGoalTransaction(room, shadow => draftGoal(shadow, { brief: input, by: 'user' }))
-      if (tx.outcome.error !== undefined) return { error: tx.outcome.error }
+      const tx = await commitGoalTransaction(room, (shadow) => {
+        const admin = shadow.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(shadow, bot.id))
+        if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
+        if (shadow.goal !== undefined && (shadow.goal.status === 'active' || shadow.goal.status === 'paused')) {
+          return { error: 'This group already has a goal. Stop it first.' }
+        }
+        return draftGoal(shadow, { brief: input, by: 'user' })
+      })
+      if (!tx.committed) {
+        return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+      }
       const goalId = tx.outcome.goal?.id ?? room.goal?.id
       announce(room, tx.outcome.reply)
       const logFlush = flushRoomLog(room)
@@ -826,39 +943,60 @@ export function install(rt) {
     if (initialReadOnly !== undefined) return { error: initialReadOnly, code: 'bot/read-only' }
     if (rt.roomOf(roomId) === undefined) return { error: 'Unknown group chat' }
 
+    const expectedGoalId = String(body.goalId ?? '')
     const committed = await withRoomGoalLock(roomId, async () => {
       const readOnly = rt.readOnly?.()
       if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
       const room = rt.roomOf(roomId)
       if (room === undefined) return { error: 'Unknown group chat' }
       const goal = room.goal
-      if (goal === undefined || goal.id !== String(body.goalId ?? '')) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+      if (goal === undefined || goal.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
       const action = String(body.action ?? '')
       if (action === 'pause') {
         if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
-        const tx = await commitGoalTransaction(room, shadow => pauseGoal(shadow, 'user'))
-        if (tx.outcome.error !== undefined) return { error: tx.outcome.error }
+        const tx = await commitGoalTransaction(room, (shadow) => {
+          const cur = shadow.goal
+          if (cur === undefined || cur.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+          return pauseGoal(shadow, 'user')
+        })
+        if (!tx.committed) {
+          return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+        }
         announce(room, tx.outcome.reply)
-        return { action, room, logFlush: flushRoomLog(room) }
+        return { action, room, goalId: tx.outcome.goal?.id ?? expectedGoalId, logFlush: flushRoomLog(room) }
       }
       if (action === 'resume') {
         if (goal.status !== 'paused') return { error: wrongState(room, goal, 'resume', 'paused') }
         const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
         if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
         const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
-        const goalId = goal.id
-        const tx = await commitGoalTransaction(room, shadow => resumeGoal(shadow, 'user'))
-        if (tx.outcome.error !== undefined) return { error: tx.outcome.error }
+        const tx = await commitGoalTransaction(room, (shadow) => {
+          const cur = shadow.goal
+          if (cur === undefined || cur.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+          if (cur.status !== 'paused') return { error: wrongState(shadow, cur, 'resume', 'paused') }
+          const liveAdmin = shadow.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(shadow, bot.id))
+          if (liveAdmin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
+          return resumeGoal(shadow, 'user')
+        })
+        if (!tx.committed) {
+          return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+        }
         rt.clearRoomIdleStreak?.(room.id)
         announce(room, tx.outcome.reply)
-        return { action, room, entryStopGen, goalId, logFlush: flushRoomLog(room) }
+        return { action, room, entryStopGen, goalId: tx.outcome.goal?.id ?? expectedGoalId, logFlush: flushRoomLog(room) }
       }
       if (action === 'stop') {
         if (!['drafting', 'active', 'paused'].includes(goal.status)) return { error: wrongState(room, goal, 'stop', 'drafting, active or paused') }
-        const tx = await commitGoalTransaction(room, shadow => stopGoal(shadow, 'Stopped by the user', 'user'))
-        if (tx.outcome.error !== undefined) return { error: tx.outcome.error }
+        const tx = await commitGoalTransaction(room, (shadow) => {
+          const cur = shadow.goal
+          if (cur === undefined || cur.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+          return stopGoal(shadow, 'Stopped by the user', 'user')
+        })
+        if (!tx.committed) {
+          return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+        }
         announce(room, tx.outcome.reply)
-        return { action, room, goal: tx.outcome.goal, logFlush: flushRoomLog(room) }
+        return { action, room, goal: tx.outcome.goal, goalId: tx.outcome.goal?.id ?? expectedGoalId, logFlush: flushRoomLog(room) }
       }
       if (action === 'clear') {
         if (goal.status === 'active' || goal.status === 'paused') {
@@ -866,7 +1004,7 @@ export function install(rt) {
         }
         const tx = await commitGoalTransaction(room, (shadow) => {
           const cur = shadow.goal
-          if (cur === undefined || cur.id !== String(body.goalId ?? '')) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+          if (cur === undefined || cur.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
           if (cur.status === 'active' || cur.status === 'paused') {
             return { error: `The goal of "${shadow.name}" is ${cur.status}; clear needs it to be drafting, complete or stopped.` }
           }
@@ -874,7 +1012,9 @@ export function install(rt) {
           else archiveGoal(shadow)
           return {}
         })
-        if (tx.outcome.error !== undefined) return tx.outcome
+        if (!tx.committed) {
+          return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
+        }
         return { action, room }
       }
       return { error: 'Nothing to do', code: 'bot/invalid' }
@@ -883,14 +1023,25 @@ export function install(rt) {
     if (committed.error !== undefined) return committed
     try {
       if (committed.action === 'pause') {
-        if (body.stopWork === true) await rt.stopRoomWork(committed.room.id)
-        else void rt.settleRoomReports?.(committed.room.id).catch(() => {})
+        const stillPaused = isLiveRoom(committed.room)
+          && committed.room.goal?.id === committed.goalId
+          && committed.room.goal?.status === 'paused'
+        if (body.stopWork === true) {
+          if (stillPaused) await rt.stopRoomWork(committed.room.id)
+        } else if (stillPaused) {
+          void rt.settleRoomReports?.(committed.room.id).catch(() => {})
+        }
       } else if (committed.action === 'resume') {
         await queueGoalRelay(committed.room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: committed.entryStopGen, goalId: committed.goalId })
       } else if (committed.action === 'stop') {
         const mainBotId = rt.state?.mainBotIds?.[0]
         const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(committed.room.id, mainBotId) === true
-        await rt.stopRoomWork(committed.room.id)
+        const supersededByNewGoal = !isLiveRoom(committed.room)
+          || (committed.room.goal !== undefined
+            && (committed.room.goal.id !== committed.goalId
+              || committed.room.goal.status === 'active'
+              || committed.room.goal.status === 'drafting'))
+        if (!supersededByNewGoal) await rt.stopRoomWork(committed.room.id)
         notifyMainGoalOutcome(committed.room, committed.goal, { by: 'user', skip: mainWaiting })
       }
     } finally {
@@ -905,9 +1056,9 @@ export function install(rt) {
   // still gets its check. An admin that passes waits for the user, and two checks
   // without progress mark the goal idle until something happens.
   async function goalDrive(room, round) {
-    if (room === undefined || rt.readOnly?.() !== undefined) return
+    if (room === undefined || rt.readOnly?.() !== undefined || !isLiveRoom(room)) return
     const step = await withRoomGoalLock(room.id, async () => {
-      if (rt.readOnly?.() !== undefined) return { action: 'none' }
+      if (rt.readOnly?.() !== undefined || !isLiveRoom(room)) return { action: 'none' }
       const goal = room.goal
       const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
       if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return { action: 'none' }
@@ -958,12 +1109,17 @@ export function install(rt) {
       return
     }
     if (step.action !== 'nudge') return
+    if (!isLiveRoom(room)) return
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: step.entryStopGen, goalId: step.goalId })
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
       const parked = await withRoomGoalLock(room.id, async () => {
-        if (rt.readOnly?.() !== undefined || room.goal?.id !== step.goalId || room.goal?.status !== 'active' || room.goal?.idle === true) {
+        if (rt.readOnly?.() !== undefined
+          || !isLiveRoom(room)
+          || room.goal?.id !== step.goalId
+          || room.goal?.status !== 'active'
+          || room.goal?.idle === true) {
           return false
         }
         try {
@@ -979,7 +1135,7 @@ export function install(rt) {
           return false
         }
       })
-      if (parked) void rt.settleRoomReports?.(room.id).catch(() => {})
+      if (parked && isLiveRoom(room)) void rt.settleRoomReports?.(room.id).catch(() => {})
     }
   }
 
@@ -990,7 +1146,7 @@ export function install(rt) {
   const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
   async function goalSettled(room) {
-    if (room === undefined || rt.readOnly?.() !== undefined) return
+    if (room === undefined || rt.readOnly?.() !== undefined || !isLiveRoom(room)) return
     if ([...rt.roomProgress.values()].some(round => round.roomId === room.id)) return
     await goalDrive(room, SETTLE_ROUND)
   }
@@ -1183,25 +1339,26 @@ export function install(rt) {
       const committed = await withRoomGoalLock(targetRoomId, async () => {
         const readOnly = rt.readOnly?.()
         if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
-        const curRoom = rt.roomOf(targetRoomId) ?? room
-        const admin = curRoom.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(curRoom, bot.id))
-        if (!rt.isMain(self) && !rt.isAdminOf(curRoom, self)) {
-          return {
-            text: admin !== undefined
-              ? `Only ${admin.name}, the admin of "${curRoom.name}", or a Main Bot changes its goal. Tell the admin in the group.`
-              : `Only a Main Bot changes the goal of "${curRoom.name}".`,
-          }
-        }
-        if ((action === 'draft' || action === 'start' || action === 'resume') && admin === undefined) {
-          return { text: `"${curRoom.name}" has no admin, and a goal needs one to run it. Set an admin with update_group first.` }
-        }
-        const of = memberOf(curRoom)
-        const names = memberNames(curRoom)
+        const curRoom = rt.roomOf(targetRoomId)
+        if (curRoom === undefined) return { text: 'Unknown group chat' }
         const dispatchStageWork = groupRoomId === curRoom.id && taskRoomId === undefined
           ? `Use delegate_work to assign the pending tasks to their members. ${GOAL_FOLLOW_UP}`
           : `Use post_to_group with intent "request" to send the tasks to "${curRoom.name}". Include @Name in that tool's message for each member who should act.`
 
         const mutate = (shadow) => {
+          const liveAdmin = shadow.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(shadow, bot.id))
+          if (!rt.isMain(self) && !rt.isAdminOf(shadow, self)) {
+            return {
+              error: liveAdmin !== undefined
+                ? `Only ${liveAdmin.name}, the admin of "${shadow.name}", or a Main Bot changes its goal. Tell the admin in the group.`
+                : `Only a Main Bot changes the goal of "${shadow.name}".`,
+            }
+          }
+          if ((action === 'draft' || action === 'start' || action === 'resume') && liveAdmin === undefined) {
+            return { error: `"${shadow.name}" has no admin, and a goal needs one to run it. Set an admin with update_group first.` }
+          }
+          const of = memberOf(shadow)
+          const names = memberNames(shadow)
           switch (action) {
             case 'draft':
               return draftGoal(shadow, { brief: args.brief, title: args.title, by: self })
@@ -1229,7 +1386,12 @@ export function install(rt) {
         }
 
         const tx = await commitGoalTransaction(curRoom, mutate)
-        if (tx.outcome.error !== undefined) return { text: tx.outcome.error }
+        if (!tx.committed) {
+          if (tx.outcome?.code === 'bot/read-only') {
+            throw Object.assign(new Error(tx.outcome.error), { code: 'bot/read-only' })
+          }
+          return { text: tx.outcome?.error ?? 'The goal has changed. Look again.' }
+        }
         const result = tx.outcome
         let next = ''
         let post
@@ -1269,12 +1431,20 @@ export function install(rt) {
             // waiting slots, and queued relays; outside it, stop the whole room's active work.
             const fromInsideTargetRoom = rt.groupOwners.get(exec.agent?.id)?.roomId === curRoom.id
               || rt.taskOwners?.get(exec.agent?.id)?.roomId === curRoom.id
+            const stoppedGoalId = result.goal?.id
+            const isSupersededStop = () => !isLiveRoom(curRoom)
+              || (curRoom.goal !== undefined
+                && (curRoom.goal.id !== stoppedGoalId
+                  || curRoom.goal.status === 'active'
+                  || curRoom.goal.status === 'drafting'))
             post = fromInsideTargetRoom
               ? async () => {
+                if (isSupersededStop()) return
                 if (rt.stopOtherRoomWork !== undefined) await rt.stopOtherRoomWork(curRoom.id, self)
                 else for (const id of curRoom.members.filter(other => other !== self)) await rt.stopMemberWork?.(curRoom.id, id)
               }
               : async () => {
+                if (isSupersededStop()) return
                 if (rt.stopRoomWork !== undefined) await rt.stopRoomWork(curRoom.id)
                 else for (const id of curRoom.members.filter(other => other !== self)) await rt.stopMemberWork?.(curRoom.id, id)
               }
@@ -1300,7 +1470,7 @@ export function install(rt) {
         if (action === 'complete' || action === 'stop') {
           notifyMainGoalOutcome(curRoom, result.goal, { by: self, fromOwnChat, skip: mainWaiting })
         }
-        if (action === 'complete' || action === 'stop' || action === 'pause' || result.autoPaused === true) {
+        if (isLiveRoom(curRoom) && (action === 'complete' || action === 'stop' || action === 'pause' || result.autoPaused === true)) {
           void rt.settleRoomReports?.(curRoom.id).catch(() => {})
         }
       } finally {

@@ -432,6 +432,7 @@ function assertTransactionalRequiredSave(saveCalls, label = '') {
   assert.equal(opts?.required, true, `${prefix}save must pass required: true`)
   assert.equal(opts?.syncRename, true, `${prefix}save must pass syncRename: true`)
   assert.equal(typeof opts?.stage, 'function', `${prefix}save must provide stage()`)
+  assert.equal(typeof opts?.beforeCommit, 'function', `${prefix}save must provide beforeCommit()`)
   assert.equal(typeof opts?.commit, 'function', `${prefix}save must provide commit()`)
 }
 
@@ -857,4 +858,607 @@ test('minimal runtime mocks without rt.readOnly keep working and receive { requi
   assert.equal(h.calls.save[0]?.required, true)
   assert.equal(h.room.goal.nudges, 1)
   assert.equal(h.calls.relay.length, 1)
+})
+
+function makeRealHost(t, goal) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-goal-race-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(makeSeed(goal)))
+  const agents = new Map()
+  const { ctx, agentOf } = makeHostCtx(agents)
+  const warnings = []
+  const origWarn = ctx.logger.warn.bind(ctx.logger)
+  ctx.logger.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    return origWarn(...args)
+  }
+  const rt = createRuntime(ctx, { home, browserPlugin: false, diagnosticsFile: false, github: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const tool = (args, sessionId = 'ga') => rt.teamTools.find(d => d.name === 'group_goal').execute(args, { agent: { id: sessionId } })
+  const readDiskState = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const injectInWriteFileWindow = (onWriteFileWindow, { maxInjections = 1 } = {}) => {
+    const origSave = rt.save
+    let injections = 0
+    rt.save = function wrappedSave(opts, ...rest) {
+      if (typeof opts?.beforeCommit === 'function' && injections < maxInjections) {
+        let beforeCommitCalls = 0
+        const origBeforeCommit = opts.beforeCommit
+        return origSave.call(this, {
+          ...opts,
+          beforeCommit: () => {
+            beforeCommitCalls += 1
+            // In real store.js queueWrite, the 2nd ensureLock/beforeCommit call runs
+            // immediately after `await writeFile(temp, snapshot, { flush: true })`
+            // and before `replaceFile(temp, statePath, ...)`.
+            if (beforeCommitCalls === 2 && injections < maxInjections) {
+              injections += 1
+              onWriteFileWindow(injections)
+            }
+            return origBeforeCommit()
+          },
+        }, ...rest)
+      }
+      return origSave.call(this, opts, ...rest)
+    }
+    return () => {
+      rt.save = origSave
+      return injections
+    }
+  }
+  return { home, ctx, rt, agents, agentOf, warnings, tool, readDiskState, injectInWriteFileWindow }
+}
+
+test('beforeCommit guards real store.js writeFile window against all unlocked sync goal mutators', async (t) => {
+  // 1) goalAdminCleared during writeFile:
+  //    - goalDrive (abortIfStale: true) aborts before replaceFile with zero disk overwrite and zero relay
+  //    - group_goal pass & goalControl('pause') (abortIfStale: false) retry against live paused state and refuse
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.admin = null
+      h.rt.goalAdminCleared(room, 'admin removed mid-write')
+    })
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'paused')
+    assert.equal(h.rt.roomOf('r1').goal.pausedBy, 'system')
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore, 'aborted goalDrive must not overwrite state.json on disk')
+    assert.equal(h.agentOf('r1').calls.length, 0, 'aborted goalDrive must not queue relay')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false, 'beforeCommit abort must not warn as state write failed')
+  }
+
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.admin = null
+      h.rt.goalAdminCleared(room, 'admin cleared mid-pass')
+    })
+    const reply = await h.tool({ action: 'pass', evidence: 'looks good' }, 'ga')
+    assert.equal(restore(), 1)
+    assert.match(reply, /paused/i, 'retried group_goal pass must refuse after concurrent goalAdminCleared')
+    assert.equal(h.rt.roomOf('r1').goal.status, 'paused')
+    assert.equal(h.rt.roomOf('r1').goal.pausedBy, 'system')
+    assert.equal(h.rt.roomOf('r1').goal.current, 0, 'stage must not advance')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore, 'stale pass snapshot must never hit disk')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const goalId = h.rt.roomOf('r1').goal.id
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.admin = null
+      h.rt.goalAdminCleared(room, 'admin cleared mid-pause')
+    })
+    const res = await h.rt.goalControl('r1', { goalId, action: 'pause' })
+    assert.equal(restore(), 1)
+    assert.match(String(res.error ?? ''), /paused/i, 'retried user pause must refuse instead of overwriting system pause')
+    assert.equal(h.rt.roomOf('r1').goal.pausedBy, 'system')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 2) Admin cleared during writeFile while goal is drafting (room.goal itself untouched):
+  //    group_goal start must abort in beforeCommit and refuse on retry instead of activating without admin.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ status: 'drafting', brief: 'Draft plan', stages: [], current: -1 }))
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.roomOf('r1').admin = null
+    })
+    const reply = await h.tool({ action: 'start', title: 'Go', objective: 'Obj', acceptance: 'Acc', stages: STAGES }, 'ga')
+    assert.equal(restore(), 1)
+    assert.match(reply, /has no admin/i)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'drafting')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 3) goalUserStopped during writeFile:
+  //    - goalDrive (abortIfStale: true) aborts before replaceFile without clobbering idle=true or nudging
+  //    - group_goal task (abortIfStale: false) retries on top of idle=true and preserves idle=true on disk
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    let stopParkSave
+    const restore = h.injectInWriteFileWindow(() => {
+      stopParkSave = h.rt.goalUserStopped('r1')
+    })
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    await stopParkSave
+    assert.equal(h.rt.roomOf('r1').goal.idle, true)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, true)
+    assert.equal(h.readDiskState().rooms.r1.goal.nudges, 0)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    let stopParkSave
+    const restore = h.injectInWriteFileWindow(() => {
+      stopParkSave = h.rt.goalUserStopped('r1')
+    })
+    await h.tool({ action: 'task', bot: 'Writer', status: 'working', note: 'drafting' }, 'ga')
+    assert.equal(restore(), 1)
+    await stopParkSave
+    const diskGoal = h.readDiskState().rooms.r1.goal
+    assert.equal(h.rt.roomOf('r1').goal.idle, true, 'retried task update must preserve concurrent goalUserStopped idle flag')
+    assert.equal(h.rt.roomOf('r1').goal.stages[0].tasks[0].status, 'working')
+    assert.equal(diskGoal.idle, true)
+    assert.equal(diskGoal.stages[0].tasks[0].status, 'working')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 4) goalMemberRemoved during writeFile:
+  //    - goalDrive aborts before replaceFile without clobbering member-left note
+  //    - group_goal revise assigning the removed member retries and refuses cleanly
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.members = ['a', 'c']
+      h.rt.goalMemberRemoved(room, 'b')
+    })
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.match(h.rt.roomOf('r1').goal.stages[0].tasks[0].note ?? '', /Member left the group/i)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.members = ['a', 'c']
+      h.rt.goalMemberRemoved(room, 'b')
+    })
+    const reply = await h.tool({ action: 'revise', reason: 'update plan', stages: STAGES }, 'ga')
+    assert.equal(restore(), 1)
+    assert.match(reply, /Writer is not a member/i, 'retried revise must reject removed member')
+    assert.match(h.rt.roomOf('r1').goal.stages[0].tasks[0].note ?? '', /Member left the group/i)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+  }
+
+  // 5) goalTaskReported during writeFile:
+  //    - goalDrive aborts before replaceFile without clobbering reported task
+  //    - group_goal task on another task retries and persists BOTH reported + updated task to disk
+  {
+    const goal = makeActiveGoal()
+    goal.stages[0].tasks = [
+      { id: 't1', botId: 'b', task: 'write the draft', status: 'working' },
+      { id: 't2', botId: 'c', task: 'prep checks', status: 'pending' },
+    ]
+    const h = makeRealHost(t, goal)
+    await h.rt.load()
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalTaskReported('r1', 'b')
+    })
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.equal(h.rt.roomOf('r1').goal.stages[0].tasks[0].status, 'reported')
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+
+  {
+    const goal = makeActiveGoal()
+    goal.stages[0].tasks = [
+      { id: 't1', botId: 'b', task: 'write the draft', status: 'working' },
+      { id: 't2', botId: 'c', task: 'prep checks', status: 'pending' },
+    ]
+    const h = makeRealHost(t, goal)
+    await h.rt.load()
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalTaskReported('r1', 'b')
+    })
+    await h.tool({ action: 'task', bot: 'Tester', status: 'working', note: 'starting' }, 'ga')
+    assert.equal(restore(), 1)
+    const diskTasks = h.readDiskState().rooms.r1.goal.stages[0].tasks
+    assert.equal(h.rt.roomOf('r1').goal.stages[0].tasks[0].status, 'reported', 'concurrent goalTaskReported must survive retry')
+    assert.equal(h.rt.roomOf('r1').goal.stages[0].tasks[1].status, 'working')
+    assert.equal(diskTasks[0].status, 'reported')
+    assert.equal(diskTasks[1].status, 'working')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 6) goalUserMessage during writeFile:
+  //    - goalDrive park (nudges >= GOAL_IDLE_NUDGES) aborts before replaceFile: zero disk park, zero Main Bot report
+  //    - group_goal rework near rework-limit retries on reset reworksSinceResume=0 and avoids false auto-pause
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: GOAL_IDLE_NUDGES }))
+    await h.rt.load()
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalUserMessage('r1')
+    })
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, undefined, 'stale park must never hit disk')
+    assert.equal(h.agentOf('a').calls.length, 0, 'aborted park must not notify Main Bot')
+  }
+
+  {
+    const almostPaused = makeActiveGoal()
+    almostPaused.stages[0].reworks = GOAL_STAGE_REWORK_LIMIT - 1
+    almostPaused.stages[0].reworksSinceResume = GOAL_STAGE_REWORK_LIMIT - 1
+    const h = makeRealHost(t, almostPaused)
+    await h.rt.load()
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalUserMessage('r1')
+    })
+    const reply = await h.tool({ action: 'rework', reason: 'fix edge case' }, 'ga')
+    assert.equal(restore(), 1)
+    assert.match(reply, /Sent back\./)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'active', 'user message reset rework streak so retry must not auto-pause')
+    assert.equal(h.rt.roomOf('r1').goal.stages[0].reworksSinceResume, 1)
+    assert.equal(h.readDiskState().rooms.r1.goal.status, 'active')
+    assert.equal(h.readDiskState().rooms.r1.goal.stages[0].reworksSinceResume, 1)
+  }
+
+  // 7) Unbounded conflict loop is bounded and returns a clear stale error without clobbering memory or disk
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const goalId = h.rt.roomOf('r1').goal.id
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.roomOf('r1').goal.revision += 1
+    }, { maxInjections: 10 })
+    const res = await h.rt.goalControl('r1', { goalId, action: 'pause' })
+    const attempts = restore()
+    assert.equal(attempts, 4, 'bounded retry must stop after 4 attempts')
+    assert.equal(res.code, 'bot/stale')
+    assert.match(String(res.error ?? ''), /concurrently/i)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'active', 'exhausted retry must not overwrite memory')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore, 'exhausted retry must not overwrite disk')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+})
+
+test('deleteRoom and store.adopt() during withRoomGoalLock and store.js writing queue reject phantom goal transactions and side effects', async (t) => {
+  // 1) Room deleted while queued behind withRoomGoalLock:
+  //    group_goal (must NOT fall back to detached `room`), goalControl, goalDraft, and goalDrive all bail cleanly.
+  {
+    let liveRoom = true
+    const h = makeUnitHarness({ goal: makeActiveGoal() })
+    h.rt.roomOf = id => (id === 'r1' && liveRoom ? h.room : undefined)
+    let firstEntered
+    const firstEnteredReady = new Promise(resolve => { firstEntered = resolve })
+    let releaseFirst
+    const firstGate = new Promise(resolve => { releaseFirst = resolve })
+    let saveCount = 0
+    h.setSaveImpl(async (opts) => {
+      saveCount += 1
+      if (saveCount === 1) {
+        firstEntered()
+        await firstGate
+      }
+      const revert = opts?.stage?.()
+      revert?.()
+      opts?.beforeCommit?.()
+      opts?.commit?.()
+    })
+
+    const blocker = h.rt.goalControl('r1', { goalId: h.room.goal.id, action: 'pause' })
+    await firstEnteredReady
+
+    // Enqueue all 4 entry points while room still exists (group_goal resolves `room` before the lock).
+    const queuedTool = h.runTool({ action: 'stop', reason: 'should fail after delete' }, 'ga')
+    const queuedControl = h.rt.goalControl('r1', { goalId: h.room.goal.id, action: 'stop' })
+    const queuedDraft = h.rt.goalDraft('r1', 'New draft after delete')
+    const queuedDrive = h.rt.goalDrive(h.room, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    await Promise.resolve()
+
+    // Delete the room while all 4 are waiting on withRoomGoalLock, then release the blocker.
+    liveRoom = false
+    delete h.rt.state.rooms.r1
+    releaseFirst()
+
+    const [resBlocker, resTool, resControl, resDraft] = await Promise.all([
+      blocker,
+      queuedTool,
+      queuedControl,
+      queuedDraft,
+      queuedDrive,
+    ])
+    assert.deepEqual(resBlocker, { error: 'Unknown group chat' })
+    assert.equal(resTool, 'Unknown group chat', 'group_goal must not fall back to detached room')
+    assert.deepEqual(resControl, { error: 'Unknown group chat' })
+    assert.deepEqual(resDraft, { error: 'Unknown group chat' })
+    assert.equal(saveCount, 1, 'queued operations on deleted room must never enqueue further saves')
+    h.assertNoSideEffects('room deleted while queued on withRoomGoalLock')
+  }
+
+  // 2) Real deleteRoom queued ahead on store.js `writing`:
+  //    goalDraft, goalControl, group_goal, and goalDrive enter while room still exists
+  //    (during deleteRoom's real async writeFile window), enqueue behind deleteRoom on
+  //    store.js `writing`, then deleteRoom commits deletion before their stage() runs ->
+  //    all abort in stage() with zero phantom commits or side effects.
+  for (const kind of ['group_goal_complete', 'goalControl_stop', 'goalDraft', 'goalDrive']) {
+    const initialGoal = kind === 'goalDraft'
+      ? undefined
+      : kind === 'group_goal_complete'
+        ? makeActiveGoal({
+            current: 2,
+            stages: makeActiveGoal().stages.map(s => ({ ...s, status: 'passed', tasks: s.tasks.map(tk => ({ ...tk, status: 'done' })) })),
+          })
+        : makeActiveGoal()
+    const h = makeRealHost(t, initialGoal)
+    await h.rt.load()
+    const detachedRoom = h.rt.roomOf('r1')
+    const goalId = detachedRoom.goal?.id
+
+    let opPromise
+    let opEnqueuedWhileRoomLive = false
+    let deleteCommitted = false
+    let opStageSawDeleteCommitted = false
+    const origSave = h.rt.save
+    let wrappedDelete = false
+    h.rt.save = function wrappedOrderSave(opts, ...rest) {
+      if (!wrappedDelete && opts?.lease !== undefined && typeof opts?.stage === 'function' && typeof opts?.commit === 'function') {
+        wrappedDelete = true
+        const origStage = opts.stage
+        const origCommit = opts.commit
+        return origSave.call(this, {
+          ...opts,
+          stage: () => {
+            const revert = origStage()
+            // After store.js's synchronous stage()->JSON.stringify()->revert() completes and
+            // before deleteRoom's async mkdir/writeFile finishes, launch the goal operation
+            // so it resolves `detachedRoom` as still live and queues strictly behind deleteRoom.
+            queueMicrotask(() => {
+              if (kind === 'group_goal_complete') {
+                opPromise = h.tool({ action: 'complete', evidence: 'done', summary: 'shipped' }, 'ga')
+              } else if (kind === 'goalControl_stop') {
+                opPromise = h.rt.goalControl('r1', { goalId, action: 'stop' })
+              } else if (kind === 'goalDraft') {
+                opPromise = h.rt.goalDraft('r1', 'Ghost draft')
+              } else {
+                opPromise = h.rt.goalDrive(detachedRoom, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+              }
+            })
+            return revert
+          },
+          commit: () => {
+            origCommit()
+            deleteCommitted = true
+          },
+        }, ...rest)
+      }
+      if (wrappedDelete && typeof opts?.stage === 'function' && typeof opts?.beforeCommit === 'function') {
+        opEnqueuedWhileRoomLive = h.rt.roomOf('r1') === detachedRoom && !deleteCommitted
+        const origOpStage = opts.stage
+        return origSave.call(this, {
+          ...opts,
+          stage: () => {
+            opStageSawDeleteCommitted = deleteCommitted && h.rt.roomOf('r1') === undefined
+            return origOpStage()
+          },
+        }, ...rest)
+      }
+      return origSave.call(this, opts, ...rest)
+    }
+
+    let stopRoomWorkCalls = 0
+    const origStopRoomWork = h.rt.stopRoomWork
+    h.rt.stopRoomWork = async (...args) => {
+      stopRoomWorkCalls += 1
+      return origStopRoomWork?.(...args)
+    }
+
+    await h.rt.deleteRoom('r1')
+    assert.ok(opPromise !== undefined, `${kind}: goal operation must have launched during deleteRoom writeFile`)
+    const opResult = await opPromise
+
+    assert.equal(opEnqueuedWhileRoomLive, true, `${kind}: goal tx must have queued on writing while room was still live`)
+    assert.equal(opStageSawDeleteCommitted, true, `${kind}: goal tx stage() must run after deleteRoom commit`)
+    assert.equal(h.rt.roomOf('r1'), undefined)
+    assert.equal(h.readDiskState().rooms.r1, undefined, `${kind}: deleted room must stay deleted on disk`)
+    if (kind === 'group_goal_complete') assert.equal(opResult, 'Unknown group chat')
+    else if (kind === 'goalControl_stop' || kind === 'goalDraft') assert.deepEqual(opResult, { error: 'Unknown group chat' })
+    assert.equal(stopRoomWorkCalls, 0, `${kind}: must not invoke stopRoomWork on deleted room`)
+    assert.equal(h.agentOf('r1').calls.length, 0, `${kind}: must not queue goal relay on deleted room`)
+    assert.equal(h.agentOf('a').calls.length, 0, `${kind}: must not emit Main Bot outcome for deleted room`)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false, `${kind}: must not warn state write failed`)
+  }
+
+  // 3) store.adopt()-style room object replacement (rt.roomOf('r1') returns a fresh object !== detachedRoom):
+  //    both goalDrive's main lock and relay-failure fallback lock reject the detached room with zero side effects.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal() })
+    const detachedRoom = h.room
+    const adoptedRoom = structuredClone(detachedRoom)
+    let activeRoom = detachedRoom
+    h.rt.roomOf = id => (id === 'r1' ? activeRoom : undefined)
+
+    // Case 3a: room replaced before goalDrive enters stage()
+    let entered
+    const enteredReady = new Promise(resolve => { entered = resolve })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    h.setSaveImpl(async (opts) => {
+      entered()
+      await gate
+      const revert = opts?.stage?.()
+      revert?.()
+      opts?.beforeCommit?.()
+      opts?.commit?.()
+    })
+    const drive = h.rt.goalDrive(detachedRoom, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    await enteredReady
+    activeRoom = adoptedRoom
+    h.rt.state.rooms.r1 = adoptedRoom
+    release()
+    await drive
+    assert.equal(adoptedRoom.goal.nudges, 0, 'adopted room must not be mutated')
+    assert.equal(detachedRoom.goal.nudges, 0, 'detached room must not commit')
+    h.assertNoSideEffects('adopt() replaced room before stage')
+
+    // Case 3b: room replaced while queueGoalRelay is failing -> relay-failure catch lock must NOT park or settle
+    activeRoom = detachedRoom
+    h.rt.state.rooms.r1 = detachedRoom
+    h.resetCalls()
+    h.setSaveImpl(async (opts) => {
+      const revert = opts?.stage?.()
+      revert?.()
+      opts?.beforeCommit?.()
+      opts?.commit?.()
+    })
+    h.setFlushImpl(async () => {
+      activeRoom = adoptedRoom
+      h.rt.state.rooms.r1 = adoptedRoom
+      throw new Error('relay failed after adopt')
+    })
+    await h.rt.goalDrive(detachedRoom, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(adoptedRoom.goal.idle, undefined, 'adopted room must not be parked by stale relay failure')
+    assert.equal(detachedRoom.goal.idle, undefined, 'detached room must not be parked after adopt replacement')
+    assert.equal(h.calls.settleRoomReports.length, 0, 'must not settle room reports for detached room')
+  }
+
+  // 4) Real store.adopt() replacing state.rooms.r1 via external state.json edit + refresh():
+  //    a detached pre-adopt room reference passed to goalDrive/goalSettled must never commit or fire relays.
+  {
+    const h = makeRealHost(t, makeActiveGoal())
+    await h.rt.load()
+    const preAdoptRoom = h.rt.roomOf('r1')
+    assert.ok(preAdoptRoom !== undefined)
+
+    // External host writes a newer state.json and releases lock; refresh() reclaims & runs real store.adopt().
+    const externalSeed = makeSeed(makeActiveGoal({ title: 'Adopted external goal', revision: 9 }))
+    rmSync(join(h.home, 'state.lock'), { force: true })
+    writeFileSync(join(h.home, 'state.json'), JSON.stringify(externalSeed))
+    await h.rt.refresh()
+
+    const liveAdoptedRoom = h.rt.roomOf('r1')
+    assert.notEqual(liveAdoptedRoom, preAdoptRoom, 'real store.adopt() must replace state.rooms.r1 object')
+    assert.equal(liveAdoptedRoom.goal.title, 'Adopted external goal')
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+
+    await h.rt.goalDrive(preAdoptRoom, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    await h.rt.goalSettled(preAdoptRoom)
+
+    assert.equal(preAdoptRoom.goal.nudges, 0, 'detached pre-adopt room must not advance')
+    assert.equal(liveAdoptedRoom.goal.nudges, 0, 'live adopted room must remain untouched')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore, 'detached room must not write disk')
+    assert.equal(h.agentOf('r1').calls.length, 0, 'detached room must not emit relay')
+    assert.equal(h.agentOf('a').calls.length, 0, 'detached room must not notify Main Bot')
+  }
+})
+
+test('api/routes.js controlGroupGoal maps mid-request bot/read-only from goalDraft and goalControl to HTTP 503', async (t) => {
+  const h = makeRealHost(t, makeActiveGoal())
+  h.ctx.llm = { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) }
+  await h.rt.load()
+
+  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', {
+    name: 'Goal tester',
+    scopes: ['team:manage'],
+    confirmHighRisk: true,
+    targetScope: 'all_public',
+  })
+  assert.equal(typeof view.baseUrl, 'string')
+  const postGoal = (body) => fetch(`${view.baseUrl}/v1/groups/r1/goal`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+
+  const origReadOnly = h.rt.readOnly
+  const origGoalControl = h.rt.goalControl
+  const origGoalDraft = h.rt.goalDraft
+  const goalId = h.rt.roomOf('r1').goal.id
+
+  // 1) Mid-request read-only during goalControl (passes initial writes() check, flips read-only inside goalControl)
+  {
+    let injectedReadOnly
+    let enteredGoalControl = false
+    h.rt.readOnly = () => injectedReadOnly
+    h.rt.goalControl = async (...args) => {
+      enteredGoalControl = true
+      injectedReadOnly = 'Another host acquired state.lock at /secret/path'
+      return origGoalControl(...args)
+    }
+    const res = await postGoal({ action: 'pause', goalId })
+    const payload = await res.json()
+    h.rt.goalControl = origGoalControl
+    assert.equal(enteredGoalControl, true, 'must pass initial writes() check and enter goalControl')
+    assert.equal(res.status, 503, 'mid-request bot/read-only from goalControl must return HTTP 503')
+    assert.equal(payload.error?.code, 'bot/read-only')
+    assert.equal(payload.error?.message, 'Host is read-only')
+  }
+
+  // 2) Mid-request read-only during goalDraft
+  {
+    let injectedReadOnly
+    let enteredGoalDraft = false
+    h.rt.readOnly = () => injectedReadOnly
+    h.rt.goalDraft = async (...args) => {
+      enteredGoalDraft = true
+      injectedReadOnly = 'Another host acquired state.lock at /secret/path'
+      return origGoalDraft(...args)
+    }
+    const res = await postGoal({ action: 'draft', text: 'New mid-request goal' })
+    const payload = await res.json()
+    h.rt.goalDraft = origGoalDraft
+    assert.equal(enteredGoalDraft, true, 'must pass initial writes() check and enter goalDraft')
+    assert.equal(res.status, 503, 'mid-request bot/read-only from goalDraft must return HTTP 503')
+    assert.equal(payload.error?.code, 'bot/read-only')
+    assert.equal(payload.error?.message, 'Host is read-only')
+  }
+
+  // 3) Ordinary domain refusal (stale goalId) stays HTTP 400
+  h.rt.readOnly = origReadOnly
+  {
+    const res = await postGoal({ action: 'pause', goalId: 'goal-wrong' })
+    const payload = await res.json()
+    assert.equal(res.status, 400)
+    assert.equal(payload.error?.code, 'bot/stale')
+  }
 })
