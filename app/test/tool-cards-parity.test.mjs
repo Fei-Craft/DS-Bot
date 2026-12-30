@@ -1051,8 +1051,12 @@ test('Subagent card opens child session in viewer, and background job card strea
         content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-bad [bash] failed — test\nj-stop [bash] killed — watch' }],
       }),
     })
-    const [failedListDot] = h.all(failedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const failedListTree = failedListInst.render()
+    const [failedListDot] = h.all(failedListTree, n => n.props?.['data-status-ind'] !== undefined)
     assert.equal(failedListDot?.props?.['data-state'], 'error', 'terminal job_list with a failed job must render error')
+    const [failedListHead] = h.all(failedListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.match(h.textOf(failedListHead), /\bFailed\b/, 'collapsed terminal job_list header must expose Failed status text')
+    assert.ok(h.all(failedListHead, n => n.props?.className === 'dsb-tool-pill' && n.props?.['data-tone'] === 'danger').length >= 1)
     failedListInst.unmount()
 
     const killedListInst = h.mount(ToolCallCard, {
@@ -1062,8 +1066,12 @@ test('Subagent card opens child session in viewer, and background job card strea
         content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-stop [bash] killed — watch' }],
       }),
     })
-    const [killedListDot] = h.all(killedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const killedListTree = killedListInst.render()
+    const [killedListDot] = h.all(killedListTree, n => n.props?.['data-status-ind'] !== undefined)
     assert.equal(killedListDot?.props?.['data-state'], 'alert', 'terminal job_list with a killed job and no failed/active jobs must render alert')
+    const [killedListHead] = h.all(killedListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.match(h.textOf(killedListHead), /\bStopped\b/, 'collapsed terminal job_list header must expose Stopped status text')
+    assert.ok(h.all(killedListHead, n => n.props?.className === 'dsb-tool-pill' && n.props?.['data-tone'] === 'warn').length >= 1)
     killedListInst.unmount()
 
     // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.

@@ -492,6 +492,8 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     ? liveJobs
     : parsedList
   const activeCount = shownList.filter(isActiveJob).length
+  const hasFailed = activeCount === 0 && shownList.some(item => item?.status === 'failed')
+  const hasKilled = activeCount === 0 && !hasFailed && shownList.some(item => item?.status === 'killed')
 
   const badges = []
   if (toolName === 'job_list' && phase === 'result') {
@@ -499,6 +501,11 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       shownList.length === 0 ? t('No jobs')
         : shownList.length === 1 ? t('1 job')
           : t('{count} jobs', { count: shownList.length })))
+    if (hasFailed) {
+      badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'danger' }, t(JOB_STATUS_LABELS.failed)))
+    } else if (hasKilled) {
+      badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'warn' }, t(JOB_STATUS_LABELS.killed)))
+    }
   } else if (toolName === 'job_output' && effectiveOutputStatus) {
     badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': jobStatusTone(effectiveOutputStatus) },
       t(JOB_STATUS_LABELS[effectiveOutputStatus] ?? effectiveOutputStatus)))
@@ -531,8 +538,8 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
   const rowTone = toolName === 'job_list'
     ? (phase === 'result'
       ? (activeCount > 0 ? (watchJobList ? 'working' : 'muted')
-        : shownList.some(item => item?.status === 'failed') ? 'danger'
-          : shownList.some(item => item?.status === 'killed') ? 'warn'
+        : hasFailed ? 'danger'
+          : hasKilled ? 'warn'
             : undefined)
       : undefined)
     : toolName === 'job_output'

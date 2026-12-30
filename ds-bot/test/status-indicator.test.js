@@ -259,6 +259,77 @@ test('collapsed rail folder button announces active statusKind in aria-label and
   assert.equal(alert.ind.props['aria-hidden'], true)
 })
 
+test('wide collapsed sidebar section header renders StatusIndicator and announces statusKind in aria-label', () => {
+  const renderSection = ({ statusMap = new Map(), inboxItems = [] }) => {
+    const bot = { id: 'coder', name: 'Coder', sectionId: 'ops', createdAt: 1 }
+    const roster = {
+      ready: true,
+      bots: [bot],
+      rooms: [],
+      agents: [],
+      sections: [{ id: 'ops', name: 'Ops', collapsed: true }],
+      byId: { coder: bot },
+      roomsById: {},
+      agentsById: {},
+      exchangeTurns: {},
+      questions: {},
+      views: {},
+      learning: {},
+      secretRequests: {},
+      connectorRequests: {},
+      mailRequests: {},
+      inbox: { count: inboxItems.length, counts: { decide: inboxItems.length, fix: 0, suggest: 0 }, items: inboxItems },
+    }
+    const actions = Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'saveSection', 'clearUnread', 'reportError'].map(name => [name, () => {}]))
+    const tree = expand(TeamSidebar({
+      wide: true,
+      actions,
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {}, renameSection: null }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useBotCompletions: pick => pick({}),
+      useUpdate: () => ({}),
+      useSessionStatus: pick => pick(statusMap),
+      useSessionRetainInfo: (id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+      useComputer: pick => pick({ asks: {}, holds: {} }),
+      useBrowserHolds: pick => pick({}),
+    }))
+    const [head] = walk(tree, node => classes(node).includes('bt-sec-head'))
+    const [ind] = walk(head, node => classes(node).includes('bt-sec-status'))
+    return { head, ind }
+  }
+
+  const idle = renderSection({})
+  assert.equal(idle.head.props['aria-label'], undefined)
+  assert.equal(idle.ind, undefined)
+
+  const working = renderSection({ statusMap: new Map([['coder', { running: true }]]) })
+  assert.equal(working.head.props['aria-label'], 'Ops, 1, Working')
+  assert.equal(working.ind.props['data-status-ind'], '')
+  assert.equal(working.ind.props['data-state'], 'working')
+  assert.equal(working.ind.props['data-kind'], 'working')
+  assert.equal(working.ind.props['aria-hidden'], true)
+
+  const unread = renderSection({ statusMap: new Map([['coder', { pendingInteraction: {} }]]) })
+  assert.equal(unread.head.props['aria-label'], 'Ops, 1, Unread activity')
+  assert.equal(unread.ind.props['data-status-ind'], '')
+  assert.equal(unread.ind.props['data-state'], 'unread')
+  assert.equal(unread.ind.props['data-kind'], 'unread')
+  assert.equal(unread.ind.props['aria-hidden'], true)
+
+  const alert = renderSection({
+    inboxItems: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', botId: 'coder', at: Date.now() }],
+  })
+  assert.equal(alert.head.props['aria-label'], 'Ops, 1, Needs your attention')
+  assert.equal(alert.ind.props['data-status-ind'], '')
+  assert.equal(alert.ind.props['data-state'], 'alert')
+  assert.equal(alert.ind.props['data-kind'], 'alert')
+  assert.equal(alert.ind.props['aria-hidden'], true)
+})
+
 test('RoomRow aria-label announces Unread activity when unread and inactive', () => {
   const renderRoom = ({ completionUnread = false, marked = false, active = false }) => {
     const room = { id: 'room-1', name: 'Design Sync', members: [] }

@@ -26,9 +26,10 @@ const GLYPHS = {
 
 // Pass `label` for standalone indicators (`role="img"`); pass `decorative` when the
 // enclosing button already carries the status in its accessible name.
-export function StatusIndicator({ state = 'muted', size = 'sm', label, decorative = false, className = '' }) {
+export function StatusIndicator({ state = 'muted', size = 'sm', label, decorative = false, className = '', ...rest }) {
   const safeState = Object.hasOwn(GLYPHS, state) ? state : 'muted'
   return h('span', {
+    ...rest,
     className: className || 'bt-status-ind',
     'data-status-ind': '',
     'data-state': safeState,

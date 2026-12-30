@@ -50694,9 +50694,10 @@ var GLYPHS = {
   ok: [RING, ["path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5" }]],
   muted: [RING, ["path", { d: "M3.8 6h4.4" }]]
 };
-function StatusIndicator({ state = "muted", size = "sm", label, decorative = false, className = "" }) {
+function StatusIndicator({ state = "muted", size = "sm", label, decorative = false, className = "", ...rest }) {
   const safeState = Object.hasOwn(GLYPHS, state) ? state : "muted";
   return (0, import_react7.createElement)("span", {
+    ...rest,
     className: className || "bt-status-ind",
     "data-status-ind": "",
     "data-state": safeState,
@@ -93498,6 +93499,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
   const hasBotUnread = useReadSectionBotCompletions((unread) => [...shownBotParts].some((id) => id !== activeSession && unread[id] === true));
   const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession) || shownEntries.some((entry) => markedUnread[entry.item.id] === true && entry !== activeEntry);
   const statusKind = hasAlert ? "alert" : hasWorking ? "working" : hasUnread ? "unread" : null;
+  const statusLabel = statusKind === "alert" ? t("Needs your attention") : statusKind === "working" ? t("Working") : statusKind === "unread" ? t("Unread activity") : "";
   const faces = section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : [];
   const toggle = () => {
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch((error) => actions.reportError(error, "section"));
@@ -93520,7 +93522,6 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
     };
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map((bot) => bot.id) };
-      const statusLabel = statusKind === "alert" ? t("Needs your attention") : statusKind === "working" ? t("Working") : statusKind === "unread" ? t("Unread activity") : "";
       const folderLabel = [section.name, statusLabel].filter(Boolean).join(", ");
       return (0, import_react80.createElement)(
         "div",
@@ -93611,6 +93612,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
           type: "button",
           className: "bt-sec-head",
           "aria-expanded": !section.collapsed,
+          "aria-label": section.collapsed && statusLabel ? `${section.name}, ${visibleEntries.length}, ${statusLabel}` : void 0,
           draggable: headDraggable ? true : void 0,
           onDragStart: headDraggable ? (event) => onDragStartSec(event, section.id) : void 0,
           onClick: toggle,
@@ -93642,7 +93644,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
             faces.map(({ bot, title }) => (0, import_react80.createElement)("span", { key: bot.id, className: "bt-sec-pile-item", title }, (0, import_react80.createElement)(BotMark, { bot, size: 18 }))),
             botsInSec.length > 3 ? (0, import_react80.createElement)("span", { className: "bt-sec-pile-more" }, `+${botsInSec.length - 3}`) : null
           ) : null,
-          section.collapsed && statusKind ? (0, import_react80.createElement)("span", { className: "bt-sec-status", "data-kind": statusKind, "aria-hidden": true }, statusKind === "alert" ? "?" : null) : null
+          section.collapsed && statusKind ? (0, import_react80.createElement)(StatusIndicator, { state: statusKind, className: "bt-sec-status", "data-kind": statusKind }) : null
         )
       ),
       (0, import_react80.createElement)(
@@ -95270,10 +95272,7 @@ var SIDEBAR_CSS = `
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-sec-pile-item+.bt-sec-pile-item{margin-left:-5px}
 .bt-sec-pile-more{font-size:11px;line-height:16px;font-weight:600;color:var(--bt-ink-3);margin-left:3px;font-variant-numeric:tabular-nums}
-.bt-sec-status{width:8px;height:8px;border-radius:50%;corner-shape:round;flex:none}
-.bt-sec-status[data-kind=working]{background:var(--bt-green);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-green) 22%,transparent)}
-.bt-sec-status[data-kind=alert]{width:12px;height:12px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:8.5px;line-height:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
-.bt-sec-status[data-kind=unread]{background:var(--bt-accent)}
+.bt-sec-status{flex:none}
 .bt-sec-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-acts{opacity:1;pointer-events:auto}
 .bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
