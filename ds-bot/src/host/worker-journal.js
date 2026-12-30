@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { sameImOrigin } from './im/origin.js'
 import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
+import { WORKER_COLORS, pickWorkerColor, workerColor } from './worker-look.js'
 
 const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
 const finished = `json_extract(body, '$.finishedAt')`
@@ -57,6 +58,7 @@ export function workerJournal(db, transaction) {
   const list = botId => !available() ? [] : (botId === undefined
     ? db.prepare('SELECT body FROM worker_sessions ORDER BY rowid DESC').all()
     : db.prepare('SELECT body FROM worker_sessions WHERE bot_id=? ORDER BY rowid DESC').all(botId)).map(read)
+  const latest = botId => db.prepare('SELECT body FROM worker_sessions WHERE bot_id=? ORDER BY rowid DESC LIMIT ?').all(botId, WORKER_COLORS.length).map(read)
   const byRequest = key => key && read(db.prepare(`SELECT body FROM worker_actions a
     JOIN worker_sessions w ON w.id=a.worker_id WHERE a.request_id=?`).get(key))
   // The room drawer shows its whole team. A Router in that same room sees
@@ -103,6 +105,7 @@ export function workerJournal(db, transaction) {
   function accept(brief, key) {
     return once(key, () => put({
       ...brief, id: `${WORKER_REF_PREFIX}${randomUUID()}`, runId: randomUUID(), status: 'queued',
+      color: pickWorkerColor(latest(brief.botId).map(workerColor)),
       original: { input: brief.input, attachments: brief.attachments },
       createdAt: Date.now(), revision: 1, runCount: 1,
     }))

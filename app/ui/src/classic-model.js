@@ -31,8 +31,7 @@ export function resolveSubagentCatalog(log) {
     })
   }
   const proj = log?.projections?.values?.subagentCatalog
-  if (Array.isArray(proj)) proj.forEach(add)
-  else if (proj && typeof proj === 'object') Object.values(proj).forEach(add)
+  if (proj && typeof proj === 'object') (Array.isArray(proj) ? proj : Object.values(proj)).forEach(add)
   for (const event of Array.isArray(log?.events) ? log.events : []) {
     if (event?.type === 'subagent/catalog') add(event.data)
   }
@@ -46,16 +45,13 @@ export function resolveSubagentCatalog(log) {
 export function computeContextMeterState(pressure, breakdown) {
   const contextWindow = fin(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
   if (!contextWindow) return null
-  const rawUsed = fin(pressure?.projectedTokens)
+  const usedTokens = fin(pressure?.projectedTokens)
     ? pressure.projectedTokens
-    : (fin(pressure?.pressureTokens) ? pressure.pressureTokens : null)
-  const breakdownSum = breakdown
-    ? (breakdown.systemTokens ?? 0) + (breakdown.toolsTokens ?? 0) + (breakdown.messageTokens ?? 0)
-    : 0
-  const usedTokens = rawUsed ?? (breakdownSum > 0 ? breakdownSum : 0)
+    : (fin(pressure?.pressureTokens)
+      ? pressure.pressureTokens
+      : Math.max(0, (breakdown?.systemTokens ?? 0) + (breakdown?.toolsTokens ?? 0) + (breakdown?.messageTokens ?? 0)))
   const ratio = Math.max(0, Math.min(1, usedTokens / contextWindow))
-  const pct = Math.min(100, Math.round(ratio * 100))
-  return { contextWindow, usedTokens, ratio, pct }
+  return { contextWindow, usedTokens, ratio, pct: Math.min(100, Math.round(ratio * 100)) }
 }
 
 /**

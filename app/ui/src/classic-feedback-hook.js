@@ -5,14 +5,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { t } from '../../../ds-bot/src/client/i18n.js'
 
 const EMPTY_STATE = Object.freeze({ available: false, items: new Map(), pendingIds: new Set() })
-const EMPTY_OWNED = Object.freeze({ id: null, enabled: false, load: null, state: EMPTY_STATE })
 
 /**
  * Connects a React component to a per-session classic feedback controller loaded
  * on demand via `loadController`, resetting state synchronously on session switches.
  */
 export function useSessionFeedbackState(sessionId, enabled, loadController) {
-  const [owned, setOwned] = useState(EMPTY_OWNED)
+  const [owned, setOwned] = useState(null)
   const slotRef = useRef(null)
   const genRef = useRef(0)
   const liveRef = useRef({ id: sessionId, enabled })
@@ -22,7 +21,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
   }, [sessionId, enabled])
 
   useEffect(() => {
-    setOwned(EMPTY_OWNED)
+    setOwned(null)
     const gen = ++genRef.current
     const slot = { id: sessionId, enabled, load: loadController, gen, ctrl: null, ready: null, startLoad: null }
     slotRef.current = slot
@@ -35,7 +34,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
         .catch(() => {
           if (alive) {
             if (slot.ready === p) slot.ready = null
-            setOwned(EMPTY_OWNED)
+            setOwned(null)
           }
           return null
         })
@@ -51,10 +50,15 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
     }
   }, [sessionId, enabled, loadController])
 
+  const sameOwner = entry => entry && entry.id === sessionId && entry.enabled === enabled && entry.load === loadController
+
   const run = useCallback(async (method, fallback, a, b) => {
     const slot = slotRef.current
-    const stale = () => !liveRef.current.enabled || !liveRef.current.id || liveRef.current.id !== sessionId || genRef.current !== slot?.gen
-    if (stale() || slot.id !== sessionId || slot.enabled !== enabled || slot.load !== loadController) {
+    const stale = () => {
+      const live = liveRef.current
+      return !live.enabled || !live.id || live.id !== sessionId || genRef.current !== slot?.gen
+    }
+    if (stale() || !sameOwner(slot)) {
       return { ok: false, stale: true }
     }
     const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
@@ -64,7 +68,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
 
   const submit = useCallback((id, payload) => run('submit', t('Could not submit feedback'), id, payload), [run])
   const retract = useCallback(id => run('retract', t('Could not remove feedback'), id), [run])
-  const state = owned.id === sessionId && owned.enabled === enabled && owned.load === loadController ? owned.state : EMPTY_STATE
+  const state = sameOwner(owned) ? owned.state : EMPTY_STATE
 
   return useMemo(() => ({ ...state, submit, retract }), [state, submit, retract])
 }

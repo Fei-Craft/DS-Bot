@@ -13,6 +13,7 @@ import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
+import { WorkerDispatch } from './worker-dispatch.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
@@ -531,7 +532,11 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false }) {
+export function RelayEvent({ reply, bot, room, sessionId, actions, roster, latestPaused = false }) {
+  if (reply.kind === 'worker') {
+    // A group's line names the Bot; a chat's own history has only one.
+    return h(WorkerDispatch, { call: reply.call, started: reply.call ? undefined : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? undefined : bot, roster, sessionId, actions })
+  }
   if (reply.kind === 'failed') {
     return h(GroupFailureEvent, { reply, bot })
   }
@@ -793,7 +798,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex })
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, roster, sessionId, actions, latestPaused: at === lastPausedIndex })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {
