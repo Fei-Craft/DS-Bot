@@ -1301,7 +1301,11 @@ export function install(rt) {
     const entries = base.entries.map(entry => ({ ...entry }))
     const failed = new Set(base.failed)
     if (base.disposed || llm() === undefined) return { entries: answerable(entries), failed }
-    const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
+    const workers = state.prefs?.workerConfig
+    const used = new Set([
+      ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel, bot.workerModel]),
+      workers?.defaultModel, ...(workers?.profiles ?? []).map(profile => profile.model),
+    ].filter(Boolean))
     if (!localReasoning) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
     }
