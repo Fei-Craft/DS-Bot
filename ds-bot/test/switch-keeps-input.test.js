@@ -1888,3 +1888,50 @@ test('kickHeldBackForSession records deferred pastForward retry when agent/pre-s
   const delivered = successor.calls.filter(([kind, msg]) => kind === 'followup' && text(msg) === text(late))
   assert.equal(delivered.length, 1, 'late message must reach successor and retiring part must archive without stranding')
 })
+
+test('#3259 R5B: a blocked group retry keeps messages posted during the preset pause unread', async (t) => {
+  const fail = { create: Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+  const host = await start({ state: GROUP_TEAM, services, fail })
+  t.after(host.stop)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const old = host.agentOf('gb')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'gb' ? old : undefined } : get(name)
+  room.log.push({ seq: ++room.seq, botId: 'a', who: 'Chief', text: 'before the block', time: Date.now() })
+  const boundary = room.seq
+  rt.noteGroupFailure = () => {} // Reserve the next sequence for the incoming message, not a failure notice.
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  await assert.rejects(rt.recoverNewPart('b', 'gb'), /Could not start/)
+  const saved = host.state().switching.gb
+  assert.ok(saved.precommitPause)
+  assert.deepEqual(saved.blockedInboxIds, ['blocked'])
+
+  room.log.push({ seq: ++room.seq, botId: 'a', who: 'Chief', text: 'posted while paused', time: Date.now() })
+  assert.equal(room.seq, boundary + 1)
+  fail.create = false
+  const stopped = []
+  rt.stopBlockedPartRuns = messages => stopped.push(...messages.map(m => m.id))
+  await rt.recoverNewPart('b', 'gb')
+  assert.equal(room.seen.b, boundary)
+  assert.deepEqual(stopped, ['blocked'])
+  assert.equal(saved.blockedRoomSeq, boundary)
+  assert.deepEqual(saved.blockedRoomCursor, { watermark: boundary, gaps: [] })
+
+  // Ask Writer for a fresh turn so the real group prompt reads the unseen window.
+  let prompt
+  rt.deliver = async args => {
+    if (args.toId === 'b') prompt = args.text
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('ok'))
+    return { ok: true }
+  }
+  rt.ledger.append('group-r1', {
+    seq: room.seq + 1, who: 'User', text: '@Writer continue', rpcId: 'rpc-next', messageId: 'msg-next', dispatch: 'pending', time: Date.now(),
+  })
+  await rt.ledger.written('group-r1')
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  await until(() => prompt !== undefined && !rt.roomActive(room.id))
+  assert.match(prompt, /posted while paused/)
+  assert.doesNotMatch(prompt, /before the block/)
+})

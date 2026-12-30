@@ -6332,6 +6332,10 @@ export function install(rt) {
     }
   }
 
+  const copyBlockedRoomCursor = cursor => Number.isSafeInteger(cursor?.watermark)
+    ? { watermark: cursor.watermark, gaps: Array.isArray(cursor.gaps) ? [...cursor.gaps] : [] }
+    : undefined
+
   function startSwitch(agent, { retryPause, idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, rested = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly() || pendingPauseFlushOf(agent.id) !== undefined) return false
@@ -6361,6 +6365,12 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       const targetRoom = rt.roomOf(place.roomId)
       if (targetRoom !== undefined) rt.ensureRoomLog?.(targetRoom)
+      // Keep the original unread gaps even if the room log advanced during the pause.
+      if (blockedRetry && recoveryRoomCursor === undefined && recoveryRoomSeq === undefined) {
+        const saved = state.switching[agent.id]
+        recoveryRoomCursor = copyBlockedRoomCursor(saved.blockedRoomCursor)
+        recoveryRoomSeq = saved.blockedRoomSeq
+      }
       if (recoveryRoomCursor !== undefined) {
         blockedRoomCursor = recoveryRoomCursor
         blockedRoomSeq = Number.isSafeInteger(recoveryRoomCursor.watermark) ? recoveryRoomCursor.watermark : targetRoom?.seq
@@ -6749,7 +6759,14 @@ export function install(rt) {
       botId: job.botId,
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
       ...(prevFreshId !== undefined && !journalPreviousFresh ? { freshId: prevFreshId } : {}),
-      ...(job.contentBlocked ? { contentBlocked: true, blockedInboxIds: job.blockedInboxIds } : {}),
+      ...(job.contentBlocked ? {
+        contentBlocked: true,
+        blockedInboxIds: job.blockedInboxIds,
+        ...(job.roomId !== undefined ? {
+          blockedRoomSeq: Number.isSafeInteger(job.blockedRoomSeq) ? job.blockedRoomSeq : undefined,
+          blockedRoomCursor: copyBlockedRoomCursor(job.blockedRoomCursor),
+        } : {}),
+      } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
       since: resetBudget ? Date.now() : (prevSince ?? job.since),
       ...(resetBudget ? { attempts: 0 } : (prevAttempts !== undefined ? { attempts: prevAttempts } : {})),
