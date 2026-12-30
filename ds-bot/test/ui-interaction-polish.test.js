@@ -614,6 +614,25 @@ test('HoverTip in warm group stays open if mouseleave lands on tooltip before po
   assert.ok(stillOpen && stillOpen.props['data-leaving'] === undefined, 'warm tooltip stays open when leave coordinates land on tip before effect attaches')
 })
 
+test('HoverTip pointer-tracking effect guards undefined document when window is stubbed', async () => {
+  const { mod, h, render } = loadBundle({ document: undefined })
+
+  function Single() {
+    return h(mod.HoverTip, { label: 'Copy message', openDelay: 15 }, h('button', { type: 'button' }, 'Copy'))
+  }
+
+  let tree = render(Single, {})
+  const wrap = () => findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+
+  wrap().props.onMouseEnter()
+  await wait(30)
+  assert.doesNotThrow(() => { tree = render(Single, {}) }, 'opening HoverTip without document must not throw')
+  assert.equal(wrap().props['data-tip-open'], '', 'HoverTip opens cleanly with stubbed window and undefined document')
+  wrap().props.onBlur()
+  assert.doesNotThrow(() => { tree = render(Single, {}) }, 'closing HoverTip without document must not throw')
+})
+
 test('measureTipPlace flips below near top viewport edge and clamps wide tooltips using rendered width', () => {
   const { mod } = loadBundle()
   const normal = mod.measureTipPlace({ left: 400, right: 424, top: 200, bottom: 224, width: 24, height: 24 }, 'top', 60)
