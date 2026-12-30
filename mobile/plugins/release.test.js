@@ -121,7 +121,7 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.match(patched, /import io\.github\.fei2411\.dsbot\.system\.DsBotAndroidPackage/)
   assert.match(patched, /add\(DsBotAndroidPackage\(\)\)/)
   assert.match(patched, /import io\.github\.fei2411\.dsbot\.system\.DsBotRelaySockets/)
-  assert.match(patched, /DsBotRelaySockets\.install\(\)\n    loadReactNative\(this\)/)
+  assert.match(patched, /DsBotRelaySockets\.install\(\)\n    com\.facebook\.react\.modules\.i18nmanager\.I18nUtil\.instance\.allowRTL\(this, false\)\n    com\.facebook\.react\.modules\.i18nmanager\.I18nUtil\.instance\.forceRTL\(this, false\)\n    loadReactNative\(this\)/)
   assert.equal(patchMainApplication(patched), patched)
   assert.throws(() => patchMainApplication('class Broken {}'), /package declaration/)
 
@@ -137,6 +137,8 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   for (const perm of REQUIRED_PERMISSIONS) assert.ok(perms.includes(perm), `missing ${perm}`)
   const app = patchedManifest.manifest.application[0]
   assert.equal(app.$['android:supportsRtl'], 'false')
+  assert.equal(app.$['tools:replace'], 'android:supportsRtl')
+  assert.equal(patchedManifest.manifest.$['xmlns:tools'], 'http://schemas.android.com/tools')
   assert.equal(app.provider.length, 1)
   assert.equal(app.provider[0].$['android:authorities'], '${applicationId}.dsbot.apkprovider')
   assert.equal(app.service.length, 2)
@@ -172,4 +174,16 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   // An <application> without any attributes still gets the RTL opt-out.
   const bare = patchManifest({ manifest: { application: [{}] } })
   assert.equal(bare.manifest.application[0].$['android:supportsRtl'], 'false')
+  assert.equal(bare.manifest.application[0].$['tools:replace'], 'android:supportsRtl')
+
+  // Existing tools:replace entries are kept and not duplicated on a second run.
+  const existingTools = patchManifest({
+    manifest: {
+      $: { 'xmlns:tools': 'http://schemas.android.com/tools' },
+      application: [{ $: { 'tools:replace': 'android:label' } }],
+    },
+  })
+  const existingApp = existingTools.manifest.application[0]
+  assert.equal(existingApp.$['tools:replace'], 'android:label,android:supportsRtl')
+  assert.equal(patchManifest(existingTools).manifest.application[0].$['tools:replace'], 'android:label,android:supportsRtl')
 })
