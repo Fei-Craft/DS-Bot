@@ -548,6 +548,30 @@ test('HoverTip stays open when pointer bridges onto tooltip via pointermove, per
   await wait(120)
   tree = render(Single, {})
   assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'tooltip unmounts after iframe pointerout exit fade')
+
+  // If place shifts away from a stationary pointer hovering the tooltip, HoverTip re-checks
+  // the last tracked pointer coordinates and schedules close instead of lingering.
+  let shiftedLeft = 200
+  let tipBox = { left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: shiftedLeft, right: shiftedLeft + 24, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => tipBox }
+  wrap().props.onMouseLeave({ clientX: 212, clientY: 182 })
+  // Shift trigger and tooltip rect far to the right without any new pointermove.
+  shiftedLeft = 400
+  tipBox = { left: 362, right: 462, top: 170, bottom: 194, width: 100, height: 24 }
+  tree = render(Single, { label: 'Shifted label' })
+  tree = render(Single, { label: 'Shifted label' })
+  await wait(85)
+  tree = render(Single, { label: 'Shifted label' })
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'tooltip shifting away from stationary pointer must schedule close')
+  await wait(120)
+  tree = render(Single, { label: 'Shifted label' })
+  assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'shifted tooltip unmounts after exit fade')
 })
 
 test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {

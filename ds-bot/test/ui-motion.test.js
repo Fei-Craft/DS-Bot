@@ -282,8 +282,8 @@ test('targeted reduced-motion rules override base animations in cascade order', 
   assertRuleAfter(
     settingsShellSrc,
     spinBase,
-    settingsShellSrc.search(/body\[data-bt-effects=reduced\]\s+\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
-    'settings-shell .bt-spin effects=reduced',
+    settingsShellSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
+    'settings-shell .bt-spin effects=reduced|off',
   )
 
   const islandSrc = readFileSync(join(PLUGIN, 'src/client/ui/island.js'), 'utf8')

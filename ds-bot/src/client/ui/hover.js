@@ -287,6 +287,7 @@ export function HoverTip({
       if (typeof x !== 'number' || typeof y !== 'number') return
       const s = ptr.current
       s.xy = null
+      s.last = [x, y]
       if (overTip(x, y, place.side)) {
         s.over = true
         hover.cancelClose()
@@ -298,6 +299,7 @@ export function HoverTip({
     const onLeave = () => {
       if (!ptr.current.over) return
       ptr.current.over = false
+      ptr.current.last = null
       scheduleHoverClose()
     }
     const onOut = (e) => {
@@ -305,10 +307,10 @@ export function HoverTip({
       if (!next || next.tagName === 'IFRAME' || next.tagName === 'WEBVIEW') onLeave()
     }
     const onVis = () => { if (document.hidden) onLeave() }
-    if (ptr.current.xy) {
-      const [x, y] = ptr.current.xy
+    const pending = ptr.current.xy || (ptr.current.over ? ptr.current.last : null)
+    if (pending) {
       ptr.current.xy = null
-      onMove({ clientX: x, clientY: y })
+      onMove({ clientX: pending[0], clientY: pending[1] })
     }
     const listeners = [
       [window, 'scroll', hide, true],
@@ -359,6 +361,7 @@ export function HoverTip({
     onMouseEnter: () => {
       ptr.current.over = false
       ptr.current.xy = null
+      ptr.current.last = null
       hover.scheduleOpen(false)
     },
     onMouseLeave: (event) => {
@@ -368,6 +371,7 @@ export function HoverTip({
         if (place && overTip(x, y, place.side)) {
           ptr.current.over = true
           ptr.current.xy = null
+          ptr.current.last = [x, y]
           hover.cancelClose()
           return
         }
@@ -379,6 +383,7 @@ export function HoverTip({
     onFocus: (event) => {
       if (event?.target?.matches?.(':focus-visible')) {
         ptr.current.xy = null
+        ptr.current.last = null
         if (hover.isOpen()) {
           ptr.current.reason = 'focus'
           hover.cancelClose()

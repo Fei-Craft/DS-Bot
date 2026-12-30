@@ -53204,6 +53204,7 @@ function HoverTip({
       if (typeof x !== "number" || typeof y !== "number") return;
       const s = ptr.current;
       s.xy = null;
+      s.last = [x, y];
       if (overTip(x, y, place.side)) {
         s.over = true;
         hover.cancelClose();
@@ -53215,6 +53216,7 @@ function HoverTip({
     const onLeave = () => {
       if (!ptr.current.over) return;
       ptr.current.over = false;
+      ptr.current.last = null;
       scheduleHoverClose();
     };
     const onOut = (e) => {
@@ -53224,10 +53226,10 @@ function HoverTip({
     const onVis = () => {
       if (document.hidden) onLeave();
     };
-    if (ptr.current.xy) {
-      const [x, y] = ptr.current.xy;
+    const pending = ptr.current.xy || (ptr.current.over ? ptr.current.last : null);
+    if (pending) {
       ptr.current.xy = null;
-      onMove({ clientX: x, clientY: y });
+      onMove({ clientX: pending[0], clientY: pending[1] });
     }
     const listeners6 = [
       [window, "scroll", hide, true],
@@ -53269,6 +53271,7 @@ function HoverTip({
     onMouseEnter: () => {
       ptr.current.over = false;
       ptr.current.xy = null;
+      ptr.current.last = null;
       hover.scheduleOpen(false);
     },
     onMouseLeave: (event) => {
@@ -53278,6 +53281,7 @@ function HoverTip({
         if (place && overTip(x, y, place.side)) {
           ptr.current.over = true;
           ptr.current.xy = null;
+          ptr.current.last = [x, y];
           hover.cancelClose();
           return;
         }
@@ -53289,6 +53293,7 @@ function HoverTip({
     onFocus: (event) => {
       if (event?.target?.matches?.(":focus-visible")) {
         ptr.current.xy = null;
+        ptr.current.last = null;
         if (hover.isOpen()) {
           ptr.current.reason = "focus";
           hover.cancelClose();
@@ -125586,7 +125591,7 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 @media (prefers-reduced-motion:reduce){.bt-spin{animation-duration:2s;animation-timing-function:steps(8)}}
-body[data-bt-effects=reduced] .bt-spin{animation-duration:2s;animation-timing-function:steps(8)}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-spin{animation-duration:2s;animation-timing-function:steps(8)}
 `;
 
 // src/client/frame-watch.js
