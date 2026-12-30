@@ -142,9 +142,11 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
     for (const file of entries) {
       const filePath = join(langDir, file)
       const relPath = `${lang}/${file}`
+      const buf = readFileSync(filePath)
+      const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
       let raw
       try {
-        raw = utf8Decoder.decode(readFileSync(filePath))
+        raw = utf8Decoder.decode(hasBom ? buf.subarray(3) : buf)
       } catch (err) {
         errors.push(`${relPath}: invalid UTF-8 (${err.message})`)
         continue
@@ -184,24 +186,33 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
         }
       }
 
+      const canAutoFormat = inlineDupes.length === 0 && !hasNonStringValue
+      const formatHint = canAutoFormat ? '; run `node scripts/check-locales.mjs --write`' : ''
       const formatted = formatShardObject(parsed)
       // Normalize CRLF checkouts on Windows so canonical shards pass regardless of git core.autocrlf.
       const normalizedRaw = raw.replaceAll('\r\n', '\n')
-      if (normalizedRaw !== formatted) {
+      if (hasBom || normalizedRaw !== formatted) {
         if (write) {
-          if (inlineDupes.length === 0 && !hasNonStringValue) {
+          if (canAutoFormat) {
             writeFileSync(filePath, formatted, 'utf8')
             updated.push(relPath)
+          } else if (hasBom) {
+            errors.push(`${relPath}: unexpected UTF-8 BOM`)
           }
         } else {
-          // Compare against raw JSON key order so integer-index keys ("0", "10", "2")
-          // that are already sorted in source order report a formatting error rather than a sort error.
-          const sortedKeys = [...rawKeys].sort(compareKeys)
-          const firstOutOfOrder = rawKeys.findIndex((k, idx) => k !== sortedKeys[idx])
-          if (firstOutOfOrder >= 0) {
-            errors.push(`${relPath}: keys are not in alphabetical order (first mismatch at index ${firstOutOfOrder}: ${JSON.stringify(rawKeys[firstOutOfOrder])}); run \`node scripts/check-locales.mjs --write\``)
-          } else {
-            errors.push(`${relPath}: formatting does not match canonical JSON; run \`node scripts/check-locales.mjs --write\``)
+          if (hasBom) {
+            errors.push(`${relPath}: unexpected UTF-8 BOM${formatHint}`)
+          }
+          if (normalizedRaw !== formatted) {
+            // Compare against raw JSON key order so integer-index keys ("0", "10", "2")
+            // that are already sorted in source order report a formatting error rather than a sort error.
+            const sortedKeys = [...rawKeys].sort(compareKeys)
+            const firstOutOfOrder = rawKeys.findIndex((k, idx) => k !== sortedKeys[idx])
+            if (firstOutOfOrder >= 0) {
+              errors.push(`${relPath}: keys are not in alphabetical order (first mismatch at index ${firstOutOfOrder}: ${JSON.stringify(rawKeys[firstOutOfOrder])})${formatHint}`)
+            } else {
+              errors.push(`${relPath}: formatting does not match canonical JSON${formatHint}`)
+            }
           }
         }
       }

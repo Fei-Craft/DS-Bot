@@ -54,6 +54,7 @@ test('mobile t() resolves desktop ZH keys, mobile-unique keys, and MOBILE_SENSE 
     assert.equal(t('Status'), '状态')
     assert.equal(t('Steps'), '步数')
     assert.equal(t('Side chat'), '旁聊')
+    assert.equal(t('Close side chat'), '关闭旁聊')
     assert.equal(t('Team workspace'), '团队工作区')
     assert.equal(t('Month'), '本月')
     assert.equal(t('Instructions'), '指令')

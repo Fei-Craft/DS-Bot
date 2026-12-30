@@ -313,9 +313,18 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
     assert.ok(numericUnformatted.errors.some(e => e.includes('formatting does not match canonical JSON')))
     assert.equal(numericUnformatted.errors.some(e => e.includes('not in alphabetical order')), false)
 
-    // 6. Non-string values are rejected and --write refuses to rewrite the invalid shard.
-    const invalidValContent = '{\n  "Bad": { "nested": 1 }\n}\n'
+    // 6. Non-string values are rejected, --check omits the --write hint on write-protected shards,
+    //    and --write refuses to rewrite the invalid shard.
+    const invalidValContent = '{"Bad": { "nested": 1 }}'
     writeFileSync(join(dir, 'zh', 'a.json'), invalidValContent)
+    const nonStringCheck = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(nonStringCheck.ok, false)
+    assert.ok(nonStringCheck.errors.some(e => e.includes('must be a string')))
+    assert.equal(
+      nonStringCheck.errors.some(e => e.includes('--write')),
+      false,
+      'write-protected shard should not suggest running --write',
+    )
     const nonStringWrite = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
     assert.equal(nonStringWrite.ok, false)
     assert.ok(nonStringWrite.errors.some(e => e.includes('must be a string')))
@@ -327,6 +336,20 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
     const badUtf8 = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
     assert.equal(badUtf8.ok, false)
     assert.ok(badUtf8.errors.some(e => e.includes('invalid UTF-8')))
+
+    // 8. UTF-8 BOM is explicitly reported in --check mode and stripped cleanly by --write.
+    for (const lang of ['zh', 'ja']) {
+      writeFileSync(join(dir, lang, 'a.json'), '{\n  "Alpha": "A"\n}\n')
+      writeFileSync(join(dir, lang, 'b.json'), '{\n  "Gamma": "G"\n}\n')
+    }
+    writeFileSync(join(dir, 'zh', 'a.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{\n  "Alpha": "A"\n}\n', 'utf8')]))
+    const bomCheck = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(bomCheck.ok, false)
+    assert.ok(bomCheck.errors.some(e => e.includes('unexpected UTF-8 BOM')))
+    const bomWrite = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(bomWrite.ok, true)
+    assert.deepEqual(bomWrite.updated, ['zh/a.json'])
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
