@@ -267,28 +267,28 @@ test('empty model catalog renders inline Configure a model button, auto-selects 
   assert.equal(button('Configure a model'), undefined)
 })
 
-test('collapsing More options in Local agent mode without a picked CLI shows a role=alert explanation', () => {
+test('collapsing More options in Local agent mode without a picked CLI shows a role=status scanning notice', () => {
   render({ models: MODELS })
   expandMore()
   button('Local agent').props.onClick()
   assert.equal(button('Create').props.disabled, true)
-  // While expanded, CliList already explains the state so there is no duplicate alert.
-  const alertsWhenOpen = collect(n => n.props?.role === 'alert')
-  assert.equal(alertsWhenOpen.length, 0)
+  // While expanded, CliList already explains the state so there is no duplicate notice.
+  assert.equal(collect(n => n.props?.role === 'alert' || n.props?.role === 'status').length, 0)
 
-  // Collapse More options without selecting a CLI: Create remains disabled with an alert.
+  // Collapse More options while still scanning: Create remains disabled with a polite status notice.
   moreButton().props.onClick()
   assert.equal(moreButton().props['aria-expanded'], false)
   assert.equal(button('Create').props.disabled, true)
-  const alertsWhenClosed = collect(n => n.props?.role === 'alert')
-  assert.equal(alertsWhenClosed.length, 1)
-  assert.match(flatten(alertsWhenClosed[0]).join(' '), /Looking for agent CLIs…/)
+  assert.equal(collect(n => n.props?.role === 'alert').length, 0)
+  const statusesWhenClosed = collect(n => n.props?.role === 'status')
+  assert.equal(statusesWhenClosed.length, 1)
+  assert.match(flatten(statusesWhenClosed[0]).join(' '), /Looking for agent CLIs…/)
 
-  // Picking a CLI clears the alert.
+  // Picking a CLI clears the notice.
   expandMore()
   cliListProps.onPick({ route: 'local-codex-cli' })
   moreButton().props.onClick()
-  assert.equal(collect(n => n.props?.role === 'alert').length, 0)
+  assert.equal(collect(n => n.props?.role === 'alert' || n.props?.role === 'status').length, 0)
   assert.equal(button('Create').props.disabled, false)
 })
 
@@ -1417,4 +1417,227 @@ test('stale useLocalAgents snapshot does not clear freshly picked local workerMo
   await flush()
   await flush()
   assert.equal(lastWorkerMenu.bot.model, undefined)
+})
+
+test('kept-alive overlay CreateBot re-fetches local agents when modal returns from Settings', async () => {
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const localSlots = new Map()
+  const effectSlots = new Map()
+  const pendingEffects = []
+  let path = 'root'
+  let i = 0
+  let tree = null
+  let lastWorkerMenu = null
+  let lastCliList = null
+  let flushingEffects = false
+  let needsRedraw = false
+  let currentModal = true
+  let scanCount = 0
+  const pendingScans = []
+  const created = []
+
+  const walk = (node, p = 'root') => {
+    if (node === null || node === undefined || node === false || node === true) return node
+    if (Array.isArray(node)) return node.map((child, idx2) => walk(child, `${p}[${idx2}]`))
+    if (typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prevPath = path
+      const prevI = i
+      path = `${p}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+      i = 0
+      const out = walk(node.type(node.props), path)
+      path = prevPath
+      i = prevI
+      return out
+    }
+    return { ...node, props: { ...node.props, children: walk(node.props?.children, p) } }
+  }
+  const draw = () => {
+    if (flushingEffects) {
+      needsRedraw = true
+      return
+    }
+    do {
+      needsRedraw = false
+      path = 'root/CreateBot'
+      i = 0
+      tree = walk(localMod.exports.CreateBot({
+        roster: { bots: [], rooms: [], prefs: {}, models: MODELS },
+        actions: { createBot: async payload => { created.push(payload); return { id: `b-${created.length}` } }, agentModels() {} },
+        onBack() {},
+        onCreated() {},
+        inline: false,
+        modal: currentModal,
+      }), path)
+      flushingEffects = true
+      const batch = pendingEffects.splice(0, pendingEffects.length)
+      for (const run of batch) run()
+      flushingEffects = false
+    } while (needsRedraw)
+  }
+  const localReact = {
+    createElement: (type, p, ...children) => {
+      if (typeof type === 'function' && type.name === 'ModelMenu' && p.bot.id === 'worker-model') lastWorkerMenu = p
+      if (typeof type === 'function' && type.name === 'CliList') lastCliList = p
+      return { type, props: { ...p, children } }
+    },
+    Fragment: 'fragment',
+    useCallback: (fn, deps) => {
+      const key = `${path}#${i++}`
+      const prev = localSlots.get(key)
+      if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+      localSlots.set(key, { deps, value: fn })
+      return fn
+    },
+    useId: () => 'bt-id-modal-return',
+    useMemo: (make, deps) => {
+      const key = `${path}#${i++}`
+      const prev = localSlots.get(key)
+      if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+      const value = make()
+      localSlots.set(key, { deps, value })
+      return value
+    },
+    useEffect: (fn, deps) => {
+      const key = `${path}#${i++}`
+      const prev = effectSlots.get(key)
+      const changed = !prev || !Array.isArray(deps) || !Array.isArray(prev.deps) || deps.length !== prev.deps.length || deps.some((v, k) => !Object.is(v, prev.deps[k]))
+      if (changed) {
+        effectSlots.set(key, { deps, cleanup: prev?.cleanup })
+        pendingEffects.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          effectSlots.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
+        })
+      }
+    },
+    useLayoutEffect: fn => { fn() },
+    useState: (init) => {
+      const key = `${path}#${i++}`
+      if (!localSlots.has(key)) localSlots.set(key, typeof init === 'function' ? init() : init)
+      return [localSlots.get(key), (value) => {
+        const prev = localSlots.get(key)
+        const next = typeof value === 'function' ? value(prev) : value
+        if (Object.is(next, prev)) return
+        localSlots.set(key, next)
+        draw()
+      }]
+    },
+    useRef: (current) => {
+      const key = `${path}#${i++}`
+      if (!localSlots.has(key)) localSlots.set(key, { current })
+      return localSlots.get(key)
+    },
+  }
+  const localMod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, btoa, atob, TextEncoder,
+    fetch: () => {
+      scanCount += 1
+      return new Promise((resolve) => { pendingScans.push(resolve) })
+    },
+    setTimeout, clearTimeout,
+    document: dom.window.document,
+    window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+    require: name => (name === 'react' ? localReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const find = (match) => {
+    const out = []
+    const visit = (node) => {
+      if (node === null || node === undefined || node === false || node === true) return
+      if (Array.isArray(node)) { node.forEach(visit); return }
+      if (typeof node !== 'object') return
+      if (match(node)) out.push(node)
+      visit(node.props?.children)
+    }
+    visit(tree)
+    return out
+  }
+  const btn = text => find(n => n.type === 'button' && flatten(n).join('') === text)[0]
+  const moreToggle = () => find(n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-create-more-toggle'))[0]
+
+  // 1. In Model API mode without local workerModel, toggling modal false -> true does NOT fetch local-agents.
+  draw()
+  assert.equal(scanCount, 0)
+  currentModal = false
+  draw()
+  currentModal = true
+  draw()
+  assert.equal(scanCount, 0)
+
+  // 2. Switch to Local agent; initial scan returns zero CLIs.
+  moreToggle().props.onClick()
+  btn('Local agent').props.onClick()
+  assert.equal(scanCount, 1)
+  pendingScans.shift()({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) })
+  await flush()
+  await flush()
+  assert.equal(lastCliList.agents.length, 0)
+  assert.equal(btn('Create').props.disabled, true)
+
+  // 3. Open Settings -> Local agents (modal: false), add a custom CLI, close Settings (modal: true).
+  currentModal = false
+  draw()
+  assert.equal(scanCount, 1)
+  currentModal = true
+  draw()
+  assert.equal(scanCount, 2)
+  assert.equal(lastCliList.scanning, true)
+  pendingScans.shift()({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      value: { detected: [], profiles: [], custom: [{ route: 'local-acp-custom', name: 'Custom ACP', available: true }] },
+    }),
+  })
+  await flush()
+  await flush()
+  assert.equal(lastCliList.scanning, false)
+  assert.deepEqual([...lastCliList.agents.map(a => a.route)], ['local-acp-custom'])
+
+  // Pick the newly added custom CLI -> Create becomes enabled.
+  lastCliList.onPick({ route: 'local-acp-custom' })
+  assert.equal(btn('Create').props.disabled, false)
+
+  // 4. Open Settings -> Local agents again, delete/disable the selected custom CLI, close Settings.
+  currentModal = false
+  draw()
+  currentModal = true
+  draw()
+  assert.equal(scanCount, 3)
+  pendingScans.shift()({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) })
+  await flush()
+  await flush()
+  assert.equal(btn('Create').props.disabled, true)
+  assert.equal(lastCliList.selected, '')
+
+  // 5. Switch to Model API + Router mode with a custom local workerModel, then delete it in Settings.
+  btn('Model API').props.onClick()
+  btn('Router').props.onClick()
+  lastWorkerMenu.onStageEngineSwitch({ target: 'local-acp-worker/default' })
+  assert.equal(scanCount, 4)
+  pendingScans.shift()({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      value: { detected: [], profiles: [], custom: [{ route: 'local-acp-worker', name: 'Worker ACP', available: true }] },
+    }),
+  })
+  await flush()
+  await flush()
+  assert.equal(lastWorkerMenu.bot.model, 'local-acp-worker/default')
+
+  currentModal = false
+  draw()
+  currentModal = true
+  draw()
+  assert.equal(scanCount, 5)
+  pendingScans.shift()({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) })
+  await flush()
+  await flush()
+  assert.equal(lastWorkerMenu.bot.model, undefined)
+  btn('Create').props.onClick()
+  await flush()
+  assert.equal(created.length, 1)
+  assert.equal('workerModel' in created[0], false)
 })

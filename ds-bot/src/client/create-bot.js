@@ -79,9 +79,19 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const fileRef = useRef(null)
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
-  const localAgentsWanted = mode === 'local'
+  const [localRefreshEpoch, setLocalRefreshEpoch] = useState(0)
+  const prevModalRef = useRef(modal)
+  useEffect(() => {
+    const wasModal = prevModalRef.current
+    prevModalRef.current = modal
+    if (!inline && !wasModal && modal) {
+      setLocalRefreshEpoch(epoch => epoch + 1)
+    }
+  }, [inline, modal])
+  const localAgentsBase = mode === 'local'
     ? 'local'
     : (workMode === 'router' && isLocalRoute(routing.workerModel) ? routeOf(routing.workerModel) : false)
+  const localAgentsWanted = localAgentsBase ? `${localAgentsBase}:${localRefreshEpoch}` : false
   const localAgents = useLocalAgents(localAgentsWanted)
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState(() => initialDraft?.role ?? '')
@@ -406,7 +416,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       ? h('span', { className: 'bt-note bt-danger', role: 'alert' }, createPresetNote)
       : null,
     collapsedLocalNote
-      ? h('span', { className: collapsedLocalScanning ? 'bt-note' : 'bt-note bt-danger', role: 'alert' }, collapsedLocalNote)
+      ? h('span', { className: collapsedLocalScanning ? 'bt-note' : 'bt-note bt-danger', role: collapsedLocalScanning ? 'status' : 'alert' }, collapsedLocalNote)
       : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },

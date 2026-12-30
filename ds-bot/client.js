@@ -101831,7 +101831,17 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const fileRef = (0, import_react94.useRef)(null);
   const dialogRef = (0, import_react94.useRef)(null);
   const portalRef = inline ? void 0 : dialogRef;
-  const localAgentsWanted = mode === "local" ? "local" : workMode === "router" && isLocalRoute(routing.workerModel) ? routeOf(routing.workerModel) : false;
+  const [localRefreshEpoch, setLocalRefreshEpoch] = (0, import_react94.useState)(0);
+  const prevModalRef = (0, import_react94.useRef)(modal);
+  (0, import_react94.useEffect)(() => {
+    const wasModal = prevModalRef.current;
+    prevModalRef.current = modal;
+    if (!inline && !wasModal && modal) {
+      setLocalRefreshEpoch((epoch) => epoch + 1);
+    }
+  }, [inline, modal]);
+  const localAgentsBase = mode === "local" ? "local" : workMode === "router" && isLocalRoute(routing.workerModel) ? routeOf(routing.workerModel) : false;
+  const localAgentsWanted = localAgentsBase ? `${localAgentsBase}:${localRefreshEpoch}` : false;
   const localAgents = useLocalAgents(localAgentsWanted);
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react94.useState)(() => initialDraft2?.role ?? "");
@@ -102214,7 +102224,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       ) : null
     ),
     !moreOpen && !local && createPresetError && createPresetNote ? (0, import_react94.createElement)("span", { className: "bt-note bt-danger", role: "alert" }, createPresetNote) : null,
-    collapsedLocalNote ? (0, import_react94.createElement)("span", { className: collapsedLocalScanning ? "bt-note" : "bt-note bt-danger", role: "alert" }, collapsedLocalNote) : null,
+    collapsedLocalNote ? (0, import_react94.createElement)("span", { className: collapsedLocalScanning ? "bt-note" : "bt-note bt-danger", role: collapsedLocalScanning ? "status" : "alert" }, collapsedLocalNote) : null,
     error ? (0, import_react94.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react94.createElement)(
       "div",
