@@ -911,7 +911,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 .bt-crun-sep{flex:none;color:var(--bt-ink-3);opacity:.65}
 .bt-crun-meta{flex:none;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bt-crun-warn-dot{flex:none;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-danger);opacity:.85}
-.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform .14s ease,color .14s ease}
+.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform var(--bt-spring-slide),color .14s ease}
 .bt-crun-chev svg{width:12px;height:12px}
 .bt-crun[open] .bt-crun-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
 .bt-crun-body{border-top:.5px solid var(--bt-line);padding:8px 12px 10px;max-height:360px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
