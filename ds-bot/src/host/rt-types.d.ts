@@ -1290,6 +1290,8 @@ export interface HostRuntime {
   noteSessionModelRetry: any
   /** @owner src/host/parts.js */
   noteText: any
+  /** @owner src/host/parts.js */
+  noteTextAsync: any
   /** @owner src/host/models.js */
   noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
