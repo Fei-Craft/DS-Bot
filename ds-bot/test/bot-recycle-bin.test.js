@@ -5165,20 +5165,23 @@ test('purgeDeletedBot fails closed while a leftover .purging-* directory for tha
 
   await assert.rejects(
     () => host.rt.purgeDeletedBot('vault'),
-    /Could not permanently delete archived memory/,
+    (err) => /Removed Vault from Recently deleted.*background/.test(err?.message ?? '')
+      && !/Try again/i.test(err?.message ?? ''),
     'purgeDeletedBot must not report success while a leftover .purging-<bot>-* directory cannot be removed',
   )
-  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'vault'), true, 'vault must stay in deletedBots while leftover .purging-* exists')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'vault'), false, 'vault must not be rolled back into deletedBots with a dangling archivePath while leftover .purging-* exists')
+  assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'vault'), true, 'vault must stay in pendingPurges while leftover .purging-* exists')
   assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault' && item.archivePath === deleted.archivePath), true, 'privateArchives must stay protected while leftover .purging-* exists')
   const owner = await host.rt.privateOwnerOf(join(leftoverStaged, 'nested', 'secret.md'), { self: 'chief' })
   assert.ok(owner, 'leftover .purging-* secret file must remain protected by privacy')
 
-  // Unlock and verify retry removes the leftover .purging-* directory and completes cleanup.
+  // Unlock and verify background pending-purge drain removes the leftover .purging-* directory and completes cleanup.
   chmodSync(lockedDir, 0o700)
   lockedDir = undefined
-  await host.rt.purgeDeletedBot('vault')
-  assert.equal(existsSync(leftoverStaged), false, 'retry must remove leftover .purging-* directory')
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(existsSync(leftoverStaged), false, 'drain retry must remove leftover .purging-* directory')
   assert.equal(host.rt.state.deletedBots.length, 0)
+  assert.equal((host.rt.state.pendingPurges ?? []).some(item => item.id === 'vault'), false)
   assert.equal(host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath, undefined)
 })
 
@@ -6316,7 +6319,9 @@ test('commitPurgedEntry keeps pendingPurges and avoids dangling deletedBots roll
   host.rt.purgeBotMemory = async () => 'staged'
   await assert.rejects(
     () => host.rt.purgeDeletedBot('vaulted'),
-    /Could not permanently delete archived memory/,
+    (err) => /Removed Vaulted from Recently deleted.*background/.test(err?.message ?? '')
+      && !/Try again/i.test(err?.message ?? ''),
+    'purgeDeletedBot must report background cleanup instead of misleading Try again on staged purge',
   )
 
   // Entry must NOT be rolled back into deletedBots with a dangling archivePath,
@@ -6342,6 +6347,134 @@ test('commitPurgedEntry keeps pendingPurges and avoids dangling deletedBots roll
     (host.rt.state.pendingPurges ?? []).some(item => item.id === 'vaulted'),
     false,
     'pendingPurges must drain cleanly once staged purge succeeds',
+  )
+})
+
+test('emptyDeletedBots and purgeExpiredDeletedBots distinguish staged background cleanup from rollback-eligible failure', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-empty-staged-status-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      stagedBot: { id: 'stagedBot', name: 'StagedBot', role: 'Helper', instructions: '', capabilities: [], packs: [] },
+      retryBot: { id: 'retryBot', name: 'RetryBot', role: 'Helper', instructions: '', capabilities: [], packs: [] },
+      expiredStaged: { id: 'expiredStaged', name: 'ExpiredStaged', role: 'Helper', instructions: '', capabilities: [], packs: [] },
+    },
+  }, { home: dir, memory: true })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady?.()
+
+  await host.rt.deleteBot('stagedBot')
+  await host.rt.deleteBot('retryBot')
+  await host.rt.deleteBot('expiredStaged')
+
+  const origPurge = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async (_archivePath, botId) => {
+    if (botId === 'stagedBot' || botId === 'expiredStaged') return 'staged'
+    if (botId === 'retryBot') return false
+    return true
+  }
+
+  // emptyDeletedBots with only a staged entry must NOT say "Kept in Recently deleted to retry."
+  await assert.rejects(
+    () => host.rt.emptyDeletedBots({ ids: ['stagedBot'] }),
+    (err) => /Removed StagedBot from Recently deleted.*background/.test(err?.message ?? '')
+      && !/Kept in Recently deleted/i.test(err?.message ?? ''),
+  )
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'stagedBot'), false)
+  assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'stagedBot'), true)
+
+  // Re-add a staged bot alongside a rollback-eligible failed bot to verify combined error message.
+  const retryEntry = host.rt.state.deletedBots.find(item => item.id === 'retryBot')
+  assert.ok(retryEntry)
+  await assert.rejects(
+    () => host.rt.emptyDeletedBots({ ids: ['retryBot'] }),
+    /Could not permanently delete archived memory for RetryBot\. Kept in Recently deleted to retry\./,
+  )
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'retryBot'), true)
+
+  // purgeExpiredDeletedBots must count 'staged' as skipped (not purged) and keep pendingPurges.
+  const expEntry = host.rt.state.deletedBots.find(item => item.id === 'expiredStaged')
+  expEntry.deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await host.rt.save()
+  const sweep = await host.rt.purgeExpiredDeletedBots()
+  assert.equal(sweep.purged, 0, 'staged purge must not be counted as fully purged')
+  assert.equal(sweep.skipped, 1, 'staged purge must be counted as skipped until background cleanup completes')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'expiredStaged'), false)
+  assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'expiredStaged'), true)
+
+  host.rt.purgeBotMemory = origPurge
+})
+
+test('purgeBotMemory returns staged when trailing purgeStagedDirsForBot fails after targetArchive removal', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-trailing-staged-fail-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  let lockedLeftoverDir
+  t.after(async () => {
+    if (lockedLeftoverDir) {
+      try { chmodSync(lockedLeftoverDir, 0o700) } catch { /* ignore */ }
+    }
+    await host.stop()
+  })
+  await host.rt.load()
+  await host.rt.whenMemoryReady?.()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(activeMemDir, { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Secret\n')
+  await host.rt.deleteBot('vault')
+
+  const deleted = host.rt.state.deletedBots.find(item => item.id === 'vault')
+  assert.ok(deleted?.archivePath && existsSync(deleted.archivePath))
+
+  // Create a leftover `.purging-vault-*` directory with a locked child so targetArchive
+  // deletion succeeds, then trailing purgeStagedDirsForBot fails with EACCES.
+  const leftoverStaged = join(host.home, 'memory', 'archive', '.purging-vault-legacy')
+  lockedLeftoverDir = join(leftoverStaged, 'nested')
+  mkdirSync(lockedLeftoverDir, { recursive: true })
+  writeFileSync(join(lockedLeftoverDir, 'old.md'), '# Leftover\n')
+  chmodSync(lockedLeftoverDir, 0o500)
+
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('vault'),
+    (err) => /Removed Vault from Recently deleted.*background/.test(err?.message ?? '')
+      && !/Try again/i.test(err?.message ?? ''),
+  )
+
+  // targetArchive is already gone on disk, so deletedBots must NOT be rolled back with a dangling archivePath,
+  // while pendingPurges and privateArchives stay intact until the leftover staged dir is removed.
+  assert.equal(existsSync(deleted.archivePath), false, 'targetArchive was already deleted on disk')
+  assert.equal(existsSync(leftoverStaged), true, 'locked leftover staged dir remains until unlocked')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'vault'), false, 'must not roll back deletedBots with dangling archivePath')
+  assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'vault'), true, 'pendingPurges must stay persisted for background retry')
+  assert.equal(
+    host.rt.state.privateArchives.some(item => item.id === 'vault' && item.archivePath === deleted.archivePath),
+    true,
+    'privateArchives protection must stay intact until leftover staged dir is purged',
+  )
+
+  // Unlock leftover staged dir and verify pending purge drains cleanly.
+  chmodSync(lockedLeftoverDir, 0o700)
+  lockedLeftoverDir = undefined
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(existsSync(leftoverStaged), false, 'leftover staged dir must be removed on drain retry')
+  assert.equal((host.rt.state.pendingPurges ?? []).some(item => item.id === 'vault'), false)
+  assert.equal(
+    host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath,
+    undefined,
+    'privateArchives.archivePath should clear once leftover staged dir is removed',
   )
 })
 

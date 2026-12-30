@@ -374,8 +374,23 @@ export function install(rt) {
         throw rmError
       }
     }
-    await purgeStagedDirsForBot(dirname(activeDir), false, botId, lease)
-    await purgeStagedDirsForBot(resolve(join(root, 'archive')), true, botId, lease)
+    try {
+      await purgeStagedDirsForBot(dirname(activeDir), false, botId, lease)
+      await purgeStagedDirsForBot(resolve(join(root, 'archive')), true, botId, lease)
+    } catch (stagedCleanupError) {
+      if (stagedCleanupError?.code === 'bot/stale-lease') throw stagedCleanupError
+      // `targetArchive` has already been removed (or was absent); do not let a leftover
+      // `.purging-*` cleanup failure trigger a rollback of `state.deletedBots` with a
+      // dangling `archivePath`. Mark `stagedPurgePending` so `pendingPurges` and
+      // `privateArchives` remain intact while background retry finishes removal.
+      scheduleStagedPurgeRetry()
+      const stagedError = new Error(
+        `Could not remove leftover staged memory for ${botId}: ${stagedCleanupError?.message ?? stagedCleanupError}`,
+        { cause: stagedCleanupError },
+      )
+      stagedError.stagedPurgePending = true
+      throw stagedError
+    }
     return true
   }
 
@@ -777,7 +792,17 @@ export function install(rt) {
         assertWriteLease(lease, 'memory/purge')
         const purged = await purgeBotMemoryDirs(activeDir, targetArchive, botId, lease)
         if (!purged) return false
-        await discardPendingForBot(botId, lease)
+        try {
+          await discardPendingForBot(botId, lease)
+        } catch (pendingError) {
+          if (pendingError?.code === 'bot/stale-lease') throw pendingError
+          const stagedError = new Error(
+            `Could not discard pending memory journal for ${botId} after archive removal: ${pendingError?.message ?? pendingError}`,
+            { cause: pendingError },
+          )
+          stagedError.stagedPurgePending = true
+          throw stagedError
+        }
         return true
       }).catch((error) => {
         rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
@@ -2564,7 +2589,17 @@ export function install(rt) {
         tailsRead.delete(join(activeDir, 'journal.jsonl'))
       })
       if (!purged) return false
-      await discardPendingForBot(botId, lease)
+      try {
+        await discardPendingForBot(botId, lease)
+      } catch (pendingError) {
+        if (pendingError?.code === 'bot/stale-lease') throw pendingError
+        const stagedError = new Error(
+          `Could not discard pending memory journal for ${botId} after archive removal: ${pendingError?.message ?? pendingError}`,
+          { cause: pendingError },
+        )
+        stagedError.stagedPurgePending = true
+        throw stagedError
+      }
       return true
     }).catch((error) => {
       rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)

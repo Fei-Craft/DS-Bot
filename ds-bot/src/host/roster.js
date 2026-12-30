@@ -4059,6 +4059,7 @@ export function install(rt) {
         // When `targetArchive` was already renamed to `.purging-*` and rollback rename failed,
         // keep the Phase-1 `pendingPurges` intent on disk and do NOT restore `deletedBots` with
         // a dangling `archivePath` while background cleanup deletes the staged directory.
+        let pendingInBackground = stagedPurgePending
         if (!stagedPurgePending && rollbackEntry()) {
           try {
             await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
@@ -4069,10 +4070,11 @@ export function install(rt) {
             if (isSameLease(lease)) {
               state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, entry))
               state.pendingPurges = [...(state.pendingPurges ?? []).filter(item => !samePendingPurge(item, pendingRecord)), pendingRecord]
+              pendingInBackground = true
             }
           }
         }
-        return false
+        return pendingInBackground ? 'staged' : false
       }
     }
     await finishPurgeCleanup({ ...pendingRecord, name: entry.name }, lease)
@@ -4143,7 +4145,10 @@ export function install(rt) {
       if (current === undefined) return true
       return commitPurgedEntry(current)
     })
-    if (!purged) {
+    if (purged === 'staged') {
+      throw new Error(`Removed ${entry.name || targetId} from Recently deleted, but archived memory cleanup is still finishing in the background.`)
+    }
+    if (purged !== true) {
       throw new Error(`Could not permanently delete archived memory for ${entry.name || targetId}. Try again.`)
     }
     return { id: targetId }
@@ -4191,6 +4196,7 @@ export function install(rt) {
     if (entries.length === 0) return { purged: 0 }
     let purgedCount = 0
     const failedNames = []
+    const stagedNames = []
     for (const entry of entries) {
       let gone = false
       while (purgingOps.has(entry.id) || pendingCleanupOps.has(entry.id)) {
@@ -4210,14 +4216,27 @@ export function install(rt) {
       const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
       if (!sameDeletedEntry(current, entry)) continue
       const purged = await runTrackedPurge(entry.id, () => commitPurgedEntry(current))
-      if (!purged) {
+      if (purged === 'staged') {
+        stagedNames.push(entry.name || entry.id)
+        continue
+      }
+      if (purged !== true) {
         failedNames.push(entry.name || entry.id)
         continue
       }
       purgedCount += 1
     }
+    if (failedNames.length > 0 && stagedNames.length > 0) {
+      throw new Error(
+        `Could not permanently delete archived memory for ${failedNames.join(', ')}. Kept in Recently deleted to retry. `
+        + `Removed ${stagedNames.join(', ')} from Recently deleted, but archived memory cleanup is still finishing in the background.`,
+      )
+    }
     if (failedNames.length > 0) {
       throw new Error(`Could not permanently delete archived memory for ${failedNames.join(', ')}. Kept in Recently deleted to retry.`)
+    }
+    if (stagedNames.length > 0) {
+      throw new Error(`Removed ${stagedNames.join(', ')} from Recently deleted, but archived memory cleanup is still finishing in the background.`)
     }
     return { purged: purgedCount }
   }
@@ -4286,7 +4305,7 @@ export function install(rt) {
       const currentCutoff = now - retentionDays() * DAY_MS
       if (Number.isFinite(current.deletedAt) && current.deletedAt > currentCutoff) continue
       const purged = await runTrackedPurge(entry.id, () => commitPurgedEntry(current))
-      if (!purged) {
+      if (purged !== true) {
         skipped += 1
         continue
       }
