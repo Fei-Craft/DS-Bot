@@ -1068,8 +1068,7 @@ export function install(rt) {
       }
       // Only the member's work earns a check, never the old failure on its own.
       if (!memberWorked) return
-    }
-    if (round.settle !== true && (round.userMessage === true || memberWorked || outcome !== undefined)) {
+    } else if (round.settle !== true && (round.userMessage === true || memberWorked || outcome !== undefined)) {
       clearGoalTurnFailures(room.id)
     }
     if (goalFailureHeld(room)) return

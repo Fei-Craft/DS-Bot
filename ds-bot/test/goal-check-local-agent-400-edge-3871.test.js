@@ -1223,6 +1223,21 @@ test('#3871 an admin failure from an archived part still lets member work wake t
   assert.equal(room.goal.failureHold, undefined)
 })
 
+test('#3871 an admin failure from an archived part preserves a failure hold on the new part', async () => {
+  const { rt, room, checks, failedRound } = goalRoom()
+  const round = failedRound()
+  round.slots[0].exchangeId = 'old'
+  round.started = [{ botId: 'chief', exchangeId: 'old', sessionId: 'gc' }]
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'old' })
+  room.sessions.chief = 'gc2'
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc2', failureId: 'new-fail' })
+  round.slots.push({ id: 'writer', worked: true, status: 'posted' })
+  await rt.goalDrive(room, round)
+  assert.equal(checksOnly(checks).length, 0)
+  assert.equal(room.goal.failureHold.sessionId, 'gc2')
+  assert.equal(room.goal.failureHold.failureId, 'new-fail')
+})
+
 test('#3871 R4: member progress also waits for a failed admin slot without an exchange id', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
   const { rt, room, checks, failedRound } = goalRoom()
