@@ -613,7 +613,11 @@ export class CodexEngine {
     const rpcCwd = wsl !== undefined && typeof cwd === 'string' && cwd !== ''
       ? await (this.wslRuntime?.toGuestPath ?? toGuestPath)(cwd, wsl.distribution, { signal })
       : cwd
-    const mcpConfig = await this.mcpConfigFor(mcp)
+    if (signal?.aborted) return undefined
+    const mcpConfig = wsl === undefined
+      ? (mcp === undefined ? {} : teamMcpConfig(mcp))
+      : await this.mcpConfigFor(mcp)
+    if (signal?.aborted) return undefined
     const params = {
       threadId: sourceThreadId,
       approvalsReviewer: 'user',
@@ -629,8 +633,12 @@ export class CodexEngine {
       if (signal === undefined) {
         peer = await this.ensure()
       } else {
+        if (signal.aborted) return undefined
         let onAbort
         const ensurePromise = this.ensure()
+        // Always attach a rejection handler so a late ensure() rejection after
+        // abort never escapes as an unhandled rejection.
+        ensurePromise.catch(() => {})
         try {
           peer = await new Promise((resolve, reject) => {
             if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return }

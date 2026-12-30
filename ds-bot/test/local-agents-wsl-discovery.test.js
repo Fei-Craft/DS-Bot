@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { ENGINES } from '../src/host/local-agents/engines.js'
+import { ENGINES, engineOf } from '../src/host/local-agents/engines.js'
+import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import {
   WSL_BATCH_DISCOVERY_SCRIPT,
   WslInventory,
@@ -14,6 +18,7 @@ import {
   wslHostEnv,
 } from '../src/host/local-agents/wsl.js'
 import { encodeWslRoute, isValidWslDistroName, parseWslRoute } from '../src/shared/wsl-route.js'
+import { fakeContext } from './fake-ctx.js'
 import {
   ALL_BUILT_IN_ENGINE_IDS,
   MALFORMED_DISTRO_NAMES,
@@ -21,6 +26,8 @@ import {
   SAMPLE_RUNNING_QUIET_ZH,
   SAMPLE_VERBOSE_EN,
   SAMPLE_VERBOSE_ZH,
+  UBUNTU_CLAUDE_ROUTE,
+  UBUNTU_OPENCODE_ROUTE,
   encodeUtf16Le,
   encodeUtf8,
 } from './fixtures/wsl-agents/samples.js'
@@ -266,4 +273,290 @@ test('parseWslScanOutput allows native Linux symlink targets ending in .exe (e.g
   const isWinFn = WSL_BATCH_DISCOVERY_SCRIPT.match(/is_win_path\(\)\s*\{[\s\S]*?\n\}/u)?.[0] ?? ''
   assert.ok(isWinFn.length > 0, 'is_win_path helper present')
   assert.equal(/\bold_ifs=/.test(isWinFn), false, 'is_win_path must not clobber outer old_ifs in POSIX dash')
+})
+
+test('WslInventory probeVersion and CLI sign-in probes route through runProbe instead of raw execWsl', async () => {
+  const probeCalls = []
+  let rawExecCalls = 0
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    execWsl: async () => {
+      rawExecCalls += 1
+      throw new Error('CLI version/sign-in probes must use runProbe, not raw execWsl')
+    },
+    runProbe: async (opts) => {
+      probeCalls.push(opts)
+      if (opts.args.includes('--version')) {
+        return { ok: true, stdout: Buffer.from('2.1.10 (Claude Code)\n'), stderr: Buffer.alloc(0) }
+      }
+      return { ok: true, stdout: Buffer.from('{"loggedIn":true}\n'), stderr: Buffer.alloc(0) }
+    },
+  })
+
+  const claudeSpec = engineOf(UBUNTU_CLAUDE_ROUTE)
+  const entry = {
+    route: UBUNTU_CLAUDE_ROUTE,
+    distribution: 'Ubuntu',
+    engineId: 'claude-code',
+    path: '/home/user/.local/bin/claude',
+    safePath: '/home/user/.local/bin:/usr/bin:/bin',
+    home: '/home/user',
+    uid: '1000',
+  }
+  const ver = await inv.probeVersion(entry, claudeSpec)
+  assert.equal(ver.ok, true)
+  assert.equal(ver.version, '2.1.10 (Claude Code)')
+
+  const signed = await inv.probeSignIn(entry, claudeSpec)
+  assert.equal(signed, true)
+  assert.equal(probeCalls.length, 2)
+  assert.equal(rawExecCalls, 0)
+  inv.dispose()
+})
+
+test('parseWslScanOutput and WslInventory support custom automount.root (/c) and reject Windows false positives there', async () => {
+  const records = [
+    'H/home/user',
+    'U1000',
+    'M/c',
+    'Dc\t/c',
+    'P/c/tools/bin:/home/user/.local/bin:/usr/bin',
+    // False positive under custom automount.root = /
+    'Fclaude\t/c/tools/bin/claude\t/c/tools/bin/claude\tfp-win',
+    // Genuine native Linux binary
+    'Fopencode\t/home/user/.local/bin/opencode\t/home/user/.local/bin/opencode\tfp-linux',
+  ]
+  const parsed = parseWslScanOutput(
+    Buffer.from(`${records.join('\0')}\0`, 'utf8'),
+    new Set(['claude', 'opencode']),
+  )
+  assert.deepEqual(parsed.winMounts, ['/c'])
+  assert.equal(parsed.driveMounts.get('c'), '/c')
+  assert.equal(parsed.safePath.includes('/c/'), false, 'custom Windows mount stripped from safePath')
+  assert.equal(parsed.foundByCommand.has('claude'), false, 'custom Windows mount binary rejected')
+  assert.equal(parsed.foundByCommand.has('opencode'), true, 'native Linux binary retained')
+
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    scanDistro: async () => ({
+      ok: true,
+      distribution: 'Ubuntu',
+      home: '/home/user',
+      uid: '1000',
+      safePath: '/home/user/.local/bin:/usr/bin',
+      winMounts: ['/c'],
+      driveMounts: new Map([['c', '/c']]),
+      entries: [],
+    }),
+  })
+  await inv.scan({ force: true })
+  assert.equal(inv.driveMountOf('ubuntu', 'C'), '/c')
+  assert.equal(inv.driveMountOf('Ubuntu', 'd'), undefined)
+  inv.dispose()
+})
+
+test('WslInventory.scan retains previous cached entries on transient distro scan failure while still removing stopped distros', async () => {
+  let clock = 100_000
+  let round = 0
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    now: () => clock,
+    listDistros: async () => ({
+      ok: true,
+      available: true,
+      // Round 1: Ubuntu + Debian running. Round 2: Debian stopped, Ubuntu still running.
+      distributions: round === 1 ? [{ name: 'Ubuntu' }, { name: 'Debian' }] : [{ name: 'Ubuntu' }],
+    }),
+    scanDistro: async (distro) => {
+      if (round === 2 && distro === 'Ubuntu') {
+        return { ok: false, distribution: distro, entries: [] }
+      }
+      const route = encodeWslRoute(distro, 'opencode')
+      return {
+        ok: true,
+        distribution: distro,
+        home: '/home/user',
+        uid: '1000',
+        safePath: '/usr/bin:/bin',
+        entries: [{ route, distribution: distro, engineId: 'opencode', path: '/usr/bin/opencode' }],
+      }
+    },
+  })
+
+  round = 1
+  const first = await inv.scan({ force: true })
+  assert.equal(first.ok, true)
+  assert.equal(first.byRoute.has(UBUNTU_OPENCODE_ROUTE), true)
+  assert.equal(first.byRoute.has(encodeWslRoute('Debian', 'opencode')), true)
+
+  // Round 2: Ubuntu suffers transient scan failure while still listed as running; Debian stopped.
+  round = 2
+  clock += 40_000
+  const second = await inv.scan()
+  assert.equal(second.ok, false, 'transient failure marks snapshot ok=false for 5s retry TTL')
+  assert.equal(second.byRoute.has(UBUNTU_OPENCODE_ROUTE), true, 'running distro keeps last known good cache')
+  assert.equal(second.byRoute.has(encodeWslRoute('Debian', 'opencode')), false, 'stopped distro is removed')
+  inv.dispose()
+})
+
+test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initialWslScan for fork/version, and keeps non-WSL cwdFor tolerant', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-wsl-idx-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const initGate = Promise.withResolvers()
+  let scanPhase = 0
+  const entriesByPhase = [
+    {
+      route: UBUNTU_CLAUDE_ROUTE,
+      name: 'Claude Code · WSL · Ubuntu',
+      distribution: 'Ubuntu',
+      engineId: 'claude-code',
+      path: '/home/user/.local/bin/claude',
+      realPath: '/home/user/.local/bin/claude',
+      fingerprint: 'fp-1',
+      home: '/home/user',
+      uid: '1000',
+      safePath: '/home/user/.local/bin:/usr/bin:/bin',
+      signIn: "wsl -d Ubuntu -- '/home/user/.local/bin/claude'",
+    },
+    // Phase 1: binary path changed under SAME uid/home -> recycle driver, keep sessions.
+    {
+      route: UBUNTU_CLAUDE_ROUTE,
+      name: 'Claude Code · WSL · Ubuntu',
+      distribution: 'Ubuntu',
+      engineId: 'claude-code',
+      path: '/home/user/.npm-global/bin/claude',
+      realPath: '/home/user/.npm-global/bin/claude',
+      fingerprint: 'fp-2',
+      home: '/home/user',
+      uid: '1000',
+      safePath: '/home/user/.npm-global/bin:/usr/bin:/bin',
+      signIn: "wsl -d Ubuntu -- '/home/user/.npm-global/bin/claude'",
+    },
+    // Phase 2: Linux uid/home changed -> close driver, clear persisted sessions, save.
+    {
+      route: UBUNTU_CLAUDE_ROUTE,
+      name: 'Claude Code · WSL · Ubuntu',
+      distribution: 'Ubuntu',
+      engineId: 'claude-code',
+      path: '/home/runner/.local/bin/claude',
+      realPath: '/home/runner/.local/bin/claude',
+      fingerprint: 'fp-3',
+      home: '/home/runner',
+      uid: '1001',
+      safePath: '/home/runner/.local/bin:/usr/bin:/bin',
+      signIn: "wsl -d Ubuntu -- '/home/runner/.local/bin/claude'",
+    },
+  ]
+
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async () => {
+      if (scanPhase === 0) await initGate.promise
+      return { ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }
+    },
+    scanDistro: async () => {
+      const entry = entriesByPhase[scanPhase]
+      return {
+        ok: true,
+        distribution: 'Ubuntu',
+        home: entry.home,
+        uid: entry.uid,
+        safePath: entry.safePath,
+        entries: [entry],
+      }
+    },
+    runProbe: async () => ({ ok: true, stdout: Buffer.from('2.1.10 (Claude Code)\n'), stderr: Buffer.alloc(0) }),
+  })
+
+  let saveCount = 0
+  const adaptersRegistered = []
+  const ctx = fakeContext({
+    services: {
+      llm: {
+        listProviders: () => [],
+        registerAdapter: (routes, adapter) => {
+          adaptersRegistered.push({ routes, adapter })
+          return { replace() {}, dispose() {} }
+        },
+        listModels: () => [],
+      },
+    },
+  })
+  ctx.effect = (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} }
+  const rt = {
+    ctx,
+    home,
+    config: {},
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'WSLClaude', model: `${UBUNTU_CLAUDE_ROUTE}/default` },
+        b2: { id: 'b2', name: 'NativeBot', model: 'local-claude-code/default' },
+      },
+      rooms: {},
+      localAgents: {
+        custom: [],
+        profiles: [],
+        sessions: {
+          s1: { route: UBUNTU_CLAUDE_ROUTE, cliSessionId: 'cli-1' },
+        },
+        windows: {},
+      },
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: id => (id === 's-native' ? 'b2' : 'b1'),
+    teamFolder: () => home,
+    workDirOf: () => undefined,
+    save: async () => { saveCount += 1 },
+    // Intentionally omit rt.isFolder to verify non-WSL cwdFor stays tolerant.
+  }
+
+  installLocalAgents(rt, {
+    platform: 'win32',
+    wslInventory: inv,
+    findExecutable: () => undefined,
+  })
+  t.after(() => inv.dispose())
+
+  // ensureLocalAgentForkCapability and ensureVersionForBase await initialWslScan before returning.
+  const adapter = adaptersRegistered[0]?.adapter
+  assert.ok(adapter, 'LocalAgentAdapter registered')
+  const forkPromise = rt.ensureLocalAgentForkCapability(UBUNTU_CLAUDE_ROUTE)
+  const versionPromise = adapter.deps.ensureVersionForBase(UBUNTU_CLAUDE_ROUTE)
+  initGate.resolve()
+  const [canFork, probedVersion] = await Promise.all([forkPromise, versionPromise])
+  assert.equal(canFork, true, 'WSL fork capability waits for initialWslScan and resolves true')
+  assert.equal(probedVersion, '2.1.10 (Claude Code)', 'ensureVersionForBase waits for initialWslScan')
+  const closedReasons = []
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (route, reason, opts) => {
+    closedReasons.push({ route, reason })
+    return origCloseRoute(route, reason, opts)
+  }
+
+  // Phase 1: binary path changed (same uid/home) -> closes route, preserves persisted session.
+  scanPhase = 1
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.ok(closedReasons.some(r => r.route === UBUNTU_CLAUDE_ROUTE && /executable changed/i.test(r.reason)))
+  assert.equal(rt.state.localAgents.sessions.s1?.cliSessionId, 'cli-1', 'same-user binary upgrade keeps session')
+
+  // Phase 2: uid/home changed -> closes route, clears persisted session, and saves state.
+  const savesBefore = saveCount
+  scanPhase = 2
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  // Allow gated async cleanup chain to flush.
+  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(closedReasons.some(r => r.route === UBUNTU_CLAUDE_ROUTE && /user identity changed/i.test(r.reason)))
+  assert.equal(rt.state.localAgents.sessions.s1, undefined, 'user identity change clears persisted session')
+  assert.ok(saveCount > savesBefore, 'user identity change persists cleared session via rt.save()')
+
+  // Non-WSL cwdFor stays tolerant when rt.isFolder is absent and falls back to team folder without throwing.
+  const resolvedNonWslCwd = await adapter.deps.cwdFor('s-native', { id: 's-native', header: { cwd: home } })
+  assert.equal(resolvedNonWslCwd, home)
 })

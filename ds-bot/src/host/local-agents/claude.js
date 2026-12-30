@@ -229,6 +229,12 @@ class ClaudeSession {
     this.streamBlockByIndex = new Map()
     this.resultTimer = undefined
     this.wslTempDirs = []
+    this.cwdEpoch = 0
+  }
+
+  setCwd(nextCwd) {
+    this.cwdEpoch += 1
+    this.cwd = nextCwd
   }
 
   emit(event) {
@@ -250,6 +256,12 @@ class ClaudeSession {
 
   async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
+    const assertAlive = () => {
+      if (this.dead) {
+        this.cleanupSystemFile()
+        throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+      }
+    }
     const wsl = this.engine.engine.wsl
     const wslRt = this.engine.wslRuntime
     let bin
@@ -259,14 +271,14 @@ class ClaudeSession {
         throw Object.assign(new Error(`${this.engine.engine.name} WSL runtime is unavailable`), { code: 'NO_ADAPTER' })
       }
       wslLaunch = await wslRt.ensureLaunch(this.engine.engine)
-      if (this.dead) throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+      assertAlive()
       if (this.child !== undefined) return this
       bin = wslLaunch.path
     } else {
       bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
       if (bin instanceof Promise) {
         bin = await bin
-        if (this.dead) throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+        assertAlive()
         if (this.child !== undefined) return this
       }
     }
@@ -304,6 +316,7 @@ class ClaudeSession {
           const writeFile = wslRt?.writePrivateFile ?? writeWslPrivateFile
           const created = await writeFile(wsl.distribution, { filename: 'system-prompt.txt', content: system })
           this.wslTempDirs.push(created.dir)
+          assertAlive()
           this.usedPromptFile = true
           args.push('--append-system-prompt-file', created.file)
         } else {
@@ -347,15 +360,17 @@ class ClaudeSession {
         let mcpFile
         try {
           const desc = await buildMcp(wsl.distribution, mcp)
+          assertAlive()
           const payload = JSON.stringify({
             mcpServers: { dsbot: { type: 'stdio', command: desc.command, args: desc.args, env: desc.env } },
           })
           mcpFile = await writeFile(wsl.distribution, { filename: 'mcp-config.json', content: payload })
+          this.wslTempDirs.push(mcpFile.dir)
+          assertAlive()
         } catch (error) {
           this.cleanupSystemFile()
           throw error
         }
-        this.wslTempDirs.push(mcpFile.dir)
         args.push('--mcp-config', mcpFile.file)
       } else {
         args.push('--mcp-config', JSON.stringify({
@@ -373,11 +388,13 @@ class ClaudeSession {
       const mapToGuest = wslRt?.toGuestPath ?? toGuestPath
       try {
         guestCwd = await mapToGuest(hostCwd, wsl.distribution)
+        assertAlive()
         if (!this.engine.noAddDir && Array.isArray(extraDirs) && extraDirs.length > 0) {
           const seenDirs = new Set([guestCwd])
           for (const rawDir of extraDirs) {
             if (typeof rawDir !== 'string' || rawDir.trim() === '') continue
             const mapped = await mapToGuest(rawDir, wsl.distribution)
+            assertAlive()
             if (seenDirs.has(mapped)) continue
             seenDirs.add(mapped)
             args.push('--add-dir', mapped)
@@ -400,8 +417,9 @@ class ClaudeSession {
         this.usedAddDir = true
       }
     }
+    assertAlive()
     // A resumed conversation may restore a shell directory we cannot observe.
-    this.cwd = resumeId === undefined ? hostCwd : undefined
+    this.setCwd(resumeId === undefined ? hostCwd : undefined)
     let child
     try {
       const baseEnv = this.engine.engine.env ?? this.engine.env ?? {}
@@ -571,13 +589,14 @@ class ClaudeSession {
             if (wsl !== undefined) {
               const mapToHost = this.engine.wslRuntime?.toHostPath ?? toHostPath
               const guestReported = event.cwd
+              const epoch = ++this.cwdEpoch
               void Promise.resolve(mapToHost(guestReported, wsl.distribution)).then((mapped) => {
-                if (!this.dead && !this.retired) this.cwd = mapped
+                if (!this.dead && !this.retired && this.cwdEpoch === epoch) this.cwd = mapped
               }, () => {
-                if (!this.dead && !this.retired) this.cwd = undefined
+                if (!this.dead && !this.retired && this.cwdEpoch === epoch) this.cwd = undefined
               })
             } else if (isAbsolute(event.cwd)) {
-              this.cwd = event.cwd
+              this.setCwd(event.cwd)
             }
           }
           this.model = event.model
@@ -743,7 +762,7 @@ class ClaudeSession {
             if (text !== '') this.emit({ type: 'thought', text })
           } else if (block?.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
-            if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
+            if (!CWD_PRESERVING_TOOLS.has(block.name)) this.setCwd(undefined)
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
@@ -822,7 +841,7 @@ class ClaudeSession {
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
-              if (optionId === 'allow' && !CWD_PRESERVING_TOOLS.has(tool)) this.cwd = undefined
+              if (optionId === 'allow' && !CWD_PRESERVING_TOOLS.has(tool)) this.setCwd(undefined)
               this.write({
                 type: 'control_response',
                 response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: 'The user denied this action.' } },

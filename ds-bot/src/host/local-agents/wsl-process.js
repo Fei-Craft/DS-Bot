@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto'
 import {
   decodeWslOutput,
   execWslBuffer,
+  listRunningWsl2Distributions,
   resolveWslExecutable,
   safeWindowsCwd,
+  sameWslDistro,
   wslHostEnv,
   WSL_SCAN_MAX_BYTES,
 } from './wsl-probe.js'
@@ -94,10 +96,17 @@ base_dir=""
 if [ -n "\${HOME:-}" ] && [ -d "$HOME" ] && [ ! -L "$HOME" ]; then
   base_dir="$HOME/.cache/ds-bot-wsl"
 else
+  case "$uid" in
+    ''|*[!0-9]*) printf 'ds-bot-wsl: unable to determine uid\\n' >&2; exit 126 ;;
+  esac
   base_dir="/tmp/ds-bot-wsl-$uid"
 fi
 mkdir -p -m 700 "$base_dir" 2>/dev/null || { printf 'ds-bot-wsl: failed to create private runtime root\\n' >&2; exit 126; }
-chmod 700 "$base_dir" 2>/dev/null || true
+if [ ! -d "$base_dir" ] || [ -L "$base_dir" ] || [ ! -O "$base_dir" ]; then
+  printf 'ds-bot-wsl: unsafe private runtime root\\n' >&2
+  exit 126
+fi
+chmod 700 "$base_dir" 2>/dev/null || { printf 'ds-bot-wsl: failed to secure private runtime root\\n' >&2; exit 126; }
 run_dir="$base_dir/$run_id"
 mkdir -m 700 "$run_dir" 2>/dev/null || { printf 'ds-bot-wsl: failed to create private run dir\\n' >&2; exit 126; }
 meta="$run_dir/meta"
@@ -170,16 +179,18 @@ case "$signal_name" in
   *) printf 'GONE\\n'; exit 0 ;;
 esac
 uid=$(id -u 2>/dev/null || printf '')
-if [ -n "\${HOME:-}" ] && [ -d "$HOME/.cache/ds-bot-wsl/$run_id" ] && [ ! -L "$HOME/.cache/ds-bot-wsl/$run_id" ]; then
-  run_dir="$HOME/.cache/ds-bot-wsl/$run_id"
-elif [ -d "/tmp/ds-bot-wsl-$uid/$run_id" ] && [ ! -L "/tmp/ds-bot-wsl-$uid/$run_id" ]; then
-  run_dir="/tmp/ds-bot-wsl-$uid/$run_id"
+base_dir=""
+if [ -n "\${HOME:-}" ] && [ -d "$HOME/.cache/ds-bot-wsl" ] && [ ! -L "$HOME/.cache/ds-bot-wsl" ] && [ -O "$HOME/.cache/ds-bot-wsl" ] && [ -d "$HOME/.cache/ds-bot-wsl/$run_id" ] && [ ! -L "$HOME/.cache/ds-bot-wsl/$run_id" ] && [ -O "$HOME/.cache/ds-bot-wsl/$run_id" ]; then
+  base_dir="$HOME/.cache/ds-bot-wsl"
+elif [ -n "$uid" ] && [ -d "/tmp/ds-bot-wsl-$uid" ] && [ ! -L "/tmp/ds-bot-wsl-$uid" ] && [ -O "/tmp/ds-bot-wsl-$uid" ] && [ -d "/tmp/ds-bot-wsl-$uid/$run_id" ] && [ ! -L "/tmp/ds-bot-wsl-$uid/$run_id" ] && [ -O "/tmp/ds-bot-wsl-$uid/$run_id" ]; then
+  base_dir="/tmp/ds-bot-wsl-$uid"
 else
   printf 'GONE\\n'
   exit 0
 fi
+run_dir="$base_dir/$run_id"
 meta="$run_dir/meta"
-if [ ! -f "$meta" ] || [ -L "$meta" ]; then
+if [ ! -f "$meta" ] || [ -L "$meta" ] || [ ! -O "$meta" ]; then
   [ "$remove_dir" = "1" ] && rm -rf -- "$run_dir" 2>/dev/null || true
   printf 'GONE\\n'
   exit 0
@@ -268,11 +279,29 @@ function killWinLauncher(child, spawnCommand = spawn) {
   try { child.kill('SIGKILL') } catch {}
 }
 
+async function checkWslDistroRunning(distribution, {
+  isDistroRunning,
+  env = process.env,
+  wslExe,
+  execWsl = execWslBuffer,
+} = {}) {
+  if (typeof isDistroRunning === 'function') {
+    return Boolean(await isDistroRunning(distribution).catch(() => false))
+  }
+  // Preserve test-injection seam: when a caller provides a custom mock execWsl
+  // without an explicit isDistroRunning hook, do not invoke the real host wsl.exe.
+  if (execWsl !== execWslBuffer) return true
+  if (process.platform !== 'win32') return false
+  const listed = await listRunningWsl2Distributions({ platform: process.platform, env, wslExe, execWsl }).catch(() => ({ ok: false, distributions: [] }))
+  return Boolean(listed?.ok && listed.distributions.some(d => sameWslDistro(d.name, distribution)))
+}
+
 // Terminates a WSL-hosted agent's Linux process group cleanly:
 // 1. Close stdin so cooperative CLIs exit cleanly.
-// 2. Send verified SIGTERM to the isolated PGID.
-// 3. After grace period, escalate to verified SIGKILL + cleanup + Windows launcher kill.
-export function terminateWslChild(child, { forceKillAfterMs = WSL_TERM_GRACE_DEFAULT_MS } = {}) {
+// 2. Verify the target distro is still running (never wake a stopped/terminated distro).
+// 3. Send verified SIGTERM to the isolated PGID.
+// 4. After grace period, escalate to verified SIGKILL + cleanup + Windows launcher kill.
+export function terminateWslChild(child, { forceKillAfterMs = WSL_TERM_GRACE_DEFAULT_MS, isDistroRunning } = {}) {
   const handle = wslChildHandles.get(child)
   if (!handle) return false
   if (handle.terminating) return true
@@ -281,18 +310,34 @@ export function terminateWslChild(child, { forceKillAfterMs = WSL_TERM_GRACE_DEF
     if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end()
   } catch {}
   const { distribution, runId, wslExe, env, execWsl, spawnCommand } = handle
+  const runningCheck = isDistroRunning ?? handle.isDistroRunning
   const graceMs = Math.max(0, forceKillAfterMs)
   const hostEnv = wslHostEnv(env)
   const cwd = safeWindowsCwd(env)
 
-  const sendSignal = (sigName, removeDir) => execWsl(
-    wslExe,
-    ['-d', distribution, '--exec', '/bin/sh', '-c', WSL_TERMINATE_SCRIPT, '--', runId, sigName, removeDir ? '1' : '0'],
-    { timeoutMs: WSL_CLEANUP_TIMEOUT_MS, maxBytes: 8 * 1024, env: hostEnv, cwd },
-  ).catch(() => ({ ok: false, stdout: Buffer.alloc(0) }))
+  const sendSignal = async (sigName, removeDir) => {
+    const running = await checkWslDistroRunning(distribution, {
+      isDistroRunning: runningCheck,
+      env,
+      wslExe,
+      execWsl,
+    })
+    if (!running) {
+      return { ok: false, skippedStopped: true, stdout: Buffer.from('GONE\n') }
+    }
+    return execWsl(
+      wslExe,
+      ['-d', distribution, '--exec', '/bin/sh', '-c', WSL_TERMINATE_SCRIPT, '--', runId, sigName, removeDir ? '1' : '0'],
+      { timeoutMs: WSL_CLEANUP_TIMEOUT_MS, maxBytes: 8 * 1024, env: hostEnv, cwd },
+    ).catch(() => ({ ok: false, stdout: Buffer.alloc(0) }))
+  }
 
   const runTeardown = async () => {
     const termRes = await sendSignal('TERM', false)
+    if (termRes.skippedStopped) {
+      killWinLauncher(child, spawnCommand)
+      return
+    }
     const termOut = decodeWslOutput(termRes.stdout).trim()
     if (termOut === 'GONE' && (child.exitCode != null || child.signalCode != null)) {
       await sendSignal('KILL', true)
@@ -346,6 +391,7 @@ export function spawnWslAgent({
   wslExe,
   spawnCommand = spawn,
   execWsl = execWslBuffer,
+  isDistroRunning,
 } = {}) {
   const exe = wslExe ?? resolveWslExecutable({ env })
   if (!exe) throw Object.assign(new Error('wsl.exe is unavailable'), { code: 'NO_ADAPTER' })
@@ -385,6 +431,7 @@ export function spawnWslAgent({
     env,
     execWsl,
     spawnCommand,
+    isDistroRunning,
     terminating: false,
     teardownPromise: undefined,
   })
@@ -410,6 +457,7 @@ export function runWslProbe({
   wslExe,
   spawnCommand = spawn,
   execWsl = execWslBuffer,
+  isDistroRunning,
 } = {}) {
   if (signal?.aborted) {
     return Promise.resolve({ ok: false, timedOut: false, aborted: true, overflowed: false, stdout: '', stderr: '', code: null, signal: null, error: new Error('probe aborted') })
@@ -433,6 +481,7 @@ export function runWslProbe({
         wslExe,
         spawnCommand,
         execWsl,
+        isDistroRunning,
       })
     } catch (error) {
       resolve({ ok: false, timedOut: false, aborted: false, overflowed: false, stdout: '', stderr: '', code: null, signal: null, error })
@@ -536,15 +585,21 @@ uid=$(id -u 2>/dev/null || printf '')
 if [ -n "\${HOME:-}" ] && [ -d "$HOME" ] && [ ! -L "$HOME" ]; then
   base_dir="$HOME/.cache/ds-bot-wsl"
 else
+  case "$uid" in
+    ''|*[!0-9]*) exit 1 ;;
+  esac
   base_dir="/tmp/ds-bot-wsl-$uid"
 fi
 mkdir -p -m 700 "$base_dir" 2>/dev/null || exit 1
-chmod 700 "$base_dir" 2>/dev/null || true
+if [ ! -d "$base_dir" ] || [ -L "$base_dir" ] || [ ! -O "$base_dir" ]; then
+  exit 1
+fi
+chmod 700 "$base_dir" 2>/dev/null || exit 1
 dir="$base_dir/$prefix"
 mkdir -m 700 "$dir" 2>/dev/null || exit 1
 file="$dir/$filename"
 cat > "$file" || { rm -rf -- "$dir" 2>/dev/null || true; exit 1; }
-chmod 600 "$file" 2>/dev/null || true
+chmod 600 "$file" 2>/dev/null || { rm -rf -- "$dir" 2>/dev/null || true; exit 1; }
 printf '%s\\0%s\\0' "$dir" "$file"
 `.trim()
 
@@ -588,10 +643,13 @@ export async function removeWslPrivateDir(distribution, dir, {
   env = process.env,
   wslExe,
   execWsl = execWslBuffer,
+  isDistroRunning,
 } = {}) {
   if (!isValidWslMetaDir(dir)) return
   const exe = wslExe ?? resolveWslExecutable({ env })
   if (!exe) return
+  const running = await checkWslDistroRunning(distribution, { isDistroRunning, env, wslExe: exe, execWsl })
+  if (!running) return
   await execWsl(
     exe,
     ['-d', distribution, '--exec', '/bin/sh', '-c', 'd=$1; [ -d "$d" ] && [ ! -L "$d" ] && rm -rf -- "$d"', '--', dir],

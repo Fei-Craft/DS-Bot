@@ -20,6 +20,7 @@ import {
   parseRunningWsl2Distributions,
   listRunningWsl2Distributions,
 } from './wsl-probe.js'
+import { runWslProbe } from './wsl-process.js'
 
 export {
   WSL_LIST_TIMEOUT_MS,
@@ -88,22 +89,77 @@ if [ -z "$HOME_DIR" ] || [ ! -d "$HOME_DIR" ]; then
 fi
 UID_VAL=$(id -u 2>/dev/null || printf '')
 
-# Extract Windows/interop mount prefixes (9p / drvfs) from /proc/mounts.
+# Extract all Windows/interop mount prefixes (9p / drvfs) from /proc/mounts,
+# regardless of [automount] root (e.g. /mnt/c or /c), decoding octal escapes
+# such as \\040 (space) and \\134 (backslash).
 WIN_MOUNTS=""
+DRIVE_MOUNTS=""
 if [ -r /proc/mounts ]; then
-  while IFS=' ' read -r _dev mp fstype _rest; do
-    case "$fstype" in
-      9p|drvfs)
-        case "$mp" in
-          /mnt/*)
-            # Decode octal space escapes if any
-            WIN_MOUNTS="$WIN_MOUNTS
-$mp"
-            ;;
-        esac
-        ;;
-    esac
-  done < /proc/mounts
+  mount_lines=$(awk '
+    function unesc(s,   out, i, n, d1, d2, d3, c, val) {
+      out = ""
+      n = length(s)
+      i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\\\\" && i + 3 <= n) {
+          d1 = substr(s, i + 1, 1)
+          d2 = substr(s, i + 2, 1)
+          d3 = substr(s, i + 3, 1)
+          if (d1 ~ /^[0-7]$/ && d2 ~ /^[0-7]$/ && d3 ~ /^[0-7]$/) {
+            val = (d1 + 0) * 64 + (d2 + 0) * 8 + (d3 + 0)
+            if (val >= 32 && val <= 126) {
+              out = out sprintf("%c", val)
+              i += 4
+              continue
+            }
+          }
+        }
+        out = out c
+        i += 1
+      }
+      return out
+    }
+    $3 ~ /^(9p|drvfs)$/ {
+      mp = unesc($2)
+      sub(/\\/+$/, "", mp)
+      if (mp == "" || substr(mp, 1, 1) != "/") next
+      dev = unesc($1)
+      opts = unesc($4)
+      drv = ""
+      if (dev ~ /^[A-Za-z]:([\\\\\\/]|$)/) {
+        drv = tolower(substr(dev, 1, 1))
+      } else if (match(opts, /(^|;)path=[A-Za-z]:([\\\\\\/;]|$)/)) {
+        seg = substr(opts, RSTART, RLENGTH)
+        sub(/^.*path=/, "", seg)
+        drv = tolower(substr(seg, 1, 1))
+      } else if (mp ~ /^\\/mnt\\/[A-Za-z]$/) {
+        drv = tolower(substr(mp, 6, 1))
+      }
+      print "M:" mp
+      if (drv != "") print "D:" drv "\\t" mp
+    }
+  ' /proc/mounts 2>/dev/null || true)
+  if [ -n "$mount_lines" ]; then
+    mnt_saved_ifs=$IFS
+    IFS='
+'
+    for mnt_line in $mount_lines; do
+      case "$mnt_line" in
+        M:/*)
+          mnt_mp=\${mnt_line#M:}
+          WIN_MOUNTS="$WIN_MOUNTS
+$mnt_mp"
+          ;;
+        D:*)
+          mnt_rest=\${mnt_line#D:}
+          DRIVE_MOUNTS="$DRIVE_MOUNTS
+$mnt_rest"
+          ;;
+      esac
+    done
+    IFS=$mnt_saved_ifs
+  fi
 fi
 
 is_win_path() {
@@ -231,7 +287,28 @@ add_dir "/usr/bin"
 add_dir "/sbin"
 add_dir "/bin"
 
-printf 'H%s\\0U%s\\0P%s\\0' "$HOME_DIR" "$UID_VAL" "$SAFE_PATH"
+printf 'H%s\\0U%s\\0' "$HOME_DIR" "$UID_VAL"
+if [ -n "$WIN_MOUNTS" ]; then
+  emit_m_ifs=$IFS
+  IFS='
+'
+  for emit_mp in $WIN_MOUNTS; do
+    [ -z "$emit_mp" ] && continue
+    printf 'M%s\\0' "$emit_mp"
+  done
+  IFS=$emit_m_ifs
+fi
+if [ -n "$DRIVE_MOUNTS" ]; then
+  emit_d_ifs=$IFS
+  IFS='
+'
+  for emit_dm in $DRIVE_MOUNTS; do
+    [ -z "$emit_dm" ] && continue
+    printf 'D%s\\0' "$emit_dm"
+  done
+  IFS=$emit_d_ifs
+fi
+printf 'P%s\\0' "$SAFE_PATH"
 
 # 4. Scan requested commands across SAFE_PATH in order, skipping Windows false positives.
 for cmd in "$@"; do
@@ -267,10 +344,18 @@ for cmd in "$@"; do
 done
 `.trim()
 
-function isValidLinuxAbsPath(p, { allowExe = false } = {}) {
+function isUnderWinMount(p, winMounts = []) {
+  if (WINDOWS_MOUNT_PATH_RE.test(p)) return true
+  for (const mount of winMounts) {
+    if (p === mount || p.startsWith(`${mount}/`)) return true
+  }
+  return false
+}
+
+function isValidLinuxAbsPath(p, { allowExe = false, winMounts = [] } = {}) {
   if (typeof p !== 'string' || !p.startsWith('/') || p.startsWith('//')) return false
   if (p.length > 4096 || hasControlChars(p)) return false
-  if (WINDOWS_MOUNT_PATH_RE.test(p)) return false
+  if (isUnderWinMount(p, winMounts)) return false
   const extRe = allowExe ? WINDOWS_REALPATH_EXT_RE : WINDOWS_CANDIDATE_EXT_RE
   if (extRe.test(p)) return false
   return true
@@ -282,8 +367,10 @@ export function parseWslScanOutput(buffer, allowedCommands) {
   let home = ''
   let uid = ''
   let safePath = ''
-  const allowed = new Set(allowedCommands)
-  const foundByCommand = new Map()
+  const winMountSet = new Set()
+  const driveMounts = new Map()
+  // Pass 1: collect metadata and Windows mount prefixes so P/F validation uses
+  // the distro's full set of 9p/drvfs mounts regardless of record ordering.
   for (const record of records) {
     if (record === '') continue
     const tag = record[0]
@@ -292,10 +379,35 @@ export function parseWslScanOutput(buffer, allowedCommands) {
       if (body.startsWith('/') && !hasControlChars(body) && body.length <= 1024) home = body
     } else if (tag === 'U') {
       if (/^\d{1,12}$/.test(body)) uid = body
-    } else if (tag === 'P') {
+    } else if (tag === 'M') {
+      const mount = body.replace(/\/+$/u, '')
+      if (mount.startsWith('/') && !mount.startsWith('//') && mount !== '/' && !hasControlChars(mount) && mount.length <= 1024) {
+        winMountSet.add(mount)
+      }
+    } else if (tag === 'D') {
+      const tab = body.indexOf('\t')
+      if (tab === 1) {
+        const letter = body[0].toLowerCase()
+        const mount = body.slice(2).replace(/\/+$/u, '')
+        if (/^[a-z]$/.test(letter) && mount.startsWith('/') && !mount.startsWith('//') && mount !== '/' && !hasControlChars(mount) && mount.length <= 1024) {
+          if (!driveMounts.has(letter)) driveMounts.set(letter, mount)
+          winMountSet.add(mount)
+        }
+      }
+    }
+  }
+  const winMounts = [...winMountSet]
+  const allowed = new Set(allowedCommands)
+  const foundByCommand = new Map()
+  // Pass 2: filter SAFE_PATH and discovered executables against all collected mounts.
+  for (const record of records) {
+    if (record === '') continue
+    const tag = record[0]
+    const body = record.slice(1)
+    if (tag === 'P') {
       if (!hasControlChars(body) && body.length <= 32768) {
         safePath = body.split(':')
-          .filter(dir => dir.startsWith('/') && !dir.startsWith('//') && !WINDOWS_MOUNT_PATH_RE.test(dir))
+          .filter(dir => dir.startsWith('/') && !dir.startsWith('//') && !isUnderWinMount(dir, winMounts))
           .join(':')
       }
     } else if (tag === 'F') {
@@ -304,7 +416,7 @@ export function parseWslScanOutput(buffer, allowedCommands) {
       const [cmd, path, realPath, fingerprint = ''] = parts
       if (!allowed.has(cmd)) continue
       if (foundByCommand.has(cmd)) continue
-      if (!isValidLinuxAbsPath(path) || !isValidLinuxAbsPath(realPath, { allowExe: true })) continue
+      if (!isValidLinuxAbsPath(path, { winMounts }) || !isValidLinuxAbsPath(realPath, { allowExe: true, winMounts })) continue
       if (hasControlChars(fingerprint) || fingerprint.length > 256) continue
       foundByCommand.set(cmd, {
         command: cmd,
@@ -314,7 +426,7 @@ export function parseWslScanOutput(buffer, allowedCommands) {
       })
     }
   }
-  return { home, uid, safePath, foundByCommand }
+  return { home, uid, safePath, winMounts, driveMounts, foundByCommand }
 }
 
 export async function scanWslDistribution(distribution, {
@@ -385,6 +497,8 @@ export async function scanWslDistribution(distribution, {
     home: parsed.home,
     uid: parsed.uid,
     safePath: parsed.safePath,
+    winMounts: parsed.winMounts,
+    driveMounts: parsed.driveMounts,
     entries,
   }
 }
@@ -533,6 +647,8 @@ export class WslInventory {
     engines = ENGINES,
     wslExe,
     execWsl = execWslBuffer,
+    spawnCommand,
+    runProbe,
     listDistros,
     scanDistro,
   } = {}) {
@@ -545,6 +661,8 @@ export class WslInventory {
     this.engines = engines
     this.wslExe = wslExe
     this.execWsl = execWsl
+    this.spawnCommand = spawnCommand
+    this.runProbe = runProbe
     this.listDistros = listDistros
     this.scanDistro = scanDistro
     this.generation = 0
@@ -606,7 +724,23 @@ export class WslInventory {
   }
 
   getDistroInfo(distribution) {
-    return this.cache.distros.get(distribution)
+    if (this.cache.distros.has(distribution)) return this.cache.distros.get(distribution)
+    for (const [name, info] of this.cache.distros.entries()) {
+      if (sameWslDistro(name, distribution)) return info
+    }
+    return undefined
+  }
+
+  driveMountOf(distribution, driveLetter) {
+    if (typeof distribution !== 'string' || typeof driveLetter !== 'string' || driveLetter.length !== 1) return undefined
+    const info = this.getDistroInfo(distribution)
+    const map = info?.driveMounts
+    if (map instanceof Map) return map.get(driveLetter.toLowerCase())
+    if (map && typeof map === 'object') {
+      const key = driveLetter.toLowerCase()
+      return Object.hasOwn(map, key) ? map[key] : undefined
+    }
+    return undefined
   }
 
   isRouteInstalled(route) {
@@ -699,19 +833,37 @@ export class WslInventory {
         if (this.disposed || controller.signal.aborted) return this.snapshot()
         // Never allow an older generation to overwrite a newer forced refresh.
         if (gen !== this.generation) return this.snapshot()
+        const prevCache = this.cache
         const byRoute = new Map()
         const distros = new Map()
         let allOk = true
         for (const result of scanResults) {
           if (!result?.ok) {
             allOk = false
+            // Retain the previous cached entries for a still-running distro on a
+            // transient per-distro scan failure/timeout while keeping cache.ok = false
+            // so the next scan retries after the shorter failure TTL.
+            if (result?.distribution && !result.aborted) {
+              const prevDistro = prevCache.distros.get(result.distribution)
+              if (prevDistro !== undefined) distros.set(result.distribution, prevDistro)
+              for (const [route, prevEntry] of prevCache.byRoute.entries()) {
+                if (sameWslDistro(prevEntry?.distribution, result.distribution)) {
+                  byRoute.set(route, prevEntry)
+                }
+              }
+            }
             continue
           }
+          const driveMounts = result.driveMounts instanceof Map
+            ? new Map(result.driveMounts)
+            : (result.driveMounts && typeof result.driveMounts === 'object' ? new Map(Object.entries(result.driveMounts)) : new Map())
           distros.set(result.distribution, {
             name: result.distribution,
             home: result.home ?? '',
             uid: result.uid ?? '',
             safePath: result.safePath ?? '',
+            winMounts: Array.isArray(result.winMounts) ? [...result.winMounts] : [],
+            driveMounts,
           })
           for (const entry of result.entries ?? []) {
             byRoute.set(entry.route, entry)
@@ -769,6 +921,24 @@ export class WslInventory {
     return entry
   }
 
+  _runCliProbe(exe, { distribution, executable, args, safePath, timeoutMs, signal }) {
+    const probeOpts = {
+      distribution,
+      executable,
+      args,
+      safePath: safePath || '/usr/local/bin:/usr/bin:/bin',
+      timeoutMs,
+      signal,
+      env: this.env,
+      wslExe: exe,
+      execWsl: this.execWsl,
+      ...(this.spawnCommand !== undefined ? { spawnCommand: this.spawnCommand } : {}),
+      isDistroRunning: d => this.isDistributionRunningFresh(d, { signal }),
+    }
+    if (typeof this.runProbe === 'function') return this.runProbe(probeOpts)
+    return runWslProbe(probeOpts)
+  }
+
   async probeVersion(entry, spec, { signal, timeoutMs = 10_000 } = {}) {
     if (this.platform !== 'win32' || this.disposed || !entry?.distribution || !entry?.path) {
       return { ok: false, version: undefined }
@@ -778,14 +948,16 @@ export class WslInventory {
     const exe = this.resolveExe()
     if (!exe) return { ok: false, version: undefined }
     const versionArgs = spec?.version ?? ['--version']
-    const script = 'export PATH="$1"; export MISE_OFFLINE="${MISE_OFFLINE:-1}"; shift; exec "$@"'
-    const res = await this.execWsl(
-      exe,
-      ['-d', entry.distribution, '--exec', '/bin/sh', '-c', script, '--', entry.safePath || '/usr/local/bin:/usr/bin:/bin', entry.path, ...versionArgs],
-      { timeoutMs, maxBytes: WSL_SCAN_MAX_BYTES, env: wslHostEnv(this.env), cwd: safeWindowsCwd(this.env), signal },
-    )
+    const res = await this._runCliProbe(exe, {
+      distribution: entry.distribution,
+      executable: entry.path,
+      args: versionArgs,
+      safePath: entry.safePath,
+      timeoutMs,
+      signal,
+    })
     if (!res.ok || res.timedOut || res.aborted || res.overflowed) return { ok: false, version: undefined }
-    const version = cleanVersionLine(res.stdout.toString('utf8'), res.stderr.toString('utf8'))
+    const version = cleanVersionLine(res.stdout, res.stderr)
     return { ok: true, version }
   }
 
@@ -847,14 +1019,16 @@ export class WslInventory {
       return runFileProbe(['simple_file', rel])
     }
     if (Array.isArray(check.args)) {
-      const script = 'export PATH="$1"; export MISE_OFFLINE="${MISE_OFFLINE:-1}"; shift; exec "$@"'
-      const res = await this.execWsl(
-        exe,
-        ['-d', entry.distribution, '--exec', '/bin/sh', '-c', script, '--', safePath, entry.path, ...check.args],
-        { timeoutMs, maxBytes: WSL_SCAN_MAX_BYTES, env: wslHostEnv(this.env), cwd: safeWindowsCwd(this.env), signal },
-      )
+      const res = await this._runCliProbe(exe, {
+        distribution: entry.distribution,
+        executable: entry.path,
+        args: check.args,
+        safePath,
+        timeoutMs,
+        signal,
+      })
       if (res.timedOut || res.aborted || res.overflowed) return null
-      return classifySignIn(res.ok ? null : res.error, res.stdout.toString('utf8'), res.stderr.toString('utf8'), check)
+      return classifySignIn(res.ok ? null : res.error, String(res.stdout ?? ''), String(res.stderr ?? ''), check)
     }
     return null
   }

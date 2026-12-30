@@ -8,9 +8,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { cleanEnv, isDroppedEnvKey } from '../src/host/local-agents/discover.js'
+import { ClaudeEngine } from '../src/host/local-agents/claude.js'
+import { CodexEngine } from '../src/host/local-agents/codex.js'
+import { engineOf } from '../src/host/local-agents/engines.js'
 import { wslHostEnv } from '../src/host/local-agents/wsl.js'
 import {
+  WSL_LAUNCH_WRAPPER,
   WSL_MCP_WSLENV,
+  WSL_TERMINATE_SCRIPT,
   buildWslMcpStdioDescriptor,
   removeWslPrivateDir,
   sanitizeWslGuestEnv,
@@ -19,6 +24,7 @@ import {
   waitForWslTeardown,
   writeWslPrivateFile,
 } from '../src/host/local-agents/wsl-process.js'
+import { UBUNTU_CLAUDE_ROUTE, UBUNTU_CODEX_ROUTE } from './fixtures/wsl-agents/samples.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURES = join(HERE, 'fixtures', 'wsl-agents')
@@ -326,4 +332,230 @@ test('spawnWslAgent + terminateWslChild use POSIX dash-safe scripts (no unbraced
   assert.equal(/\bkill\b[^\n;]*\s--(?:\s|$)/.test(termScript), false, 'terminate script must not pass -- to dash built-in kill')
   assert.deepEqual(termArgs.slice(-2), ['TERM', '0'])
   assert.deepEqual(killArgs.slice(-2), ['KILL', '1'])
+})
+
+test('terminateWslChild and removeWslPrivateDir never invoke wsl.exe when distribution is stopped, and scripts enforce owner/non-symlink base_dir without silent chmod', async () => {
+  let execCalls = 0
+  const execWsl = async () => {
+    execCalls += 1
+    return { ok: true, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+  }
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 51515,
+    exitCode: null,
+    signalCode: null,
+    stdin: { destroyed: false, writableEnded: false, end() { this.writableEnded = true } },
+    kill() {},
+  })
+
+  const child = spawnWslAgent({
+    distribution: 'Ubuntu-Recovery',
+    executable: '/home/user/.local/bin/opencode',
+    args: ['acp'],
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    spawnCommand: () => fakeChild,
+    execWsl,
+    isDistroRunning: async () => false,
+  })
+  terminateWslChild(child, { forceKillAfterMs: 0, isDistroRunning: async () => false })
+  await waitForWslTeardown(child)
+  assert.equal(execCalls, 0, 'terminateWslChild must not call execWsl on stopped distro')
+
+  await removeWslPrivateDir('Ubuntu-Recovery', '/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef', {
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    execWsl,
+    isDistroRunning: async () => false,
+  })
+  assert.equal(execCalls, 0, 'removeWslPrivateDir must not call execWsl on stopped distro')
+
+  // Capture WSL_WRITE_PRIVATE_FILE_SCRIPT via mock execWsl.
+  let writeScript = ''
+  await writeWslPrivateFile('Ubuntu', {
+    filename: 'mcp.json',
+    content: '{}',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    execWsl: async (_exe, args) => {
+      writeScript = args[args.indexOf('-c') + 1]
+      return { ok: true, stdout: Buffer.from('/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef\0/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef/mcp.json\0'), stderr: Buffer.alloc(0) }
+    },
+  })
+
+  for (const [label, script] of [
+    ['WSL_LAUNCH_WRAPPER', WSL_LAUNCH_WRAPPER],
+    ['WSL_WRITE_PRIVATE_FILE_SCRIPT', writeScript],
+  ]) {
+    assert.match(script, /\[ ! -L "\$base_dir" \]|\[ -L "\$base_dir" \]/, `${label} checks non-symlink base_dir`)
+    assert.match(script, /\[ -O "\$base_dir" \]|\[ ! -O "\$base_dir" \]/, `${label} checks owner on base_dir`)
+    assert.equal(/chmod\s+[0-7]{3,4}[^;\n{]*\|\|\s*true/.test(script), false, `${label} never ignores chmod failures`)
+  }
+  assert.ok(WSL_TERMINATE_SCRIPT.includes('[ ! -L "/tmp/ds-bot-wsl-$uid" ]') && WSL_TERMINATE_SCRIPT.includes('[ -O "/tmp/ds-bot-wsl-$uid" ]'))
+  assert.ok(WSL_TERMINATE_SCRIPT.includes('[ ! -L "$HOME/.cache/ds-bot-wsl" ]') && WSL_TERMINATE_SCRIPT.includes('[ -O "$HOME/.cache/ds-bot-wsl" ]'))
+  assert.ok(WSL_TERMINATE_SCRIPT.includes('[ -L "$meta" ]') && WSL_TERMINATE_SCRIPT.includes('[ ! -O "$meta" ]'))
+})
+
+test('ClaudeSession.start aborts cleanly when killed during async WSL setup steps without spawning or leaking temp dirs', async () => {
+  for (const pauseStage of ['writePrivateFile', 'buildMcpStdio', 'toGuestPath']) {
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    let spawnCount = 0
+    const removedDirs = []
+    let dirSeq = 0
+
+    const engine = new ClaudeEngine(UBUNTU_CLAUDE_ROUTE, engineOf(UBUNTU_CLAUDE_ROUTE), {
+      wslRuntime: {
+        ensureLaunch: async () => ({ path: '/home/user/.local/bin/claude', safePath: '/usr/bin:/bin', home: '/home/user' }),
+        writePrivateFile: async (_distro, { filename }) => {
+          const dir = `/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcd0${++dirSeq}`
+          if (pauseStage === 'writePrivateFile') {
+            entered.resolve()
+            await gate.promise
+          }
+          return { dir, file: `${dir}/${filename}` }
+        },
+        buildMcpStdio: async () => {
+          if (pauseStage === 'buildMcpStdio') {
+            entered.resolve()
+            await gate.promise
+          }
+          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js'], env: { WSLENV: WSL_MCP_WSLENV } }
+        },
+        toGuestPath: async () => {
+          if (pauseStage === 'toGuestPath') {
+            entered.resolve()
+            await gate.promise
+          }
+          return '/mnt/h/project'
+        },
+        removePrivateDir: async (_distro, dir) => { removedDirs.push(dir) },
+        spawnAgent: () => {
+          spawnCount += 1
+          throw new Error('spawnAgent must not be called after kill')
+        },
+      },
+    })
+    engine.systemFileThreshold = 10
+
+    const starting = engine.open('s1', {
+      cwd: 'H:\\project',
+      system: 'X'.repeat(64),
+      mcp: { url: 'http://127.0.0.1:12345/mcp', token: 'a'.repeat(64) },
+    })
+    const session = engine.sessions.get('s1')
+    assert.ok(session)
+    await entered.promise
+    session.kill()
+    gate.resolve()
+
+    await assert.rejects(
+      () => starting,
+      err => err.code === 'LOCAL_AGENT_EXIT',
+      `kill during ${pauseStage} rejects with LOCAL_AGENT_EXIT`,
+    )
+    assert.equal(spawnCount, 0, `no spawnAgent after kill during ${pauseStage}`)
+    assert.ok(removedDirs.length >= 1, `temp dirs cleaned after kill during ${pauseStage}`)
+  }
+})
+
+test('ClaudeSession cwdEpoch prevents stale async system/init toHostPath from overwriting cwd cleared by Bash tool_use', async (t) => {
+  const mapGate = Promise.withResolvers()
+  const engine = new ClaudeEngine(UBUNTU_CLAUDE_ROUTE, engineOf(UBUNTU_CLAUDE_ROUTE), {
+    wslRuntime: {
+      ensureLaunch: async () => ({ path: '/home/user/.local/bin/claude', safePath: '/usr/bin:/bin', home: '/home/user' }),
+      toGuestPath: async () => '/mnt/h/initial',
+      toHostPath: async () => mapGate.promise,
+      spawnAgent: () => {
+        const fakeChild = Object.assign(new EventEmitter(), {
+          pid: 12345,
+          stdin: Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, write() {}, end() {} }),
+          stdout: Object.assign(new EventEmitter(), { setEncoding() {} }),
+          stderr: Object.assign(new EventEmitter(), { setEncoding() {} }),
+          kill() {},
+        })
+        queueMicrotask(() => fakeChild.emit('spawn'))
+        return fakeChild
+      },
+    },
+  })
+  const session = await engine.open('s-cwd', { cwd: 'H:\\initial' })
+  t.after(() => session.kill())
+  session.setCwd('H:\\initial')
+
+  // system/init triggers async toHostPath mapping.
+  session.onLine(JSON.stringify({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'cli-sess-1',
+    cwd: '/home/user/stale',
+    model: 'claude-sonnet-4-5',
+  }))
+
+  // A shell tool_use runs before toHostPath resolves, invalidating cwd via setCwd(undefined).
+  session.onLine(JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'cd /tmp' } }],
+    },
+  }))
+  assert.equal(session.cwd, undefined)
+
+  // Stale init mapping resolves late and must NOT overwrite session.cwd.
+  mapGate.resolve('\\\\wsl.localhost\\Ubuntu\\home\\user\\stale')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session.cwd, undefined)
+})
+
+test('CodexEngine.fork on WSL returns undefined with zero ensure/spawn calls and zero unhandled rejections when aborted during async WSL setup', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  for (const abortStage of ['toGuestPath', 'buildMcpStdio', 'ensure']) {
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    let ensureCalls = 0
+    const engine = new CodexEngine(UBUNTU_CODEX_ROUTE, engineOf(UBUNTU_CODEX_ROUTE), {
+      wslRuntime: {
+        toGuestPath: async () => {
+          if (abortStage === 'toGuestPath') {
+            entered.resolve()
+            await gate.promise
+          }
+          return '/mnt/h/project'
+        },
+        buildMcpStdio: async () => {
+          if (abortStage === 'buildMcpStdio') {
+            entered.resolve()
+            await gate.promise
+          }
+          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js', '--no-notification-stream'], env: { WSLENV: WSL_MCP_WSLENV } }
+        },
+      },
+    })
+    engine.ensure = () => {
+      ensureCalls += 1
+      if (abortStage === 'ensure') {
+        entered.resolve()
+        return gate.promise.then(() => { throw new Error('late ensure failure') })
+      }
+      throw new Error('ensure must not be called when aborted earlier')
+    }
+
+    const ac = new AbortController()
+    const forking = engine.fork('thread-parent', 'child-dsh', {
+      cwd: 'H:\\project',
+      mcp: { url: 'http://127.0.0.1:4321/mcp', token: 'b'.repeat(64) },
+      signal: ac.signal,
+    })
+    await entered.promise
+    ac.abort(new Error('cancelled'))
+    gate.resolve()
+    const result = await forking
+    assert.equal(result, undefined, `fork returns undefined on abort during ${abortStage}`)
+    if (abortStage !== 'ensure') {
+      assert.equal(ensureCalls, 0, `ensure not called when aborted during ${abortStage}`)
+    }
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(unhandled, [], 'zero unhandled rejections across fork abort scenarios')
 })

@@ -15,7 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relat
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
-import { parseWslUncPath } from './local-agents/wsl-paths.js'
+import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { loadKoffiModule } from './koffi.js'
@@ -2079,21 +2079,28 @@ export function install(rt, hooks = {}) {
           if (!hasConfiguredScope) {
             raw = liveRaw
           } else {
-            const realLive = await rt.real(liveRaw)
-            if (await isProtectedData(realLive)) throw refused('Workspace folder is inside protected data')
-            const realConfigured = configuredRaw !== undefined ? await rt.real(configuredRaw) : null
-            let withinScope = realConfigured !== null && withinRoot(realLive, realConfigured)
-            if (!withinScope && typeof rt.extraDirsOf === 'function' && (scope.botId !== undefined || scope.roomId !== undefined)) {
-              for (const dir of rt.extraDirsOf({ botId: scope.botId, roomId: scope.roomId })) {
-                if (typeof dir !== 'string' || dir.trim() === '') continue
-                const realExtra = await rt.real(dir)
-                if (withinRoot(realLive, realExtra)) {
-                  withinScope = true
-                  break
+            const liveOk = await ensureAccessibleWslUnc(liveRaw)
+            if (!liveOk) {
+              raw = configuredRaw
+            } else {
+              const realLive = await rt.real(liveRaw)
+              if (await isProtectedData(realLive)) throw refused('Workspace folder is inside protected data')
+              const configuredOk = configuredRaw !== undefined && await ensureAccessibleWslUnc(configuredRaw)
+              const realConfigured = configuredOk ? await rt.real(configuredRaw) : null
+              let withinScope = realConfigured !== null && withinRoot(realLive, realConfigured)
+              if (!withinScope && typeof rt.extraDirsOf === 'function' && (scope.botId !== undefined || scope.roomId !== undefined)) {
+                for (const dir of rt.extraDirsOf({ botId: scope.botId, roomId: scope.roomId })) {
+                  if (typeof dir !== 'string' || dir.trim() === '') continue
+                  if (!(await ensureAccessibleWslUnc(dir))) continue
+                  const realExtra = await rt.real(dir)
+                  if (withinRoot(realLive, realExtra)) {
+                    withinScope = true
+                    break
+                  }
                 }
               }
+              raw = withinScope ? liveRaw : configuredRaw
             }
-            raw = withinScope ? liveRaw : configuredRaw
           }
         } else if (hasConfiguredScope) {
           raw = configuredRaw
@@ -2101,17 +2108,32 @@ export function install(rt, hooks = {}) {
       }
     }
     const base = raw ?? rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
-    const baseUnc = parseWslUncPath(base)
-    if (baseUnc !== null) {
-      const running = typeof rt.isWslDistroRunning === 'function'
-        ? await rt.isWslDistroRunning(baseUnc.distribution).catch(() => false)
-        : false
-      if (!running) throw notFound(`WSL distribution "${baseUnc.distribution}" is not running`)
-    }
+    await ensureAccessibleWslUnc(base, { throwOnBlocked: true })
     const realRoot = await rt.real(base)
     if (await isProtectedData(realRoot)) throw refused('Workspace folder is inside protected data')
     if (!(await rt.isFolder(realRoot))) throw notFound('Workspace folder does not exist')
     return realRoot
+  }
+
+  const ensureAccessibleWslUnc = async (candidate, { throwOnBlocked = false } = {}) => {
+    if (!looksLikeWslUncPath(candidate)) return true
+    if (process.platform !== 'win32') {
+      if (throwOnBlocked) throw notFound('Workspace folder is unavailable on this platform')
+      return false
+    }
+    const unc = parseWslUncPath(candidate)
+    if (unc === null) {
+      if (throwOnBlocked) throw notFound('Workspace folder path is invalid')
+      return false
+    }
+    const running = typeof rt.isWslDistroRunning === 'function'
+      ? await rt.isWslDistroRunning(unc.distribution).catch(() => false)
+      : false
+    if (!running) {
+      if (throwOnBlocked) throw notFound(`WSL distribution "${unc.distribution}" is not running`)
+      return false
+    }
+    return true
   }
 
   const resolveExtraWorkspaceRoots = async (sessionId, seen = new Set(), botIdHint = '') => {
@@ -2123,13 +2145,7 @@ export function install(rt, hooks = {}) {
       : []
     for (const dir of rawExtras) {
       if (typeof dir !== 'string' || dir.trim() === '') continue
-      const dirUnc = parseWslUncPath(dir)
-      if (dirUnc !== null) {
-        const running = typeof rt.isWslDistroRunning === 'function'
-          ? await rt.isWslDistroRunning(dirUnc.distribution).catch(() => false)
-          : false
-        if (!running) continue
-      }
+      if (!(await ensureAccessibleWslUnc(dir))) continue
       const realDir = await rt.real(dir)
       const key = rootKeyOf(realDir)
       if (seen.has(key)) continue

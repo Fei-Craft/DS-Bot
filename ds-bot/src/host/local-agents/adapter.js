@@ -560,7 +560,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     const customNow = typeof this.deps.isCustomProviderRoute === 'function'
       ? this.deps.isCustomProviderRoute(route, spec)
       : undefined
-    const specChanged = spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})
+    const wslIdentityNow = typeof this.deps.wslRuntimeIdentity === 'function'
+      ? this.deps.wslRuntimeIdentity(route, spec)
+      : undefined
+    const wslChanged = !isDeepStrictEqual(baked?.wslIdentity, wslIdentityNow)
+    const specChanged = spec === undefined
+      || baked === undefined
+      || baked.command !== spec.command
+      || !isDeepStrictEqual(baked.args ?? [], spec.args ?? [])
+      || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})
+      || wslChanged
     const providerChanged = !specChanged && customNow !== undefined && baked.customProvider !== customNow
     return { spec, baked, customNow, specChanged, providerChanged, driver }
   }
@@ -630,9 +639,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
         ? this.deps.isCustomProviderRoute(route, spec)
         : undefined
+      const wslIdentity = typeof this.deps.wslRuntimeIdentity === 'function'
+        ? this.deps.wslRuntimeIdentity(route, spec)
+        : undefined
       driver = this.deps.spawnEngine(spec.kind, route, spec)
       this.engines.set(route, driver)
-      this.engineSpecs.set(route, { command: spec.command, args: spec.args ?? [], env: spec.env ?? {}, customProvider })
+      this.engineSpecs.set(route, { command: spec.command, args: spec.args ?? [], env: spec.env ?? {}, customProvider, wslIdentity })
     }
     return driver
   }

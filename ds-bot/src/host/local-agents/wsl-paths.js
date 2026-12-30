@@ -19,6 +19,7 @@ import {
 
 const WSL_PATH_TIMEOUT_MS = 3_000
 const WSL_PATH_MAX_BYTES = 64 * 1024
+const WSL_UNC_LEXICAL_RE = /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?(?:wsl\.localhost\.?|wsl\$)(?:[\\/]|$)/iu
 const WSL_UNC_RE = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(?:[\\/](.*))?$/iu
 const WIN_DEVICE_RE = /^[\\/]{2}[?.][\\/]/u
 const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/u
@@ -61,6 +62,15 @@ function normalizePosixLexical(guestPath) {
   return `/${stack.join('/')}`
 }
 
+// Pure lexical check for any WSL UNC path (`\\wsl.localhost\...`, `\\wsl$\...`,
+// or forward-slash variants). Unlike `parseWslUncPath`, this stays true for
+// excluded distros, malformed names, control chars, and `.`/`..` segments so
+// callers always fail closed instead of falling back to Win32 filesystem APIs.
+export function looksLikeWslUncPath(raw) {
+  if (typeof raw !== 'string' || raw === '') return false
+  return WSL_UNC_LEXICAL_RE.test(raw)
+}
+
 // Parses both `\\wsl.localhost\<distro>\...` and `\\wsl$\<distro>\...` (and forward-slash variants)
 // into a canonical `\\wsl.localhost\<distro>\...` form while preserving Linux case sensitivity.
 export function parseWslUncPath(raw) {
@@ -98,9 +108,9 @@ export function formatCanonicalWslUnc(distribution, guestPath) {
 // Linux subpath strictly case-sensitive); standard platform containment for everything else.
 export function withinCanonicalPath(inner, outer, platform = process.platform) {
   if (typeof inner !== 'string' || typeof outer !== 'string' || inner === '' || outer === '') return false
-  const innerWsl = parseWslUncPath(inner)
-  const outerWsl = parseWslUncPath(outer)
-  if (innerWsl !== null || outerWsl !== null) {
+  if (looksLikeWslUncPath(inner) || looksLikeWslUncPath(outer)) {
+    const innerWsl = parseWslUncPath(inner)
+    const outerWsl = parseWslUncPath(outer)
     if (innerWsl === null || outerWsl === null) return false
     if (innerWsl.distribution.toLowerCase() !== outerWsl.distribution.toLowerCase()) return false
     const a = innerWsl.guestPath
@@ -120,7 +130,11 @@ function rejectUnsafeInput(raw) {
   if (hasControlChars(raw)) throw new Error('Folder path must not contain control characters')
   if (WIN_DEVICE_RE.test(raw)) throw new Error(`Device paths are not supported: ${raw}`)
   if (WIN_DRIVE_REL_RE.test(raw)) throw new Error(`Give the full path of the folder, not ${raw}`)
-  if (REMOTE_UNC_RE.test(raw) && !isWslUncPath(raw)) {
+  if (looksLikeWslUncPath(raw)) {
+    if (parseWslUncPath(raw) === null) throw new Error(`Invalid WSL folder path: ${raw}`)
+    return
+  }
+  if (REMOTE_UNC_RE.test(raw)) {
     throw new Error(`Remote network paths are not supported: ${raw}`)
   }
 }
@@ -284,6 +298,7 @@ export async function normalizeWslDirInput(rawInput, {
 } = {}) {
   rejectUnsafeInput(rawInput)
   const trimmed = rawInput.trim()
+  if (trimmed !== rawInput) rejectUnsafeInput(trimmed)
   const unc = parseWslUncPath(trimmed)
   const posixInput = isPosixAbsolutePath(trimmed) || isWslHomeShortcut(trimmed)
 

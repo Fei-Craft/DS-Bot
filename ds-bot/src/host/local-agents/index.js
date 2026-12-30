@@ -53,7 +53,7 @@ import {
   unsupportedQuota,
 } from './quota.js'
 import { WslInventory } from './wsl.js'
-import { normalizeWslDirInput, parseWslUncPath, toGuestPath, toHostPath } from './wsl-paths.js'
+import { looksLikeWslUncPath, normalizeWslDirInput, parseWslUncPath, toGuestPath, toHostPath } from './wsl-paths.js'
 import { removeWslPrivateDir, runWslProbe, spawnWslAgent, writeWslPrivateFile } from './wsl-process.js'
 import { wslStdioMcpServerSpec } from './mcp-bridge.js'
 
@@ -206,11 +206,13 @@ export function install(rt, {
     }),
     spawnAgent: opts => spawnWslAgent({
       ...opts,
+      isDistroRunning: opts?.isDistroRunning ?? isWslDistroRunning,
       wslExe: wslInventory.resolveExe(),
       execWsl: wslInventory.execWsl,
     }),
     runProbe: opts => runWslProbe({
       ...opts,
+      isDistroRunning: opts?.isDistroRunning ?? isWslDistroRunning,
       wslExe: wslInventory.resolveExe(),
       execWsl: wslInventory.execWsl,
     }),
@@ -219,7 +221,9 @@ export function install(rt, {
       wslExe: wslInventory.resolveExe(),
       execWsl: wslInventory.execWsl,
     }),
-    removePrivateDir: (distribution, dir) => removeWslPrivateDir(distribution, dir, {
+    removePrivateDir: (distribution, dir, opts) => removeWslPrivateDir(distribution, dir, {
+      ...opts,
+      isDistroRunning: opts?.isDistroRunning ?? isWslDistroRunning,
       wslExe: wslInventory.resolveExe(),
       execWsl: wslInventory.execWsl,
     }),
@@ -346,12 +350,16 @@ export function install(rt, {
     if (disposed || platform !== 'win32') return
     const nextByRoute = snapshot?.byRoute ?? new Map()
     let changed = false
-    for (const [route, prev] of [...found.entries()]) {
+    const removedRoutes = []
+    const userChangedRoutes = []
+    const binaryChangedRoutes = []
+    for (const [route, prev] of found.entries()) {
       if (prev.wsl === undefined) continue
       if (!nextByRoute.has(route)) {
         prev.versionAbort?.abort()
         prev.signInAbort?.abort()
         found.delete(route)
+        removedRoutes.push(route)
         changed = true
       }
     }
@@ -369,12 +377,12 @@ export function install(rt, {
       if (prev !== undefined) {
         prev.versionAbort?.abort()
         prev.signInAbort?.abort()
-        // Invalidate stale model caches, context windows, and incompatible CLI
-        // sessions whenever the WSL binary or Linux user identity changes.
+        const userIdentityChanged = prev.wsl.uid !== wslEntry.uid || prev.wsl.home !== wslEntry.home
         adapter.dropModelCache(route)
         dropPersistedWindows(route)
         adapter.dropWindows(route)
-        clearRouteSessions(route)
+        if (userIdentityChanged) userChangedRoutes.push(route)
+        else binaryChangedRoutes.push(route)
       }
       found.set(route, {
         route,
@@ -387,6 +395,29 @@ export function install(rt, {
       changed = true
     }
     if (changed) applyRoutes()
+    for (const route of removedRoutes) {
+      void adapter.closeRoute(route, 'WSL local agent is no longer available', { code: 'LOCAL_AGENT_MISSING' }).catch(() => {})
+    }
+    // Order matches invalidateRouteIdentity: gate + close live driver first so an
+    // in-flight turn rollback cannot rewrite stale cliSessionId after clearing,
+    // then clear sessions and persist via rt.save().
+    for (const route of userChangedRoutes) {
+      const release = adapter.gateRoute(route)
+      void Promise.resolve()
+        .then(() => adapter.closeRoute(route, 'WSL user identity changed', { code: 'LOCAL_AGENT_EXIT' }))
+        .then(() => {
+          if (disposed) return
+          clearRouteSessions(route)
+          if (rt.readOnly?.() === undefined) return rt.save?.()
+        })
+        .catch(() => {})
+        .finally(() => release())
+    }
+    // Binary path/fingerprint changed under the same Linux user: recycle the live
+    // driver without discarding compatible persisted sessions.
+    for (const route of binaryChangedRoutes) {
+      void adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {})
+    }
   }
 
   async function scan(options) {
@@ -528,6 +559,7 @@ export function install(rt, {
   // replacement is probed instead.
   async function ensureVersionForBase(baseRoute, { fresh = false } = {}) {
     await initialScan.catch(() => {})
+    if (isWslRoute(baseRoute)) await initialWslScan.catch(() => {})
     for (;;) {
       const entry = found.get(baseRoute)
       if (entry === undefined) return undefined
@@ -880,6 +912,12 @@ export function install(rt, {
     versionForBase: baseRoute => cachedVersionOf(found.get(baseRoute)),
     ensureVersionForBase,
     primeVersionForBase: primeAntigravityVersion,
+    wslRuntimeIdentity: (route) => {
+      if (!isWslRoute(route)) return undefined
+      const entry = found.get(route)
+      if (entry?.wsl === undefined) return undefined
+      return { path: entry.path, uid: entry.wsl.uid, home: entry.wsl.home }
+    },
     needsCodexVersionForCwd: (route, spec, opts) => {
       const targetSpec = spec ?? (typeof route === 'string' ? adapter.specOf(route) : undefined)
       return targetSpec !== undefined && needsCodexVersionForProjectConfig(targetSpec, { platform, ...opts })
@@ -1011,9 +1049,13 @@ export function install(rt, {
         return ref ? splitRef(ref)?.provider : store().sessions[sessionId]?.route
       })()
       const wslDistro = parseWslRoute(sessionRoute)?.distribution
+      const checkFolder = async candidate => (typeof rt.isFolder === 'function' ? await rt.isFolder(candidate) : true)
       const verifyDirForSession = async (candidate, label) => {
-        const unc = parseWslUncPath(candidate)
-        if (unc !== null) {
+        if (looksLikeWslUncPath(candidate)) {
+          const unc = parseWslUncPath(candidate)
+          if (unc === null) {
+            throw Object.assign(new Error(`${label} has an invalid WSL path: ${candidate}`), { code: 'LOCAL_AGENT_ERROR' })
+          }
           if (wslDistro !== undefined && unc.distribution.toLowerCase() !== wslDistro.toLowerCase()) {
             throw Object.assign(
               new Error(`${label} ${candidate} belongs to WSL distribution "${unc.distribution}", not "${wslDistro}"`),
@@ -1028,7 +1070,7 @@ export function install(rt, {
             )
           }
         }
-        if (!await rt.isFolder(candidate)) {
+        if (!await checkFolder(candidate)) {
           throw Object.assign(new Error(`${label} is unavailable: ${candidate}`), { code: 'LOCAL_AGENT_ERROR' })
         }
         if (wslDistro !== undefined) {
@@ -1038,7 +1080,11 @@ export function install(rt, {
       }
 
       if (worker?.workDir) {
-        return verifyDirForSession(worker.workDir, 'Worker folder')
+        if (wslDistro !== undefined || looksLikeWslUncPath(worker.workDir)) {
+          return verifyDirForSession(worker.workDir, 'Worker folder')
+        }
+        if (!await checkFolder(worker.workDir)) throw new Error('Worker folder is unavailable')
+        return worker.workDir
       }
       // Explicit Bot / room / task working folder must never silently fall back
       // to the team folder or tmpdir when missing or on a stopped WSL distro.
@@ -1049,7 +1095,7 @@ export function install(rt, {
         ? (taskEntry.workDir ?? undefined)
         : rt.workDirOf?.({ botId, roomId })
       if (typeof explicitDir === 'string' && explicitDir !== '') {
-        if (wslDistro !== undefined || parseWslUncPath(explicitDir) !== null) {
+        if (wslDistro !== undefined || looksLikeWslUncPath(explicitDir)) {
           return verifyDirForSession(explicitDir, 'Working folder')
         }
       }
@@ -2268,6 +2314,7 @@ export function install(rt, {
     if (typeof route !== 'string' || route === '' || adapter.isForkUnsupported(route)) return false
     await initialScan.catch(() => {})
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
+    if (isWslRoute(route) || isWslRoute(baseRoute)) await initialWslScan.catch(() => {})
     const entry = found.get(baseRoute)
     if (entry === undefined) return false
     cachedVersionOf(entry)

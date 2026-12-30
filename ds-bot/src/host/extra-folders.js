@@ -160,10 +160,13 @@ export function install(rt) {
         if (!wslDistro) return dir
         const unc = parseWslUncPath(dir)
         if (unc !== null && unc.distribution.toLowerCase() === wslDistro.toLowerCase()) return unc.guestPath
-        const drive = /^([A-Za-z]):(?:\\(.*))?$/u.exec(dir)
+        const drive = /^([A-Za-z]):(?:[\\/](.*))?$/u.exec(dir)
         if (drive !== null) {
-          const rest = (drive[2] ?? '').replace(/\\+/gu, '/').replace(/\/+$/u, '')
-          return rest === '' ? `/mnt/${drive[1].toLowerCase()}` : `/mnt/${drive[1].toLowerCase()}/${rest}`
+          const letter = drive[1].toLowerCase()
+          const mount = rt.wslInventory?.driveMountOf?.(wslDistro, letter)
+          const base = typeof mount === 'string' && mount.startsWith('/') ? mount.replace(/\/+$/u, '') : `/mnt/${letter}`
+          const rest = (drive[2] ?? '').replace(/[\\/]+/gu, '/').replace(/^\/+|\/+$/gu, '')
+          return rest === '' ? base : `${base}/${rest}`
         }
         return dir
       }

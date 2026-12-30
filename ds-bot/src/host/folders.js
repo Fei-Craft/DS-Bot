@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { parseWslRoute } from '../shared/wsl-route.js'
 import {
   isPosixAbsolutePath,
-  isWslUncPath,
+  looksLikeWslUncPath,
   normalizeWslDirInput,
   parseWslUncPath,
   withinCanonicalPath,
@@ -69,9 +69,10 @@ export function install(rt) {
     return rt.botOf(botId)?.workDir
   }
   const isFolder = async (path) => {
-    const unc = parseWslUncPath(path)
-    if (unc !== null) {
+    if (looksLikeWslUncPath(path)) {
       if (process.platform !== 'win32') return false
+      const unc = parseWslUncPath(path)
+      if (unc === null) return false
       const running = typeof rt.isWslDistroRunning === 'function'
         ? await rt.isWslDistroRunning(unc.distribution).catch(() => false)
         : false
@@ -161,7 +162,7 @@ export function install(rt) {
     if (text === '') return undefined
     const distribution = options?.distribution ?? (typeof options?.route === 'string' ? parseWslRoute(options.route)?.distribution : undefined)
     if (process.platform === 'win32') {
-      if (distribution !== undefined || isWslUncPath(text)) {
+      if (distribution !== undefined || looksLikeWslUncPath(text)) {
         const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
         const resolvedWsl = await normalizeWsl(text, { distribution })
         return workFolder(resolvedWsl)
@@ -169,6 +170,8 @@ export function install(rt) {
       if (isPosixAbsolutePath(text)) {
         throw new Error(`Give the full path of the folder, not ${text}`)
       }
+    } else if (looksLikeWslUncPath(text)) {
+      throw new Error(`WSL folder paths are only supported on Windows: ${text}`)
     }
     const expanded = expandHome(text)
     if (!isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
@@ -193,6 +196,9 @@ export function install(rt) {
   // folder and its files stay as they are.
   async function setTeamWorkspace(input) {
     const text = unquote(input)
+    if (looksLikeWslUncPath(text)) {
+      throw new Error(`Team workspace must be a local folder, not a WSL path: ${text}`)
+    }
     const expanded = expandHome(text)
     if (text === '' || !isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
     // The plugin's own default lies in DSH's data, and going back to it stays possible: that
@@ -342,15 +348,22 @@ export function install(rt) {
     const text = typeof rawPath === 'string' ? unquote(rawPath) : ''
     let folder = home
     if (text !== '') {
-      const expanded = resolve(expandHome(text))
-      let info
-      try {
-        info = await stat(expanded)
-      } catch {
-        throw new Error(`There is no folder at ${text}`)
+      if (looksLikeWslUncPath(text)) {
+        if (process.platform !== 'win32') throw new Error(`WSL folder paths are only supported on Windows: ${text}`)
+        if (parseWslUncPath(text) === null) throw new Error(`Invalid WSL folder path: ${text}`)
+        const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+        folder = await normalizeWsl(text)
+      } else {
+        const expanded = resolve(expandHome(text))
+        let info
+        try {
+          info = await stat(expanded)
+        } catch {
+          throw new Error(`There is no folder at ${text}`)
+        }
+        if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
+        folder = await realpath(expanded).catch(() => expanded)
       }
-      if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
-      folder = await realpath(expanded).catch(() => expanded)
     } else {
       folder = await realpath(home).catch(() => home)
     }
@@ -399,15 +412,22 @@ export function install(rt) {
     const parentText = unquote(String(parentPath ?? ''))
     const name = String(rawName ?? '').trim()
     if (!folderNameOk(name)) throw new Error('Invalid folder name')
-    const expandedParent = expandHome(parentText)
-    if (parentText === '' || !isAbsolute(expandedParent)) throw new Error(`Give the full path of the folder, not ${parentText}`)
     let realParent
-    try {
-      realParent = await realpath(expandedParent)
-    } catch {
-      throw new Error(`There is no folder at ${parentText}`)
+    if (looksLikeWslUncPath(parentText)) {
+      if (process.platform !== 'win32') throw new Error(`WSL folder paths are only supported on Windows: ${parentText}`)
+      if (parseWslUncPath(parentText) === null) throw new Error(`Invalid WSL folder path: ${parentText}`)
+      const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+      realParent = await normalizeWsl(parentText)
+    } else {
+      const expandedParent = expandHome(parentText)
+      if (parentText === '' || !isAbsolute(expandedParent)) throw new Error(`Give the full path of the folder, not ${parentText}`)
+      try {
+        realParent = await realpath(expandedParent)
+      } catch {
+        throw new Error(`There is no folder at ${parentText}`)
+      }
+      if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
     }
-    if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
     const target = join(realParent, name)
     if (await guarded(target)) throw new Error(`${target} holds DeepSeek Harness data, so folders cannot be created there`)
     try {
@@ -438,7 +458,7 @@ export function install(rt) {
         // Check running WSL distros once before stat()ing any saved WSL UNC path so
         // stopped distributions (e.g. recovery distros) are never woken up.
         let runningWslDistros = null
-        const hasWslUnc = [...known.keys()].some(path => parseWslUncPath(path) !== null)
+        const hasWslUnc = [...known.keys()].some(path => looksLikeWslUncPath(path))
         if (hasWslUnc && process.platform === 'win32') {
           const listed = typeof rt.listRunningWslDistros === 'function'
             ? await rt.listRunningWslDistros().catch(() => ({ ok: false, distributions: [] }))
@@ -446,9 +466,9 @@ export function install(rt) {
           runningWslDistros = new Set((listed?.distributions ?? []).map(d => d.name.toLowerCase()))
         }
         const present = await Promise.all([...known].map(async ([path, title]) => {
-          const unc = parseWslUncPath(path)
-          if (unc !== null) {
-            if (runningWslDistros === null || !runningWslDistros.has(unc.distribution.toLowerCase())) return undefined
+          if (looksLikeWslUncPath(path)) {
+            const unc = parseWslUncPath(path)
+            if (unc === null || runningWslDistros === null || !runningWslDistros.has(unc.distribution.toLowerCase())) return undefined
           }
           return (await stat(path).then(info => info.isDirectory(), () => false)) ? { path, title } : undefined
         }))

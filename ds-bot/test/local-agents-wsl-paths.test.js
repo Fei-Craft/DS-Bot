@@ -1,19 +1,27 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { cleanLocalTarget, isRemoteLocalTarget, isUncPath } from '../src/host/local-targets.js'
-import { folderNameOk } from '../src/host/folders.js'
+import { folderNameOk, install as installFolders } from '../src/host/folders.js'
+import { install as installExtraFolders } from '../src/host/extra-folders.js'
+import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 import {
   formatCanonicalWslUnc,
   isPosixAbsolutePath,
   isPseudoLinuxPath,
   isWslHomeShortcut,
   isWslUncPath,
+  looksLikeWslUncPath,
   normalizeWslDirInput,
   parseWslUncPath,
   toGuestPath,
   toHostPath,
   withinCanonicalPath,
 } from '../src/host/local-agents/wsl-paths.js'
+import { fakeContext } from './fake-ctx.js'
+import { UBUNTU_OPENCODE_ROUTE } from './fixtures/wsl-agents/samples.js'
 
 test('Markdown local-targets keeps UNC and remote path defenses intact', () => {
   for (const blocked of [
@@ -156,4 +164,189 @@ test('normalizeWslDirInput rejects POSIX outside WSL, cross-distro UNC, drive-re
   assert.equal(folderNameOk('bad\x00name', 'win32'), false)
   assert.equal(folderNameOk('..', 'win32'), false)
   assert.equal(folderNameOk('proj', 'win32'), true)
+})
+
+test('looksLikeWslUncPath and withinCanonicalPath fail closed on excluded, dot-traversal, device-prefixed, and trailing-dot WSL UNC forms', () => {
+  const lexicalHits = [
+    '\\\\wsl.localhost\\Ubuntu\\home\\user',
+    '\\\\wsl$\\Ubuntu\\home\\user',
+    '\\\\wsl.localhost\\docker-desktop\\tmp',
+    '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh\\.',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+    '\\\\.\\UNC\\wsl$\\Ubuntu\\tmp',
+    '\\\\wsl.localhost.\\Ubuntu\\home\\user',
+    '//wsl.localhost/Ubuntu/home/user',
+    '//wsl$/Ubuntu/tmp',
+  ]
+  for (const sample of lexicalHits) {
+    assert.equal(looksLikeWslUncPath(sample), true, `looksLikeWslUncPath matches ${sample}`)
+  }
+
+  for (const nonWsl of ['', 'H:\\project', '/home/user', '\\\\other-server\\share\\dir', 'C:\\Users\\Public\\proj']) {
+    assert.equal(looksLikeWslUncPath(nonWsl), false, `looksLikeWslUncPath ignores ${nonWsl}`)
+  }
+
+  // Excluded distros, dot segments, device-prefixed UNC, and trailing-dot host must fail closed.
+  const invalidWslUncs = [
+    '\\\\wsl.localhost\\docker-desktop\\tmp',
+    '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh\\.',
+    '\\\\wsl.localhost\\Ubuntu\\home\\..\\etc',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+    '\\\\.\\UNC\\wsl$\\Ubuntu\\tmp',
+    '\\\\wsl.localhost.\\Ubuntu\\home\\user',
+  ]
+  for (const bad of invalidWslUncs) {
+    assert.equal(parseWslUncPath(bad), null, `parseWslUncPath rejects ${bad}`)
+    assert.equal(withinCanonicalPath(bad, '\\\\wsl.localhost\\Ubuntu\\home', 'win32'), false)
+    assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\home\\user', bad, 'win32'), false)
+  }
+})
+
+test('folders.js and workspace-panel.js fail closed on malformed, excluded, stopped, and device-prefixed WSL UNC paths without bypassing guarded()', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsb-wsl-folders-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const dshHome = join(tmp, 'dsh-data')
+  const teamDir = join(tmp, 'workspace')
+  const botHome = join(dshHome, 'bot')
+
+  const runningChecks = []
+  const normalizeCalls = []
+  const workspaceRegistry = {
+    get: () => ({ path: teamDir }),
+    list: () => [{ title: 'Team', path: teamDir }],
+  }
+  const ctx = fakeContext({ services: { workspaceRegistry } })
+  ctx.workspaceRegistry = workspaceRegistry
+  const rt = {
+    ctx,
+    config: { workspace: teamDir },
+    dshHome,
+    home: botHome,
+    state: {
+      workspaceId: 'ws-1',
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'Bot1',
+          workDir: '\\\\wsl.localhost\\Ubuntu-Recovery\\home\\user',
+          extraDirs: [
+            '\\\\wsl.localhost\\docker-desktop\\tmp',
+            '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh\\.',
+            '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+          ],
+        },
+      },
+      rooms: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: id => (id === 'b1' ? 'b1' : undefined),
+    extraDirsOf: ({ botId } = {}) => rt.state.bots[botId]?.extraDirs ?? [],
+    load: async () => {},
+    save: async () => {},
+    isWslDistroRunning: async (distro) => {
+      runningChecks.push(distro)
+      return distro.toLowerCase() === 'ubuntu'
+    },
+    listRunningWslDistros: async () => ({ ok: true, distributions: [{ name: 'Ubuntu' }] }),
+    normalizeWslDirInput: async (raw, opts) => {
+      normalizeCalls.push({ raw, opts })
+      return normalizeWslDirInput(raw, {
+        platform: 'win32',
+        wslExe: 'C:\\Windows\\System32\\wsl.exe',
+        isDistroRunning: async d => d.toLowerCase() === 'ubuntu',
+        execWsl: async () => ({ ok: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+        ...opts,
+      })
+    },
+  }
+  installFolders(rt)
+
+  const blockedPaths = [
+    '\\\\wsl.localhost\\docker-desktop\\tmp',
+    '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh\\.',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+    '\\\\.\\UNC\\wsl$\\Ubuntu\\tmp',
+    '\\\\wsl.localhost.\\Ubuntu\\home\\user',
+    '\\\\wsl.localhost\\Ubuntu-Recovery\\home\\user',
+  ]
+
+  for (const bad of blockedPaths) {
+    assert.equal(await rt.isFolder(bad), false, `isFolder rejects ${bad}`)
+    await assert.rejects(() => rt.cleanWorkDir(bad), Error, `cleanWorkDir rejects ${bad}`)
+    await assert.rejects(() => rt.setTeamWorkspace(bad), /Team workspace must be a local folder/i, `setTeamWorkspace rejects ${bad}`)
+    await assert.rejects(() => rt.folderEndpoint('folder-list', { path: bad }), Error, `listHostFolders rejects ${bad}`)
+    await assert.rejects(() => rt.folderEndpoint('folder-mkdir', { path: bad, name: 'sub' }), Error, `createHostFolder rejects ${bad}`)
+  }
+
+  // setTeamWorkspace also rejects a syntactically valid WSL UNC path.
+  await assert.rejects(
+    () => rt.setTeamWorkspace('\\\\wsl.localhost\\Ubuntu\\home\\user'),
+    /Team workspace must be a local folder/i,
+  )
+
+  // createHostFolder resolves WSL UNC via normalizeWslDirInput before guarded(), blocking DSH data dir writes.
+  rt.normalizeWslDirInput = async () => dshHome
+  await assert.rejects(
+    () => rt.folderEndpoint('folder-mkdir', { path: '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\dsh-data', name: 'evil' }),
+    /holds DeepSeek Harness data/i,
+  )
+
+  // folderEndpoint('folders') omits stopped, excluded, dot-traversal, and device-prefixed WSL UNC entries.
+  const listed = await rt.folderEndpoint('folders', {})
+  assert.deepEqual(listed.folders, [])
+
+  // workspace-panel.js fails closed on stopped, excluded, dot-traversal, and device-prefixed WSL UNC paths.
+  installWorkspacePanel(rt)
+  for (const badRoot of blockedPaths) {
+    rt.state.bots.b1.workDir = badRoot
+    const res = await rt.workspaceEndpoint('list', { sessionId: 'b1', path: '' })
+    assert.equal(res.missing, true, `workspace-panel treats blocked root as missing: ${badRoot}`)
+    assert.deepEqual(res.entries, [])
+    // Extra roots with blocked WSL UNC paths are filtered out rather than exposed.
+    assert.equal(res.roots.some(r => looksLikeWslUncPath(r.path)), false)
+  }
+})
+
+test('extra-folders sectionFor maps custom automount.root and forward-slash Windows drive paths for WSL local agents', () => {
+  const registeredSections = []
+  const ctx = fakeContext()
+  ctx.systemPrompt = {
+    section: (def) => { registeredSections.push(def); return () => {} },
+  }
+  ctx.effect = (fn) => { fn() }
+
+  const rt = {
+    ctx,
+    state: {
+      bots: {
+        b1: {
+          id: 'b1',
+          model: `${UBUNTU_OPENCODE_ROUTE}/default`,
+          extraDirs: [
+            'C:/repo/lib',
+            'C:\\repo\\sub',
+            'D:/fallback/path',
+            '\\\\wsl.localhost\\Ubuntu\\home\\user\\docs',
+          ],
+        },
+      },
+      rooms: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: id => (id === 'b1' ? 'b1' : undefined),
+    engineOfBot: () => UBUNTU_OPENCODE_ROUTE,
+    localAgentCapability: () => ({ route: UBUNTU_OPENCODE_ROUTE, engineKind: 'acp' }),
+    wslInventory: {
+      driveMountOf: (distro, letter) => (distro === 'Ubuntu' && letter === 'c' ? '/c' : undefined),
+    },
+  }
+  installExtraFolders(rt)
+  assert.equal(registeredSections.length, 1)
+  const text = registeredSections[0].text({ agent: { id: 'b1' } })
+  assert.match(text, /- \/c\/repo\/lib\b/)
+  assert.match(text, /- \/c\/repo\/sub\b/)
+  assert.match(text, /- \/mnt\/d\/fallback\/path\b/)
+  assert.match(text, /- \/home\/user\/docs\b/)
 })

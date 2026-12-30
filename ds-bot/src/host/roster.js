@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { parseWslRoute } from '../shared/wsl-route.js'
-import { parseWslUncPath } from './local-agents/wsl-paths.js'
+import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { serviceOf } from './services.js'
@@ -684,9 +684,12 @@ export function install(rt) {
       if (!targetDistro) return
       for (const candidate of [targetDir, ...(targetExtras ?? [])]) {
         if (typeof candidate !== 'string' || candidate === '') continue
-        const unc = parseWslUncPath(candidate)
-        if (unc !== null && unc.distribution.toLowerCase() !== targetDistro.toLowerCase()) {
-          throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${targetDistro}"`)
+        if (looksLikeWslUncPath(candidate)) {
+          const unc = parseWslUncPath(candidate)
+          if (unc === null) throw new Error(`Invalid WSL folder path: ${candidate}`)
+          if (unc.distribution.toLowerCase() !== targetDistro.toLowerCase()) {
+            throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${targetDistro}"`)
+          }
         }
       }
     }
@@ -1143,9 +1146,12 @@ export function install(rt) {
       const effectiveExtraDirs = extraDirs === undefined ? (bot.extraDirs ?? []) : extraDirs
       for (const candidate of [effectiveWorkDir, ...effectiveExtraDirs]) {
         if (typeof candidate !== 'string' || candidate === '') continue
-        const unc = parseWslUncPath(candidate)
-        if (unc !== null && unc.distribution.toLowerCase() !== effectiveDistro.toLowerCase()) {
-          throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${effectiveDistro}"`)
+        if (looksLikeWslUncPath(candidate)) {
+          const unc = parseWslUncPath(candidate)
+          if (unc === null) throw new Error(`Invalid WSL folder path: ${candidate}`)
+          if (unc.distribution.toLowerCase() !== effectiveDistro.toLowerCase()) {
+            throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${effectiveDistro}"`)
+          }
         }
       }
       if (effectiveDistro !== initialFolderOpts?.distribution) {
