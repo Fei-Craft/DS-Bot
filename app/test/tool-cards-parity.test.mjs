@@ -958,6 +958,90 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.equal(dedupDoneDot?.props?.['data-state'], 'ok')
     dedupInstA.unmount()
 
+    // 6c2. A 'jobs' feed event arriving while an initial job-list RPC is still in flight
+    //      must schedule one trailing fresh job-list RPC for both job_list and collapsed
+    //      job_output rather than swallowing the refresh with the stale in-flight promise.
+    const raceFeedListeners = new Set()
+    const raceFeed = { on: (fn) => { raceFeedListeners.add(fn); return () => raceFeedListeners.delete(fn) } }
+    const raceResolvers = []
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-kill') return Promise.resolve({ ok: true })
+      return new Promise((resolve) => { raceResolvers.push(resolve) })
+    }
+    const raceListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-race',
+      feed: raceFeed,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-race [bash] running — build' }],
+      }),
+    })
+    const raceOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-race',
+      feed: raceFeed,
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'j-race' }, {
+        content: [{ type: 'text', text: 'Building...\n[status: running]' }],
+      }),
+    })
+    raceListInst.render()
+    raceOutInst.render()
+    assert.equal(raceResolvers.length, 1, 'initial mounts share one in-flight job-list RPC')
+    // Fire 'jobs' event while R1 is still pending — both cards request fresh=true, coalesced into one trailing RPC.
+    for (const fn of raceFeedListeners) fn('jobs', { sessionId: 'parent-race', jobId: 'j-race' })
+    assert.equal(raceResolvers.length, 1, 'trailing fresh RPC waits until in-flight R1 settles')
+    // R1 resolves with stale running status.
+    raceResolvers[0]({ jobs: [{ id: 'j-race', kind: 'bash', status: 'running', label: 'build' }] })
+    await tick()
+    assert.equal(raceResolvers.length, 2, 'exactly one trailing fresh job-list RPC must start after R1 settles')
+    // R2 resolves with terminal completed status.
+    raceResolvers[1]({ jobs: [{ id: 'j-race', kind: 'bash', status: 'completed', label: 'build' }] })
+    await tick()
+    const [raceListDot] = h.all(raceListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const [raceOutDot] = h.all(raceOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(raceListDot?.props?.['data-state'], 'ok', 'job_list must transition to ok after trailing fresh RPC')
+    assert.equal(raceOutDot?.props?.['data-state'], 'ok', 'collapsed job_output must transition to ok after trailing fresh RPC')
+    assert.equal(raceFeedListeners.size, 0, 'both cards must unsubscribe once terminal')
+    raceListInst.unmount()
+    raceOutInst.unmount()
+
+    // 6c3. Clicking Stop (onStopped) while a job-list RPC is still in flight must schedule a fresh follow-up RPC.
+    const stopRaceResolvers = []
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-kill') return Promise.resolve({ ok: true })
+      return new Promise((resolve) => { stopRaceResolvers.push(resolve) })
+    }
+    const stopRaceInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop-race',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-killme [bash] running — server' }],
+      }),
+    })
+    const stopRaceTree = stopRaceInst.render()
+    assert.equal(stopRaceResolvers.length, 1)
+    const [stopBtn] = h.all(stopRaceTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop')
+    assert.ok(stopBtn, 'Stop button must render for running job_list row')
+    // First click arms two-press Stop; second click sends job-kill and calls onStopped.
+    stopBtn.props.onClick()
+    const [confirmStopBtn] = h.all(stopRaceInst.render(), n => n.type === 'button' && n.props?.className?.includes('dsb-job-stop'))
+    assert.ok(confirmStopBtn, 'Armed Stop button must render for confirmation click')
+    confirmStopBtn.props.onClick()
+    await tick()
+    stopRaceResolvers[0]({ jobs: [{ id: 'j-killme', kind: 'bash', status: 'running', label: 'server' }] })
+    await tick()
+    assert.equal(stopRaceResolvers.length, 2, 'onStopped must schedule a fresh follow-up job-list RPC')
+    stopRaceResolvers[1]({ jobs: [{ id: 'j-killme', kind: 'bash', status: 'killed', label: 'server' }] })
+    await tick()
+    const stopDoneTree = stopRaceInst.render()
+    assert.match(h.textOf(stopDoneTree), /Stopped/)
+    const [stopDoneDot] = h.all(stopDoneTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(stopDoneDot?.props?.['data-state'], 'ok')
+    stopRaceInst.unmount()
+
     // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.
     h.sandbox.__testCall = async () => ({
       jobs: [{ id: 'j-stop', kind: 'bash', status: 'stopping', label: 'build' }],

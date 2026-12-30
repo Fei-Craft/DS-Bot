@@ -44981,7 +44981,7 @@ function mountUserStylesheet(doc, css) {
 var DENSITY = {
   compact: `.bt-row{min-height:44px;padding:5px 8px;--bt-q-top:1px;--bt-q-hop:-2px}
 .bt-rail .bt-row{width:48px;height:48px;min-height:48px;--bt-q-top:2px;--bt-q-hop:-2px}
-.bt-rail .bt-row>.bt-dot{top:0;right:-2px}
+.bt-rail .bt-row>.bt-dot{top:1px;right:1px}
 .bt-set-row{min-height:40px;padding:8px 16px}
 .bt-msg-line{gap:6px}`,
   roomy: `.bt-row{min-height:62px;padding:11px 10px}
@@ -46840,7 +46840,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:2px;right:3px}
+.bt-dot{position:absolute;top:2px;right:3px;border-radius:50%;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar);pointer-events:none}
 .bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}

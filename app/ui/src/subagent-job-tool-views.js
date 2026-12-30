@@ -343,14 +343,33 @@ export function parseJobKillText(text) {
 const isActiveJob = item => item?.status === 'running' || item?.status === 'stopping'
 
 const inFlightJobLists = new Map()
-function fetchSessionJobs(sessionId) {
-  const pending = inFlightJobLists.get(sessionId)
-  if (pending) return pending
-  const req = Promise.resolve(call('job-list', { sessionId })).finally(() => {
-    if (inFlightJobLists.get(sessionId) === req) inFlightJobLists.delete(sessionId)
+function fetchSessionJobs(sessionId, { fresh = false } = {}) {
+  let entry = inFlightJobLists.get(sessionId)
+  if (entry) {
+    if (!fresh) return entry.queued || entry.current
+    if (entry.queued) return entry.queued
+    const prev = entry.current
+    const queued = prev.catch(() => {}).then(() => {
+      if (entry.queued === queued) entry.queued = null
+      entry.current = queued
+      return call('job-list', { sessionId })
+    }).finally(() => {
+      if (inFlightJobLists.get(sessionId) === entry && entry.current === queued && !entry.queued) {
+        inFlightJobLists.delete(sessionId)
+      }
+    })
+    entry.queued = queued
+    return queued
+  }
+  entry = { current: null, queued: null }
+  const current = new Promise(resolve => resolve(call('job-list', { sessionId }))).finally(() => {
+    if (inFlightJobLists.get(sessionId) === entry && entry.current === current && !entry.queued) {
+      inFlightJobLists.delete(sessionId)
+    }
   })
-  inFlightJobLists.set(sessionId, req)
-  return req
+  entry.current = current
+  inFlightJobLists.set(sessionId, entry)
+  return current
 }
 
 /**
@@ -390,12 +409,12 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     }
   }, [])
 
-  const refreshList = useCallback(async () => {
+  const refreshList = useCallback(async (fresh = false) => {
     if (!sessionId || toolName !== 'job_list') return
     const seq = ++listReqSeqRef.current
     const stale = () => !mountedRef.current || listReqSeqRef.current !== seq
     try {
-      const res = await fetchSessionJobs(sessionId)
+      const res = await fetchSessionJobs(sessionId, { fresh })
       if (stale() || !Array.isArray(res?.jobs)) return
       if (res.jobs.length === 0 && parsedList.length > 0) {
         // Keep the historical snapshot intact once live jobs have been pruned or after restart.
@@ -420,9 +439,9 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
 
   useEffect(() => {
     if (!watchJobList) return undefined
-    void refreshList()
+    void refreshList(false)
     const off = feed?.on((event, data) => {
-      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refreshList()
+      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refreshList(true)
     })
     return () => {
       listReqSeqRef.current += 1
@@ -444,25 +463,27 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
   useEffect(() => {
     if (!watchCollapsedStatus) return undefined
     let alive = true
-    const syncStatus = async () => {
+    let reqSeq = 0
+    const syncStatus = async (fresh = false) => {
+      const seq = ++reqSeq
       try {
-        const res = await fetchSessionJobs(sessionId)
-        if (!alive || !Array.isArray(res?.jobs)) return
+        const res = await fetchSessionJobs(sessionId, { fresh })
+        if (!alive || reqSeq !== seq || !Array.isArray(res?.jobs)) return
         const match = res.jobs.find(item => item?.id === jobId)
         if (match?.status) setLiveOutputStatus(match.status)
         else setLiveUnavailable(true)
       } catch (error) {
-        if (!alive) return
+        if (!alive || reqSeq !== seq) return
         if (error?.code === 'bot/not-found' || error?.code === 'bot/refused') setLiveUnavailable(true)
       }
     }
-    void syncStatus()
+    void syncStatus(false)
     if (!feed) return () => { alive = false }
     const off = feed.on((event, data) => {
       if (event !== 'jobs') return
       if (data?.sessionId && data.sessionId !== sessionId) return
       if (data?.jobId && data.jobId !== jobId) return
-      void syncStatus()
+      void syncStatus(true)
     })
     return () => { alive = false; off?.() }
   }, [watchCollapsedStatus, sessionId, jobId, feed])
@@ -538,7 +559,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
       h('span', { className: 'dsb-job-label', title: item.label }, item.label),
       item.status === 'running' && !readOnly && !listUnavailable && sessionId
-        ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList() } })
+        ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList(true) } })
         : null))) : null,
   showLivePanel ? h(BackgroundJobPanel, { sessionId, jobId, feed, readOnly, initialStatus: parsedOutput?.status || effectiveOutputStatus, onStatusChange: setLiveOutputStatus, onUnavailable: setLiveUnavailable }) : null,
   toolName === 'job_output' && parsedOutput?.detail ? h('div', { className: 'dsb-job-detail' }, parsedOutput.detail) : null,

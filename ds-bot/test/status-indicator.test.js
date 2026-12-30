@@ -186,13 +186,12 @@ test('DeepViewRow maps running, isError, tone, and completed states to StatusInd
   const [infoWarnBadgeInd] = walk(infoWarnBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
   assert.equal(infoWarnBadgeInd.props['data-state'], 'ok')
 
-  // `.bt-dot` must not paint an opaque `--bt-sidebar` disc over transparent material,
-  // tinted rail trays, or active rail folders, and compact density rail offsets `.bt-dot`
-  // outward so it clears the 44px avatar inside the 48px row without clipping at top.
-  assert.match(SHELL_CSS, /\.bt-dot\{position:absolute;top:2px;right:3px\}/)
-  assert.doesNotMatch(SHELL_CSS, /\.bt-dot\{[^}]*--bt-sidebar/)
+  // `.bt-dot` retains an opaque `--bt-sidebar` backing and separation ring so stroke-only
+  // SVG glyphs keep >=3:1 contrast over overlapping avatars, and compact density rail
+  // keeps `.bt-dot` within the 48x48 row box.
+  assert.match(SHELL_CSS, /\.bt-dot\{position:absolute;top:2px;right:3px;border-radius:50%;background:var\(--bt-sidebar\);box-shadow:0 0 0 1\.5px var\(--bt-sidebar\);pointer-events:none\}/)
   const compactCss = appearanceCss({ appearance: { density: 'compact' }, user: false })
-  assert.match(compactCss, /html body \.bt-rail \.bt-row>\.bt-dot\{top:0;right:-2px\}/)
+  assert.match(compactCss, /html body \.bt-rail \.bt-row>\.bt-dot\{top:1px;right:1px\}/)
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {
