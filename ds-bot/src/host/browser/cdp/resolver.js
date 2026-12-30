@@ -418,9 +418,11 @@ export class ElementResolver {
       }
       hops.reverse()
       for (const hop of hops) {
+        const isRootHop = hop.ownerSessionId === record.sessionId
         const owner = await this.#gateway.send('DOM.getFrameOwner', { frameId: hop.frameId }, {
           targetId: resolved.targetId,
           sessionId: hop.ownerSessionId,
+          isRootSession: isRootHop,
         }).catch((err) => {
           if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
           return null
@@ -429,15 +431,17 @@ export class ElementResolver {
           await this.#gateway.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: owner.backendNodeId }, {
             targetId: resolved.targetId,
             sessionId: hop.ownerSessionId,
+            isRootSession: isRootHop,
           }).catch((err) => {
             if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
           })
         }
       }
     }
+    const liveSessionId = this.#gateway.resolveLiveSessionId(resolved.targetId, resolved.sessionId)
     await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
       backendNodeId: resolved.backendNodeId,
-    }, { targetId: resolved.targetId, sessionId: resolved.sessionId }).catch((err) => {
+    }, { targetId: resolved.targetId, sessionId: liveSessionId }).catch((err) => {
       if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
     })
   }
@@ -483,6 +487,14 @@ export class ElementResolver {
       throw new BrowserEngineError(
         BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
         `Element ${resolved.ref ?? ''} is not visible (${reason}).`,
+        { retryability: 'transient', details: check },
+      )
+    }
+
+    if (checkClickability && check.inViewport === false) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
+        `Element ${resolved.ref ?? ''} lies outside the visible viewport (${Math.round(check.x)}, ${Math.round(check.y)}).`,
         { retryability: 'transient', details: check },
       )
     }

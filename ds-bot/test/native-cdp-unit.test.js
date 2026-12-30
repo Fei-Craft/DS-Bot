@@ -5229,3 +5229,137 @@ test('R33 regression: SnapshotEngine preserves visibility:visible descendants in
   const leaked = [...afterDirs].filter(n => !beforeDirs.has(n))
   assert.deepEqual(leaked, [], 'launchNativeBrowser must not leak ephemeral dsb-cdp-profile-* dirs on setup failure')
 })
+
+test('R34 regression: fill/pressKeyOnNode dispatch Input.* to reattached root session S2, DOMSnapshot.captureSnapshot auto-reattaches on root detach, and computeActionPoint rejects off-viewport main-frame elements', async () => {
+  // 1. P1 #1: After transient root detach S1 -> S2, fill() and pressKeyOnNode() dispatch Input.insertText and Input.dispatchKeyEvent to live S2.
+  let attachCount = 0
+  const dispatchedInputs = []
+  const trFill = new EventEmitter()
+  trFill.closed = false
+  trFill.isSessionFresh = () => true
+  trFill.forgetSession = () => {}
+  trFill.rejectSessionPending = () => {}
+  trFill.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      attachCount += 1
+      return { sessionId: `s-r34-${attachCount}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r34', loaderId: 'L1', url: 'https://r34.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 901 }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-r34' } }
+    if (method === 'Runtime.callFunctionOn') {
+      return { result: { value: { ok: true, isTextInput: true, tag: 'input' } } }
+    }
+    if (method === 'DOM.focus') {
+      if (opts?.sessionId === 's-r34-1') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return {}
+    }
+    if (method === 'Input.insertText' || method === 'Input.dispatchKeyEvent') {
+      dispatchedInputs.push({ method, sessionId: opts?.sessionId })
+      if (opts?.sessionId === 's-r34-1') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return {}
+    }
+    return {}
+  }
+  const gwFill = new CdpGateway(trFill)
+  await gwFill.attachPage('t-r34', { url: 'https://r34.example/' })
+  const actFill = new ActionDispatcher(gwFill, new ElementResolver(gwFill, new PageRefRegistry()))
+  const resolvedOnS1 = {
+    targetId: 't-r34',
+    sessionId: 's-r34-1',
+    frameId: 'f-r34',
+    backendNodeId: 42,
+    frameProvenance: 'main',
+    ref: 'e1',
+  }
+  // Detach root S1 right before fill():
+  trFill.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r34-1' } })
+  const fillRes = await actFill.fill('t-r34', resolvedOnS1, 'hello')
+  assert.equal(fillRes.ok, true)
+  assert.equal(attachCount, 2)
+  assert.deepEqual(dispatchedInputs, [{ method: 'Input.insertText', sessionId: 's-r34-2' }])
+  // Detach S2 right before pressKeyOnNode() (still passing stale S1 resolved ref):
+  trFill.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r34-2' } })
+  await actFill.pressKeyOnNode('t-r34', resolvedOnS1, 'Enter')
+  assert.ok(dispatchedInputs.some(d => d.method === 'Input.dispatchKeyEvent' && d.sessionId === 's-r34-3'))
+
+  // 2. P2 #1: DOMSnapshot.captureSnapshot auto-reattaches on transient root detach so autocomplete redaction & geometry are preserved.
+  let snapAttach = 0
+  const trSnap = new EventEmitter()
+  trSnap.closed = false
+  trSnap.isSessionFresh = () => true
+  trSnap.forgetSession = () => {}
+  trSnap.rejectSessionPending = () => {}
+  trSnap.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      snapAttach += 1
+      return { sessionId: `s-r34-snap-${snapAttach}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r34-snap', loaderId: 'L1', url: 'https://r34.example/pay' }, childFrames: [] } }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') {
+      if (opts?.sessionId === 's-r34-snap-1') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return { strings: [], documents: [] }
+    }
+    return {}
+  }
+  const gwSnap = new CdpGateway(trSnap)
+  await gwSnap.attachPage('t-r34-snap', { url: 'https://r34.example/pay' })
+  trSnap.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r34-snap-1' } })
+  const domSnap = await gwSnap.send('DOMSnapshot.captureSnapshot', { computedStyles: ['display', 'visibility', 'opacity'] }, {
+    targetId: 't-r34-snap',
+    sessionId: 's-r34-snap-1',
+    isRootSession: true,
+  })
+  assert.deepEqual(domSnap, { strings: [], documents: [] }, 'DOMSnapshot.captureSnapshot must auto-reattach on detached root session')
+  assert.equal(snapAttach, 2)
+
+  // 3. P2 #2: computeActionPoint rejects main-frame elements with check.inViewport === false when checkClickability is true.
+  const trOff = new EventEmitter()
+  trOff.closed = false
+  trOff.isSessionFresh = () => true
+  trOff.forgetSession = () => {}
+  trOff.rejectSessionPending = () => {}
+  trOff.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-r34-off' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r34-off', loaderId: 'L1', url: 'https://r34.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 902 }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-off' } }
+    if (method === 'Runtime.callFunctionOn') {
+      return { result: { value: { ok: true, x: -2000, y: 40, inViewport: false } } }
+    }
+    return {}
+  }
+  const gwOff = new CdpGateway(trOff)
+  await gwOff.attachPage('t-r34-off', { url: 'https://r34.example/' })
+  const resOff = new ElementResolver(gwOff, new PageRefRegistry())
+  await assert.rejects(
+    () => resOff.computeActionPoint({
+      targetId: 't-r34-off',
+      sessionId: 's-r34-off',
+      frameId: 'f-r34-off',
+      backendNodeId: 77,
+      frameProvenance: 'main',
+      ref: 'e9',
+    }, { checkClickability: true }),
+    err => err?.code === BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND && /outside the visible viewport/i.test(err.message),
+    'off-viewport main-frame elements must be rejected when checkClickability is true',
+  )
+})

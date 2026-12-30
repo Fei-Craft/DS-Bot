@@ -29,7 +29,10 @@ const IDEMPOTENT_REATTACH_METHODS = new Set([
   'DOM.describeNode',
   'DOM.getContentQuads',
   'DOM.getBoxModel',
+  'DOM.getFrameOwner',
   'DOM.resolveNode',
+  'DOM.scrollIntoViewIfNeeded',
+  'DOMSnapshot.captureSnapshot',
   'Page.getFrameTree',
   'Page.getLayoutMetrics',
   'Page.captureScreenshot',
@@ -127,6 +130,21 @@ export class CdpGateway extends EventEmitter {
 
   targetIdForSession(sessionId) {
     return this.#sessionToTarget.get(sessionId) ?? null
+  }
+
+  /**
+   * Rebind a stale detached root sessionId (S1) onto the target's currently live root
+   * sessionId (S2), while leaving OOPIF child sessionIds strictly untouched.
+   */
+  resolveLiveSessionId(targetId, sessionId) {
+    if (!targetId) return sessionId
+    const record = this.#pageSessions.get(targetId)
+    if (!sessionId) return record?.sessionId
+    if (record && sessionId === record.sessionId) return sessionId
+    if (this.#detachedRootSessions.get(sessionId) === targetId) {
+      return record?.sessionId ?? sessionId
+    }
+    return sessionId
   }
 
   targetIdForFrame(frameId) {

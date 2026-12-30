@@ -364,10 +364,11 @@ export class ActionDispatcher {
     if (!prep?.ok) return prep ?? { ok: false, reason: 'not-editable' }
     if (prep.directValueApplied) return { ok: true, delivered: true }
 
+    const liveSessionId = this.#gateway.resolveLiveSessionId(targetId, resolved.sessionId)
     if (str.length > 0) {
       const inserted = await this.#raceWithDialog(
         targetId,
-        () => this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId }),
+        () => this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: liveSessionId }),
       )
       if (inserted.interruptedByDialog) return { ok: true, interruptedByDialog: true, delivered: true }
     }
@@ -377,7 +378,7 @@ export class ActionDispatcher {
       resolved.backendNodeId,
       TRIGGER_CHANGE_FN,
       [],
-      { sessionId: resolved.sessionId, frameId: resolved.frameId },
+      { sessionId: liveSessionId, frameId: resolved.frameId },
     )).catch(() => {})
     return { ok: true, delivered: true }
   }
@@ -576,10 +577,11 @@ export class ActionDispatcher {
 
   async pressKeyOnNode(targetId, resolved, keyName) {
     this.#gateway.assertNoOpenDialog(targetId, `pressing ${keyName}`)
+    const initialSessionId = this.#gateway.resolveLiveSessionId(targetId, resolved.sessionId)
     try {
       await this.#gateway.send('DOM.focus', {
         backendNodeId: resolved.backendNodeId,
-      }, { targetId, sessionId: resolved.sessionId })
+      }, { targetId, sessionId: initialSessionId })
     } catch (error) {
       if (error?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw error
       await this.#gateway.callFunctionOnNode(
@@ -587,12 +589,13 @@ export class ActionDispatcher {
         resolved.backendNodeId,
         'function() { if (this && typeof this.focus === "function") this.focus(); }',
         [],
-        { sessionId: resolved.sessionId, frameId: resolved.frameId },
+        { sessionId: initialSessionId, frameId: resolved.frameId },
       ).catch((fallbackErr) => {
         if (fallbackErr?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw fallbackErr
       })
     }
-    await this.pressKey(targetId, keyName, { sessionId: resolved.sessionId })
+    const liveSessionId = this.#gateway.resolveLiveSessionId(targetId, resolved.sessionId)
+    await this.pressKey(targetId, keyName, { sessionId: liveSessionId })
   }
 
   async scroll(targetId, direction = 'down') {
