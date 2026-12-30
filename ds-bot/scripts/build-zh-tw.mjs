@@ -738,14 +738,24 @@ export function generateZhTwModule() {
     if (runtimeToTrad(v) !== target) deltaDict[k] = target
   }
   const deltaHostErrors = {}
+  const seenHostErrorKeys = new Set()
   for (let i = 0; i < HOST_ERRORS.length; i++) {
+    const [re, replacement] = HOST_ERRORS[i]
+    const key = String(re)
+    if (seenHostErrorKeys.has(key)) throw new Error(`Duplicate HOST_ERRORS pattern key: ${key}`)
+    seenHostErrorKeys.add(key)
     const target = hostErrors[i][1]
-    if (runtimeToTrad(HOST_ERRORS[i][1]) !== target) deltaHostErrors[i] = target
+    if (runtimeToTrad(replacement) !== target) deltaHostErrors[key] = target
   }
   const deltaLocalAgentHostErrors = {}
+  const seenLocalAgentKeys = new Set()
   for (let i = 0; i < LOCAL_AGENT_HOST_ERRORS.length; i++) {
+    const [re, replacement] = LOCAL_AGENT_HOST_ERRORS[i]
+    const key = String(re)
+    if (seenLocalAgentKeys.has(key)) throw new Error(`Duplicate LOCAL_AGENT_HOST_ERRORS pattern key: ${key}`)
+    seenLocalAgentKeys.add(key)
     const target = localAgentHostErrors[i][1]
-    if (runtimeToTrad(LOCAL_AGENT_HOST_ERRORS[i][1]) !== target) deltaLocalAgentHostErrors[i] = target
+    if (runtimeToTrad(replacement) !== target) deltaLocalAgentHostErrors[key] = target
   }
 
   return [
@@ -772,15 +782,21 @@ export function generateZhTwModule() {
     '  return out',
     '})()',
     '',
-    'export const HOST_ERRORS_TW = HOST_ERRORS.map(([re, replacement], i) => [',
-    '  re,',
-    '  Object.hasOwn(DELTA_HOST_ERRORS, i) ? DELTA_HOST_ERRORS[i] : toTraditional(replacement),',
-    '])',
+    'export const HOST_ERRORS_TW = HOST_ERRORS.map(([re, replacement]) => {',
+    '  const key = String(re)',
+    '  return [',
+    '    re,',
+    '    Object.hasOwn(DELTA_HOST_ERRORS, key) ? DELTA_HOST_ERRORS[key] : toTraditional(replacement),',
+    '  ]',
+    '})',
     '',
-    'export const LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re, replacement], i) => [',
-    '  re,',
-    '  Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, i) ? DELTA_LOCAL_AGENT_HOST_ERRORS[i] : toTraditional(replacement),',
-    '])',
+    'export const LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re, replacement]) => {',
+    '  const key = String(re)',
+    '  return [',
+    '    re,',
+    '    Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, key) ? DELTA_LOCAL_AGENT_HOST_ERRORS[key] : toTraditional(replacement),',
+    '  ]',
+    '})',
     '',
   ].join('\n')
 }

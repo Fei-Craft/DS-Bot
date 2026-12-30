@@ -336,18 +336,18 @@ const DELTA_DICT = {
 }
 
 const DELTA_HOST_ERRORS = {
-  "15": "外掛檔案無法驗證（$1）。目錄可安全讀取前它不能執行；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
-  "16": "外掛檔案無法驗證（$1）。目錄可安全讀取前無法批准；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
-  "19": "外掛檔案超過內容雜湊上限（$1），未能完成檔案校驗。如仍需執行，請在「設定 → 外掛」中明確批准，或移除後重新安裝。",
-  "57": "$1 裡的 Bot 團隊已在另一個 dsh 中開啟（$2）。這個視窗只能檢視，不能修改；關掉另一個後重新整理。",
-  "86": "語音識別提供方正在註冊",
-  "87": "這個 DSH 沒有憑據儲存"
+  "/^Plugin files cannot be verified \\((.+)\\)\\. It cannot run until its directory is safe to read\\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\\.$/": "外掛檔案無法驗證（$1）。目錄可安全讀取前它不能執行；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
+  "/^Plugin files cannot be verified \\((.+)\\)\\. It cannot be approved until its directory is safe to read\\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\\.$/": "外掛檔案無法驗證（$1）。目錄可安全讀取前無法批准；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
+  "/^Plugin files exceed the content hash limit \\((.+)\\)\\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\\.$/": "外掛檔案超過內容雜湊上限（$1），未能完成檔案校驗。如仍需執行，請在「設定 → 外掛」中明確批准，或移除後重新安裝。",
+  "/^The Bot team in (.+) is open in another dsh \\((.+)\\)\\. This window shows the team but cannot change it; close the other one and reload\\.$/": "$1 裡的 Bot 團隊已在另一個 dsh 中開啟（$2）。這個視窗只能檢視，不能修改；關掉另一個後重新整理。",
+  "/^The speech provider is registering$/": "語音識別提供方正在註冊",
+  "/^This DSH has no credential store\\.$/": "這個 DSH 沒有憑據儲存"
 }
 
 const DELTA_LOCAL_AGENT_HOST_ERRORS = {
-  "6": "$1 會話開啟過程中意外關閉",
-  "7": "$1 會話尚未開啟即已關閉",
-  "20": "$1 開啟過程中權限模式反覆變更"
+  "/^(.+?) session closed while opening\\.?$/": "$1 會話開啟過程中意外關閉",
+  "/^(.+?) session closed before opening\\.?$/": "$1 會話尚未開啟即已關閉",
+  "/^(.+?) permission mode changed repeatedly while opening\\.?$/": "$1 開啟過程中權限模式反覆變更"
 }
 
 export const ZH_TW = (() => {
@@ -358,12 +358,18 @@ export const ZH_TW = (() => {
   return out
 })()
 
-export const HOST_ERRORS_TW = HOST_ERRORS.map(([re, replacement], i) => [
-  re,
-  Object.hasOwn(DELTA_HOST_ERRORS, i) ? DELTA_HOST_ERRORS[i] : toTraditional(replacement),
-])
+export const HOST_ERRORS_TW = HOST_ERRORS.map(([re, replacement]) => {
+  const key = String(re)
+  return [
+    re,
+    Object.hasOwn(DELTA_HOST_ERRORS, key) ? DELTA_HOST_ERRORS[key] : toTraditional(replacement),
+  ]
+})
 
-export const LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re, replacement], i) => [
-  re,
-  Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, i) ? DELTA_LOCAL_AGENT_HOST_ERRORS[i] : toTraditional(replacement),
-])
+export const LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re, replacement]) => {
+  const key = String(re)
+  return [
+    re,
+    Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, key) ? DELTA_LOCAL_AGENT_HOST_ERRORS[key] : toTraditional(replacement),
+  ]
+})

@@ -329,7 +329,9 @@ export function installLocale(locale, options = {}) {
     for (const key of supplements.keys()) dropSupplement(key)
   })
 
-  const hasExplicitZhTw = (text) => Object.keys(text).some(key => matchSupportedLocale(key) === 'zh-TW')
+  const hasExplicitZhTw = (text) => Object.keys(text).some(
+    key => matchSupportedLocale(key) === 'zh-TW' && typeof text[key] === 'string' && text[key].trim() !== '',
+  )
   const origResolveText = typeof locale.resolveText === 'function' ? locale.resolveText.bind(locale) : null
   if (origResolveText) {
     locale.resolveText = (text) => {

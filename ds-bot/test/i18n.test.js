@@ -1181,6 +1181,14 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   // Generated zh-tw modules must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
   assert.equal(zhTwRuntimeSrc.replace(/\r\n/g, '\n'), generateZhTwRuntimeModule(), 'src/shared/locales/zh-tw-runtime.js drifted from build-zh-tw.mjs')
   assert.equal(zhTwSrc.replace(/\r\n/g, '\n'), generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
+  for (const blockName of ['DELTA_HOST_ERRORS', 'DELTA_LOCAL_AGENT_HOST_ERRORS']) {
+    const match = zhTwSrc.match(new RegExp(`const ${blockName} = (\\{[\\s\\S]*?\\n\\})`))
+    assert.ok(match, `expected ${blockName} declaration in zh-tw.js`)
+    const deltaObj = JSON.parse(match[1])
+    for (const key of Object.keys(deltaObj)) {
+      assert.ok(key.startsWith('/'), `${blockName} must be keyed by regex pattern string, not positional index "${key}"`)
+    }
+  }
   const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
   assert.equal(mobileZhTwSrc.replace(/\r\n/g, '\n'), generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
   assert.doesNotMatch(mobileZhTwSrc, /[“”‘’]/, 'mobile/src/ui/locales/zh-tw.ts must use Taiwan corner brackets 「」')
@@ -1229,7 +1237,10 @@ test('locale.resolveText skips runtime toTraditional when text already provides 
   const locale = fakeLocale('zh-TW')
   locale.resolveText = (text) => {
     if (typeof text !== 'object' || text === null) return String(text ?? '')
-    return text['zh-TW'] ?? text['zh-tw'] ?? text['zh_TW'] ?? text['zh-Hant'] ?? text['zh-HK'] ?? text['zh-MO'] ?? text.zh ?? text.en ?? ''
+    for (const key of ['zh-TW', 'zh-tw', 'zh_TW', 'zh-Hant', 'zh-HK', 'zh-MO', 'zh', 'en']) {
+      if (typeof text[key] === 'string' && text[key].trim() !== '') return text[key]
+    }
+    return ''
   }
   const off = installLocale(locale)
   try {
@@ -1241,6 +1252,12 @@ test('locale.resolveText skips runtime toTraditional when text already provides 
     assert.equal(locale.resolveText({ 'zh-Hant': '原生设置文案', zh: '简体设置' }), '原生设置文案')
     assert.equal(locale.resolveText({ 'zh-HK': '原生设置文案', zh: '简体设置' }), '原生设置文案')
     assert.equal(locale.resolveText({ 'zh-MO': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    // Empty, whitespace-only, or non-string zh-TW entries that fall back to zh must still be converted to Traditional.
+    assert.equal(locale.resolveText({ 'zh-TW': '', zh: '旧设置' }), '舊設定')
+    assert.equal(locale.resolveText({ 'zh-TW': '   ', zh: '旧设置' }), '舊設定')
+    assert.equal(locale.resolveText({ 'zh-TW': undefined, zh: '旧设置' }), '舊設定')
+    assert.equal(locale.resolveText({ 'zh-TW': null, zh: '旧设置' }), '舊設定')
+    assert.equal(locale.resolveText({ 'zh-TW': 123, zh: '旧设置' }), '舊設定')
     // Without any Traditional Chinese key, zh fallback is converted via toTraditional().
     assert.equal(locale.resolveText({ zh: '旧设置', en: 'Old settings' }), '舊設定')
     // English fallback with curly apostrophes or smart quotes is preserved verbatim.
