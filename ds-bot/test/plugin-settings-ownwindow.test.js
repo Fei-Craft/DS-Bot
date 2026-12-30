@@ -301,7 +301,7 @@ test('#4569: dismissing a failed Bot wait without switching clears its read targ
     { id: 'lost', name: 'Lost', sessionId: 'lost', parts: ['lost'], sessionMissing: 'lost' },
   ], rooms: [] }))
   actions.openSettings()
-  actions.openSession('lost')
+  assert.equal(actions.openSession('lost'), false)
   actions.closeSettings()
   assert.equal(hooks.ui.getSnapshot().pendingOpen?.failed, true)
   hooks.roster.set(indexRoster({ bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }], rooms: [] }))

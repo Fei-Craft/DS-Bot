@@ -34,18 +34,19 @@ function withDocument(doc, fn) {
   }
 }
 
-function setup({ shownId = 'b1', rooms = [] } = {}) {
+function setup({ shownId = 'b1', rooms = [], isCovered } = {}) {
   const store = createTeamStore({ storage: makeStorage() })
   store.roster.set(indexRoster({
     revision: 1,
     bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }],
     rooms,
   }))
-  const sessionStore = createSessionStore({ store })
+  const sessionStore = createSessionStore({ store, isCovered })
   let emit
   const feed = createFeedController({
     store,
     sessionStore,
+    isCovered,
     openFeed: (cb) => { emit = cb; return () => {} },
   })
   const stop = feed.start()
@@ -116,17 +117,17 @@ test('#4569: a focused but covered chat notifies once for an unread reply', () =
 })
 
 test('#4569: shell notifications select the destination before dismissing Settings or Memory', () => {
-  for (const target of ['b2', 'b1']) {
+  for (const target of ['b2', 'b1', 'lost']) {
     let open
     const calls = []
     const render = mountWatcher({}, { onOpenSession: fn => { open = fn } }, {
-      openSession: id => calls.push(id),
+      openSession: id => { calls.push(id); return id !== 'lost' },
       closeSettings: () => calls.push('settings'),
       closeMemory: () => calls.push('memory'),
     })
     render(false)
     open(target)
-    assert.deepEqual(calls, [target, 'settings', 'memory'])
+    assert.deepEqual(calls, target === 'lost' ? [target] : [target, 'settings', 'memory'])
   }
 })
 
@@ -271,4 +272,31 @@ test('Issue #4569: focus and visibility resync the sidebar even without another 
   })
   assert.equal(getEventListeners(doc, 'visibilitychange').length, 0)
   assert.equal(getEventListeners(win, 'focus').length, 0)
+})
+
+test('#4569: showing a chat respects the same custom cover as its feed', (t) => {
+  const { sessionStore, emit, stop } = setup({ isCovered: () => true })
+  t.after(stop)
+  emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'covered', seq: 1, turn: 0 } })
+  const unread = () => sessionStore.status.getSnapshot().get('b1')?.completionUnread
+  assert.equal(unread(), true)
+  sessionStore.show('other')
+  sessionStore.show('b1')
+  assert.equal(unread(), true)
+})
+
+test('#4569: a cover re-arms a repeated destination when the host retains its target', (t) => {
+  const { store, sessionStore, emit, stop } = setup()
+  t.after(stop)
+  const { roster, ui, botCompletions } = store
+  const { sessions, status, show } = sessionStore
+  t.after(watchBotCompletions({ roster, ui, sessions, statuses: status, unread: botCompletions }))
+  ui.set(s => ({ ...s, inboxTarget: 'other' }))
+  show('other')
+  show('b1')
+  ui.set(s => ({ ...s, settings: {} }))
+  emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'covered', seq: 1, turn: 0 } })
+  assert.equal(botCompletions.getSnapshot().b1, true)
+  ui.set(s => ({ ...s, settings: null, inboxTarget: 'other' }))
+  assert.equal(botCompletions.getSnapshot().b1, true)
 })

@@ -100,6 +100,7 @@ const textMatchesPending = (pendingText, msgText) => (
 
 export function createSessionStore({
   store,
+  isCovered = isChatCovered,
   workPhrase = () => '',
   onNoteLive = null,
   onShow = null,
@@ -184,7 +185,7 @@ export function createSessionStore({
     shown.set(id)
     if (before) editRow(before, row => ({ ...row, retainedBy: { mainView: 0 } }))
     editRow(id, row => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }))
-    if (isWindowWatching() && !isChatCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false })
+    if (isWindowWatching() && !isCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false })
   }
 
   const mergeSessionQueues = (nextMap) => {

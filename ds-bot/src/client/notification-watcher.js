@@ -69,7 +69,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   useEffect(() => {
     const shell = bridge()
     const offSession = shell?.onOpenSession?.((sessionId) => {
-      actionsRef.current?.openSession?.(sessionId)
+      if (actionsRef.current?.openSession?.(sessionId) === false) return
       actionsRef.current?.closeSettings?.()
       actionsRef.current?.closeMemory?.()
     })

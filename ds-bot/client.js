@@ -39386,6 +39386,7 @@ var confirmedUserKey = (msg) => {
 var textMatchesPending = (pendingText, msgText) => pendingText === msgText || pendingText.trim() === msgText.trim();
 function createSessionStore({
   store,
+  isCovered = isChatCovered,
   workPhrase: workPhrase2 = () => "",
   onNoteLive = null,
   onShow = null,
@@ -39468,7 +39469,7 @@ function createSessionStore({
     shown.set(id);
     if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
     editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
-    if (isWindowWatching() && !isChatCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false });
+    if (isWindowWatching() && !isCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false });
   };
   const mergeSessionQueues = (nextMap) => {
     if (!nextMap || typeof nextMap !== "object") return;
@@ -119056,7 +119057,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   (0, import_react121.useEffect)(() => {
     const shell = bridge();
     const offSession = shell?.onOpenSession?.((sessionId) => {
-      actionsRef.current?.openSession?.(sessionId);
+      if (actionsRef.current?.openSession?.(sessionId) === false) return;
       actionsRef.current?.closeSettings?.();
       actionsRef.current?.closeMemory?.();
     });
@@ -146888,10 +146889,10 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     const list = sessions3.getSnapshot();
     const statusMap = statuses?.getSnapshot();
     const uiSnap = ui?.getSnapshot?.();
-    const inboxOpen = uiSnap?.inbox === true;
-    const watching2 = isWindowWatching() && !isCovered(uiSnap);
+    const covered = isCovered(uiSnap);
+    const watching2 = isWindowWatching() && !covered;
     const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
-    if (inboxOpen) {
+    if (covered) {
       lastTarget = null;
       pendingTarget = null;
     } else if (rawTarget !== lastTarget) {
@@ -147560,6 +147561,8 @@ ${rules.join("\n")}` : rules.join("\n");
         const seq = nav.actions.navSeq();
         cancelMessageJump?.();
         clearEarlierJump();
+        const pending = ui.getSnapshot().pendingOpen;
+        if (pending?.failed && pending.target === target) return false;
         cancelMessageJump = jump && target === id ? jumpToMessageThroughHistory(document, jump, mainView, () => seq === nav.actions.navSeq(), historyPaging(target), {
           continuation: jump.group === true ? earlierContinuation(target, jump.messageId) : void 0,
           onFinished: (outcome) => {

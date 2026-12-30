@@ -10,10 +10,10 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     const list = sessions.getSnapshot()
     const statusMap = statuses?.getSnapshot()
     const uiSnap = ui?.getSnapshot?.()
-    const inboxOpen = uiSnap?.inbox === true
-    const watching = isWindowWatching() && !isCovered(uiSnap)
+    const covered = isCovered(uiSnap)
+    const watching = isWindowWatching() && !covered
     const rawTarget = typeof uiSnap?.inboxTarget === 'string' && uiSnap.inboxTarget !== '' ? uiSnap.inboxTarget : null
-    if (inboxOpen) {
+    if (covered) {
       lastTarget = null
       pendingTarget = null
     } else if (rawTarget !== lastTarget) {

@@ -770,6 +770,8 @@ export function apply(ctx) {
         const seq = nav.actions.navSeq()
         cancelMessageJump?.()
         clearEarlierJump()
+        const pending = ui.getSnapshot().pendingOpen
+        if (pending?.failed && pending.target === target) return false
         cancelMessageJump = jump && target === id
           ? jumpToMessageThroughHistory(document, jump, mainView, () => seq === nav.actions.navSeq(), historyPaging(target), {
             continuation: jump.group === true ? earlierContinuation(target, jump.messageId) : undefined,
