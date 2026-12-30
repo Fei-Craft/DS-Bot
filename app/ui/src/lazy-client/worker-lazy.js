@@ -3,7 +3,7 @@ import { createChunkLoader, createLazyGate } from '../retryable-lazy.js'
 
 const load = createChunkLoader(() => import('../../../../ds-bot/src/client/worker-result.js'), 'worker-result')
 
-export const WorkerIslandPod = createLazyGate(load, 'WorkerIslandPod', ({ bot }) => bot?.workers?.some(isWorkerPending) === true)
+export const WorkerPillStatus = createLazyGate(load, 'WorkerPillStatus', ({ bot }) => bot?.workers?.some(isWorkerPending) === true)
 export const WorkerQuestionTail = createLazyGate(load, 'WorkerQuestionTail', ({ ctx }) =>
   ctx.use.roster(r => (r.byId?.[ctx.sessionId] ?? r.roomsById?.[ctx.sessionId])?.workers?.some(w =>
     (isWorkerWaiting(w) && w.report?.askRouter !== true) || (w.resultSessionId === ctx.sessionId && w.resultTurn === null)) === true))

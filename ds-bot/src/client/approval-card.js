@@ -174,7 +174,7 @@ export function ToolApprovalCard({
     detail: source || shownDetail ? h(Fragment, null,
       source ? h(WorkSource, {
         title: source,
-        onOpen: approval.workerTitle && actions?.openWorker ? () => actions.openWorker(approval.ownerSessionId, { id: approval.workerId, title: source }) : undefined,
+        onOpen: approval.workerTitle && actions?.openWorker ? () => actions.openWorker(approval.roomId ?? approval.ownerSessionId, { id: approval.workerId, title: source }) : undefined,
       }) : null,
       shownDetail) : null,
     ariaLabel: ariaLabel ?? undefined,

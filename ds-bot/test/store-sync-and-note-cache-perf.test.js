@@ -3,6 +3,7 @@ import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarn
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -753,26 +754,34 @@ test('W2-7: real DSH Cordis Agent preserves fingerprint stability while Classic 
   assert.equal(visible().has('mcp__notion__search'), false)
 
   // Spy on real DSH ToolsService prototype getAll/definitions/schemas to prove zero schema reads on unrelated rt.save().
+  // Registering tools above arms Computer Use's 50 ms `tools/change` debounce, whose refresh legitimately
+  // enumerates schemas and can land while a save is still writing. Count only calls made in a save's own
+  // async context, so that refresh is not blamed on the save while anything the save causes still is.
+  const saveScope = new AsyncLocalStorage()
+  const savedIn = []
+  t.after(rt.onSaved(() => { savedIn.push(saveScope.getStore()) }))
+  const saveAs = label => saveScope.run(label, () => rt.save())
   let protoEnumCalls = 0
+  const countEnum = () => { if (saveScope.getStore() !== undefined) protoEnumCalls += 1 }
   const toolsProto = Object.getPrototypeOf(cordisRoot.tools)
   const origGetAll = toolsProto.getAll
   const origDefs = toolsProto.definitions
   const origSchemas = toolsProto.schemas
   if (typeof origGetAll === 'function') {
     toolsProto.getAll = function (...args) {
-      protoEnumCalls += 1
+      countEnum()
       return origGetAll.apply(this, args)
     }
   }
   if (typeof origDefs === 'function') {
     toolsProto.definitions = function (...args) {
-      protoEnumCalls += 1
+      countEnum()
       return origDefs.apply(this, args)
     }
   }
   if (typeof origSchemas === 'function') {
     toolsProto.schemas = function (...args) {
-      protoEnumCalls += 1
+      countEnum()
       return origSchemas.apply(this, args)
     }
   }
@@ -782,12 +791,17 @@ test('W2-7: real DSH Cordis Agent preserves fingerprint stability while Classic 
     if (origSchemas !== undefined) toolsProto.schemas = origSchemas
   })
 
+  // Drain any save setup left queued: joining it would run the measured save outside its own context.
+  await rt.save()
+
   // Unrelated rt.save() MUST hit the fast path even on a real DSH Cordis Agent!
+  savedIn.length = 0
   codeModeCalls.length = 0
   shadowShellCalls.length = 0
   protoEnumCalls = 0
   rt.state.prefs.sidebarCollapsed = true
-  await rt.save()
+  await saveAs('unrelated')
+  assert.deepEqual(savedIn, ['unrelated'], 'saved listeners must run in the measured save context')
   assert.deepEqual(codeModeCalls, [], 'real DSH Cordis agent must hit fingerprint fast path on unrelated rt.save()')
   assert.deepEqual(shadowShellCalls, [])
   assert.equal(protoEnumCalls, 0, 'real DSH ToolsService must see zero schema enumerations on unrelated rt.save()')
@@ -800,9 +814,11 @@ test('W2-7: real DSH Cordis Agent preserves fingerprint stability while Classic 
 
   // Switching b0 to a local-agent model ref immediately invalidates b0.
   codeModeCalls.length = 0
+  protoEnumCalls = 0
   rt.state.bots.b0.model = 'local-claude-code/claude-sonnet-4-6'
-  await rt.save()
+  await saveAs('model-switch')
   assert.deepEqual(codeModeCalls, ['b0'], 'local-agent model switch immediately invalidates fingerprint')
+  assert.ok(protoEnumCalls > 0, 'a save that re-masks an Agent must be counted, so the zero above is meaningful')
 
   // External tools/change invalidates fingerprint so next rt.save() re-checks cleanly.
   codeModeCalls.length = 0
