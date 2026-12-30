@@ -17,7 +17,6 @@ export { createTeamPull, diffLiveRosterFields, mergeLiveRosterDelta, collectRemo
 export { createSessionStore, createBus, appendTurnOutline, EMPTY_PENDING } from './sessions.js'
 export { createFeedController } from './feed.js'
 export { isChatCovered, isWindowWatching } from '../chat-visibility.js'
-export const loadWorkerViews = () => import('../worker-result.js')
 export {
   pendingFailedByChat,
   heldFailedUrls,

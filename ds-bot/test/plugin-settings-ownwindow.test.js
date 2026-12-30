@@ -444,3 +444,153 @@ test('SettingsShell dsh shape without explicit ownWindow keeps plugin mode non-o
   const search = mod.settingEntries({ roster, dsh: shellDsh, pageAvailable, hasSurface: true })
   assert.equal(search.some(item => item.id === 'shortcuts' || item.id === 'shortcut:palette'), false)
 })
+
+test('plugin mode closes active DSH shell panel (e.g. schedules) when opening a session or re-selecting Bot mode (#4854)', (t) => {
+  let drawerOpen = false
+  const react = makeReact()
+  const registered = []
+  const disposers = []
+  let activePanelId = null
+  const events = []
+  const sessionsById = {
+    'bot-1': { id: 'bot-1', retainedBy: { mainView: 1 } },
+    'bot-2': { id: 'bot-2', retainedBy: {} },
+    'room-1': { id: 'room-1', retainedBy: {} },
+    'agent-s1': { id: 'agent-s1', retainedBy: {} },
+  }
+  const docQuery = (selector) => {
+    if (drawerOpen && selector === '[data-sidebar-drawer]:not([data-sidebar-collapsed])') {
+      return {
+        getAttribute: (name) => (name === 'data-sidebar-drawer' ? 'true' : null),
+        hasAttribute: (name) => name === 'data-sidebar-drawer',
+      }
+    }
+    return null
+  }
+  // Use a dedicated sandbox with drawer DOM query support so we can verify narrow-drawer ordering.
+  const { apply: applyWithDom } = loadInSandbox(indexBundle, react, {
+    document: {
+      body: { dataset: {}, style: { getPropertyValue: () => '', setProperty: () => {}, removeProperty: () => {} }, appendChild: () => {}, removeChild: () => {} },
+      documentElement: { lang: 'en', dataset: {}, getAttribute: () => null, hasAttribute: () => false, setAttribute: () => {}, removeAttribute: () => {}, style: { getPropertyValue: () => '', setProperty: () => {}, removeProperty: () => {} } },
+      head: { appendChild: () => {}, removeChild: () => {}, querySelector: () => null },
+      styleSheets: [],
+      hidden: false,
+      title: '',
+      createElement: () => ({ dataset: {}, setAttribute: () => {}, removeAttribute: () => {}, remove: () => {}, style: {}, appendChild: () => {}, textContent: '' }),
+      querySelector: docQuery,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getElementById: () => null,
+    },
+  })
+  const ctx = {
+    slots: {
+      inject: (_name, fn) => { const off = fn(); return typeof off === 'function' ? off : () => {} },
+      register: (options, component) => {
+        registered.push({ options, component })
+        return () => {}
+      },
+      entries: () => [],
+      subscribe: () => () => {},
+      getVersion: () => 0,
+    },
+    sessions: {
+      list: { getSnapshot: () => ({ ids: Object.keys(sessionsById), byId: sessionsById, phase: 'ready' }), subscribe: () => () => {} },
+      binding: () => undefined,
+      refreshProjections: async () => {},
+      refresh: async () => {},
+    },
+    uiConversation: {
+      views: { register: () => () => {} },
+      binding: () => ({ snapshot: { getSnapshot: () => ({}), subscribe: () => () => {} }, activate: () => {} }),
+      imageUrl: async () => '',
+    },
+    uiSession: { adapter: { current: { getSnapshot: () => ({}), subscribe: () => () => {} } } },
+    uiWorkspace: {
+      openSession: (id) => {
+        events.push(`open:${id}`)
+        for (const row of Object.values(sessionsById)) row.retainedBy = {}
+        if (sessionsById[id]) sessionsById[id].retainedBy = { mainView: 1 }
+      },
+    },
+    theme: { overrideTokens: () => () => {} },
+    layout: {
+      toggleSidebar: () => {
+        events.push('toggleSidebar')
+        drawerOpen = !drawerOpen
+      },
+      selectPanel: (id) => {
+        events.push(`selectPanel:${id === null ? 'null' : id}`)
+        activePanelId = id
+      },
+      panelInfo: { getSnapshot: () => ({ activePanelId }) },
+    },
+    get: () => undefined,
+    on: () => () => {},
+    inject: () => ({ dispose: () => {} }),
+    effect: (fn) => {
+      const off = fn()
+      if (typeof off === 'function') disposers.push(off)
+      return () => {}
+    },
+  }
+  applyWithDom(ctx)
+  t.after(() => { for (const fn of disposers.reverse()) try { fn() } catch {} })
+
+  const sidebarEntry = registered.find(row => row.options?.name === 'sidebar.workspaces')
+  assert.ok(sidebarEntry, 'sidebar.workspaces slot registered')
+  const { actions } = sidebarEntry.options.inject()
+
+  // 1. Re-clicking the already-active Bot while Scheduled tasks is open still closes the panel.
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.openSession('bot-1')
+  assert.deepEqual(events, ['selectPanel:null'])
+  assert.equal(activePanelId, null)
+
+  // 2. Clicking a different Bot closes the panel first and opens that Bot.
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.openSession('bot-2')
+  assert.deepEqual(events, ['selectPanel:null', 'open:bot-2'])
+  assert.equal(activePanelId, null)
+
+  // 3. Opening a group chat or Agent session also closes the active shell panel.
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.openSession('room-1')
+  assert.deepEqual(events, ['selectPanel:null', 'open:room-1'])
+
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.openAgentSession('agent-s1')
+  assert.deepEqual(events, ['selectPanel:null', 'open:agent-s1'])
+
+  // 4. Re-selecting Bot mode while already in Bot mode closes the panel; switching to Agent mode does not.
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.setSurface('bot')
+  assert.deepEqual(events, ['selectPanel:null'])
+
+  actions.selectPanel('schedules')
+  events.length = 0
+  actions.setSurface('agent')
+  assert.equal(events.includes('selectPanel:null'), false, 'Agent mode exit keeps panel untouched (#3166)')
+  actions.setSurface('bot')
+  assert.equal(activePanelId, null)
+
+  // 5. No-op when no shell panel is open: neither selectPanel nor toggleSidebar fires.
+  events.length = 0
+  actions.openSession('bot-1')
+  assert.deepEqual(events, ['open:bot-1'])
+
+  // 6. Narrow drawer layout closes the open DSH drawer strictly BEFORE selectPanel(null).
+  actions.selectPanel('schedules')
+  drawerOpen = true
+  events.length = 0
+  actions.openSession('bot-1')
+  assert.deepEqual(events, ['toggleSidebar', 'selectPanel:null'])
+  assert.equal(activePanelId, null)
+  assert.equal(drawerOpen, false)
+})
