@@ -1138,7 +1138,7 @@ export function createRoomReports(rt, deps) {
     return { agent, inPreStep, queuedSources }
   }
 
-  async function settleRoomReports(roomId, { startup = false } = {}) {
+  async function settleRoomReports(roomId, { startup = false, failedPosts } = {}) {
     const writeLease = captureWriteLease()
     if (writeLease === null || writeLease.handle === null) return
     const touchedRoomIds = new Set()
@@ -1188,6 +1188,8 @@ export function createRoomReports(rt, deps) {
           continue
         }
       }
+      // A failed replay is not evidence that its original invite finished.
+      if (failedPosts?.some(post => matchesReportPost(post, report))) continue
       if (isReportBusy(room, report, { startup })) continue
       const neverStarted = report.status !== 'tracking' || report.neverStarted === true
       ready.push({ room, report, deleted: false, neverStarted })

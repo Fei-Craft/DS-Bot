@@ -8513,12 +8513,13 @@ export function install(rt) {
     const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
     const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
     // Only the member missing an image needs a note. Leave the shared history intact.
+    const usableImage = (line, image) => ready.has(image) || line.readImageIds?.includes(image?.attachmentId)
     const readLine = memberText(room)
     const promptLine = line => {
       const text = readLine(line)
       if (line.imageReadingStopped !== true || !line.images?.length) return text
       const images = line.images.filter(image => image != null)
-      const missing = images.flatMap((image, i) => ready.has(image) ? [] : [i + 1])
+      const missing = images.flatMap((image, i) => usableImage(line, image) ? [] : [i + 1])
       if (missing.length === 0) return text
       if (images.length === 1) return `${text}\n[Image attached but not read.]`
       const label = missing.length === 1 ? 'Image' : 'Images'
@@ -8611,7 +8612,7 @@ export function install(rt) {
       }
     }
     const images = shown.flatMap(line => line.imageReadingStopped === true
-      ? (line.images ?? []).filter(attachment => ready.has(attachment))
+      ? (line.images ?? []).filter(attachment => usableImage(line, attachment))
       : (line.images ?? []))
       // Inline images have no attachment handle. DSH rejects the entire turn for an empty block.
       .filter(attachment => attachment != null)
@@ -11145,6 +11146,29 @@ export function install(rt) {
     return safe
   }
 
+  // A pre-Stop relay may reach the deferred queue after Stop swept the inbox.
+  // Retire its caller obligation even when we never start another round.
+  function partitionStoppedLater(room, later, canRestart) {
+    const generation = roomStopGen.get(room.id) ?? 0
+    const restart = []
+    const keep = []
+    const released = []
+    for (const post of later) {
+      const stopped = discardStoppedPost(room, post)
+      if (!stopped && canRestart && generation > 0 && Number.isInteger(post?.stopGen) && post.stopGen >= generation) {
+        restart.push(post)
+      } else if (Number.isInteger(post?.ledgerDispatchSeq)) {
+        released.push(post.ledgerDispatchSeq)
+      } else if (!stopped) {
+        keep.push(post)
+      }
+    }
+    if (released.length > 0) untrackRecoveredDispatches(room.id, released)
+    if (keep.length > 0) laterPosts.set(room.id, keep)
+    else laterPosts.delete(room.id)
+    return restart
+  }
+
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     pendingIdleOriginClear.delete(room.id)
     const { batch, rest } = splitRoundBatch(queued)
@@ -11238,14 +11262,11 @@ export function install(rt) {
         // whose own retirement threw must not stay discoverable — `runningRound` does not
         // filter closed rounds, so a leftover entry keeps the room parked (#3778).
         const leftover = rt.roomProgress.get(key)
-        if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
+        const released = leftover !== undefined && (leftover === holder || leftover === holder.round)
+        if (released) {
           rt.roomProgress.delete(key)
           rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
-          // Stop can mark reports while the opening still makes the room busy.
-          if (controller.signal.aborted && !disposed) {
-            void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
-          }
         }
         if (!recoveredFinalized) {
           if (queuedRecoveredSeqs.length > 0) untrackRecoveredDispatches(room.id, queuedRecoveredSeqs)
@@ -11296,19 +11317,7 @@ export function install(rt) {
             if (runningRound(room.id) === undefined && !finalizing.has(room.id)) {
               const later = laterPosts.get(room.id) ?? []
               if (later.length > 0) {
-                const currentStopGen = roomStopGen.get(room.id) ?? 0
-                const postStopLater = roomAlive && currentStopGen > 0
-                  ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
-                  : []
-                const postStopSet = new Set(postStopLater)
-                const droppedLaterSeqs = later
-                  .filter(post => !postStopSet.has(post))
-                  .map(post => post?.ledgerDispatchSeq)
-                  .filter(Number.isInteger)
-                if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
-                const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
-                if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
-                else laterPosts.delete(room.id)
+                const postStopLater = partitionStoppedLater(room, later, roomAlive)
                 if (postStopLater.length > 0) {
                   startRound(room, postStopLater, agent)
                   return
@@ -11317,6 +11326,12 @@ export function install(rt) {
             }
             clearPendingRoomLedgerRetry(room.id)
           }
+        }
+        // A report may have become ready while a failed or cancelled opening
+        // held the room busy. A follow-up round owns its own settlement.
+        if (released && !disposed && !finalizing.has(room.id)) {
+          const failedPosts = openingFailed && !controller.signal.aborted && holder.round === undefined ? batch : undefined
+          void settleRoomReports(room.id, { failedPosts }).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()
@@ -11377,17 +11392,16 @@ export function install(rt) {
       }
     }
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
-      if (signal.aborted) break
-      const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
+      // The whole batch has left the inbox. Stop cancels reads and wakes, not the
+      // remaining user history or the save shared by all posts in this opening.
+      const readings = post.images === undefined ? []
+        : signal.aborted ? undefined : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
         clearOpeningPendingChildRelays()
         return
       }
       // Keep the interrupted user's image in history, but never publish a withdrawn Bot relay.
-      if (isBotPendingPost(post) && signal.aborted) {
-        clearOpeningPendingChildRelays()
-        return
-      }
+      if (signal.aborted && isBotPendingPost(post)) continue
       if (isBotPendingPost(post) && discardStoppedPost(room, post)) {
         posts.splice(posts.indexOf(post), 1)
         if (posts.length === 0) return
@@ -11499,7 +11513,13 @@ export function install(rt) {
       if (readings === undefined) {
         // The ledger already owns the original post. Only mark the member-visible copy.
         const at = room.log.findIndex(line => line.seq === post.logged)
-        if (missingImageAttachments.length > 0 && at !== -1) room.log[at] = { ...room.log[at], imageReadingStopped: true }
+        if (missingImageAttachments.length > 0 && at !== -1) {
+          // Completed readings in the transcript outlive the OCR cache.
+          const readImageIds = post.images
+            .filter(image => image?.attachmentId && !missingImageAttachments.includes(image))
+            .map(image => image.attachmentId)
+          room.log[at] = { ...room.log[at], imageReadingStopped: true, ...(readImageIds.length ? { readImageIds } : {}) }
+        }
         break
       }
       const missingReadings = (Array.isArray(readings) ? readings : []).filter(r => typeof r === 'string' && r !== '' && !baseText.includes(r))
@@ -11924,19 +11944,7 @@ export function install(rt) {
         rt.publishFeed?.('live', {})
         void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
       } else {
-        const currentStopGen = roomStopGen.get(room.id) ?? 0
-        const postStopLater = roomAlive && (signal.aborted || stopped) && currentStopGen > 0
-          ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
-          : []
-        const postStopSet = new Set(postStopLater)
-        const droppedLaterSeqs = later
-          .filter(post => !postStopSet.has(post))
-          .map(post => post?.ledgerDispatchSeq)
-          .filter(Number.isInteger)
-        if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
-        const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
-        if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
-        else laterPosts.delete(room.id)
+        const postStopLater = partitionStoppedLater(room, later, roomAlive && (signal.aborted || stopped))
         if (postStopLater.length > 0) {
           startRound(room, postStopLater, agent)
         } else if (!disposed) {
