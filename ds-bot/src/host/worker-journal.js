@@ -146,10 +146,11 @@ export function workerJournal(db, transaction) {
     })
   }
   function advance(w) {
-    const { edits, report, candidate, finishedAt, resultTurn, resultSessionId, restoreBrief, ...current } = w
+    const { edits, report, candidate, startedAt, finishedAt, resultTurn, resultSessionId, restoreBrief, ...current } = w
     // A follow-up on settled private work is a new round that the Router has
-    // acknowledged in chat, so its result must come back as a reply.
-    if (!w.roomId && w.delivery !== 'silent' && (!w.batchId || w.batchClosed) && !activeWorker(w) && !waitingWorker(w)) current.delivery = 'synthesize'
+    // acknowledged in chat, so its result must come back as a reply. Work the
+    // user started has no such turn and keeps its result card.
+    if (!w.roomId && !w.fromUser && w.delivery !== 'silent' && (!w.batchId || w.batchClosed) && !activeWorker(w) && !waitingWorker(w)) current.delivery = 'synthesize'
     let input = edits
     if (w.status === 'needs_verification' || w.status === 'stopped') {
       // DSH can put a previously interrupted request next to a new follow-up.

@@ -17,7 +17,8 @@ const { outputFiles } = await build({
     contents: `
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
-      export { acquireInert, ESCAPE_PRIORITY, hasRelevantModalMutation, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
+      export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/focus-trap.js'
+      export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert } from './src/client/overlay-hooks.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
@@ -381,12 +382,13 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
         dom.window.document.body,
       )
     }
+    const compactRoster = { ...baseRoster, prefs: { ...baseRoster.prefs, settingsExpanded: false } }
     const renderTour = (shortcutsOpen) => act(() => {
       root.render(React.createElement(React.Fragment, null,
         React.createElement(SettingsDialog, {
           page: 'overview',
           id: null,
-          roster: baseRoster,
+          roster: compactRoster,
           actions,
           useUpdate: sel => sel({}),
         }),
@@ -394,7 +396,7 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // Going on to the pages for the first time starts SettingsTour; the input alone does not.
+    // Going on to the pages from compact input mode starts SettingsTour; the input alone does not.
     renderTour(false)
     assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
     act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
@@ -519,9 +521,8 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open the settings pages -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Default full settings opens directly on the pages -> SettingsTour auto-starts at step 1 and marks background inert.
     renderAll()
-    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(initialStep && initialStep.startsWith('1 /'), `tour starts at step 1 (got ${initialStep})`)
