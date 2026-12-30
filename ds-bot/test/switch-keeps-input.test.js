@@ -1378,8 +1378,15 @@ test('#3259 R5: retry after a preset pause keeps the original blocked inbox boun
   host.ctx.get = name => name === 'agents' ? { get: id => id === 'b' ? old : undefined } : get(name)
   old.inbox.append('next-turn', said('blocked', 'original input'))
   host.rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const notify = host.rt.notifyLive
+  let moving
+  host.rt.notifyLive = (...domains) => {
+    if (domains.includes('sessionQueues')) moving = host.rt.isSwitchingPart('b')
+    return notify?.(...domains)
+  }
   await assert.rejects(host.rt.recoverNewPart('b', 'b'), /Could not start/)
   assert.ok(host.state().switching.b.precommitPause)
+  assert.equal(moving, false, 'the last queue update ends the move when the switch pauses')
   assert.deepEqual(host.state().switching.b.blockedInboxIds, ['blocked'])
   old.inbox.append('next-turn', said('late', 'later input'))
   fail.create = false

@@ -6429,6 +6429,7 @@ export function install(rt) {
             paused = await pauseFailedSwitch(agent, job)
           } finally {
             switches.delete(agent.id)
+            rt.notifyLive?.('sessionQueues')
           }
           if (paused) settlePausedMember(agent.id, owner)
           else {
