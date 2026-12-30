@@ -733,7 +733,8 @@ test('P1-4: Crash between ledger append and routing recovers orphaned events & d
       name: 'Crash C coalescing',
       kind: 'push',
       target: { kind: 'bot', botId: 'b2' },
-      config: { match: { sourceId: 'metrics' }, fastPath: { coalesceMs: 600 } },
+      // Keep the coalescing window wide enough that slow Windows NTFS flushes in h1 cannot fire before the crash check.
+      config: { match: { sourceId: 'metrics' }, fastPath: { coalesceMs: 3_000 } },
     },
   })).value.watch
 
@@ -798,8 +799,8 @@ test('P1-4: Crash between ledger append and routing recovers orphaned events & d
   await h2.rt.load()
   await h2.rt.events.recoverPending({ nowMs: Date.UTC(2026, 11, 15, 10, 0) }) // 10:00 UTC -> quiet hours over!
 
-  // Wait briefly for recovered coalescing timer (~120ms) to fire and settle its pending cleanup.
-  const coalDeadline = Date.now() + 2500
+  // Wait for recovered coalescing timer to fire and settle its pending cleanup.
+  const coalDeadline = Date.now() + 8_000
   while ((!h2.followups.some(f => f.sessionId === 'b2') || h2.rt.events.router.listPendingDeliveries().length > 0) && Date.now() < coalDeadline) {
     await delay(20)
   }

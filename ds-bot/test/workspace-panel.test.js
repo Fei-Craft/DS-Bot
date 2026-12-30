@@ -117,7 +117,7 @@ test('workspace-read with check only says whether a file can be read, without pa
 })
 
 test('workspace-read with check looks in the folder the Session worked in, not the one the chat moved to', async (t) => {
-  const [oldDir, newDir, dshHome] = ['old', 'new', 'dsh'].map(name => realpathSync(mkdtempSync(join(tmpdir(), `dsb-wp-moved-${name}-`))))
+  const [oldDir, newDir, dshHome] = ['old', 'new', 'dsh'].map(name => realpathSync.native(mkdtempSync(join(tmpdir(), `dsb-wp-moved-${name}-`))))
   t.after(() => { for (const dir of [oldDir, newDir, dshHome]) rmSync(dir, { recursive: true, force: true }) })
   writeFileSync(join(oldDir, 'app.js'), 'the file the card is about')
   for (const name of ['app.js', 'only-new.js']) writeFileSync(join(newDir, name), 'another file')
