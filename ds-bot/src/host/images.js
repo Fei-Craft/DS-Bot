@@ -10,6 +10,7 @@ import { replaceFile } from './files.js'
 import { assembleLlmStream } from './models.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import { splitRef } from './text.js'
+import { parseWslRoute } from '../shared/wsl-route.js'
 
 const DEFAULT_MAX_LIVE_IMAGES = 4
 const DEFAULT_WARM_MAX_LIVE_IMAGES = 10
@@ -448,10 +449,10 @@ export function install(rt) {
   // so only team sessions get the hints (an rt without isBotSession treats none as team).
   const isTeamSession = sessionId => rt.isBotSession?.(sessionId) === true
 
-  function imageAsText(attachment, reading, team) {
+  function imageAsText(attachment, reading, team, resolvedPath) {
     const label = imageLabel(attachment)
-    const path = imagePath(attachment)
-    const saved = path === undefined ? '' : ` Read-only copy saved at ${JSON.stringify(path)}.`
+    const path = resolvedPath === undefined ? imagePath(attachment) : resolvedPath
+    const saved = path === undefined || path === null ? '' : ` Read-only copy saved at ${JSON.stringify(path)}.`
     const ocr = ocrHint(attachment, team)
     return {
       type: 'text',
@@ -481,7 +482,7 @@ export function install(rt) {
     }))
   }
 
-  async function withImagesAsText(messages, sessionId) {
+  async function withImagesAsText(messages, sessionId, provider) {
     await loadOcr()
     const images = new Map()
     for (const message of messages) {
@@ -491,12 +492,29 @@ export function install(rt) {
       }
     }
     const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) => [id, await imageReading(attachment, sessionId)])))
+    const wslDistro = typeof provider === 'string' ? parseWslRoute(provider)?.distribution : undefined
+    const mappedPaths = wslDistro === undefined
+      ? undefined
+      : new Map(await Promise.all([...images].map(async ([id, attachment]) => {
+          const hostPath = imagePath(attachment)
+          if (hostPath === undefined || typeof rt.toWslGuestPath !== 'function') return [id, null]
+          try {
+            return [id, await rt.toWslGuestPath(hostPath, wslDistro)]
+          } catch {
+            return [id, null]
+          }
+        })))
     const team = isTeamSession(sessionId)
     return messages.map(message => (liveImages(message)
       ? {
           ...message,
           content: message.content.map(block => (block?.type === 'image' && !block.offloaded
-            ? imageAsText(block.attachment, readings.get(String(block.attachment.attachmentId)), team)
+            ? imageAsText(
+                block.attachment,
+                readings.get(String(block.attachment.attachmentId)),
+                team,
+                mappedPaths?.get(String(block.attachment.attachmentId)),
+              )
             : block)),
         }
       : message))
@@ -606,7 +624,7 @@ export function install(rt) {
         yield* hinted === incoming ? next() : ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: hinted }))
         return
       }
-      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: await withImagesAsText(hinted, options.sessionId) }))
+      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: await withImagesAsText(hinted, options.sessionId, options.provider) }))
     })()
   })
 

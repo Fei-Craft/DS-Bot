@@ -7,6 +7,9 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv, findEngineExecutableForLaunch, spawnAgent, terminateChild, withLoopbackNoProxy } from './discover.js'
 import { isMetaToolCall } from './engines.js'
 import { lineSplitter } from './lines.js'
+import { wslStdioMcpServerSpec } from './mcp-bridge.js'
+import { toGuestPath, toHostPath } from './wsl-paths.js'
+import { removeWslPrivateDir, spawnWslAgent, WSL_WAIT_TEARDOWN_HOOK, writeWslPrivateFile } from './wsl-process.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
@@ -37,11 +40,14 @@ const POST_KILL_CLOSE_MS = 250
 
 function closeClaudeChild(child) {
   if (child === undefined || child === null) return undefined
-  if (child.exitCode != null || child.signalCode != null) return undefined
+  const wasAlive = child.exitCode == null && child.signalCode == null
+  const waitTeardown = typeof child[WSL_WAIT_TEARDOWN_HOOK] === 'function'
+  if (!wasAlive && !waitTeardown) return undefined
   terminateChild(child)
-  if (child.exitCode != null || child.signalCode != null) return undefined
-  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
-  return new Promise((resolve) => {
+  const teardownPromise = waitTeardown ? child[WSL_WAIT_TEARDOWN_HOOK]() : undefined
+  if (child.exitCode != null || child.signalCode != null) return teardownPromise
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return teardownPromise
+  const exitPromise = new Promise((resolve) => {
     let settled = false
     let timer
     const finish = () => {
@@ -60,12 +66,14 @@ function closeClaudeChild(child) {
     timer.unref?.()
     if (child.exitCode != null || child.signalCode != null) finish()
   })
+  return teardownPromise ? Promise.allSettled([exitPromise, teardownPromise]).then(() => {}) : exitPromise
 }
 
 export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
     onQuotaUpdate,
+    wslRuntime,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
@@ -76,6 +84,7 @@ export class ClaudeEngine {
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.wslRuntime = wslRuntime
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
@@ -219,6 +228,7 @@ class ClaudeSession {
     this.streamBlocks = []
     this.streamBlockByIndex = new Map()
     this.resultTimer = undefined
+    this.wslTempDirs = []
   }
 
   emit(event) {
@@ -240,11 +250,25 @@ class ClaudeSession {
 
   async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
-    let bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
-    if (bin instanceof Promise) {
-      bin = await bin
+    const wsl = this.engine.engine.wsl
+    const wslRt = this.engine.wslRuntime
+    let bin
+    let wslLaunch
+    if (wsl !== undefined) {
+      if (typeof wslRt?.ensureLaunch !== 'function') {
+        throw Object.assign(new Error(`${this.engine.engine.name} WSL runtime is unavailable`), { code: 'NO_ADAPTER' })
+      }
+      wslLaunch = await wslRt.ensureLaunch(this.engine.engine)
       if (this.dead) throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
       if (this.child !== undefined) return this
+      bin = wslLaunch.path
+    } else {
+      bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
+      if (bin instanceof Promise) {
+        bin = await bin
+        if (this.dead) throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+        if (this.child !== undefined) return this
+      }
     }
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.engine.name} is not installed`), { code: 'NO_ADAPTER' })
     this.engine.bin = bin
@@ -276,19 +300,27 @@ class ClaudeSession {
     if (system !== undefined) {
       const threshold = this.engine.systemFileThreshold ?? DEFAULT_SYSTEM_FILE_THRESHOLD
       if (!this.engine.noPromptFile && system.length > threshold) {
-        const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-sys-'))
-        this.systemPromptDir = dir
-        this.usedPromptFile = true
-        this.onProcessExit = () => { this.cleanupSystemFile() }
-        process.once('exit', this.onProcessExit)
-        try {
-          try { chmodSync(dir, 0o700) } catch {}
-          const promptFile = join(dir, 'system-prompt.txt')
-          writeFileSync(promptFile, system, { flag: 'wx', mode: 0o600 })
-          args.push('--append-system-prompt-file', promptFile)
-        } catch (error) {
-          this.cleanupSystemFile()
-          throw error
+        if (wsl !== undefined) {
+          const writeFile = wslRt?.writePrivateFile ?? writeWslPrivateFile
+          const created = await writeFile(wsl.distribution, { filename: 'system-prompt.txt', content: system })
+          this.wslTempDirs.push(created.dir)
+          this.usedPromptFile = true
+          args.push('--append-system-prompt-file', created.file)
+        } else {
+          const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-sys-'))
+          this.systemPromptDir = dir
+          this.usedPromptFile = true
+          this.onProcessExit = () => { this.cleanupSystemFile() }
+          process.once('exit', this.onProcessExit)
+          try {
+            try { chmodSync(dir, 0o700) } catch {}
+            const promptFile = join(dir, 'system-prompt.txt')
+            writeFileSync(promptFile, system, { flag: 'wx', mode: 0o600 })
+            args.push('--append-system-prompt-file', promptFile)
+          } catch (error) {
+            this.cleanupSystemFile()
+            throw error
+          }
         }
       } else {
         args.push('--append-system-prompt', system)
@@ -309,17 +341,55 @@ class ClaudeSession {
     }
     this.hasMcp = mcp !== undefined
     if (mcp !== undefined) {
-      args.push('--mcp-config', JSON.stringify({
-        mcpServers: { dsbot: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } },
-      }))
+      if (wsl !== undefined) {
+        const buildMcp = wslRt?.buildMcpStdio ?? wslStdioMcpServerSpec
+        const writeFile = wslRt?.writePrivateFile ?? writeWslPrivateFile
+        let mcpFile
+        try {
+          const desc = await buildMcp(wsl.distribution, mcp)
+          const payload = JSON.stringify({
+            mcpServers: { dsbot: { type: 'stdio', command: desc.command, args: desc.args, env: desc.env } },
+          })
+          mcpFile = await writeFile(wsl.distribution, { filename: 'mcp-config.json', content: payload })
+        } catch (error) {
+          this.cleanupSystemFile()
+          throw error
+        }
+        this.wslTempDirs.push(mcpFile.dir)
+        args.push('--mcp-config', mcpFile.file)
+      } else {
+        args.push('--mcp-config', JSON.stringify({
+          mcpServers: { dsbot: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } },
+        }))
+      }
       // DS Bot's own team tools need no approval, as for a model-backed Bot:
       // toolsFor() already narrowed what this Bot may call.
       args.push('--allowedTools', 'mcp__dsbot')
     }
     this.resumeId = resumeId
-    cwd = resolve(cwd ?? process.cwd())
-    if (!this.engine.noAddDir && Array.isArray(extraDirs) && extraDirs.length > 0) {
-      const seenDirs = new Set([process.platform === 'win32' ? cwd.toLowerCase() : cwd])
+    const hostCwd = resolve(cwd ?? process.cwd())
+    let guestCwd
+    if (wsl !== undefined) {
+      const mapToGuest = wslRt?.toGuestPath ?? toGuestPath
+      try {
+        guestCwd = await mapToGuest(hostCwd, wsl.distribution)
+        if (!this.engine.noAddDir && Array.isArray(extraDirs) && extraDirs.length > 0) {
+          const seenDirs = new Set([guestCwd])
+          for (const rawDir of extraDirs) {
+            if (typeof rawDir !== 'string' || rawDir.trim() === '') continue
+            const mapped = await mapToGuest(rawDir, wsl.distribution)
+            if (seenDirs.has(mapped)) continue
+            seenDirs.add(mapped)
+            args.push('--add-dir', mapped)
+            this.usedAddDir = true
+          }
+        }
+      } catch (error) {
+        this.cleanupSystemFile()
+        throw error
+      }
+    } else if (!this.engine.noAddDir && Array.isArray(extraDirs) && extraDirs.length > 0) {
+      const seenDirs = new Set([process.platform === 'win32' ? hostCwd.toLowerCase() : hostCwd])
       for (const rawDir of extraDirs) {
         if (typeof rawDir !== 'string' || rawDir.trim() === '') continue
         const resolvedDir = resolve(rawDir)
@@ -331,21 +401,34 @@ class ClaudeSession {
       }
     }
     // A resumed conversation may restore a shell directory we cannot observe.
-    this.cwd = resumeId === undefined ? cwd : undefined
+    this.cwd = resumeId === undefined ? hostCwd : undefined
     let child
     try {
       const baseEnv = this.engine.engine.env ?? this.engine.env ?? {}
-      const specEnv = cleanEnv(env !== undefined && env !== null ? { ...baseEnv, ...env } : baseEnv)
-      child = this.child = spawnAgent(bin, args, {
-        // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
-        // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
-        // is excluded, so the dsbot server looks unreachable (ECONNREFUSED) and
-        // the tools stay dead for the process's life (#3347).
-        env: mcp !== undefined ? withLoopbackNoProxy(specEnv) : specEnv,
-        cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
+      if (wsl !== undefined) {
+        const spawnWsl = wslRt?.spawnAgent ?? spawnWslAgent
+        child = this.child = spawnWsl({
+          distribution: wsl.distribution,
+          executable: bin,
+          args,
+          guestCwd,
+          safePath: wslLaunch?.safePath,
+          guestEnv: baseEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      } else {
+        const specEnv = cleanEnv(env !== undefined && env !== null ? { ...baseEnv, ...env } : baseEnv)
+        child = this.child = spawnAgent(bin, args, {
+          // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
+          // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
+          // is excluded, so the dsbot server looks unreachable (ECONNREFUSED) and
+          // the tools stay dead for the process's life (#3347).
+          env: mcp !== undefined ? withLoopbackNoProxy(specEnv) : specEnv,
+          cwd: hostCwd,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
+      }
     } catch (error) {
       this.dead = true
       this.cleanupSystemFile()
@@ -483,7 +566,20 @@ class ClaudeSession {
         this.cancelResultTimer()
         if (event.subtype === 'init') {
           this.cliSessionId = event.session_id
-          if (typeof event.cwd === 'string' && isAbsolute(event.cwd)) this.cwd = event.cwd
+          if (typeof event.cwd === 'string' && event.cwd !== '') {
+            const wsl = this.engine.engine.wsl
+            if (wsl !== undefined) {
+              const mapToHost = this.engine.wslRuntime?.toHostPath ?? toHostPath
+              const guestReported = event.cwd
+              void Promise.resolve(mapToHost(guestReported, wsl.distribution)).then((mapped) => {
+                if (!this.dead && !this.retired) this.cwd = mapped
+              }, () => {
+                if (!this.dead && !this.retired) this.cwd = undefined
+              })
+            } else if (isAbsolute(event.cwd)) {
+              this.cwd = event.cwd
+            }
+          }
           this.model = event.model
           this.checkTeamMcp(event)
           for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
@@ -1242,9 +1338,17 @@ class ClaudeSession {
       this.onProcessExit = undefined
     }
     const dir = this.systemPromptDir
-    if (dir === undefined) return
-    this.systemPromptDir = undefined
-    try { rmSync(dir, { recursive: true, force: true }) } catch {}
+    if (dir !== undefined) {
+      this.systemPromptDir = undefined
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+    const wsl = this.engine.engine.wsl
+    if (wsl !== undefined && this.wslTempDirs.length > 0) {
+      const removeDir = this.engine.wslRuntime?.removePrivateDir ?? removeWslPrivateDir
+      for (const tempDir of this.wslTempDirs.splice(0)) {
+        void Promise.resolve(removeDir(wsl.distribution, tempDir)).catch(() => {})
+      }
+    }
   }
 
   kill() {

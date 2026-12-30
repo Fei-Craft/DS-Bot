@@ -8,6 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, win32 } from 'node:path'
 import { bareToolName, metaToolName, metaToolTextName } from '../../shared/meta-tools.js'
 import { compareSemver, parseSemver } from '../../shared/semver.js'
+import { formatWslEngineName, isWslRoute, parseWslRoute } from '../../shared/wsl-route.js'
 import { probeAntigravityQuota, probeClaudeQuota, probeCodexQuota, probeGrokQuota } from './quota.js'
 import { isInjectedGitConfigEnvKey } from '../git-config-env.js'
 import { isBundledExecutable } from './discover.js'
@@ -309,13 +310,40 @@ function withoutUnifiedAntigravityCredentials(check) {
   return next
 }
 
+function withoutHostKeyringCredentials(check) {
+  if (check === undefined) return undefined
+  const fallback = withoutHostKeyringCredentials(check.fallback)
+  if (check.macKeychain !== undefined || check.winCred !== undefined) return fallback
+  const next = { ...check }
+  if (fallback === undefined) delete next.fallback
+  else next.fallback = fallback
+  return next
+}
+
+function quoteWslArg(value) {
+  const text = String(value)
+  return /^[A-Za-z0-9._-]+$/.test(text) ? text : quotePowerShellSingle(text)
+}
+
 // An engine found under another product's command (Qoder CN) signs in through that command.
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
 export function signInFor(spec, path, { platform = process.platform, version } = {}) {
-  let base = spec?.signInBy?.[executableCommand(path, platform)] ?? spec?.signIn
+  const isWsl = spec?.wsl !== undefined
+  const effectivePlatform = isWsl ? 'linux' : platform
+  let base = spec?.signInBy?.[executableCommand(path, effectivePlatform)] ?? spec?.signIn
   if (spec?.id === 'antigravity') base = antigravitySignInCommand(version, base)
   if (!base || (typeof path === 'string' && hasControlChars(path))) return undefined
+  if (isWsl) {
+    const distro = spec.wsl?.distribution
+    if (typeof distro !== 'string' || distro === '' || hasControlChars(distro)) return undefined
+    const tokens = base.split(/\s+/u).filter(Boolean)
+    if (tokens.length === 0) return undefined
+    const exeToken = typeof path === 'string' && path.startsWith('/') ? quotePosixSingle(path) : tokens[0]
+    const restTokens = tokens.slice(1).map(tok => (/^[A-Za-z0-9._=/-]+$/.test(tok) ? tok : quotePosixSingle(tok)))
+    const linuxCmd = [exeToken, ...restTokens].join(' ')
+    return `wsl -d ${quoteWslArg(distro)} -- ${linuxCmd}`
+  }
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
   }
@@ -336,10 +364,13 @@ export function signInFor(spec, path, { platform = process.platform, version } =
 }
 
 export const signedInFor = (spec, path, { platform = process.platform, version } = {}) => {
-  const check = spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
-  return spec?.id === 'antigravity' && legacyAntigravityVersion(version)
+  const isWsl = spec?.wsl !== undefined
+  const effectivePlatform = isWsl ? 'linux' : platform
+  const check = spec?.signedInBy?.[executableCommand(path, effectivePlatform)] ?? spec?.signedIn
+  const versioned = spec?.id === 'antigravity' && legacyAntigravityVersion(version)
     ? withoutUnifiedAntigravityCredentials(check)
     : check
+  return isWsl ? withoutHostKeyringCredentials(versioned) : versioned
 }
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
@@ -376,6 +407,7 @@ export function profileEnvKeyFor(baseRoute, platform = process.platform) {
 }
 
 export function supportsProfiles(baseRoute, platform = process.platform) {
+  if (isWslRoute(baseRoute)) return false
   return profileEnvKeyFor(baseRoute, platform) !== null || ENGINES[baseRoute]?.profileIsolation === true
 }
 
@@ -853,7 +885,30 @@ export function antigravitySignInCommand(version, fallback) {
 }
 
 export function engineOf(route, custom = [], profiles = [], { home, platform = process.platform } = {}) {
+  if (typeof route !== 'string' || route === '') return undefined
   if (ENGINES[route] !== undefined) return ENGINES[route]
+  const wsl = parseWslRoute(route)
+  if (wsl !== null) {
+    const base = ENGINES[wsl.engineRoute]
+    if (base === undefined) return undefined
+    const spec = {
+      ...base,
+      name: formatWslEngineName(base.name, wsl.distribution),
+      wsl: {
+        distribution: wsl.distribution,
+        engineRoute: wsl.engineRoute,
+        provider: wsl.provider,
+      },
+      // First-release WSL local agents never forward host Vault secrets or run
+      // Windows account/quota probes.
+      supportsSecretEnv: false,
+    }
+    delete spec.quota
+    delete spec.profileEnv
+    delete spec.profileIsolation
+    delete spec.defaultConfigDir
+    return spec
+  }
   if (route.startsWith(CUSTOM_PREFIX)) {
     const entry = custom.find(agent => agent.id === route.slice(CUSTOM_PREFIX.length))
     if (entry !== undefined) {
@@ -935,7 +990,12 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
   return undefined
 }
 
-export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[route] !== undefined || route.startsWith(CUSTOM_PREFIX) || isProfileRoute(route))
+export const isWslEngineRoute = (route) => {
+  const parsed = parseWslRoute(route)
+  return parsed !== null && ENGINES[parsed.engineRoute] !== undefined
+}
+
+export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[route] !== undefined || route.startsWith(CUSTOM_PREFIX) || isProfileRoute(route) || isWslEngineRoute(route))
 
 // A custom agent the user typed: a bare command name, an absolute path or
 // ~/path; args without NUL or newlines (they would smuggle extra arguments).

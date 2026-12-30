@@ -4,6 +4,7 @@
 // no token or raw callback ever reaches this page.
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AgentLogo, shortVersion } from './agent-cards.js'
+import { isWslRoute, parseWslRoute } from '../shared/agent-routes.js'
 import { CheckIcon, CopyIcon, DotsIcon } from './icons.js'
 import { call } from './api.js'
 import { copiedNow, copyCode, watchCopies } from './clipboard.js'
@@ -84,34 +85,37 @@ export function accountGroups(view, accountsView) {
   }
   for (const agent of view?.detected ?? []) {
     seen.add(agent.route)
-    const extra = rich.get(agent.route)
+    const wsl = isWslRoute(agent.route) || Boolean(agent.distribution)
+    const extra = wsl ? undefined : rich.get(agent.route)
+    const distribution = agent.distribution ?? parseWslRoute(agent.route)?.distribution ?? null
     // The rich view says whether this CLI can take named accounts right now (a Grok that is too
     // old cannot); the legacy flag decides only when the host sent no rich view.
     const allowsNamed = extra?.capabilities?.namedAccounts
     groups.push({
       agent,
       installed: true,
-      canAdd: typeof allowsNamed === 'boolean' ? allowsNamed : agent.supportsProfiles === true,
+      canAdd: wsl ? false : (typeof allowsNamed === 'boolean' ? allowsNamed : agent.supportsProfiles === true),
       accounts: [
         {
           route: agent.route,
           isGlobal: true,
+          distribution,
           title: agent.name,
           name: agent.name,
           version: agent.version,
           path: agent.path,
-          configDir: extra?.configDir ?? null,
-          label: extra?.accountLabel ?? null,
-          plan: extra?.plan ?? null,
+          configDir: wsl ? null : (extra?.configDir ?? null),
+          label: wsl ? null : (extra?.accountLabel ?? null),
+          plan: wsl ? null : (extra?.plan ?? null),
           signIn: agent.signIn,
           signInCheckable: agent.signInCheckable,
-          signedIn: signedInOf(extra?.loginState ?? agent.signedIn),
+          signedIn: signedInOf(wsl ? agent.signedIn : (extra?.loginState ?? agent.signedIn)),
           available: true,
-          canLogin: hasLogin(extra),
-          canLogout: extra?.capabilities?.logout === true,
+          canLogin: wsl ? false : hasLogin(extra),
+          canLogout: wsl ? false : extra?.capabilities?.logout === true,
           refs: extra?.refs ?? null,
         },
-        ...profiles.filter(profile => profile.baseRoute === agent.route).map(profile => named(profile, agent.name)),
+        ...(wsl ? [] : profiles.filter(profile => profile.baseRoute === agent.route).map(profile => named(profile, agent.name))),
       ],
     })
   }
@@ -482,7 +486,7 @@ export function AccountRow({ account, readOnly = false, nested = false, quota = 
   const named = account.profile !== undefined
   const present = account.available !== false
   const signedIn = account.signedIn === true
-  const guided = present && account.canLogin === true
+  const guided = present && account.canLogin === true && !isWslRoute(account.route) && !account.distribution
   // An account just added goes straight to its sign-in.
   useEffect(() => {
     if (!signInNow) return

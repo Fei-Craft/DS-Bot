@@ -5,6 +5,7 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { AgentLogo } from './agent-cards.js'
 import { AccountRow, RowMenu, accountGroups, signedInOf, uniquePaths, usesOf } from './local-agent-accounts.js'
+import { isWslRoute } from '../shared/agent-routes.js'
 import { ResetIcon } from './icons.js'
 import { call } from './api.js'
 import { t } from './i18n.js'
@@ -77,6 +78,7 @@ export function AgentSignInRow({ agent, account = null, ...rest }) {
   const resolved = account ?? {
     route: agent.route,
     isGlobal: true,
+    distribution: agent.distribution ?? null,
     title: agent.name,
     name: agent.name,
     version: agent.version,
@@ -134,6 +136,7 @@ function quotaEligibleRoutesOf(viewData) {
   for (const agent of (viewData.detected ?? [])) {
     if (!agent?.route) continue
     detectedByRoute.set(agent.route, agent)
+    if (isWslRoute(agent.route) || agent.distribution) continue
     if (agent.supportsQuota === true && agent.signedIn !== false) routes.push(agent.route)
   }
   for (const profile of (viewData.profiles ?? [])) {
@@ -240,6 +243,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     const initial = {}
     for (const group of groups) {
       for (const account of group.accounts) {
+        if (isWslRoute(account.route) || account.distribution || group.agent.distribution) continue
         const profile = account.profile
         const supportsQuota = account.isGlobal
           ? group.agent.supportsQuota === true
@@ -338,7 +342,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         submit: payload => call('local-agent-profile-update', payload).then(() => reloadAfterAccountChange(account.route)),
       })
     }
-    const supportsQuota = (account.isGlobal
+    const wsl = isWslRoute(account.route) || Boolean(account.distribution ?? group.agent.distribution)
+    const supportsQuota = !wsl && (account.isGlobal
       ? group.agent.supportsQuota === true
       : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false
     const quota = supportsQuota ? (quotas[account.route] ?? null) : null
@@ -351,10 +356,10 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       quota: supportsQuota && account.signedIn === true ? h(QuotaGlance, { result: quota, loading }) : null,
       signInNow: signInRoute === account.route,
       onSignInNow: () => setSignInRoute(null),
-      onAdd: account.isGlobal && group.canAdd ? () => edit(`add:${group.agent.route}`) : undefined,
+      onAdd: !wsl && account.isGlobal && group.canAdd ? () => edit(`add:${group.agent.route}`) : undefined,
       onEdit: () => edit(key),
       onRemove: () => askRemove(account),
-      onLogout: () => askLogout(account),
+      onLogout: !wsl ? () => askLogout(account) : undefined,
       onChanged: () => { void reloadAfterAccountChange(account.route) },
       onLoginOpenChange: (isOpen) => {
         if (isOpen) dropSignIn()
@@ -387,7 +392,12 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, t('Could not load account details.')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { accountsLoadRef.current = loadAccounts() } }, t('Try again'))) : null,
       groups.length === 0 && view.custom.length === 0
-        ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No agent CLIs found')))
+        ? h('div', { className: 'bt-set-row' },
+            view.wsl?.running > 0
+              ? h('div', { className: 'bt-set-copy' },
+                  h('span', { className: 'bt-set-hint' }, t('No agent CLIs found')),
+                  h('span', { className: 'bt-set-hint' }, t('Install an agent CLI inside your running Linux environment, then refresh.')))
+              : h('span', { className: 'bt-set-hint' }, t('No agent CLIs found')))
         : null,
       groups.map(group => h('div', { key: group.agent.route, className: 'bt-la-group' },
         group.accounts.map((account, index) => renderAccountRow(group, account, index > 0 && group.accounts[0].isGlobal === true)),

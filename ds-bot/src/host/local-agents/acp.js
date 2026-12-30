@@ -11,7 +11,9 @@ import { redactSecretsForLog } from '../../shared/secret-mask.js'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
 import { EFFORT_ORDER, LOCAL_TEAM_TOOL, acpMode, ensureSecureSocketDir, isMetaToolCall, sortEfforts } from './engines.js'
-import { stdioBridgePath } from './mcp-bridge.js'
+import { stdioBridgePath, wslStdioMcpServerSpec } from './mcp-bridge.js'
+import { toGuestPath } from './wsl-paths.js'
+import { runWslProbe, spawnWslAgent, WSL_WAIT_TEARDOWN_HOOK } from './wsl-process.js'
 
 const CLIENT = { name: 'ds-bot', version: '1' }
 // DS Bot's loopback MCP server, which carries the Bot's team tools.
@@ -54,13 +56,19 @@ const POST_KILL_CLOSE_MS = 250
 // forget() observe deterministic process exit.
 function closeAcpChild(child, { forceKillAfterMs } = {}) {
   if (child === undefined || child === null) return undefined
-  if (child.exitCode != null || child.signalCode != null) return undefined
+  const waitTeardown = typeof child[WSL_WAIT_TEARDOWN_HOOK] === 'function'
+  if (child.exitCode != null || child.signalCode != null) {
+    if (!waitTeardown) return undefined
+    terminateChild(child, forceKillAfterMs === undefined ? undefined : { forceKillAfterMs })
+    return Promise.resolve(child[WSL_WAIT_TEARDOWN_HOOK]()).catch(() => {})
+  }
   terminateChild(child, forceKillAfterMs === undefined ? undefined : { forceKillAfterMs })
-  if (child.exitCode != null || child.signalCode != null) return undefined
-  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
+  const teardownPromise = waitTeardown ? child[WSL_WAIT_TEARDOWN_HOOK]() : undefined
+  if (child.exitCode != null || child.signalCode != null) return teardownPromise
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return teardownPromise
   const killAfterMs = forceKillAfterMs === undefined ? DEFAULT_FORCE_KILL_AFTER_MS : Math.max(0, forceKillAfterMs)
   const maxWaitMs = killAfterMs + POST_KILL_CLOSE_MS
-  return new Promise((resolve) => {
+  const exitPromise = new Promise((resolve) => {
     let settled = false
     let timer
     const finish = () => {
@@ -79,6 +87,7 @@ function closeAcpChild(child, { forceKillAfterMs } = {}) {
     timer.unref?.()
     if (child.exitCode != null || child.signalCode != null) finish()
   })
+  return teardownPromise ? Promise.allSettled([exitPromise, teardownPromise]).then(() => {}) : exitPromise
 }
 
 function summarizeStderr(raw) {
@@ -114,10 +123,11 @@ const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not s
 const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
+  constructor(route, engine, { findExecutable, wslRuntime, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
+    this.wslRuntime = wslRuntime
     this.mcpServerNameForSession = mcpServerNameForSession
     this.defaultEfforts = defaultEfforts
     this.ownsSessionEfforts = sessionEfforts === undefined
@@ -662,6 +672,7 @@ export class AcpEngine {
       { ...this.engine, cwdPerProcess: false, sessionPerProcess: false, ...(cwd ? { spawnCwd: cwd } : {}) },
       {
         findExecutable: this.findExecutable,
+        wslRuntime: this.wslRuntime,
         defaultEfforts: new Map(this.defaultEfforts),
         ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts }),
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
@@ -715,26 +726,58 @@ export class AcpEngine {
   }
 
   async startPeer({ probe = false } = {}) {
-    const bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
+    const wsl = this.engine.wsl
+    let bin
+    let wslLaunch
+    if (wsl !== undefined) {
+      if (typeof this.wslRuntime?.ensureLaunch !== 'function') {
+        throw Object.assign(new Error(`${this.engine.name} WSL runtime is unavailable`), { code: 'NO_ADAPTER' })
+      }
+      wslLaunch = await this.wslRuntime.ensureLaunch(this.engine)
+      bin = wslLaunch.path
+      this.wslHome = wslLaunch.home || '/tmp'
+    } else {
+      bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
+    }
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
     this.bin = bin
     // A profile's Grok leader socket lives in its own secured folder; login,
     // logout and this engine share the one recreate-and-verify check so no
     // pre-existing foreign directory is ever trusted.
-    if (typeof this.engine.socketDir === 'string' && this.engine.socketDir !== '') {
+    if (wsl === undefined && typeof this.engine.socketDir === 'string' && this.engine.socketDir !== '') {
       ensureSecureSocketDir(this.engine.socketDir)
     }
-    const spawnCwd = this.engine.spawnCwd && existsSync(this.engine.spawnCwd) ? this.engine.spawnCwd : undefined
+    const spawnCwd = wsl === undefined
+      ? (this.engine.spawnCwd && existsSync(this.engine.spawnCwd) ? this.engine.spawnCwd : undefined)
+      : undefined
+    const guestSpawnCwd = wsl !== undefined
+      ? (this.engine.spawnCwd
+          ? await (this.wslRuntime?.toGuestPath ?? toGuestPath)(this.engine.spawnCwd, wsl.distribution)
+          : (wslLaunch?.home || undefined))
+      : undefined
     let args = this.engine.args ?? []
     if (this.engine.id === 'devin-cli' && args.length === 1 && args[0] === 'acp') {
       // A shared Devin daemon retains the old bridge across launcher restarts.
       // Older versions only run in-process and do not accept this flag.
       const controller = this.launchProbe = new AbortController()
-      const help = launchOf(bin, ['acp', '--help'])
       try {
-        const result = await runProbeCommand(help.file, help.args, {
-          env: probeEnv(this.engine.env ?? {}), spawnOptions: help.options, timeoutMs: 5_000, signal: controller.signal,
-        })
+        const result = wsl !== undefined
+          ? await (this.wslRuntime?.runProbe ?? runWslProbe)({
+              distribution: wsl.distribution,
+              executable: bin,
+              args: ['acp', '--help'],
+              guestCwd: wslLaunch?.home || undefined,
+              safePath: wslLaunch?.safePath,
+              guestEnv: this.engine.env ?? {},
+              timeoutMs: 5_000,
+              signal: controller.signal,
+            })
+          : await (() => {
+              const help = launchOf(bin, ['acp', '--help'])
+              return runProbeCommand(help.file, help.args, {
+                env: probeEnv(this.engine.env ?? {}), spawnOptions: help.options, timeoutMs: 5_000, signal: controller.signal,
+              })
+            })()
         controller.signal.throwIfAborted()
         const helpText = (result.stdout + result.stderr).trim()
         if (!result.ok || !helpText) {
@@ -747,12 +790,23 @@ export class AcpEngine {
     }
     if (this.retired) throw Object.assign(new Error(`${this.engine.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
     const baseEnv = this.engine.env ?? {}
-    const child = spawnAgent(bin, args, {
-      ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
-      env: probe ? probeEnv(baseEnv) : cleanEnv(this.secretEnv !== undefined ? { ...baseEnv, ...this.secretEnv } : baseEnv),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    const child = wsl !== undefined
+      ? (this.wslRuntime?.spawnAgent ?? spawnWslAgent)({
+          distribution: wsl.distribution,
+          executable: bin,
+          args,
+          guestCwd: guestSpawnCwd,
+          safePath: wslLaunch?.safePath,
+          guestEnv: baseEnv,
+          probe,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      : spawnAgent(bin, args, {
+          ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
+          env: probe ? probeEnv(baseEnv) : cleanEnv(this.secretEnv !== undefined ? { ...baseEnv, ...this.secretEnv } : baseEnv),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
     this.child = child
     let stderr = ''
     child.stderr?.setEncoding('utf8')
@@ -1292,8 +1346,34 @@ export class AcpEngine {
 
   mcpModes(mcp) {
     if (mcp === undefined || this.caps.mcpMode === 'none') return ['none']
+    if (this.engine.wsl !== undefined) return ['stdio', 'none']
     if (this.caps.mcpMode === 'stdio') return ['stdio', 'none']
     return ['http', 'stdio', 'none']
+  }
+
+  async mcpServersFor(mcp, mode = 'http', serverName = MCP_SERVER) {
+    if (mcp === undefined || mode === 'none') return []
+    const wsl = this.engine.wsl
+    if (wsl !== undefined && mode === 'stdio') {
+      const buildMcp = this.wslRuntime?.buildMcpStdio ?? wslStdioMcpServerSpec
+      const desc = await buildMcp(wsl.distribution, mcp)
+      return [{
+        name: serverName,
+        command: desc.command,
+        args: desc.args,
+        env: desc.envArray,
+      }]
+    }
+    return serversFor(mcp, mode, serverName)
+  }
+
+  async rpcCwdFor(cwd) {
+    const wsl = this.engine.wsl
+    if (wsl === undefined) return cwd
+    if (typeof cwd === 'string' && cwd !== '') {
+      return await (this.wslRuntime?.toGuestPath ?? toGuestPath)(cwd, wsl.distribution)
+    }
+    return this.wslHome || '/tmp'
   }
 
   recordDefaultEffort(reply, modelKey = '') {
@@ -1311,11 +1391,13 @@ export class AcpEngine {
   // to the stdio MCP bridge and finally to a plain session (#1073, #1463).
   async newSession(peer, { cwd, mcp, mcpServerName = MCP_SERVER }) {
     const modes = this.mcpModes(mcp)
+    const rpcCwd = await this.rpcCwdFor(cwd)
     let lastError
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i]
       try {
-        const reply = await peer.request('session/new', { cwd, mcpServers: serversFor(mcp, mode, mcpServerName) }, { timeout: 60_000 })
+        const mcpServers = await this.mcpServersFor(mcp, mode, mcpServerName)
+        const reply = await peer.request('session/new', { cwd: rpcCwd, mcpServers }, { timeout: 60_000 })
         if (mcp !== undefined) this.caps.mcpMode = mode
         this.recordDefaultEffort(reply, '')
         if (reply !== null && typeof reply === 'object') replyMcpAttached.set(reply, mcp !== undefined && mode !== 'none')
@@ -1332,13 +1414,15 @@ export class AcpEngine {
   // Resumes an ACP session across the same MCP transport fallback ladder as newSession.
   async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, checkPinned, mcpServerName = MCP_SERVER }) {
     const modes = this.mcpModes(mcp)
+    const rpcCwd = await this.rpcCwdFor(cwd)
     let index = 0
     let busyRetries = 0
     while (index < modes.length) {
       const mode = modes[index]
       checkPinned?.()
       try {
-        const reply = await peer.request('session/load', { cwd, mcpServers: serversFor(mcp, mode, mcpServerName), sessionId: resumeId }, { timeout: 30_000 })
+        const mcpServers = await this.mcpServersFor(mcp, mode, mcpServerName)
+        const reply = await peer.request('session/load', { cwd: rpcCwd, mcpServers, sessionId: resumeId }, { timeout: 30_000 })
         if (mcp !== undefined) this.caps.mcpMode = mode
         return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
@@ -2894,6 +2978,22 @@ export class AcpEngine {
     const args = this.engine.modelsArgs
     if (!Array.isArray(args) || args.length === 0) return []
     try {
+      const wsl = this.engine.wsl
+      if (wsl !== undefined) {
+        if (typeof this.wslRuntime?.ensureLaunch !== 'function') return []
+        const launch = await this.wslRuntime.ensureLaunch(this.engine)
+        const result = await (this.wslRuntime?.runProbe ?? runWslProbe)({
+          distribution: wsl.distribution,
+          executable: launch.path,
+          args,
+          guestCwd: launch.home || undefined,
+          safePath: launch.safePath,
+          guestEnv: this.engine.env ?? {},
+          timeoutMs: 10_000,
+          forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS,
+        })
+        return result.ok ? parseModelListing(result.stdout) : []
+      }
       const bin = this.bin ?? findEngineExecutable(this.engine, name => this.findExecutable(name))
       if (bin === undefined) return []
       const launch = launchOf(bin, args)
@@ -2974,7 +3074,7 @@ export class AcpEngine {
     const temp = new AcpEngine(
       this.route,
       { ...this.engine, cwdPerProcess: false, sessionPerProcess: false },
-      { findExecutable: this.findExecutable, defaultEfforts: new Map(this.defaultEfforts), sessionEfforts: this.sessionEfforts, cancelAckTimeoutMs: this.cancelAckTimeoutMs },
+      { findExecutable: this.findExecutable, wslRuntime: this.wslRuntime, defaultEfforts: new Map(this.defaultEfforts), sessionEfforts: this.sessionEfforts, cancelAckTimeoutMs: this.cancelAckTimeoutMs },
     )
     this.probeWorkers.add(temp)
     try {

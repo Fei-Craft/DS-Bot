@@ -1,7 +1,7 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { agentAvatar, isLocalRoute, routeOf } from '../shared/agent-routes.js'
+import { agentAvatar, fallbackRouteName, isLocalRoute, isWslRoute, parseWslRoute, routeOf } from '../shared/agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
 import { CheckIcon } from './icons.js'
@@ -46,7 +46,7 @@ export function useLocalAgents(wanted) {
     ...profiles,
     ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
   ]
-  return { agents, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
+  return { agents, known: view !== null, scanning, wsl: view?.wsl ?? null, refresh: () => load('local-agent-refresh') }
 }
 
 // Strips a repeated CLI name ("codex-cli 0.166.0") and trailing build hash ("(91c3aec)")
@@ -142,10 +142,25 @@ export function mergeLocalAgents(agents, rosterModels, currentEngine) {
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref)
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue
-    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null })
+    // Disconnected WSL routes remain registered in roster.models so existing Bots keep their
+    // selection, but they must not be backfilled as selectable candidates for other Bots.
+    if (isWslRoute(route) && route !== currentEngine) continue
+    const parsed = parseWslRoute(route)
+    fallbackRoutes.set(route, {
+      route,
+      name: model.providerName ?? fallbackRouteName(route),
+      ...(parsed ? { distribution: parsed.distribution } : {}),
+      signedIn: null,
+    })
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
-    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null })
+    const parsed = parseWslRoute(currentEngine)
+    fallbackRoutes.set(currentEngine, {
+      route: currentEngine,
+      name: fallbackRouteName(currentEngine),
+      ...(parsed ? { distribution: parsed.distribution } : {}),
+      signedIn: null,
+    })
   }
   for (const entry of fallbackRoutes.values()) out.push(entry)
   return out
@@ -162,7 +177,7 @@ export function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models })
       continue
     }
-    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''}`.toLowerCase()
+    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''} ${agent.distribution ?? ''}`.toLowerCase()
     if (tokens.every(token => agentHay.includes(token))) {
       result.push({ agent, models })
       continue
@@ -285,7 +300,7 @@ function describeTarget(target, roster, agent) {
   const served = (roster?.models ?? []).find(model => model.ref === target)
   const [provider, ...rest] = String(target).split('/')
   const name = served ? localModelLabel(served) : (rest.join('/') === 'default' && isLocalRoute(target) ? t('CLI default') : rest.join('/'))
-  const providerLabel = agent?.name ?? served?.providerName ?? provider
+  const providerLabel = agent?.name ?? served?.providerName ?? fallbackRouteName(provider)
   return { name, provider: providerLabel }
 }
 

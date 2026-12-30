@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildWslMcpStdioDescriptor } from './wsl-process.js'
 
 const BUNDLED_MCP_STDIO = join(dirname(fileURLToPath(import.meta.url)), 'mcp-stdio.js')
 const extractedBridges = new Map()
@@ -19,4 +20,12 @@ export function stdioBridgePath(source = BUNDLED_MCP_STDIO) {
   extractedBridges.set(source, target)
   process.once('exit', () => { try { rmSync(dir, { recursive: true, force: true }) } catch {} })
   return target
+}
+
+// Unified WSL2 interop stdio MCP server descriptor shared by Claude, Codex, and ACP.
+export function wslStdioMcpServerSpec(distribution, mcp, options = {}) {
+  return buildWslMcpStdioDescriptor(distribution, mcp, {
+    ...options,
+    bridgePath: options.bridgePath ?? stdioBridgePath(),
+  })
 }

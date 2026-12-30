@@ -15,6 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relat
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
+import { parseWslUncPath } from './local-agents/wsl-paths.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { loadKoffiModule } from './koffi.js'
@@ -2100,6 +2101,13 @@ export function install(rt, hooks = {}) {
       }
     }
     const base = raw ?? rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
+    const baseUnc = parseWslUncPath(base)
+    if (baseUnc !== null) {
+      const running = typeof rt.isWslDistroRunning === 'function'
+        ? await rt.isWslDistroRunning(baseUnc.distribution).catch(() => false)
+        : false
+      if (!running) throw notFound(`WSL distribution "${baseUnc.distribution}" is not running`)
+    }
     const realRoot = await rt.real(base)
     if (await isProtectedData(realRoot)) throw refused('Workspace folder is inside protected data')
     if (!(await rt.isFolder(realRoot))) throw notFound('Workspace folder does not exist')
@@ -2115,6 +2123,13 @@ export function install(rt, hooks = {}) {
       : []
     for (const dir of rawExtras) {
       if (typeof dir !== 'string' || dir.trim() === '') continue
+      const dirUnc = parseWslUncPath(dir)
+      if (dirUnc !== null) {
+        const running = typeof rt.isWslDistroRunning === 'function'
+          ? await rt.isWslDistroRunning(dirUnc.distribution).catch(() => false)
+          : false
+        if (!running) continue
+      }
       const realDir = await rt.real(dir)
       const key = rootKeyOf(realDir)
       if (seen.has(key)) continue

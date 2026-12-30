@@ -6,7 +6,15 @@ import { ownChatSessions } from './threads.js'
 import { workspacePathOf } from './services.js'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
+import { parseWslRoute } from '../shared/wsl-route.js'
+import {
+  isPosixAbsolutePath,
+  isWslUncPath,
+  normalizeWslDirInput,
+  parseWslUncPath,
+  withinCanonicalPath,
+} from './local-agents/wsl-paths.js'
 import { unquote } from './text.js'
 
 const PICK_TIMEOUT_MS = 10 * 60_000
@@ -37,12 +45,7 @@ export function folderCrumbs(folderPath) {
   return steps
 }
 
-const foldPath = path => (process.platform === 'win32' ? path.toLowerCase() : path)
-export const within = (inner, outer) => {
-  const a = foldPath(inner)
-  const b = foldPath(outer)
-  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
-}
+export const within = (inner, outer) => withinCanonicalPath(inner, outer, process.platform)
 
 export const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(text) ? join(homedir(), text.slice(2)) : text)
 
@@ -65,7 +68,17 @@ export function install(rt) {
     if (room !== undefined && botId !== undefined && Object.hasOwn(room.memberDirs ?? {}, botId)) return room.memberDirs[botId] ?? undefined
     return rt.botOf(botId)?.workDir
   }
-  const isFolder = path => stat(path).then(info => info.isDirectory(), () => false)
+  const isFolder = async (path) => {
+    const unc = parseWslUncPath(path)
+    if (unc !== null) {
+      if (process.platform !== 'win32') return false
+      const running = typeof rt.isWslDistroRunning === 'function'
+        ? await rt.isWslDistroRunning(unc.distribution).catch(() => false)
+        : false
+      if (!running) return false
+    }
+    return stat(path).then(info => info.isDirectory(), () => false)
+  }
   const real = path => realpath(path).catch(() => resolve(path))
   // The real path of the deepest part that exists, with the rest after it.
   const realBeyond = async (path) => {
@@ -143,9 +156,20 @@ export function install(rt) {
 
   // Saved as the real path, which is what a Session's cwd shows. Undefined means the
   // team workspace.
-  async function cleanWorkDir(input) {
+  async function cleanWorkDir(input, options = {}) {
     const text = unquote(input)
     if (text === '') return undefined
+    const distribution = options?.distribution ?? (typeof options?.route === 'string' ? parseWslRoute(options.route)?.distribution : undefined)
+    if (process.platform === 'win32') {
+      if (distribution !== undefined || isWslUncPath(text)) {
+        const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+        const resolvedWsl = await normalizeWsl(text, { distribution })
+        return workFolder(resolvedWsl)
+      }
+      if (isPosixAbsolutePath(text)) {
+        throw new Error(`Give the full path of the folder, not ${text}`)
+      }
+    }
     const expanded = expandHome(text)
     if (!isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
     let path
@@ -411,7 +435,23 @@ export function install(rt) {
             if (dir && !known.has(dir)) known.set(dir, basename(dir) || dir)
           }
         }
-        const present = await Promise.all([...known].map(async ([path, title]) => (await isFolder(path) ? { path, title } : undefined)))
+        // Check running WSL distros once before stat()ing any saved WSL UNC path so
+        // stopped distributions (e.g. recovery distros) are never woken up.
+        let runningWslDistros = null
+        const hasWslUnc = [...known.keys()].some(path => parseWslUncPath(path) !== null)
+        if (hasWslUnc && process.platform === 'win32') {
+          const listed = typeof rt.listRunningWslDistros === 'function'
+            ? await rt.listRunningWslDistros().catch(() => ({ ok: false, distributions: [] }))
+            : { ok: false, distributions: [] }
+          runningWslDistros = new Set((listed?.distributions ?? []).map(d => d.name.toLowerCase()))
+        }
+        const present = await Promise.all([...known].map(async ([path, title]) => {
+          const unc = parseWslUncPath(path)
+          if (unc !== null) {
+            if (runningWslDistros === null || !runningWslDistros.has(unc.distribution.toLowerCase())) return undefined
+          }
+          return (await stat(path).then(info => info.isDirectory(), () => false)) ? { path, title } : undefined
+        }))
         const kind = picker()?.kind
         const data = rt.dshHome && resolve(rt.home) === resolve(rt.dshHome, 'bot') ? rt.dshHome : rt.home
         return {

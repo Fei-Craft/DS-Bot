@@ -6,7 +6,7 @@ import { BotMark } from './mark.js'
 import { KeyIcon } from './secret-card.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
 import { t } from './i18n.js'
-import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { botEngineOf, fallbackRouteName, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
@@ -50,7 +50,11 @@ export function modelOf(bot, roster) {
   if (!ref) return undefined
   const served = servedOf(roster, ref)
   const [provider, ...rest] = ref.split('/')
-  return { ref, name: served === undefined ? rest.join('/') : nameOf(served), provider: served?.providerName ?? provider, served: served !== undefined }
+  const rawName = rest.join('/')
+  const name = served === undefined
+    ? (rawName === 'default' && isLocalRoute(ref) ? t('CLI default') : rawName)
+    : nameOf(served)
+  return { ref, name, provider: served?.providerName ?? fallbackRouteName(provider), served: served !== undefined }
 }
 
 // The thinking levels of one model, `{efforts, defaultEffort?}` or undefined when it

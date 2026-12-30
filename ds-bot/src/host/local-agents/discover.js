@@ -651,8 +651,14 @@ export function launchOf(executable, args, { platform = process.platform, readFi
   return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], options: { windowsVerbatimArguments: true } }
 }
 
+const WSL_TERMINATE_HOOK = Symbol.for('dsbot.localAgents.terminateChild')
+
 // spawn() for an agent CLI, also when Windows found it as a `.cmd` shim.
 export function terminateChild(child, { forceKillAfterMs = DEFAULT_FORCE_KILL_AFTER_MS, processGroup = false, platform = process.platform, spawnKiller = spawn } = {}) {
+  if (typeof child?.[WSL_TERMINATE_HOOK] === 'function') {
+    child[WSL_TERMINATE_HOOK]({ forceKillAfterMs })
+    return
+  }
   if (!isChildAlive(child) || !Number.isSafeInteger(child.pid) || child.pid <= 0) return
   if (platform === 'win32') {
     killWindowsTree(child, spawnKiller)
@@ -748,7 +754,7 @@ function parseJsonSignIn(stdout) {
   return null
 }
 
-function classifySignIn(error, stdout, stderr, check) {
+export function classifySignIn(error, stdout, stderr, check) {
   const fromJson = parseJsonSignIn(stdout)
   if (fromJson !== null) return fromJson
   const text = `${stdout ?? ''}${stderr ?? ''}`

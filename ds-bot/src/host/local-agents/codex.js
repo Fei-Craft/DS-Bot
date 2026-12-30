@@ -4,7 +4,9 @@
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutableForLaunch, probeEnv, spawnAgent, terminateChild } from './discover.js'
 import { bareToolName, isMetaToolCall, sortEfforts } from './engines.js'
-import { stdioBridgePath } from './mcp-bridge.js'
+import { stdioBridgePath, wslStdioMcpServerSpec } from './mcp-bridge.js'
+import { toGuestPath, toHostPath } from './wsl-paths.js'
+import { spawnWslAgent, WSL_WAIT_TEARDOWN_HOOK } from './wsl-process.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
@@ -31,11 +33,12 @@ function teamMcpConfig(mcp) {
 }
 
 export class CodexEngine {
-  constructor(route, engine, { findExecutable, onQuotaUpdate, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
+  constructor(route, engine, { findExecutable, onQuotaUpdate, wslRuntime, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.wslRuntime = wslRuntime
     this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.child = undefined
     this.peer = undefined
@@ -151,10 +154,39 @@ export class CodexEngine {
       && this.hasActiveTools(thread)
   }
 
+  async mcpConfigFor(mcp) {
+    if (mcp === undefined) return {}
+    const wsl = this.engine.wsl
+    if (wsl === undefined) return teamMcpConfig(mcp)
+    const buildMcp = this.wslRuntime?.buildMcpStdio ?? wslStdioMcpServerSpec
+    const desc = await buildMcp(wsl.distribution, mcp, { extraArgs: ['--no-notification-stream'] })
+    return { config: { mcp_servers: { [MCP_SERVER]: {
+      command: desc.command,
+      args: desc.args,
+      env: desc.env,
+    } } } }
+  }
+
   async ensure({ probe = false } = {}) {
     // A peer exists before its handshake has finished; other callers wait for it.
     if (this.starting !== undefined) return this.starting
     if (this.peer !== undefined) return this.peer
+    const wsl = this.engine.wsl
+    if (wsl !== undefined) {
+      if (typeof this.wslRuntime?.ensureLaunch !== 'function') {
+        throw Object.assign(new Error(`${this.engine.name} WSL runtime is unavailable`), { code: 'NO_ADAPTER' })
+      }
+      const starting = this.wslRuntime.ensureLaunch(this.engine).then(launch => {
+        if (this.starting !== starting) throw Object.assign(new Error(`${this.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+        return this.startPeer({ probe, bin: launch.path, wslLaunch: launch })
+      })
+      this.starting = starting
+      try {
+        return await starting
+      } finally {
+        if (this.starting === starting) this.starting = undefined
+      }
+    }
     const bin = findEngineExecutableForLaunch(this.engine, this.findExecutable)
     const starting = bin instanceof Promise ? bin.then(path => {
       if (this.starting !== starting) throw Object.assign(new Error(`${this.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
@@ -168,14 +200,26 @@ export class CodexEngine {
     }
   }
 
-  async startPeer({ probe, bin }) {
+  async startPeer({ probe, bin, wslLaunch }) {
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
     this.bin = bin
-    const child = spawnAgent(bin, this.engine.args ?? [], {
-      env: (probe ? probeEnv : cleanEnv)(this.engine.env ?? {}),
-      stdio: ['pipe', 'pipe', 'inherit'],
-      windowsHide: true,
-    })
+    const wsl = this.engine.wsl
+    const child = wsl !== undefined
+      ? (this.wslRuntime?.spawnAgent ?? spawnWslAgent)({
+          distribution: wsl.distribution,
+          executable: bin,
+          args: this.engine.args ?? [],
+          guestCwd: wslLaunch?.home || undefined,
+          safePath: wslLaunch?.safePath,
+          guestEnv: this.engine.env ?? {},
+          probe,
+          stdio: ['pipe', 'pipe', 'inherit'],
+        })
+      : spawnAgent(bin, this.engine.args ?? [], {
+          env: (probe ? probeEnv : cleanEnv)(this.engine.env ?? {}),
+          stdio: ['pipe', 'pipe', 'inherit'],
+          windowsHide: true,
+        })
     this.child = child
     const peer = this.peer = new JsonRpcPeer((line, onWritten) => {
       if (child.stdin.destroyed || child.stdin.writableEnded || !child.stdin.writable) {
@@ -462,15 +506,24 @@ export class CodexEngine {
       const options = decisions.map(decision => ({ optionId: decision, kind: decision === 'accept' ? 'allow_once' : decision === 'acceptForSession' ? 'allow_always' : decision === 'decline' || decision === 'cancel' ? 'reject_once' : 'other', name: decision }))
       return new Promise((resolve) => {
         const reply = (decision) => resolve({ decision: decision ?? 'decline' })
-        thread.push({
-          type: 'permission', id: `perm-${Math.random().toString(36).slice(2)}`, reply,
-          action: params?.reason ?? params?.command ?? 'The agent asks to run an action',
-          changes: true,
-          detail: detailText(params),
-          // Commands can override the thread directory; only the server's resolved cwd counts.
-          cwd: method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval' ? params?.cwd : thread?.cwd,
-          options,
-        })
+        const rawCwd = method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval' ? params?.cwd : thread?.cwd
+        const pushPerm = (resolvedCwd) => {
+          thread.push({
+            type: 'permission', id: `perm-${Math.random().toString(36).slice(2)}`, reply,
+            action: params?.reason ?? params?.command ?? 'The agent asks to run an action',
+            changes: true,
+            detail: detailText(params),
+            cwd: resolvedCwd,
+            options,
+          })
+        }
+        const wsl = this.engine.wsl
+        if (wsl !== undefined && typeof rawCwd === 'string' && rawCwd.startsWith('/')) {
+          const mapToHost = this.wslRuntime?.toHostPath ?? toHostPath
+          void Promise.resolve(mapToHost(rawCwd, wsl.distribution)).then(pushPerm, () => pushPerm(undefined))
+        } else {
+          pushPerm(rawCwd)
+        }
       })
     }
     // Codex asks before every MCP tool call under `on-request`. A refusal reads as
@@ -505,12 +558,17 @@ export class CodexEngine {
     // intercept approvals ahead of DS Bot without editing `~/.codex/config.toml` (#4402).
     // The team instructions belong to a new thread: a resumed one keeps the
     // instructions it was started with, and instruct() updates them later.
+    const wsl = this.engine.wsl
+    const rpcCwd = wsl !== undefined && typeof cwd === 'string' && cwd !== ''
+      ? await (this.wslRuntime?.toGuestPath ?? toGuestPath)(cwd, wsl.distribution)
+      : cwd
+    const mcpConfig = await this.mcpConfigFor(mcp)
     const params = {
-      cwd,
+      cwd: rpcCwd,
       approvalsReviewer: 'user',
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
-      ...teamMcpConfig(mcp),
+      ...mcpConfig,
     }
     if (thread.threadId !== undefined) {
       thread.awaitingFirstPrompt = true
@@ -551,13 +609,18 @@ export class CodexEngine {
   async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, signal } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
     if (signal?.aborted) return undefined
+    const wsl = this.engine.wsl
+    const rpcCwd = wsl !== undefined && typeof cwd === 'string' && cwd !== ''
+      ? await (this.wslRuntime?.toGuestPath ?? toGuestPath)(cwd, wsl.distribution, { signal })
+      : cwd
+    const mcpConfig = await this.mcpConfigFor(mcp)
     const params = {
       threadId: sourceThreadId,
       approvalsReviewer: 'user',
-      ...(cwd ? { cwd } : {}),
+      ...(rpcCwd ? { cwd: rpcCwd } : {}),
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
-      ...teamMcpConfig(mcp),
+      ...mcpConfig,
       ...(instructions ? { developerInstructions: instructions } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
     }
@@ -953,7 +1016,7 @@ export class CodexEngine {
     if (this.peer !== undefined || this.starting !== undefined) {
       return this.listModelsOnOwnPeer({ probe: false })
     }
-    const temp = new CodexEngine(this.route, this.engine, { findExecutable: this.findExecutable })
+    const temp = new CodexEngine(this.route, this.engine, { findExecutable: this.findExecutable, wslRuntime: this.wslRuntime })
     this.probeEngines.add(temp)
     try {
       return await temp.listModelsOnOwnPeer({ probe: true })
@@ -1017,13 +1080,18 @@ function destroyChildStreams(child) {
 // SIGTERM -> SIGKILL escalation plus a short post-kill grace window.
 function closeChild(child, { forceKillAfterMs } = {}) {
   if (child === undefined || child === null) return Promise.resolve()
+  const waitTeardown = typeof child[WSL_WAIT_TEARDOWN_HOOK] === 'function'
   if (child.exitCode != null || child.signalCode != null) {
     destroyChildStreams(child)
+    if (waitTeardown) {
+      terminateChild(child, forceKillAfterMs === undefined ? undefined : { forceKillAfterMs })
+      return Promise.resolve(child[WSL_WAIT_TEARDOWN_HOOK]()).catch(() => {})
+    }
     return Promise.resolve()
   }
   const killAfterMs = forceKillAfterMs === undefined ? DEFAULT_FORCE_KILL_AFTER_MS : Math.max(0, forceKillAfterMs)
   const maxWaitMs = killAfterMs + POST_KILL_CLOSE_MS
-  return new Promise((resolve) => {
+  const exitPromise = new Promise((resolve) => {
     let settled = false
     let timer
     const finish = () => {
@@ -1046,6 +1114,8 @@ function closeChild(child, { forceKillAfterMs } = {}) {
     terminateChild(child, forceKillAfterMs === undefined ? undefined : { forceKillAfterMs })
     if (child.exitCode != null || child.signalCode != null) finish()
   })
+  const teardownPromise = waitTeardown ? child[WSL_WAIT_TEARDOWN_HOOK]() : undefined
+  return teardownPromise ? Promise.allSettled([exitPromise, teardownPromise]).then(() => {}) : exitPromise
 }
 
 function toolItemId(item) {

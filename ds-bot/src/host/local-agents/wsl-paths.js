@@ -1,0 +1,387 @@
+// Bidirectional Windows <-> WSL2 path normalization and security boundary checks.
+//
+// Host state, approvals, live.cwd, and the workspace panel always store canonical
+// Windows-accessible paths (drive paths or canonical `\\wsl.localhost\<distro>\...`).
+// Linux paths are produced strictly at the engine boundary.
+import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { win32 } from 'node:path'
+import { isValidWslDistroName } from '../../shared/wsl-route.js'
+import {
+  decodeWslOutput,
+  execWslBuffer,
+  isExcludedWslDistro,
+  listRunningWsl2Distributions,
+  resolveWslExecutable,
+  safeWindowsCwd,
+  sameWslDistro,
+  wslHostEnv,
+} from './wsl-probe.js'
+
+const WSL_PATH_TIMEOUT_MS = 3_000
+const WSL_PATH_MAX_BYTES = 64 * 1024
+const WSL_UNC_RE = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(?:[\\/](.*))?$/iu
+const WIN_DEVICE_RE = /^[\\/]{2}[?.][\\/]/u
+const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/u
+const WIN_DRIVE_REL_RE = /^[A-Za-z]:(?![\\/])/u
+const REMOTE_UNC_RE = /^[\\/]{2}/u
+const PSEUDO_LINUX_PREFIXES = ['/proc', '/sys', '/dev']
+
+function hasControlChars(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x1F || code === 0x7F) return true
+  }
+  return false
+}
+
+export function isPosixAbsolutePath(value) {
+  if (typeof value !== 'string' || value.length === 0) return false
+  return value.startsWith('/') && !value.startsWith('//')
+}
+
+export function isWslHomeShortcut(value) {
+  if (typeof value !== 'string') return false
+  return value === '~' || value.startsWith('~/')
+}
+
+export function isPseudoLinuxPath(guestPath) {
+  if (typeof guestPath !== 'string') return true
+  const normalized = normalizePosixLexical(guestPath)
+  return PSEUDO_LINUX_PREFIXES.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`))
+}
+
+function normalizePosixLexical(guestPath) {
+  const parts = String(guestPath).split('/')
+  const stack = []
+  for (const part of parts) {
+    if (part === '' || part === '.') continue
+    if (part === '..') stack.pop()
+    else stack.push(part)
+  }
+  return `/${stack.join('/')}`
+}
+
+// Parses both `\\wsl.localhost\<distro>\...` and `\\wsl$\<distro>\...` (and forward-slash variants)
+// into a canonical `\\wsl.localhost\<distro>\...` form while preserving Linux case sensitivity.
+export function parseWslUncPath(raw) {
+  if (typeof raw !== 'string' || raw === '' || hasControlChars(raw)) return null
+  if (WIN_DEVICE_RE.test(raw)) return null
+  const match = WSL_UNC_RE.exec(raw)
+  if (match === null) return null
+  const distribution = match[1]
+  if (!isValidWslDistroName(distribution) || isExcludedWslDistro(distribution)) return null
+  const rawRest = match[2] ?? ''
+  const segments = rawRest.split(/[\\/]+/u).filter(Boolean)
+  if (segments.some(seg => seg === '.' || seg === '..')) return null
+  const guestPath = segments.length === 0 ? '/' : `/${segments.join('/')}`
+  const canonicalUnc = segments.length === 0
+    ? `\\\\wsl.localhost\\${distribution}`
+    : `\\\\wsl.localhost\\${distribution}\\${segments.join('\\')}`
+  return { distribution, guestPath, canonicalUnc }
+}
+
+export function isWslUncPath(raw) {
+  return parseWslUncPath(raw) !== null
+}
+
+export function formatCanonicalWslUnc(distribution, guestPath) {
+  if (!isValidWslDistroName(distribution)) return null
+  if (typeof guestPath !== 'string' || !isPosixAbsolutePath(guestPath) || hasControlChars(guestPath)) return null
+  const clean = normalizePosixLexical(guestPath)
+  const trimmed = clean.replace(/^\/+/u, '')
+  return trimmed === ''
+    ? `\\\\wsl.localhost\\${distribution}`
+    : `\\\\wsl.localhost\\${distribution}\\${trimmed.replace(/\//g, '\\')}`
+}
+
+// Case-sensitive containment for WSL UNC Linux subpaths (distro prefix case-insensitive,
+// Linux subpath strictly case-sensitive); standard platform containment for everything else.
+export function withinCanonicalPath(inner, outer, platform = process.platform) {
+  if (typeof inner !== 'string' || typeof outer !== 'string' || inner === '' || outer === '') return false
+  const innerWsl = parseWslUncPath(inner)
+  const outerWsl = parseWslUncPath(outer)
+  if (innerWsl !== null || outerWsl !== null) {
+    if (innerWsl === null || outerWsl === null) return false
+    if (innerWsl.distribution.toLowerCase() !== outerWsl.distribution.toLowerCase()) return false
+    const a = innerWsl.guestPath
+    const b = outerWsl.guestPath
+    if (b === '/') return true
+    return a === b || a.startsWith(`${b}/`)
+  }
+  const sep = platform === 'win32' ? '\\' : '/'
+  const fold = value => (platform === 'win32' ? value.toLowerCase() : value)
+  const a = fold(inner)
+  const b = fold(outer)
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
+}
+
+function rejectUnsafeInput(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') throw new Error('Folder path is required')
+  if (hasControlChars(raw)) throw new Error('Folder path must not contain control characters')
+  if (WIN_DEVICE_RE.test(raw)) throw new Error(`Device paths are not supported: ${raw}`)
+  if (WIN_DRIVE_REL_RE.test(raw)) throw new Error(`Give the full path of the folder, not ${raw}`)
+  if (REMOTE_UNC_RE.test(raw) && !isWslUncPath(raw)) {
+    throw new Error(`Remote network paths are not supported: ${raw}`)
+  }
+}
+
+async function ensureRunningDistro(distribution, {
+  isDistroRunning,
+  platform = process.platform,
+  env = process.env,
+  wslExe,
+  execWsl = execWslBuffer,
+  signal,
+} = {}) {
+  if (platform !== 'win32') {
+    throw new Error(`WSL distribution "${distribution}" is only available on Windows`)
+  }
+  if (!isValidWslDistroName(distribution) || isExcludedWslDistro(distribution)) {
+    throw new Error(`Invalid WSL distribution: ${distribution}`)
+  }
+  let running
+  if (typeof isDistroRunning === 'function') {
+    running = await isDistroRunning(distribution, { signal })
+  } else {
+    const listed = await listRunningWsl2Distributions({ platform, env, wslExe, execWsl, signal })
+    running = listed.ok && listed.distributions.some(d => sameWslDistro(d.name, distribution))
+  }
+  if (!running) {
+    throw new Error(`WSL distribution "${distribution}" is not running. Start it in WSL first.`)
+  }
+}
+
+// Runs `wslpath -u -- <hostPath>` inside a verified running WSL2 distro.
+export async function toGuestPath(hostPath, distribution, {
+  platform = process.platform,
+  env = process.env,
+  wslExe,
+  execWsl = execWslBuffer,
+  isDistroRunning,
+  signal,
+} = {}) {
+  rejectUnsafeInput(hostPath)
+  await ensureRunningDistro(distribution, { isDistroRunning, platform, env, wslExe, execWsl, signal })
+  const unc = parseWslUncPath(hostPath)
+  if (unc !== null) {
+    if (!sameWslDistro(unc.distribution, distribution)) {
+      throw new Error(`Folder ${hostPath} belongs to WSL distribution "${unc.distribution}", not "${distribution}"`)
+    }
+    if (isPseudoLinuxPath(unc.guestPath)) {
+      throw new Error(`Pseudo-filesystem path is not allowed: ${unc.guestPath}`)
+    }
+    return unc.guestPath
+  }
+  if (!WIN_DRIVE_ABS_RE.test(hostPath)) {
+    throw new Error(`Unsupported Windows path for WSL distribution "${distribution}": ${hostPath}`)
+  }
+  const exe = wslExe ?? resolveWslExecutable({ platform, env })
+  if (!exe) throw new Error('wsl.exe is unavailable')
+  const res = await execWsl(
+    exe,
+    ['-d', distribution, '--exec', 'wslpath', '-u', '--', hostPath],
+    { timeoutMs: WSL_PATH_TIMEOUT_MS, maxBytes: WSL_PATH_MAX_BYTES, env: wslHostEnv(env), cwd: safeWindowsCwd(env), signal },
+  )
+  if (!res.ok) {
+    throw new Error(`Could not map Windows path ${hostPath} into WSL distribution "${distribution}"`)
+  }
+  const guest = decodeWslOutput(res.stdout).trim()
+  if (!isPosixAbsolutePath(guest) || hasControlChars(guest) || isPseudoLinuxPath(guest)) {
+    throw new Error(`Unsafe WSL path mapping for ${hostPath}`)
+  }
+  return guest
+}
+
+// Maps a Linux path reported by a WSL CLI back to a canonical Windows path.
+// Returns undefined if the path cannot be safely mapped (caller must fail closed).
+export async function toHostPath(guestPath, distribution, {
+  platform = process.platform,
+  env = process.env,
+  wslExe,
+  execWsl = execWslBuffer,
+  isDistroRunning,
+  signal,
+} = {}) {
+  if (typeof guestPath !== 'string' || !isPosixAbsolutePath(guestPath) || hasControlChars(guestPath)) return undefined
+  if (isPseudoLinuxPath(guestPath)) return undefined
+  try {
+    await ensureRunningDistro(distribution, { isDistroRunning, platform, env, wslExe, execWsl, signal })
+  } catch {
+    return undefined
+  }
+  const exe = wslExe ?? resolveWslExecutable({ platform, env })
+  if (!exe) return undefined
+  const res = await execWsl(
+    exe,
+    ['-d', distribution, '--exec', 'wslpath', '-w', '--', guestPath],
+    { timeoutMs: WSL_PATH_TIMEOUT_MS, maxBytes: WSL_PATH_MAX_BYTES, env: wslHostEnv(env), cwd: safeWindowsCwd(env), signal },
+  )
+  if (!res.ok) return undefined
+  const rawWin = decodeWslOutput(res.stdout).trim()
+  if (!rawWin || hasControlChars(rawWin) || WIN_DEVICE_RE.test(rawWin)) return undefined
+  const unc = parseWslUncPath(rawWin)
+  if (unc !== null) {
+    if (!sameWslDistro(unc.distribution, distribution)) return undefined
+    return formatCanonicalWslUnc(distribution, unc.guestPath)
+  }
+  if (WIN_DRIVE_ABS_RE.test(rawWin)) {
+    return win32.normalize(rawWin)
+  }
+  return undefined
+}
+
+// Resolves a Linux path inside the target distro (expanding ~, verifying realpath
+// points to an existing directory, and returning both Linux realpath and wslpath -w).
+const WSL_RESOLVE_DIR_SCRIPT = `
+set -u
+target=$1
+if [ "$target" = "~" ]; then
+  target=$HOME
+else
+  case "$target" in
+    '~/'*) target="$HOME/\${target#'~/'}" ;;
+  esac
+fi
+case "$target" in
+  /*) ;;
+  *) printf 'ERR:not-abs\\n'; exit 1 ;;
+esac
+real=$(realpath -e -- "$target" 2>/dev/null || readlink -f -- "$target" 2>/dev/null || printf '')
+if [ -z "$real" ] || [ ! -d "$real" ]; then
+  if [ -e "$target" ] && [ ! -d "$target" ]; then
+    printf 'ERR:not-dir\\n'
+  else
+    printf 'ERR:missing\\n'
+  fi
+  exit 1
+fi
+win=$(wslpath -w -- "$real" 2>/dev/null || printf '')
+if [ -z "$win" ]; then
+  printf 'ERR:map-failed\\n'
+  exit 1
+fi
+printf '%s\\0%s\\0' "$real" "$win"
+`.trim()
+
+// Normalizes a user/API/tool directory input for a WSL context (or explicit WSL UNC).
+// Guarantees:
+// - Never interprets POSIX `/...` outside a WSL context.
+// - Never touches stopped distributions.
+// - Rejects cross-distro UNC, device paths, remote SMB UNC, pseudo-filesystems.
+// - Resolves Linux symlinks / `/mnt/<drive>/...` / custom mounts to real host drive
+//   paths with bidirectional consistency verification so Windows `guarded()` checks
+//   cannot be bypassed through UNC aliases.
+export async function normalizeWslDirInput(rawInput, {
+  distribution,
+  platform = process.platform,
+  env = process.env,
+  wslExe,
+  execWsl = execWslBuffer,
+  isDistroRunning,
+  hostRealpath = fsRealpath,
+  hostStat = fsStat,
+  signal,
+} = {}) {
+  rejectUnsafeInput(rawInput)
+  const trimmed = rawInput.trim()
+  const unc = parseWslUncPath(trimmed)
+  const posixInput = isPosixAbsolutePath(trimmed) || isWslHomeShortcut(trimmed)
+
+  if (unc !== null) {
+    if (distribution && !sameWslDistro(unc.distribution, distribution)) {
+      throw new Error(`Folder ${trimmed} belongs to WSL distribution "${unc.distribution}", not "${distribution}"`)
+    }
+    const targetDistro = distribution ?? unc.distribution
+    return await resolveLinuxDirInDistro(unc.guestPath, targetDistro, trimmed, {
+      platform, env, wslExe, execWsl, isDistroRunning, hostRealpath, hostStat, signal,
+    })
+  }
+
+  if (posixInput) {
+    if (!distribution) {
+      throw new Error(`Give a full Windows folder path, not ${trimmed}`)
+    }
+    return await resolveLinuxDirInDistro(trimmed, distribution, trimmed, {
+      platform, env, wslExe, execWsl, isDistroRunning, hostRealpath, hostStat, signal,
+    })
+  }
+
+  if (!WIN_DRIVE_ABS_RE.test(trimmed)) {
+    throw new Error(`Give the full path of the folder, not ${trimmed}`)
+  }
+
+  // Windows drive path used by a WSL Bot: verify existence on host + mappability to distro.
+  let hostReal
+  try {
+    hostReal = await hostRealpath(trimmed)
+  } catch {
+    throw new Error(`There is no folder at ${trimmed}`)
+  }
+  const st = await hostStat(hostReal).catch(() => null)
+  if (!st?.isDirectory?.()) throw new Error(`${trimmed} is a file, not a folder`)
+  if (distribution) {
+    await toGuestPath(hostReal, distribution, { platform, env, wslExe, execWsl, isDistroRunning, signal })
+  }
+  return hostReal
+}
+
+async function resolveLinuxDirInDistro(guestInput, distribution, displayInput, {
+  platform,
+  env,
+  wslExe,
+  execWsl,
+  isDistroRunning,
+  hostRealpath,
+  hostStat,
+  signal,
+}) {
+  await ensureRunningDistro(distribution, { isDistroRunning, platform, env, wslExe, execWsl, signal })
+  const exe = wslExe ?? resolveWslExecutable({ platform, env })
+  if (!exe) throw new Error('wsl.exe is unavailable')
+  const res = await execWsl(
+    exe,
+    ['-d', distribution, '--exec', '/bin/sh', '-c', WSL_RESOLVE_DIR_SCRIPT, '--', guestInput],
+    { timeoutMs: WSL_PATH_TIMEOUT_MS, maxBytes: WSL_PATH_MAX_BYTES, env: wslHostEnv(env), cwd: safeWindowsCwd(env), signal },
+  )
+  const out = Buffer.isBuffer(res.stdout) ? res.stdout.toString('utf8') : String(res.stdout ?? '')
+  if (!res.ok) {
+    if (out.includes('ERR:not-dir')) throw new Error(`${displayInput} is a file, not a folder`)
+    if (out.includes('ERR:missing')) throw new Error(`There is no folder at ${displayInput}`)
+    throw new Error(`Could not resolve folder ${displayInput} in WSL distribution "${distribution}"`)
+  }
+  const [realGuest = '', rawWin = ''] = out.split('\0')
+  if (!isPosixAbsolutePath(realGuest) || hasControlChars(realGuest)) {
+    throw new Error(`Could not resolve folder ${displayInput} in WSL distribution "${distribution}"`)
+  }
+  if (isPseudoLinuxPath(realGuest)) {
+    throw new Error(`Pseudo-filesystem folder is not allowed: ${realGuest}`)
+  }
+  const cleanWin = rawWin.trim()
+  if (!cleanWin || hasControlChars(cleanWin) || WIN_DEVICE_RE.test(cleanWin)) {
+    throw new Error(`Could not map folder ${displayInput} from WSL distribution "${distribution}"`)
+  }
+  // If Linux realpath resolves to a Windows drive (e.g. /mnt/h/... or symlink into /mnt/c/...),
+  // canonicalize to the real Windows drive path and verify bidirectional consistency.
+  if (WIN_DRIVE_ABS_RE.test(cleanWin)) {
+    let hostReal
+    try {
+      hostReal = await hostRealpath(cleanWin)
+    } catch {
+      throw new Error(`There is no folder at ${displayInput}`)
+    }
+    const st = await hostStat(hostReal).catch(() => null)
+    if (!st?.isDirectory?.()) throw new Error(`${displayInput} is a file, not a folder`)
+    const roundTrip = await toGuestPath(hostReal, distribution, {
+      platform, env, wslExe: exe, execWsl, isDistroRunning: async () => true, signal,
+    })
+    if (roundTrip.toLowerCase() !== realGuest.toLowerCase()) {
+      throw new Error(`Folder ${displayInput} has an inconsistent mount mapping in WSL distribution "${distribution}"`)
+    }
+    return hostReal
+  }
+  const mappedUnc = parseWslUncPath(cleanWin)
+  if (mappedUnc === null || !sameWslDistro(mappedUnc.distribution, distribution)) {
+    throw new Error(`Folder ${displayInput} resolves outside WSL distribution "${distribution}"`)
+  }
+  return formatCanonicalWslUnc(distribution, realGuest)
+}

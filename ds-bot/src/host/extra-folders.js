@@ -6,7 +6,9 @@
 // command still asks the user.
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
+import { parseWslRoute } from '../shared/wsl-route.js'
 import { within } from './folders.js'
+import { parseWslUncPath } from './local-agents/wsl-paths.js'
 import { toolSchemasByName, toolSchemasOf } from './tools.js'
 import { unquote } from './text.js'
 import { executionRoomId } from './threads.js'
@@ -61,14 +63,14 @@ export function install(rt) {
     && a.workerId === b.workerId && a.workerRun === b.workerRun
 
   // Saved as real paths, in the order given, without repeats. The team workspace may be one.
-  async function cleanExtraDirs(input) {
+  async function cleanExtraDirs(input, options) {
     const items = Array.isArray(input) ? input : typeof input === 'string' ? input.split(/\r?\n/) : []
     const paths = []
     for (const item of items) {
       const text = unquote(String(item ?? ''))
       if (text === '') continue
       const team = rt.teamFolder()
-      const path = await rt.cleanWorkDir(text) ?? (team === undefined ? undefined : await rt.real(team))
+      const path = await rt.cleanWorkDir(text, options) ?? (team === undefined ? undefined : await rt.real(team))
       if (path !== undefined && !paths.includes(path)) paths.push(path)
     }
     if (paths.length > MAX_EXTRA_DIRS) throw new Error(`A Bot or a group can have at most ${MAX_EXTRA_DIRS} extra folders`)
@@ -153,13 +155,26 @@ export function install(rt) {
     const bot = sessionId === undefined ? undefined : rt.botOf(rt.selfOf(sessionId))
     if (bot !== undefined && onLocalAgent(bot, sessionId)) {
       const cap = rt.localAgentCapability?.(rt.workerOwners?.has(sessionId) ? sessionId : bot)
+      const wslDistro = parseWslRoute(cap?.route)?.distribution
+      const formatExtraForCli = (dir) => {
+        if (!wslDistro) return dir
+        const unc = parseWslUncPath(dir)
+        if (unc !== null && unc.distribution.toLowerCase() === wslDistro.toLowerCase()) return unc.guestPath
+        const drive = /^([A-Za-z]):(?:\\(.*))?$/u.exec(dir)
+        if (drive !== null) {
+          const rest = (drive[2] ?? '').replace(/\\+/gu, '/').replace(/\/+$/u, '')
+          return rest === '' ? `/mnt/${drive[1].toLowerCase()}` : `/mnt/${drive[1].toLowerCase()}/${rest}`
+        }
+        return dir
+      }
+      const renderedExtras = extras.map(formatExtraForCli)
       const note = cap?.engineKind === 'claude'
         ? 'Use full paths for files there. These folders are also passed to your CLI workspace via --add-dir.'
         : 'Use full paths for files there. Your local agent CLI applies its own file permissions when working in these folders.'
       return [
         '## Your extra folders',
-        `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
-        ...extras.map(dir => `- ${dir}`),
+        `Besides your working folder, you also work in ${renderedExtras.length === 1 ? 'this folder' : 'these folders'}:`,
+        ...renderedExtras.map(dir => `- ${dir}`),
         note,
       ].join('\n')
     }

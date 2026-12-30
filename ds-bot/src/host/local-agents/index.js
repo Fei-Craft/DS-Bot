@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
+import { isWslRoute, parseWslRoute } from '../../shared/wsl-route.js'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { executionRoomId } from '../threads.js'
@@ -51,6 +52,10 @@ import {
   sweepOrphanStagedAntigravityHomes,
   unsupportedQuota,
 } from './quota.js'
+import { WslInventory } from './wsl.js'
+import { normalizeWslDirInput, parseWslUncPath, toGuestPath, toHostPath } from './wsl-paths.js'
+import { removeWslPrivateDir, runWslProbe, spawnWslAgent, writeWslPrivateFile } from './wsl-process.js'
+import { wslStdioMcpServerSpec } from './mcp-bridge.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -147,7 +152,7 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
+const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable, ...(hooks?.wslRuntime ? { wslRuntime: hooks.wslRuntime } : {}) })
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
     : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
 
@@ -167,10 +172,62 @@ export function install(rt, {
   probeVersion: checkVersion = probeVersion,
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
+  wslInventory: providedWslInventory,
   now = Date.now,
   platform = process.platform,
 } = {}) {
   const { ctx, state } = rt
+  // Tests isolate host discovery by injecting a custom `findExecutable`; skip real
+  // `wsl.exe` probing unless `wslInventory` is explicitly provided so existing tests
+  // never spawn host WSL2 processes or leak real distros into isolated runs.
+  const wslEnabled = platform === 'win32' && (providedWslInventory !== undefined || locateExecutable === findExecutable)
+  const wslInventory = providedWslInventory ?? new WslInventory({ platform: wslEnabled ? platform : 'disabled', now })
+  const isWslDistroRunning = (distro, opts) => wslInventory.isDistributionRunningFresh(distro, opts)
+  const wslRuntime = {
+    ensureLaunch: async (spec, opts) => {
+      await initialWslScan.catch(() => {})
+      const launch = await wslInventory.ensureLaunch(spec, opts)
+      applyWslScan(wslInventory.snapshot())
+      return launch
+    },
+    toGuestPath: (hostPath, distribution, opts) => toGuestPath(hostPath, distribution, {
+      platform,
+      isDistroRunning: isWslDistroRunning,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+      ...opts,
+    }),
+    toHostPath: (guestPath, distribution, opts) => toHostPath(guestPath, distribution, {
+      platform,
+      isDistroRunning: isWslDistroRunning,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+      ...opts,
+    }),
+    spawnAgent: opts => spawnWslAgent({
+      ...opts,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+    }),
+    runProbe: opts => runWslProbe({
+      ...opts,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+    }),
+    writePrivateFile: (distribution, opts) => writeWslPrivateFile(distribution, {
+      ...opts,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+    }),
+    removePrivateDir: (distribution, dir) => removeWslPrivateDir(distribution, dir, {
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+    }),
+    buildMcpStdio: (distribution, mcp, opts) => wslStdioMcpServerSpec(distribution, mcp, {
+      ...opts,
+      mapToGuest: (hostPath, dist, mapOpts) => wslRuntime.toGuestPath(hostPath, dist, mapOpts),
+    }),
+  }
   const ownOf = (object, key) => (typeof rt.own === 'function'
     ? rt.own(object, key)
     : (object != null && Object.hasOwn(object, key) ? object[key] : undefined))
@@ -197,7 +254,7 @@ export function install(rt, {
   const profileRouteId = () => store().profiles
     .filter(profile => ENGINES[profile?.baseRoute] !== undefined && supportsProfiles(profile.baseRoute) && isValidProfileId(profile?.id))
     .map(profile => profileRoute(profile.baseRoute, profile.id))
-  const allRoutes = () => [...Object.keys(ENGINES), ...profileRouteId(), ...customRouteId()]
+  const allRoutes = () => [...new Set([...Object.keys(ENGINES), ...found.keys(), ...profileRouteId(), ...customRouteId()])]
 
   // Only CLIs found on this machine get a route; the scan result feeds the page.
   const found = new Map()
@@ -234,6 +291,7 @@ export function install(rt, {
   }
   const cachedVersionOf = (entry) => {
     if (entry === undefined) return undefined
+    if (entry.wsl !== undefined) return entry.version
     const needsVersionCheck = entry.version !== undefined && entry.versionFingerprint !== undefined
     const needsFailedCheck = entry.versionFailedAt !== undefined && entry.versionFailedFingerprint !== undefined
     if (needsVersionCheck || needsFailedCheck) {
@@ -284,6 +342,53 @@ export function install(rt, {
     if (cachedVersionOf(entry) === undefined) void probeEntryVersion(entry).catch(() => {})
   }
 
+  const applyWslScan = (snapshot) => {
+    if (disposed || platform !== 'win32') return
+    const nextByRoute = snapshot?.byRoute ?? new Map()
+    let changed = false
+    for (const [route, prev] of [...found.entries()]) {
+      if (prev.wsl === undefined) continue
+      if (!nextByRoute.has(route)) {
+        prev.versionAbort?.abort()
+        prev.signInAbort?.abort()
+        found.delete(route)
+        changed = true
+      }
+    }
+    for (const [route, wslEntry] of nextByRoute.entries()) {
+      const prev = found.get(route)
+      const sameIdentity = prev?.wsl !== undefined
+        && prev.path === wslEntry.path
+        && prev.wsl.fingerprint === wslEntry.fingerprint
+        && prev.wsl.uid === wslEntry.uid
+        && prev.wsl.home === wslEntry.home
+      if (sameIdentity) {
+        prev.wsl = wslEntry
+        continue
+      }
+      if (prev !== undefined) {
+        prev.versionAbort?.abort()
+        prev.signInAbort?.abort()
+        // Invalidate stale model caches, context windows, and incompatible CLI
+        // sessions whenever the WSL binary or Linux user identity changes.
+        adapter.dropModelCache(route)
+        dropPersistedWindows(route)
+        adapter.dropWindows(route)
+        clearRouteSessions(route)
+      }
+      found.set(route, {
+        route,
+        name: wslEntry.name,
+        path: wslEntry.path,
+        version: undefined,
+        signIn: wslEntry.signIn,
+        wsl: wslEntry,
+      })
+      changed = true
+    }
+    if (changed) applyRoutes()
+  }
+
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
@@ -306,6 +411,10 @@ export function install(rt, {
       }
     }
     applyRoutes()
+    if (wslEnabled && options?.skipWsl !== true) {
+      const snap = await wslInventory.scan({ force: options?.force === true })
+      if (!disposed) applyWslScan(snap)
+    }
     return [...found.values()]
   }
   // Antigravity is the first engine whose credential chain itself depends on
@@ -319,7 +428,10 @@ export function install(rt, {
 
   async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
     if (entry === undefined) return undefined
-    const spec = ENGINES[entry.route]
+    const isWsl = entry.wsl !== undefined
+    const spec = isWsl ? engineSpecOf(entry.route) : ENGINES[entry.route]
+    if (spec === undefined) return undefined
+    const entryPlatform = isWsl ? 'linux' : platform
     const cached = cachedVersionOf(entry)
     // A failed probe keeps the last confirmed version usable for ordinary
     // consumers when the executable on disk is unchanged. Retry it after the
@@ -327,7 +439,7 @@ export function install(rt, {
     if (!force && !fresh && cached !== undefined && entry.versionFailedAt === undefined) return cached
     if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return cached
     const currentCheckFingerprint = entry.signedInCheckFingerprint
-      ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: cached }))
+      ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform: entryPlatform, version: cached }))
     const alreadyInRound = probeRound !== undefined && entry.versionProbeRound === probeRound && entry.versionProbe !== undefined
     if ((force || fresh || entry.versionProbe === undefined) && !alreadyInRound) {
       if (entry.signInFingerprintBeforeVersionProbe === undefined) entry.signInFingerprintBeforeVersionProbe = currentCheckFingerprint
@@ -337,13 +449,15 @@ export function install(rt, {
       entry.versionAbort?.abort()
       const controller = new AbortController()
       entry.versionAbort = controller
-      const startFp = executableFingerprint(entry.path)
+      const startFp = isWsl ? entry.wsl.fingerprint : executableFingerprint(entry.path)
       const probe = Promise.resolve()
-        .then(() => checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal }))
+        .then(() => (isWsl
+          ? wslInventory.probeVersion(entry.wsl, spec, { signal: controller.signal })
+          : checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal })))
         .catch(() => undefined)
         .then((result) => {
           if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return undefined
-          const endFp = executableFingerprint(entry.path)
+          const endFp = isWsl ? entry.wsl.fingerprint : executableFingerprint(entry.path)
           let confirmed
           if (result?.version !== undefined && endFp === startFp) {
             entry.version = result.version
@@ -353,17 +467,12 @@ export function install(rt, {
             delete entry.versionFailedFingerprint
             confirmed = true
           } else {
-            // A transient failure must not erase the last confirmed version for the
-            // same executable on disk: callers needing a live answer use this probe's
-            // outcome, while ordinary callers keep the verified cache until retry.
-            // If the executable changed on disk, invalidate the stale version immediately
-            // and do not arm the failure backoff when the swap happened mid-probe.
             const binarySwappedMidProbe = endFp !== startFp
             if (binarySwappedMidProbe || (entry.versionFingerprint !== undefined && endFp !== entry.versionFingerprint)) {
               entry.version = undefined
               delete entry.versionFingerprint
               delete entry.supportsFork
-              invalidateRouteAndProfileQuotas(entry.route)
+              if (!isWsl) invalidateRouteAndProfileQuotas(entry.route)
             }
             if (binarySwappedMidProbe) {
               delete entry.versionFailedAt
@@ -375,20 +484,22 @@ export function install(rt, {
             confirmed = false
           }
           entry.versionProbeOutcome = { epoch, confirmed, version: entry.version }
-          const check = signedInFor(spec, entry.path, { platform, version: entry.version })
+          const check = signedInFor(spec, entry.path, { platform: entryPlatform, version: entry.version })
           const baselineFingerprint = entry.signedInCheckFingerprint ?? checkFingerprintBeforeProbe
           delete entry.signInFingerprintBeforeVersionProbe
           if (signInCheckFingerprint(check) !== baselineFingerprint) {
             delete entry.signedIn
             delete entry.signedInAt
             delete entry.signedInCheckFingerprint
-            for (const [route, profileProbe] of profileProbes) {
-              if (splitProfileRoute(route)?.baseRoute !== entry.route) continue
-              delete profileProbe.signedIn
-              delete profileProbe.signedInAt
+            if (!isWsl) {
+              for (const [route, profileProbe] of profileProbes) {
+                if (splitProfileRoute(route)?.baseRoute !== entry.route) continue
+                delete profileProbe.signedIn
+                delete profileProbe.signedInAt
+              }
             }
           }
-          entry.signIn = signInFor(spec, entry.path, { platform, version: entry.version })
+          entry.signIn = signInFor(spec, entry.path, { platform: entryPlatform, version: entry.version })
           return confirmed
         })
         .finally(() => {
@@ -492,7 +603,10 @@ export function install(rt, {
   async function probeSignIns({ force = false, forceVersion = false, probeRound } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const spec = ENGINES[entry.route]
+        const isWsl = entry.wsl !== undefined
+        const spec = isWsl ? engineSpecOf(entry.route) : ENGINES[entry.route]
+        if (spec === undefined) return
+        const entryPlatform = isWsl ? 'linux' : platform
         let versionForCheck = cachedVersionOf(entry)
         if (signInProbeNeedsVersion(spec)) {
           const probedVersion = await probeEntryVersion(entry, { force: forceVersion, probeRound }).catch(() => undefined)
@@ -500,7 +614,7 @@ export function install(rt, {
           versionForCheck = forceVersion ? probedVersion : cachedVersionOf(entry)
         }
         const versionEpochAtCheck = entry.versionEpoch
-        const check = signedInFor(spec, entry.path, { platform, version: versionForCheck })
+        const check = signedInFor(spec, entry.path, { platform: entryPlatform, version: versionForCheck })
         if (check === undefined) {
           entry.signedIn = null
           delete entry.signedInCheckFingerprint
@@ -527,12 +641,14 @@ export function install(rt, {
           entry.signInAbort = controller
           entry.signInProbeFingerprint = checkFingerprint
           const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
+            .then(() => (isWsl
+              ? wslInventory.probeSignIn(entry.wsl, spec, { version: versionForCheck, signal: controller.signal })
+              : checkSignIn(entry.path, check, { platform, signal: controller.signal })))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
               if (entry.versionEpoch !== versionEpochAtCheck || (!forceVersion && cachedVersionOf(entry) !== versionForCheck)) {
-                const currentCheck = signedInFor(spec, entry.path, { platform, version: cachedVersionOf(entry) })
+                const currentCheck = signedInFor(spec, entry.path, { platform: entryPlatform, version: cachedVersionOf(entry) })
                 if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
               }
               entry.signedIn = result
@@ -569,11 +685,22 @@ export function install(rt, {
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
   async function freshList({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
     await probeInventory({ forceSignIn, forceVersion })
-    return { available: supported(), detected: detected(), profiles: profilesView(), custom: customView() }
+    const detectedList = detected()
+    const payload = { available: supported(), detected: detectedList, profiles: profilesView(), custom: customView() }
+    if (wslEnabled) {
+      const runningCount = wslInventory.snapshot().runningDistributions.length
+      const wslDetectedCount = detectedList.filter(entry => typeof entry.distribution === 'string' && entry.distribution !== '').length
+      if (runningCount > 0 && wslDetectedCount === 0) {
+        payload.wsl = { running: runningCount, detected: 0 }
+      }
+    }
+    return payload
   }
 
   const isCustomRoute = (routeOrSpec, options) => {
     if (routeOrSpec === undefined || routeOrSpec === null || routeOrSpec === '') return false
+    if (typeof routeOrSpec === 'string' && isWslRoute(routeOrSpec)) return false
+    if (typeof routeOrSpec === 'object' && routeOrSpec.wsl !== undefined) return false
     try {
       const spec = typeof routeOrSpec === 'string' ? adapter.specOf(routeOrSpec) : routeOrSpec
       if (spec === undefined) return false
@@ -735,6 +862,7 @@ export function install(rt, {
   const spawnEngine = (kind, route, spec) => {
     const engineCustomProvider = isCustomRoute(spec)
     return spawnEngineWithHooks(kind, route, spec, {
+      ...(spec?.wsl !== undefined ? { wslRuntime } : {}),
       onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
         customProvider: meta?.customProvider ?? engineCustomProvider,
         ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
@@ -875,15 +1003,73 @@ export function install(rt, {
     },
     switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && !rt.workerOwners?.has(sessionId) && rt.readOnly?.() === undefined,
     cwdFor: async (sessionId, session) => {
-      const dir = rt.workerOwners?.get(sessionId)?.workDir
-      if (dir) {
-        if (!await rt.isFolder(dir)) throw new Error('Worker folder is unavailable')
-        return dir
+      const worker = rt.workerOwners?.get(sessionId)
+      const sessionRoute = (() => {
+        if (worker?.model) return splitRef(worker.model)?.provider
+        const bot = rt.botOf?.(rt.selfOf?.(sessionId))
+        const ref = bot?.model ?? bot?.appliedModel
+        return ref ? splitRef(ref)?.provider : store().sessions[sessionId]?.route
+      })()
+      const wslDistro = parseWslRoute(sessionRoute)?.distribution
+      const verifyDirForSession = async (candidate, label) => {
+        const unc = parseWslUncPath(candidate)
+        if (unc !== null) {
+          if (wslDistro !== undefined && unc.distribution.toLowerCase() !== wslDistro.toLowerCase()) {
+            throw Object.assign(
+              new Error(`${label} ${candidate} belongs to WSL distribution "${unc.distribution}", not "${wslDistro}"`),
+              { code: 'LOCAL_AGENT_ERROR' },
+            )
+          }
+          const running = await isWslDistroRunning(unc.distribution)
+          if (!running) {
+            throw Object.assign(
+              new Error(`WSL distribution "${unc.distribution}" is not running. Start "${unc.distribution}" in WSL before using ${candidate}.`),
+              { code: 'LOCAL_AGENT_MISSING' },
+            )
+          }
+        }
+        if (!await rt.isFolder(candidate)) {
+          throw Object.assign(new Error(`${label} is unavailable: ${candidate}`), { code: 'LOCAL_AGENT_ERROR' })
+        }
+        if (wslDistro !== undefined) {
+          await wslRuntime.toGuestPath(candidate, wslDistro)
+        }
+        return candidate
+      }
+
+      if (worker?.workDir) {
+        return verifyDirForSession(worker.workDir, 'Worker folder')
+      }
+      // Explicit Bot / room / task working folder must never silently fall back
+      // to the team folder or tmpdir when missing or on a stopped WSL distro.
+      const roomId = executionRoomId(rt, sessionId)
+      const botId = rt.selfOf?.(sessionId)
+      const taskEntry = rt.taskBySession?.(sessionId)?.task
+      const explicitDir = taskEntry?.workDir !== undefined
+        ? (taskEntry.workDir ?? undefined)
+        : rt.workDirOf?.({ botId, roomId })
+      if (typeof explicitDir === 'string' && explicitDir !== '') {
+        if (wslDistro !== undefined || parseWslUncPath(explicitDir) !== null) {
+          return verifyDirForSession(explicitDir, 'Working folder')
+        }
+      }
+      if (wslDistro !== undefined) {
+        const running = await isWslDistroRunning(wslDistro)
+        if (!running) {
+          throw Object.assign(
+            new Error(`WSL distribution "${wslDistro}" is not running. Start "${wslDistro}" in WSL and try again.`),
+            { code: 'LOCAL_AGENT_MISSING' },
+          )
+        }
+        const team = rt.teamFolder?.()
+        if (typeof team === 'string' && team !== '') {
+          return verifyDirForSession(team, 'Team workspace')
+        }
       }
       // A configured folder can be gone (deleted, or a drive that is not mounted); the CLI then
       // cannot start there, so fall back to where this Session really is, then to the team folder.
       try {
-        const found = await cliStartFolder({
+        const foundDir = await cliStartFolder({
           sessionId,
           session,
           resolveSession: async id => (await rt.resolveAgent(id)).session,
@@ -892,12 +1078,14 @@ export function install(rt, {
           isFolder: rt.isFolder,
           fallbacks: [rt.teamFolder?.(), tmpdir()],
         })
-        return found ?? rt.teamFolder?.() ?? tmpdir()
+        return foundDir ?? rt.teamFolder?.() ?? tmpdir()
       } catch {
         return rt.teamFolder?.() ?? tmpdir()
       }
     },
     extraDirsFor: sessionId => rt.extraDirsOfSession?.(sessionId) ?? [],
+    toWslGuestPath: (hostPath, distro, opts) => wslRuntime.toGuestPath(hostPath, distro, opts),
+    toWslHostPath: (guestPath, distro, opts) => wslRuntime.toHostPath(guestPath, distro, opts),
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     ptcRuntime: () => serviceOf(ctx, 'ptcRuntime') ?? ctx.get?.('ptcRuntime'),
     toolsFor: (options, sessionId = options?.sessionId) => {
@@ -982,7 +1170,16 @@ export function install(rt, {
   // missing one fails at prompt time with a typed error.
   try { applyRoutes() } catch (error) { rt.warn?.('ds-bot: initial local agent registration failed: %s', error) }
   try { sweepOrphanStagedAntigravityHomes() } catch {}
-  const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
+  const initialScan = scan({ skipWsl: true }).catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
+  // Host-native routes register first; WSL2 discovery runs asynchronously and
+  // registers newly found WSL routes before refreshing the model catalog.
+  const initialWslScan = wslEnabled
+    ? wslInventory.scan().then((snap) => {
+        if (disposed) return
+        applyWslScan(snap)
+        void rt.catalog?.({ fresh: true }).catch(() => {})
+      }).catch(error => rt.warn?.('ds-bot: initial WSL local agent scan failed: %s', error))
+    : Promise.resolve()
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
   const offSecretsChanged = rt.onSecretsChanged?.(() => {
@@ -996,6 +1193,7 @@ export function install(rt, {
   const stopLocalAgents = () => {
     if (disposePromise !== undefined) return disposePromise
     disposed = true
+    wslInventory.dispose()
     offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
@@ -1019,8 +1217,8 @@ export function install(rt, {
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
     disposePromise = (async () => {
-      const [scanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
-      for (const result of [scanResult, quotaResult, adapterResult, registrationResult]) {
+      const [scanResult, wslScanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, initialWslScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
+      for (const result of [scanResult, wslScanResult, quotaResult, adapterResult, registrationResult]) {
         if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
       }
       if (managerResult.status === 'rejected') {
@@ -1193,18 +1391,26 @@ export function install(rt, {
   // The Settings page's endpoints.
 
   const detected = () => [...found.values()].filter(entry => registeredRoutes.has(entry.route)).map(entry => {
+    const isWsl = entry.wsl !== undefined
+    const spec = isWsl ? engineSpecOf(entry.route) : ENGINES[entry.route]
     const version = cachedVersionOf(entry)
-    const customProxy = isCustomRoute(entry.route)
-    const quota = customProxy ? null : quotaProbes.peek(entry.route)
+    const customProxy = isWsl ? false : isCustomRoute(entry.route)
+    const quota = isWsl || customProxy ? null : quotaProbes.peek(entry.route)
     return {
-      route: entry.route, name: entry.name, path: entry.path, version: version ?? null, signIn: entry.signIn,
-      signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
+      route: entry.route,
+      name: entry.name,
+      path: entry.path,
+      version: version ?? null,
+      signIn: entry.signIn,
+      signedIn: entry.signedIn ?? null,
+      supportsProfiles: isWsl ? false : supportsProfiles(entry.route),
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
-      signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
-      supportsQuota: !customProxy && supportsQuota(ENGINES[entry.route]?.quota, version),
+      signInCheckable: signedInFor(spec, entry.path, { platform: isWsl ? 'linux' : platform, version }) !== undefined,
+      supportsQuota: isWsl ? false : (!customProxy && supportsQuota(spec?.quota, version)),
       quota,
       cooldown: cooldownStatusFor(entry.route, { customProxy, quota }),
+      ...(isWsl ? { distribution: entry.wsl.distribution } : {}),
     }
   })
   const profileViewOf = (profile) => {
@@ -1290,7 +1496,7 @@ export function install(rt, {
   }
 
   const resolveQuotaTarget = (route) => {
-    if (typeof route !== 'string' || route === '') return null
+    if (typeof route !== 'string' || route === '' || isWslRoute(route)) return null
     if (Object.hasOwn(ENGINES, route)) {
       const spec = ENGINES[route]
       return spec?.quota === undefined ? null : { route, baseRoute: route, spec, isProfile: false }
@@ -2079,9 +2285,24 @@ export function install(rt, {
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     syncLocalAgentRoutes: applyRoutes,
     isLocalAgentInstalled(route) {
-      const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
+      if (!registeredRoutes.has(route)) return false
+      if (isWslRoute(route)) return found.has(route) && wslInventory.isRouteInstalled(route)
+      const spec = adapter.specOf(route)
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined
     },
+    normalizeWslDirInput: (input, opts) => normalizeWslDirInput(input, {
+      platform,
+      isDistroRunning: isWslDistroRunning,
+      wslExe: wslInventory.resolveExe(),
+      execWsl: wslInventory.execWsl,
+      ...opts,
+    }),
+    isWslDistroRunning,
+    listRunningWslDistros: opts => wslInventory.listRunningFresh(opts),
+    toWslGuestPath: (hostPath, distro, opts) => wslRuntime.toGuestPath(hostPath, distro, opts),
+    toWslHostPath: (guestPath, distro, opts) => wslRuntime.toHostPath(guestPath, distro, opts),
+    wslDistributionOfRoute: route => parseWslRoute(route)?.distribution,
+    wslInventory,
     localAgentSupportsFork,
     ensureLocalAgentForkCapability,
     forkLocalAgentSession: (fromSessionId, toSessionId, options) => adapter.forkSession(fromSessionId, toSessionId, options),

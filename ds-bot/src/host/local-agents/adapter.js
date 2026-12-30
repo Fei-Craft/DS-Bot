@@ -773,7 +773,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (this.hasRouteGate(route)) return []
     const engine = this.engine(route)
     const token = { route, engine, epoch }
-    const cwd = workspace ?? this.deps.probeCwd()
+    const isWsl = this.specOf(route)?.wsl !== undefined
+    const cwd = workspace ?? (isWsl ? undefined : this.deps.probeCwd())
     this.activeProbes.add(token)
     try {
       const publishModels = models => this.recordDiscoveredModels(route, models, { epoch })
@@ -840,7 +841,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // folder it was started in, so this is only asked when one is about to open.
   async openCwdFor(live, sessionId, signal) {
     signal?.throwIfAborted()
-    const pending = Promise.resolve(this.deps.cwdFor(sessionId)).catch(() => undefined)
+    const pending = Promise.resolve().then(() => this.deps.cwdFor(sessionId))
     const resolved = await awaitPromiseOrAbort(pending, signal)
     signal?.throwIfAborted()
     return resolved ?? live.cwd
@@ -3175,7 +3176,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // full history decides the offloaded-image wording (#2976); replay and delta
       // rendering hand the message through so the placeholder matches its position.
       const repliedMessages = assistantAnsweredMessages(messages)
-      const resolveImage = (block, message) => this.resolveImageBlock(block, { supportsImages, signal: options.signal, deliveredEarlier: repliedMessages.get(message) === true })
+      const resolveImage = (block, message) => this.resolveImageBlock(block, { supportsImages, signal: options.signal, deliveredEarlier: repliedMessages.get(message) === true, live })
       const hasUserSteer = remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
         && !settled.some(entry => entry.name === APPROVE_TOOL)
       const hasConcurrentLiveClaim = () => live.activeStreams > 1 || live.openingSession !== undefined || (live.openingCount ?? 0) > 0
@@ -4443,7 +4444,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  async resolveImageBlock(block, { supportsImages, signal, deliveredEarlier = false }) {
+  async resolveImageBlock(block, { supportsImages, signal, deliveredEarlier = false, live } = {}) {
     const ref = block?.attachment
     if (ref === undefined) return { type: 'text', text: '[image unavailable]' }
     const attachments = this.deps.attachments ?? this.deps.rt?.ctx?.get?.('attachments')
@@ -4455,19 +4456,31 @@ export class LocalAgentAdapter extends LlmAdapter {
         access = resolveImageAttachmentAccess(attachments, mapHostPath, ref)
       } catch {}
     }
+    let readonlyPath = access?.readonlyPath
+    if (live?.spec?.wsl !== undefined && typeof readonlyPath === 'string' && readonlyPath !== '') {
+      if (typeof this.deps.toWslGuestPath === 'function') {
+        try {
+          readonlyPath = await this.deps.toWslGuestPath(readonlyPath, live.spec.wsl.distribution, { signal })
+        } catch {
+          readonlyPath = undefined
+        }
+      } else {
+        readonlyPath = undefined
+      }
+    }
     // Same wording Bot sessions get (#2976), with the inspection hint a local
     // agent can act on: its own file/image tools, not the team's read_image.
     if (block.offloaded === true) {
-      return formatOffloadedImageBlock(block, { deliveredEarlier, readonlyPath: access?.readonlyPath, inspectTool: 'your file or image reading tools' })
+      return formatOffloadedImageBlock(block, { deliveredEarlier, readonlyPath, inspectTool: 'your file or image reading tools' })
     }
     if (!supportsImages) {
       const base = textOnlyImageText(ref)
-      return { type: 'text', text: access?.readonlyPath ? `${base} (file: ${access.readonlyPath})` : base }
+      return { type: 'text', text: readonlyPath ? `${base} (file: ${readonlyPath})` : base }
     }
     if (attachments === undefined || typeof attachments.readImage !== 'function') {
       this.deps.rt?.warn?.('local-agents: attachments service unavailable; cannot forward image')
       const base = textOnlyImageText(ref)
-      return { type: 'text', text: access?.readonlyPath ? `${base} (file: ${access.readonlyPath})` : base }
+      return { type: 'text', text: readonlyPath ? `${base} (file: ${readonlyPath})` : base }
     }
     try {
       const got = await attachments.readImage(ref, signal)
@@ -4480,7 +4493,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (signal?.aborted) throw error
       this.deps.rt?.warn?.(`local-agents: failed to read image ${ref.attachmentId ?? ''}: ${error?.message ?? error}`)
       const base = textOnlyImageText(ref)
-      return { type: 'text', text: access?.readonlyPath ? `${base} (file: ${access.readonlyPath})` : base }
+      return { type: 'text', text: readonlyPath ? `${base} (file: ${readonlyPath})` : base }
     }
   }
 
@@ -4955,10 +4968,16 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.state = 'suspended'
           this.flushContext(live)
           // The CLI's own permission prompt, bridged as an approval tool call.
+          let eventCwd = event.cwd
+          if (live.spec?.wsl !== undefined && typeof eventCwd === 'string' && eventCwd.startsWith('/')) {
+            eventCwd = typeof this.deps.toWslHostPath === 'function'
+              ? await this.deps.toWslHostPath(eventCwd, live.spec.wsl.distribution).catch(() => undefined)
+              : undefined
+          }
           const call = { name: APPROVE_TOOL, args: { action: event.action, ...(event.detail ? { detail: event.detail } : {}), ...(event.evidence ? { evidence: event.evidence } : {}) }, dshCallId: event.id }
           live.pending.set(event.id, {
             name: APPROVE_TOOL,
-            approvalEvidence: { kind: 'external-agent', cwd: event.cwd, action: call.args },
+            approvalEvidence: { kind: 'external-agent', cwd: eventCwd, action: call.args },
             // The Session may have turned read-only while this waited: a change it no longer allows is refused.
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {

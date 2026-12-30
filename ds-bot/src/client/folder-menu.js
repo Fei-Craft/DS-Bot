@@ -114,6 +114,7 @@ const mergeFolderEntries = (base, additions, skipPath = '') => {
 export function FolderMenu({
   value,
   extraDirs = [],
+  distribution,
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
   team = false,
@@ -522,6 +523,9 @@ export function FolderMenu({
     h('button', { type: 'button', role: 'menuitem', disabled: atLimit, onClick: () => { browseSeqRef.current += 1; setProblem(''); setCreatingBusy(false); setCreatingFolder(false); setNewFolderName(''); setTypedDraft(multi ? '' : (menuSel.workDir || '')); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, multi ? t('Enter paths…') : t('Enter a path…'))),
     atLimit ? h('div', { className: 'bt-folder-limit' }, t('Up to {count} extra folders.', { count: maxExtra })) : null)
 
+  const wslDistro = !team && !group && typeof distribution === 'string' && distribution.trim() !== '' ? distribution.trim() : ''
+  const wslExample = wslDistro ? `\\\\wsl.localhost\\${wslDistro}\\home\\user` : ''
+  const wslPrefixExample = wslDistro ? `\\\\wsl.localhost\\${wslDistro}\\…` : ''
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },
     h('button', { type: 'button', className: 'bt-folder-back', onClick: () => { setProblem(''); setView('list') } }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     multi
@@ -532,7 +536,9 @@ export function FolderMenu({
           value: typedDraft,
           spellCheck: false,
           'aria-label': t('Folder paths'),
-          placeholder: t('One folder path per line'),
+          placeholder: wslDistro
+            ? t('One folder per line (e.g. {win} or {wsl})', { win: 'H:\\Code\\app', wsl: wslExample })
+            : t('One folder path per line'),
           onChange: (event) => { setProblem(''); setTypedDraft(event.target.value) },
           onKeyDown: (event) => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
@@ -542,10 +548,20 @@ export function FolderMenu({
           },
         })
       : h('input', {
-          className: 'bt-folder-input', autoFocus: true, value: typedDraft, spellCheck: false, 'aria-label': t('Folder path'), placeholder: t('Full path of a folder'),
+          className: 'bt-folder-input',
+          autoFocus: true,
+          value: typedDraft,
+          spellCheck: false,
+          'aria-label': t('Folder path'),
+          placeholder: wslDistro
+            ? t('e.g. {win} or {wsl}', { win: 'H:\\Code\\app', wsl: wslExample })
+            : t('Full path of a folder'),
           onChange: event => setTypedDraft(event.target.value),
           onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) typed() },
         }),
+    wslDistro
+      ? h('div', { className: 'bt-folder-limit' }, t('Supports Windows folders, {wsl}, or /home/… and ~/… paths.', { wsl: wslPrefixExample }))
+      : null,
     h('button', {
       type: 'button',
       className: 'bt-folder-use',
@@ -696,6 +712,7 @@ export function FolderMenu({
 export function WorkingFolders({
   workDir,
   extraDirs = [],
+  distribution,
   group = false,
   multiple = true,
   compact = false,
@@ -778,6 +795,7 @@ export function WorkingFolders({
     ? {
         value: shown.workDir || undefined,
         extraDirs: shown.extraDirs,
+        ...(distribution ? { distribution } : {}),
         group,
         multiple: true,
         wide,
@@ -789,6 +807,7 @@ export function WorkingFolders({
       }
     : {
         value: shown.workDir || undefined,
+        ...(distribution ? { distribution } : {}),
         group,
         multiple: false,
         wide,
