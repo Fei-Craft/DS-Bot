@@ -507,14 +507,15 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     if (!requestId) return
     const sendOpts = sessionId ? { sessionId } : {}
     const reqUrl = String(request?.url ?? '')
-    if (reqUrl.includes(`${WS_GUARD_PATH}?u=`)) {
+    let parsedGuardUrl = null
+    if (reqUrl.includes(WS_GUARD_PATH)) {
+      try { parsedGuardUrl = new URL(reqUrl) } catch {}
+    }
+    if (parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
       let verdict = 'block'
       try {
-        const parsed = new URL(reqUrl)
-        if (parsed.pathname === WS_GUARD_PATH) {
-          const targetWsUrl = parsed.searchParams.get('u') ?? ''
-          if (await isAllowed(targetWsUrl, { navigation: false })) verdict = 'allow'
-        }
+        const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
+        if (await isAllowed(targetWsUrl, { navigation: false })) verdict = 'allow'
       } catch {
         verdict = 'block'
       }

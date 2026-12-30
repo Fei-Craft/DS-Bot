@@ -18,7 +18,7 @@ export function nodeIdentityOf(ref) {
 }
 
 /**
- * Normalize user/model ref expressions (`@12`, `e12`, `[ref=e12]`, `[ref=@12]`, `12`, `f2e12`).
+ * Normalize user/model ref expressions (`@12`, `[@12]`, `e12`, `[ref=e12]`, `[ref=@12]`, `12`, `f2e12`, `@f2e12`).
  * Returns `{ canonical: 'e12', numeric: 12, raw }` or `null` if not a ref expression.
  */
 export function parseRefToken(input) {
@@ -26,9 +26,9 @@ export function parseRefToken(input) {
   if (!value) return null
   const wrapped = /^\[?ref=([^\]]+)\]?$/i.exec(value)
   if (wrapped) value = wrapped[1].trim()
-  const bracketed = /^\[@(\d+)\]$/.exec(value)
-  if (bracketed) value = `@${bracketed[1]}`
-  const framed = /^(f\d+e\d+)$/i.exec(value)
+  const bracketed = /^\[(@?(?:f\d+e\d+|e?\d+))\]$/i.exec(value)
+  if (bracketed) value = bracketed[1]
+  const framed = /^@?(f\d+e\d+)$/i.exec(value)
   if (framed) {
     const canonical = framed[1].toLowerCase()
     const num = Number.parseInt(canonical.split('e')[1], 10)
@@ -41,7 +41,7 @@ export function parseRefToken(input) {
     if (!Number.isSafeInteger(num) || num <= 0) return null
     return { canonical: `e${num}`, numeric: num, raw: String(input ?? '').trim(), bareNumeric: true, frameQualified: false }
   }
-  const direct = /^(?:@|e)(\d+)$/i.exec(value)
+  const direct = /^(?:@e?|e)(\d+)$/i.exec(value)
   if (direct) {
     const num = Number.parseInt(direct[1], 10)
     if (!Number.isSafeInteger(num) || num <= 0) return null

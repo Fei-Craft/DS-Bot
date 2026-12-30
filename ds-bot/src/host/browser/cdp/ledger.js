@@ -89,9 +89,11 @@ export class PageLedgerStore {
   }
 
   async #readLatestFromDisk() {
+    let maxSeq = 0
     for (let rescan = 0; rescan < CONFLICT_MAX_RETRIES; rescan += 1) {
       const files = await this.#listSeqFiles()
-      if (files.length === 0) return { seq: 0, state: this.#emptyState() }
+      if (files.length === 0) return { seq: 0, maxSeq, state: this.#emptyState() }
+      maxSeq = Math.max(maxSeq, files[files.length - 1].seq)
       let sawDeletedCandidate = false
       for (let i = files.length - 1; i >= 0; i -= 1) {
         const candidate = files[i]
@@ -101,7 +103,7 @@ export class PageLedgerStore {
             const raw = await readFile(filePath, 'utf8')
             const parsed = JSON.parse(raw)
             if (parsed && typeof parsed === 'object' && parsed.pages && typeof parsed.pages === 'object') {
-              return { seq: candidate.seq, state: parsed }
+              return { seq: candidate.seq, maxSeq, state: parsed }
             }
             break
           } catch (error) {
@@ -120,7 +122,7 @@ export class PageLedgerStore {
       }
       if (!sawDeletedCandidate) break
     }
-    return { seq: 0, state: this.#emptyState() }
+    return { seq: 0, maxSeq, state: this.#emptyState() }
   }
 
   async load() {
@@ -147,7 +149,7 @@ export class PageLedgerStore {
         const latest = await this.#readLatestFromDisk()
         const draft = structuredClone(latest.state)
         const result = mutator(draft)
-        const nextSeq = latest.seq + 1
+        const nextSeq = Math.max(latest.seq, latest.maxSeq ?? 0) + 1
         const targetPath = this.#filePath(nextSeq)
         const payload = JSON.stringify(draft)
 

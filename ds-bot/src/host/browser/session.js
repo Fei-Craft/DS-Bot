@@ -13,6 +13,7 @@ import { createScriptSessionPool, runIsolatedScript } from './script-runner.js'
 import { connectNativeCdp, launchNativeBrowser } from './cdp/launcher.js'
 import { createCdpContext } from './cdp/context.js'
 import { BROWSER_ERROR_CODES, PERMISSION_REASON_KEYS, isBrowserEngineError } from './cdp/errors.js'
+import { parseRefToken } from './cdp/ref-registry.js'
 
 // Login cookies are the session's only state: writing them in place would leave a
 // truncated or empty file behind when the process dies mid-write, so the write goes to
@@ -1335,17 +1336,25 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         }
       }
     }
-    if (updateRefs && !searchQuery && requestedStart === 0 && inScriptDepth === 0) {
+    if (updateRefs && !searchQuery && requestedStart === 0 && inScriptDepth === 0 && effectiveScope !== 'subtree') {
       lastSnapshots.set(target, { url: currentUrl, yaml })
     } else if (inScriptDepth > 0) {
       lastSnapshots.delete(target)
     }
     // Only refs the model can actually see in this snapshot (or in prior views of the same page
-    // kept across an incremental diff) may resolve later: unseen refs past a truncation cut never resolve.
+    // kept across an incremental diff or subtree merge) may resolve later: unseen refs past a
+    // truncation cut never resolve.
     const shownRefs = new Set([...shown.matchAll(/\[ref=((?:f\d+)?e\d+)\]/g)].map(match => match[1]))
     if (updateRefs) {
       const sameUrlPaginated = (searchQuery || requestedStart > 0) && snapshotRefUrls.get(target) === currentUrl
-      if (usedDiff || sameUrlPaginated) {
+      const sameUrlSubtree = isNative && effectiveScope === 'subtree' && snapshotRefUrls.get(target) === currentUrl
+      if (sameUrlSubtree) {
+        const kept = new Set(shownRefs)
+        for (const ref of snapshotRefs.get(target) ?? []) {
+          if (context.refRegistry.hasActive(target.targetId, ref)) kept.add(ref)
+        }
+        snapshotRefs.set(target, kept)
+      } else if (usedDiff || sameUrlPaginated) {
         const liveRefs = new Set([...yaml.matchAll(/\[ref=((?:f\d+)?e\d+)\]/g)].map(match => match[1]))
         const kept = new Set()
         for (const ref of shownRefs) {
@@ -1398,11 +1407,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   }
 
   function normalizedRef(ref) {
-    let value = String(ref ?? '').trim()
-    const wrapped = /^\[?ref=([^\]]+)\]?$/i.exec(value)
-    if (wrapped) value = wrapped[1].trim()
-    const match = /^(?:e)?(\d+)$/.exec(value)
-    return match ? `e${match[1]}` : value
+    const value = String(ref ?? '').trim()
+    const parsed = parseRefToken(value)
+    return parsed ? parsed.canonical : value
   }
 
   function missingRef(ref) {
@@ -1411,12 +1418,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
 
   async function resolveNativeRef(target, ref) {
     const raw = String(ref ?? '').trim()
-    const isBareNumeric = /^\d+$/.test(raw)
-    const isRefLike = /^(?:@|e\d+|f\d+e\d+|\d+|\[?ref=)/i.test(raw)
-    if (isRefLike) {
-      const normalized = normalizedRef(raw)
+    const parsedRef = parseRefToken(raw)
+    if (parsedRef) {
+      const normalized = parsedRef.canonical
       const visible = snapshotRefs.get(target)
-      if (isBareNumeric && visible) {
+      if (parsedRef.bareNumeric && visible) {
         const candidates = [...visible].filter(candidate => candidate === normalized || candidate.endsWith(normalized))
         if (candidates.length === 1) {
           return target.resolveTarget(candidates[0])

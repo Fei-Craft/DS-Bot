@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -218,7 +218,13 @@ test('CdpGateway enforces zero Runtime.enable, default-deny cookies, extension b
 test('PageRefRegistry enforces monotonic IDs, tombstones, merge reuse, document invalidation, and host delete nonce', () => {
   const reg = new PageRefRegistry()
   assert.deepEqual(parseRefToken('@12')?.canonical, 'e12')
+  assert.deepEqual(parseRefToken('[@12]')?.canonical, 'e12')
+  assert.deepEqual(parseRefToken('[ref=@7]')?.canonical, 'e7')
   assert.deepEqual(parseRefToken('[ref=e7]')?.canonical, 'e7')
+  assert.deepEqual(parseRefToken('F2E3')?.canonical, 'f2e3')
+  assert.deepEqual(parseRefToken('@f2e3')?.canonical, 'f2e3')
+  assert.deepEqual(parseRefToken('[@f2e3]')?.canonical, 'f2e3')
+  assert.equal(parseRefToken('e1-btn'), null)
   assert.equal(nodeIdentityOf({ frameProvenance: 'unknown', backendNodeId: 9 }), null)
 
   const first = reg.replace('t1', [
@@ -721,4 +727,73 @@ test('createBrowserGuardProxy with bypassLoopback: false and isHostAllowed block
     sock.on('end', () => resolve(buf))
   })
   assert.match(responseHead, /^HTTP\/1\.1 403 Forbidden/u)
+})
+
+test('CdpGateway evicts root page session + open dialog on root Target.detachedFromTarget and captures OOPIF loaderId', async () => {
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  let attachCount = 0
+  fakeTransport.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      attachCount += 1
+      return { sessionId: `s-${params.targetId}-${attachCount}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-oopif-1') {
+        return { frameTree: { frame: { id: 'f-oopif-real', loaderId: 'oopif-loader-42', url: 'https://frame.test/' } } }
+      }
+      return { frameTree: { frame: { id: 'f-main', loaderId: 'l1', url: 'https://a.test/' } } }
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  const rec1 = await gw.attachPage('t1', { url: 'https://a.test/' })
+  assert.equal(rec1.sessionId, 's-t1-1')
+
+  // Simulate OOPIF attach and verify tree.frameTree.frame.id & loaderId are captured.
+  const oopifAttached = new Promise(resolve => gw.once('oopifAttached', resolve))
+  fakeTransport.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: rec1.sessionId,
+    params: {
+      sessionId: 's-oopif-1',
+      targetInfo: { targetId: 'oopif-tid', type: 'iframe', url: 'https://frame.test/' },
+      waitingForDebugger: true,
+    },
+  })
+  const { child } = await oopifAttached
+  assert.equal(child.frameId, 'f-oopif-real')
+  assert.equal(child.loaderId, 'oopif-loader-42')
+
+  // Open a dialog, then detach the ROOT page session: must evict stale #pageSessions and #openDialogs.
+  fakeTransport.emit('event', { method: 'Page.javascriptDialogOpening', sessionId: rec1.sessionId, params: { type: 'alert', message: 'Boom' } })
+  assert.ok(gw.getOpenDialog('t1'))
+  fakeTransport.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: rec1.sessionId } })
+  assert.equal(gw.getPageRecord('t1'), null, 'root detach must evict stale #pageSessions record')
+  assert.equal(gw.getOpenDialog('t1'), null, 'root detach must clear stale #openDialogs entry')
+
+  // Next attachPage must cleanly obtain a fresh sessionId.
+  const rec2 = await gw.attachPage('t1', { url: 'https://a.test/' })
+  assert.equal(rec2.sessionId, 's-t1-2')
+})
+
+test('PageLedgerStore advances past a corrupt highest sequence file instead of wedging on EEXIST', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ledger-corrupt-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new PageLedgerStore({ dir, botId: 'corrupt-bot', browserInstanceId: 'inst-corrupt' })
+  await store.syncTargets([{ targetId: 't1', url: 'https://a.test/', openedBy: 'user', createdInTask: false }])
+  // Inject a truncated/corrupt higher-numbered sequence file (seq 2).
+  writeFileSync(join(dir, 'ledger-corrupt-bot-0000000002.json'), '{broken-json', 'utf8')
+  await store.syncTargets([
+    { targetId: 't1', url: 'https://a.test/', openedBy: 'user', createdInTask: false },
+    { targetId: 't2', url: 'https://b.test/', openedBy: 'agent', createdInTask: true },
+  ])
+  const reloaded = new PageLedgerStore({ dir, botId: 'corrupt-bot', browserInstanceId: 'inst-corrupt' })
+  await reloaded.load()
+  assert.equal(reloaded.labelForTarget('t1'), 'p1')
+  assert.equal(reloaded.labelForTarget('t2'), 'p2')
 })

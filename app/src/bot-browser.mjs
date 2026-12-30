@@ -239,7 +239,8 @@ export class BotBrowserGuests {
         const headers = details?.requestHeaders
         if (headers && typeof headers === 'object') {
           for (const key of Object.keys(headers)) {
-            if (key.toLowerCase() === 'sec-ch-ua' && typeof headers[key] === 'string' && /electron|ds\s*bot/i.test(headers[key])) {
+            const lowerKey = key.toLowerCase()
+            if ((lowerKey === 'sec-ch-ua' || lowerKey === 'sec-ch-ua-full-version-list') && typeof headers[key] === 'string' && /electron|ds\s*bot/i.test(headers[key])) {
               headers[key] = headers[key]
                 .split(',')
                 .map(part => part.trim())

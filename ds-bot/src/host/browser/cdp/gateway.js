@@ -630,7 +630,11 @@ export class CdpGateway extends EventEmitter {
         this.#transport.forgetSession(detachedSessionId)
         if (ownerTargetId) {
           const record = this.#pageSessions.get(ownerTargetId)
-          if (record?.childSessions.has(detachedSessionId)) {
+          if (record?.sessionId === detachedSessionId) {
+            // Root page session detached: evict stale record, children, and open-dialog state
+            // so the next command cleanly auto-reattaches via attachPage().
+            this.#cleanupTarget(ownerTargetId)
+          } else if (record?.childSessions.has(detachedSessionId)) {
             record.childSessions.delete(detachedSessionId)
           }
         }
@@ -860,6 +864,12 @@ export class CdpGateway extends EventEmitter {
               cmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
             }
             await Promise.all(cmds)
+            if (!waiting && this.#pageSessions.get(info.targetId) === record) {
+              await this.refreshFrameTree(info.targetId).catch(() => {})
+              if (record.url) {
+                this.emit('targetInfoChanged', { ...info, url: record.url, title: record.title })
+              }
+            }
             return record
           })()
           this.#attachingPages.set(info.targetId, setupPromise)
@@ -944,9 +954,10 @@ export class CdpGateway extends EventEmitter {
     }
     await Promise.all(oopifCmds)
     const tree = await this.#transport.send('Page.getFrameTree', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => null)
-    if (tree?.frame?.id) {
-      childInfo.frameId = tree.frame.id
-      childInfo.loaderId = tree.frame.loaderId ?? ''
+    const oopifFrame = tree?.frameTree?.frame
+    if (oopifFrame?.id) {
+      childInfo.frameId = oopifFrame.id
+      childInfo.loaderId = oopifFrame.loaderId ?? ''
     }
     this.emit('oopifAttached', { targetId: ownerTargetId, child: childInfo })
   }

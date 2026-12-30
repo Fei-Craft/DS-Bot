@@ -181,6 +181,10 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
   const probe = JSON.parse(probeRaw)
   assert.equal(probe.hasClean, true)
   assert.equal(probe.hasDetected, false)
+  // Verify unprefixed @N / [ref=@N] ref alias works on docGen 1 refs.
+  const antiRef = /button "Continue"[^\n]*\[ref=(e\d+)\]/u.exec(snapAnti)?.[1]
+  assert.ok(antiRef, `expected docGen-1 ref for Continue button in:\n${snapAnti}`)
+  await session.hover(`@${antiRef.slice(1)}`)
 
   // 2. Viewport-first default snapshot omits below-the-fold button until full_page or query.
   await session.open(`${baseUrl}/complex`)
@@ -205,9 +209,20 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
   const afterShadow = await session.snapshotText()
   assert.match(afterShadow, /SHADOW_OK/u)
 
-  const oopifRef = /button "Cross Origin Action"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterShadow)?.[1]
-  assert.ok(oopifRef, `expected ref for OOPIF button in:\n${afterShadow}`)
-  await session.click(oopifRef)
+  // Verify @fNeM / [ref=F2EM] / uppercase ref aliases AND subtree snapshot sibling ref preservation.
+  const topBtnRef = /button "Top Button"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterShadow)?.[1]
+  const shadowRefAfter = /button "Slotted Submit"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterShadow)?.[1]
+  assert.ok(topBtnRef && shadowRefAfter)
+  // Taking a subtree snapshot rooted on a sibling ref must NOT wipe out topBtnRef!
+  const subSnap = await session.snapshotText({ scope: 'subtree', root: shadowRefAfter })
+  assert.match(subSnap, /Slotted Submit/u)
+  await session.click(`@${topBtnRef}`)
+  const afterAtClick = await session.snapshotText()
+  assert.match(afterAtClick, /TOP_OK/u)
+
+  const oopifRef = /button "Cross Origin Action"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterAtClick)?.[1]
+  assert.ok(oopifRef, `expected ref for OOPIF button in:\n${afterAtClick}`)
+  await session.click(`[ref=${oopifRef.toUpperCase()}]`)
   const afterOopif = await session.snapshotText()
   assert.match(afterOopif, /OOPIF_CLICKED/u)
 

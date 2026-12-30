@@ -129,6 +129,7 @@ export class BotViews {
   #shieldZDirty = false
   #shieldCrashCount = 0
   #shieldLastCrashAt = 0
+  #shieldDisabledUntil = 0
   #focusWindow = null
   #onWindowFocus = () => this.#focusShieldIfNeeded()
   #covered = false
@@ -1347,6 +1348,8 @@ export class BotViews {
       // Bounded crash-retry circuit breaker to avoid infinite recreate loops on GPU/OOM crashes.
       if (this.#shieldCrashCount <= SHIELD_MAX_CRASHES) {
         this.#syncShield()
+      } else {
+        this.#shieldDisabledUntil = now + SHIELD_CRASH_WINDOW_MS
       }
     })
     contents.on?.('before-input-event', (event, input) => {
@@ -1420,8 +1423,21 @@ export class BotViews {
     }
     if (!win || !target) {
       if (this.#shieldAttached || this.#shieldVisible) this.#detachShield()
-      if (this.#locked.size === 0) this.#unbindFocusWindow()
+      if (this.#locked.size === 0) {
+        this.#unbindFocusWindow()
+        this.#shieldCrashCount = 0
+        this.#shieldDisabledUntil = 0
+      }
       return
+    }
+    const now = Date.now()
+    if (this.#shieldDisabledUntil > 0) {
+      if (now < this.#shieldDisabledUntil) {
+        if (this.#shieldAttached || this.#shieldVisible) this.#detachShield()
+        return
+      }
+      this.#shieldDisabledUntil = 0
+      this.#shieldCrashCount = 0
     }
     if (this.#focusWindow !== win) {
       this.#unbindFocusWindow()
@@ -1599,6 +1615,16 @@ export class BotViews {
   #publish(entry) {
     if (this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return
     if (this.#remember(entry)) this.#persist()
+    const targetInfo = this.#targetInfo(entry)
+    if (entry.lastPublishedTargetUrl !== targetInfo.url || entry.lastPublishedTargetTitle !== targetInfo.title) {
+      entry.lastPublishedTargetUrl = targetInfo.url
+      entry.lastPublishedTargetTitle = targetInfo.title
+      for (const client of this.#clients.get(entry.botId) ?? []) {
+        if (client.discover || client.autoAttach || entry.sessions.has(client.socket)) {
+          this.#send(client.socket, { method: 'Target.targetInfoChanged', params: { targetInfo } })
+        }
+      }
+    }
     this.#onChange({ type: 'changed', ...this.#state(entry) })
   }
 
@@ -2256,8 +2282,8 @@ export class BotViews {
   #targetInfo(entry) {
     const contents = this.#liveContents(entry)
     return {
-      targetId: entry.tabId, type: 'page', title: contents?.getTitle() ?? entry.fallbackTitle ?? '',
-      url: contents?.getURL() ?? entry.fallbackUrl ?? 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
+      targetId: entry.tabId, type: 'page', title: contents?.getTitle() || entry.fallbackTitle || '',
+      url: contents?.getURL() || entry.fallbackUrl || 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
       dsbCreatedByBot: Boolean(entry.createdByBot),
       browserContextId: `bot:${entry.botId}`, ...(entry.cdpOpenerId ? { openerId: entry.cdpOpenerId } : {}),
     }

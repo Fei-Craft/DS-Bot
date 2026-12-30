@@ -2353,6 +2353,9 @@ test('BotViews lock shield tracks setLocked, clears on release(), and avoids rec
   }
   const viewsAfterCrashes = views.length
   assert.ok(viewsAfterCrashes <= 6, `shield crash circuit breaker must bound recreations (got ${viewsAfterCrashes})`)
+  // Subsequent #syncShield triggers inside the cooldown window must NOT respawn crashed shield views.
+  manager.place('T1', { left: 0, top: 0, width: 520, height: 340 }, true)
+  assert.equal(views.length, viewsAfterCrashes, 'tripped shield circuit breaker must hold across subsequent #syncShield calls')
 
   // Releasing window clears locks unconditionally so subsequent windows never inherit stale locks.
   manager.release()
@@ -2456,4 +2459,38 @@ test('BotViews executes Runtime.runIfWaitingForDebugger and child Target.detachF
   releaseStalledNav()
   const navRes = await navPromise
   assert.equal(navRes.result.loaderId, 'l1')
+})
+
+test('BotViews targetInfo never reports empty URL on uncommitted popups and broadcasts Target.targetInfoChanged on navigation', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-POP-SRC', url: 'https://src.example/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) events.push(msg)
+  })
+  await request(socket, 1, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+
+  // Simulate an uncommitted precreated popup whose webContents.getURL() initially returns ''.
+  const popup = entry.view.webContents.windowOpenHandler({ url: 'https://popup.example/landing', postBody: undefined })
+  assert.equal(popup.action, 'allow')
+  const precreated = new views[0].webContents.constructor()
+  precreated.url = ''
+  const popupContents = popup.createWindow({ webContents: precreated })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const attachedEvt = events.find(e => e.method === 'Target.attachedToTarget' && e.params?.targetInfo?.targetId !== entry.tabId)
+  assert.ok(attachedEvt, 'popup should emit Target.attachedToTarget')
+  assert.equal(attachedEvt.params.targetInfo.url, 'https://popup.example/landing', 'targetInfo.url must fall back to target URL when getURL() is empty')
+
+  // Updating popup URL/title must broadcast Target.targetInfoChanged to subscribed CDP clients.
+  popupContents.url = 'https://popup.example/final'
+  popupContents.emit('did-navigate')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(
+    events.some(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://popup.example/final'),
+    'BotViews must emit Target.targetInfoChanged when tab URL/title changes',
+  )
 })
