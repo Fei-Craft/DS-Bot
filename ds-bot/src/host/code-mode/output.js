@@ -9,9 +9,18 @@ export const MAX_OUTPUT_ITEMS = 1024
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024
 export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
 
+// Filesystems cap a single path segment at ~255 bytes (POSIX NAME_MAX); keep
+// sanitized callId/sessionId segments well under that bound.
+const MAX_SEGMENT_BYTES = 128
+
 function sanitizeSegment(value, fallback = 'default') {
   const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return clean || fallback
+  const safe = clean || fallback
+  if (safe.length <= MAX_SEGMENT_BYTES) return safe
+  // Bound over-long provider ids with a short prefix + content hash so they
+  // stay deterministic and collision-free (see issue #4884).
+  const digest = sha1Hex(clean).slice(0, 12)
+  return `${safe.slice(0, MAX_SEGMENT_BYTES - digest.length - 1)}_${digest}`
 }
 
 function sha1Hex(text) {
