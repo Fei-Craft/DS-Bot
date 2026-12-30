@@ -2377,4 +2377,134 @@ test('optimistic duty-off toggle waits before unmount duty text save so a failed
   harness.unmount()
 })
 
+test('back-to-back duty toggles revert dutyOn to confirmed state rather than unconfirmed optimistic state', async () => {
+  // 1. OFF -> toggle ON (fails) -> edit & blur -> toggle OFF (fails) -> must send on: false.
+  {
+    const toggleOnGate = deferred<unknown>()
+    const toggleOffGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), (name, body) => {
+      calls.push({ name, body })
+      const duty = body.duty as { on?: boolean; text?: string } | undefined
+      if (duty && duty.on === true && duty.text === undefined) return toggleOnGate.promise
+      if (duty && duty.on === false && duty.text === undefined) return toggleOffGate.promise
+      return Promise.resolve({})
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    const findSwitch = (node: ReturnType<typeof harness.render>) =>
+      collectNodes(node).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+
+    // Toggle ON -> optimistic state mounts duty text Field.
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(botTeam({ duty: { on: true, text: '' } }))
+    tree = harness.render('BotEdit', props)
+
+    // Type 'Check CI' and blur -> waits on toggleOnGate.
+    const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    dutyInput.props.onChangeText('Check CI')
+    dutyInput.props.onBlur()
+
+    // While toggle ON is still in flight, toggle back OFF.
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(botTeam())
+    tree = harness.render('BotEdit', props)
+
+    // Both toggles fail before React re-renders the rollback.
+    toggleOnGate.reject(new Error('Toggle ON failed'))
+    toggleOffGate.reject(new Error('Toggle OFF failed'))
+    await flushMicrotasks()
+
+    const textWrite = calls.find(c => (c.body.duty as { text?: string } | undefined)?.text === 'Check CI')
+    assert.ok(textWrite, 'waiting duty text save runs after both toggles settle')
+    assert.deepEqual(JSON.parse(JSON.stringify(textWrite.body)), { id: 'b1', duty: { text: 'Check CI', on: false } })
+    harness.unmount()
+  }
+
+  // 2. Symmetric: ON -> toggle OFF (fails) -> edit & unmount waits -> toggle ON (fails) -> must send on: true.
+  {
+    const toggleOffGate = deferred<unknown>()
+    const toggleOnGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const initial = botTeam({ duty: { on: true, text: 'old' } })
+    const harness = createHarness(initial, (name, body) => {
+      calls.push({ name, body })
+      const duty = body.duty as { on?: boolean; text?: string } | undefined
+      if (duty && duty.on === false && duty.text === undefined) return toggleOffGate.promise
+      if (duty && duty.on === true && duty.text === undefined) return toggleOnGate.promise
+      return Promise.resolve({})
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    const findSwitch = (node: ReturnType<typeof harness.render>) =>
+      collectNodes(node).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+
+    // Edit duty text, then toggle OFF (optimistically unmounting Field, whose unmount commit waits).
+    findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.').props.onChangeText('Keep ON')
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(botTeam({ duty: { on: false, text: 'old' } }))
+    tree = harness.render('BotEdit', props)
+
+    // While toggle OFF is still in flight, toggle back ON.
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(initial)
+    tree = harness.render('BotEdit', props)
+
+    // Both toggles fail.
+    toggleOffGate.reject(new Error('Toggle OFF failed'))
+    toggleOnGate.reject(new Error('Toggle ON failed'))
+    await flushMicrotasks()
+
+    const textWrite = calls.find(c => (c.body.duty as { text?: string } | undefined)?.text === 'Keep ON')
+    assert.ok(textWrite, 'waiting duty text save runs after both toggles settle')
+    assert.deepEqual(JSON.parse(JSON.stringify(textWrite.body)), { id: 'b1', duty: { text: 'Keep ON', on: true } })
+    harness.unmount()
+  }
+
+  // 3. Partial failure: OFF -> toggle ON (succeeds) -> toggle OFF (fails) -> confirmed state is true, must send on: true.
+  {
+    const toggleOnGate = deferred<unknown>()
+    const toggleOffGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), (name, body) => {
+      calls.push({ name, body })
+      const duty = body.duty as { on?: boolean; text?: string } | undefined
+      if (duty && duty.on === true && duty.text === undefined) return toggleOnGate.promise
+      if (duty && duty.on === false && duty.text === undefined) return toggleOffGate.promise
+      return Promise.resolve({})
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    const findSwitch = (node: ReturnType<typeof harness.render>) =>
+      collectNodes(node).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(botTeam({ duty: { on: true, text: '' } }))
+    tree = harness.render('BotEdit', props)
+
+    const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    dutyInput.props.onChangeText('Stay ON')
+    dutyInput.props.onBlur()
+
+    findSwitch(tree)!.props.onPress()
+    harness.setTeam(botTeam())
+    tree = harness.render('BotEdit', props)
+
+    toggleOnGate.resolve({})
+    toggleOffGate.reject(new Error('Toggle OFF failed'))
+    await flushMicrotasks()
+
+    const textWrite = calls.find(c => (c.body.duty as { text?: string } | undefined)?.text === 'Stay ON')
+    assert.ok(textWrite)
+    assert.deepEqual(JSON.parse(JSON.stringify(textWrite.body)), { id: 'b1', duty: { text: 'Stay ON', on: true } })
+    harness.unmount()
+  }
+})
+
 

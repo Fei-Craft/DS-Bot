@@ -542,8 +542,10 @@ export function BotEdit({ route, navigation }: any) {
   const deleting = useRef(false)
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
+  const confirmedDutyOn = useRef(false)
   const dutyToggleGen = useRef(0)
-  const dutyTogglePending = useRef<Promise<boolean> | null>(null)
+  const dutyToggleConfirmedGen = useRef(0)
+  const dutyTogglePending = useRef<Set<Promise<boolean>>>(new Set())
   // Deleted elsewhere, or the phone turned to another computer: the fields leave with it
   // and have nothing left to save to.
   const gone = useRef(false)
@@ -553,7 +555,11 @@ export function BotEdit({ route, navigation }: any) {
   readOnlyNow.current = readOnly
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
-  if (dutyTogglePending.current === null) dutyOn.current = bot.duty?.on === true
+  if (dutyTogglePending.current.size === 0) {
+    const on = bot.duty?.on === true
+    dutyOn.current = on
+    confirmedDutyOn.current = on
+  }
   const save = async (patch: Record<string, unknown>) => {
     if (deleting.current || gone.current) return false
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
@@ -615,22 +621,26 @@ export function BotEdit({ route, navigation }: any) {
         <Section>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => {
             const gen = ++dutyToggleGen.current
-            const before = dutyOn.current
             dutyOn.current = on
-            const pending = save({ duty: { on } }).then(ok => {
-              if (dutyToggleGen.current === gen) {
-                dutyTogglePending.current = null
-                dutyOn.current = ok ? on : before
+            let pending!: Promise<boolean>
+            pending = save({ duty: { on } }).then(ok => {
+              if (ok && gen > dutyToggleConfirmedGen.current) {
+                dutyToggleConfirmedGen.current = gen
+                confirmedDutyOn.current = on
+              }
+              dutyTogglePending.current.delete(pending)
+              if (dutyTogglePending.current.size === 0) {
+                dutyOn.current = confirmedDutyOn.current
               }
               return ok
             })
-            dutyTogglePending.current = pending
+            dutyTogglePending.current.add(pending)
           }} />
           {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={async text => {
             let toggleOk = true
-            while (dutyTogglePending.current !== null) {
-              const pending = dutyTogglePending.current
-              if (!(await pending)) toggleOk = false
+            while (dutyTogglePending.current.size > 0) {
+              const results = await Promise.all([...dutyTogglePending.current])
+              if (results.some(ok => !ok)) toggleOk = false
             }
             return await saveField({ duty: { text, on: dutyOn.current } }, !toggleOk || !dutyOn.current)
           }} /> : null}
