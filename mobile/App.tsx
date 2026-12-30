@@ -28,6 +28,7 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
+import { RootSafeAreaInsetsProvider } from './src/ui/root-safe-area.tsx'
 import { useAndroidSystemBars } from './src/ui/system-bars.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
@@ -353,12 +354,14 @@ export default function App() {
     // A touch anywhere keeps the marks awake (avatar/clock.ts rests them after a while).
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={noteInput}>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <ThemeContext.Provider value={rootTheme}>
-          <ErrorBoundary>
-            <BrowserSession><Boot lang={lang} /></BrowserSession>
-          </ErrorBoundary>
-        </ThemeContext.Provider>
-        <StatusBar style={dark ? 'light' : 'dark'} />
+        <RootSafeAreaInsetsProvider>
+          <ThemeContext.Provider value={rootTheme}>
+            <ErrorBoundary>
+              <BrowserSession><Boot lang={lang} /></BrowserSession>
+            </ErrorBoundary>
+          </ThemeContext.Provider>
+          <StatusBar style={dark ? 'light' : 'dark'} />
+        </RootSafeAreaInsetsProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   )

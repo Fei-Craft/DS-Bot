@@ -12,6 +12,7 @@ import { imPlatform } from '../../../../ds-bot/src/shared/im-platforms.js'
 import { inBubble, inkColor, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { SafeModal } from '../../ui/safe-area.tsx'
+import { useAndroidDarkNavigationBar } from '../../ui/system-bars.ts'
 import { Markdown, Selecting, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
@@ -416,6 +417,7 @@ function ImageGrid({ refs, sessionId, p }: { refs: ImageRef[]; sessionId: string
 // Full-screen photos, swiped side to side: the preview at once, the original once it arrives.
 export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs: ImageRef[]; index: number } | null; onClose: () => void }) {
   const insets = useSafeAreaInsets()
+  useAndroidDarkNavigationBar(open !== null)
   const width = Dimensions.get('window').width
   // The page comes from `open.index` in the very render that opens the viewer, and a swipe
   // moves it from there. Waiting for an effect would let the first frame act on the page the

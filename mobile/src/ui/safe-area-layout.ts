@@ -82,6 +82,10 @@ export interface ModalPadding {
   paddingRight: number
 }
 
+function isIosSheetPresentation(platform: string, presentationStyle?: string): boolean {
+  return platform === 'ios' && (presentationStyle === 'pageSheet' || presentationStyle === 'formSheet')
+}
+
 export function resolveModalInsetPadding({
   insets,
   variant,
@@ -117,9 +121,9 @@ export function resolveModalInsetPadding({
       paddingRight: insets.right + pad,
     }
   }
-  // Fullscreen / iOS pageSheet modal: suppress top inset inside iOS pageSheet
+  // Fullscreen / iOS sheet modal: suppress top inset inside iOS pageSheet/formSheet
   // since UIKit already places the sheet below the status bar.
-  const suppressTop = platform === 'ios' && presentationStyle === 'pageSheet'
+  const suppressTop = isIosSheetPresentation(platform, presentationStyle)
   return {
     paddingTop: suppressTop ? 0 : insets.top,
     paddingBottom: includeBottom ? insets.bottom : 0,
@@ -130,27 +134,23 @@ export function resolveModalInsetPadding({
 
 export function resolveModalInsets({
   insets,
-  initialInsets,
+  rootInsets,
   inSheet = false,
   platform,
   presentationStyle,
 }: {
   insets: EdgeInsets
-  initialInsets?: EdgeInsets | null
+  rootInsets?: EdgeInsets | null
   inSheet?: boolean
   platform: string
   presentationStyle?: string
 }): EdgeInsets {
-  // Only fall back to initialWindowMetrics.insets.top when an enclosing iOS
-  // pageSheet zeroed out insets.top; normal fullscreen windows must trust live
-  // useSafeAreaInsets() so rotating to landscape does not keep portrait top inset.
-  if (platform === 'ios' && inSheet && presentationStyle !== 'pageSheet' && initialInsets) {
-    return {
-      top: Math.max(insets.top, initialInsets.top),
-      bottom: insets.bottom,
-      left: insets.left,
-      right: insets.right,
-    }
+  // When a non-sheet modal (card/sheet/fullscreen) is opened from inside an
+  // enclosing iOS Sheet's nested SafeAreaProvider, prefer the live root-window
+  // insets so portrait, landscape, and iPad floating sheets all receive accurate
+  // top, bottom, left, and right safe-area insets instead of launch-frozen metrics.
+  if (platform === 'ios' && inSheet && !isIosSheetPresentation(platform, presentationStyle) && rootInsets) {
+    return rootInsets
   }
   return insets
 }
@@ -180,7 +180,7 @@ export function resolveModalContextState({
   presentationStyle?: string
   includeBottom?: boolean
 }): { appliedEdges: AppliedEdges; inSheet: boolean } {
-  const inSheet = platform === 'ios' && presentationStyle === 'pageSheet'
+  const inSheet = isIosSheetPresentation(platform, presentationStyle)
   if (variant === 'custom') {
     return { appliedEdges: NO_APPLIED_EDGES, inSheet }
   }

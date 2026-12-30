@@ -1,8 +1,9 @@
 import { createContext, useContext, useMemo } from 'react'
 import { Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type StyleProp, type ViewStyle } from 'react-native'
-import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { InSheet, useInSheet } from '../nav/in-sheet.ts'
 import { t } from './i18n.ts'
+import { useRootSafeAreaInsets } from './root-safe-area.tsx'
 import {
   ALL_SAFE_EDGES,
   NO_APPLIED_EDGES,
@@ -109,6 +110,7 @@ function backdropCloseHandler(onRequestClose: ModalProps['onRequestClose']): (()
 export function SafeModal(props: SafeModalProps) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
+  const rootInsets = useRootSafeAreaInsets()
   const inSheet = useInSheet()
   const androidBars = modalTranslucentProps(Platform.OS)
   const variant = props.variant ?? 'custom'
@@ -118,7 +120,7 @@ export function SafeModal(props: SafeModalProps) {
   const resolvedNavBarTranslucent = props.navigationBarTranslucent ?? androidBars.navigationBarTranslucent
   const modalInsets = resolveModalInsets({
     insets,
-    initialInsets: initialWindowMetrics?.insets,
+    rootInsets,
     inSheet,
     platform: Platform.OS,
     presentationStyle: props.presentationStyle,

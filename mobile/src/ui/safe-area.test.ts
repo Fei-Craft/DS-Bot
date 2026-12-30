@@ -28,11 +28,11 @@ const isVNode = (value: unknown): value is VNode => typeof value === 'object' &&
 function loadSafeAreaModule({
   platform,
   insets,
-  initialInsets = null,
+  rootInsets = null,
 }: {
   platform: 'android' | 'ios' | 'web'
   insets: EdgeInsets
-  initialInsets?: EdgeInsets | null
+  rootInsets?: EdgeInsets | null
 }) {
   const contextStacks = new Map<symbol, unknown[]>()
   const createContext = <T,>(defaultValue: T) => {
@@ -56,6 +56,25 @@ function loadSafeAreaModule({
     InSheet: inSheetCtx,
     useInSheet: () => useContext(inSheetCtx),
   }
+
+  let currentInsets = insets
+  const rootSafeAreaExports: Record<string, any> = {}
+  const rootSafeAreaSource = readFileSync(new URL('./root-safe-area.tsx', import.meta.url), 'utf8')
+  runInNewContext(
+    ts.transpileModule(rootSafeAreaSource, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports: rootSafeAreaExports,
+      require: (name: string) => ({
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        react,
+        'react-native-safe-area-context': {
+          useSafeAreaInsets: () => currentInsets,
+        },
+      } as Record<string, unknown>)[name] ?? {},
+    },
+  )
 
   const layoutMod = {
     ALL_SAFE_EDGES,
@@ -86,13 +105,13 @@ function loadSafeAreaModule({
           View: 'View',
         },
         'react-native-safe-area-context': {
-          initialWindowMetrics: initialInsets ? { insets: initialInsets } : null,
-          useSafeAreaInsets: () => insets,
+          useSafeAreaInsets: () => currentInsets,
         },
         '../nav/in-sheet.ts': inSheetMod,
         './i18n.ts': { t: (s: string) => s },
+        './root-safe-area.tsx': rootSafeAreaExports,
         './safe-area-layout.ts': layoutMod,
-        './tokens.ts': { useTheme: () => ({ p: { main: '#111111' }, dark: false }) },
+        './tokens.ts': { useTheme: () => ({ p: { main: '#111111', sidebar: '#222222', line2: '#333333' }, dark: false }) },
       } as Record<string, unknown>)[name] ?? {},
     },
   )
@@ -129,13 +148,25 @@ function loadSafeAreaModule({
     return [value, ...flattenNodes(value.props.children)]
   }
 
+  const withRootInsets = (node: unknown) =>
+    rootInsets === null
+      ? node
+      : jsx(rootSafeAreaExports.RootSafeAreaInsetsContext.Provider, { value: rootInsets, children: node })
+
   return {
     SafeScreen: exportsObj.SafeScreen,
     SafeModal: exportsObj.SafeModal,
+    RootSafeAreaInsetsProvider: rootSafeAreaExports.RootSafeAreaInsetsProvider,
+    RootSafeAreaInsetsContext: rootSafeAreaExports.RootSafeAreaInsetsContext,
     InSheet: inSheetCtx,
     useInSheet: inSheetMod.useInSheet,
-    renderTree,
+    setInsets: (next: EdgeInsets) => { currentInsets = next },
+    renderTree: (node: unknown) => renderTree(withRootInsets(node)),
+    renderRawTree: renderTree,
     flattenNodes,
+    react,
+    inSheetMod,
+    safeAreaMod: exportsObj,
   }
 }
 
@@ -439,15 +470,15 @@ test('SafeModal forwards Android translucent props, orders backdrop Pressable be
   assert.equal(pressables.length, 0)
 })
 
-test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows and guards iOS pageSheet top inset', () => {
+test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows and uses live root insets in iOS sheets', () => {
   const iosFromSheet = loadSafeAreaModule({
     platform: 'ios',
     insets: { top: 0, bottom: 34, left: 0, right: 0 },
-    initialInsets: IOS_PORTRAIT,
+    rootInsets: IOS_PORTRAIT,
   })
 
-  // 1. Non-pageSheet card modal opened from inside an iOS pageSheet (where insets.top === 0)
-  // falls back to initialWindowMetrics.insets.top so it clears the status bar / Dynamic Island.
+  // 1. Non-sheet card modal opened from inside an iOS pageSheet (where sheet insets.top === 0)
+  // reads live rootInsets so it clears the status bar / Dynamic Island in portrait.
   const cardTree = iosFromSheet.renderTree(
     jsx(iosFromSheet.InSheet.Provider, {
       value: true,
@@ -463,64 +494,167 @@ test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows an
   const cardBackdrop = cardTree.props.children as VNode
   assert.equal(cardBackdrop.props.style[2].paddingTop, IOS_PORTRAIT.top + 16)
 
-  // 2. Normal fullscreen window (inSheet=false) rotated to landscape on iOS
-  // must trust live insets.top === 0 instead of reusing portrait initialWindowMetrics.insets.top.
-  const iosLandscape = { top: 0, bottom: 21, left: 44, right: 44 }
+  // 2. iOS landscape: both outside Sheet (inSheet=false) and inside Sheet (inSheet=true),
+  // non-sheet modals use live landscape insets (top=0, left=44, right=44) instead of stale portrait launch metrics.
+  const iosLandscapeRoot = { top: 0, bottom: 21, left: 44, right: 44 }
+  const iosLandscapeSheet = { top: 0, bottom: 21, left: 0, right: 0 }
   assert.deepEqual(
     resolveModalInsets({
-      insets: iosLandscape,
-      initialInsets: IOS_PORTRAIT,
+      insets: iosLandscapeRoot,
+      rootInsets: iosLandscapeRoot,
       inSheet: false,
       platform: 'ios',
     }),
-    iosLandscape,
+    iosLandscapeRoot,
+  )
+  assert.deepEqual(
+    resolveModalInsets({
+      insets: iosLandscapeSheet,
+      rootInsets: iosLandscapeRoot,
+      inSheet: true,
+      platform: 'ios',
+    }),
+    iosLandscapeRoot,
   )
   assert.deepEqual(
     resolveModalInsets({
       insets: { top: 0, bottom: 34, left: 0, right: 0 },
-      initialInsets: IOS_PORTRAIT,
+      rootInsets: IOS_PORTRAIT,
       inSheet: true,
       platform: 'ios',
     }),
     IOS_PORTRAIT,
   )
-  assert.deepEqual(
-    resolveModalInsets({
-      insets: { top: 0, bottom: 34, left: 0, right: 0 },
-      initialInsets: IOS_PORTRAIT,
-      inSheet: true,
-      platform: 'ios',
-      presentationStyle: 'pageSheet',
-    }),
-    { top: 0, bottom: 34, left: 0, right: 0 },
-  )
+  for (const sheetPresentation of ['pageSheet', 'formSheet'] as const) {
+    assert.deepEqual(
+      resolveModalInsets({
+        insets: iosLandscapeSheet,
+        rootInsets: iosLandscapeRoot,
+        inSheet: true,
+        platform: 'ios',
+        presentationStyle: sheetPresentation,
+      }),
+      iosLandscapeSheet,
+    )
+    assert.deepEqual(
+      resolveModalInsetPadding({
+        insets: IOS_PORTRAIT,
+        variant: 'fullscreen',
+        platform: 'ios',
+        presentationStyle: sheetPresentation,
+      }),
+      { paddingTop: 0, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
+    )
+    assert.equal(
+      resolveModalContextState({
+        variant: 'fullscreen',
+        platform: 'ios',
+        presentationStyle: sheetPresentation,
+      }).inSheet,
+      true,
+    )
+  }
 
-  const iosLandscapeMod = loadSafeAreaModule({
+  // Render-tree verification for inSheet=true + iOS landscape across card, sheet, fullscreen, and formSheet.
+  const iosLandscapeInSheetMod = loadSafeAreaModule({
     platform: 'ios',
-    insets: iosLandscape,
-    initialInsets: IOS_PORTRAIT,
+    insets: iosLandscapeSheet,
+    rootInsets: iosLandscapeRoot,
   })
-  const landscapeFullscreen = iosLandscapeMod.renderTree(
-    jsx(iosLandscapeMod.SafeModal, {
-      variant: 'fullscreen',
-      visible: true,
-      children: jsx('PreviewBody', {}),
+  const inSheetLandscapeCard = iosLandscapeInSheetMod.renderTree(
+    jsx(iosLandscapeInSheetMod.InSheet.Provider, {
+      value: true,
+      children: jsx(iosLandscapeInSheetMod.SafeModal, {
+        variant: 'card',
+        visible: true,
+        children: jsx('CardBody', {}),
+      }),
     }),
   ) as VNode
-  const landscapeFullscreenContainer = landscapeFullscreen.props.children as VNode
-  assert.equal(landscapeFullscreenContainer.props.style[1].paddingTop, 0)
-  assert.equal(landscapeFullscreenContainer.props.style[1].paddingLeft, 44)
-  assert.equal(landscapeFullscreenContainer.props.style[1].paddingRight, 44)
+  assert.deepEqual((inSheetLandscapeCard.props.children as VNode).props.style[2], {
+    paddingTop: 16,
+    paddingBottom: 21 + 16,
+    paddingLeft: 44 + 16,
+    paddingRight: 44 + 16,
+  })
 
-  const landscapeCard = iosLandscapeMod.renderTree(
-    jsx(iosLandscapeMod.SafeModal, {
-      variant: 'card',
-      visible: true,
-      children: jsx('CardBody', {}),
+  const inSheetLandscapeSheet = iosLandscapeInSheetMod.renderTree(
+    jsx(iosLandscapeInSheetMod.InSheet.Provider, {
+      value: true,
+      children: jsx(iosLandscapeInSheetMod.SafeModal, {
+        variant: 'sheet',
+        visible: true,
+        children: jsx('SheetBody', {}),
+      }),
     }),
   ) as VNode
-  const landscapeCardBackdrop = landscapeCard.props.children as VNode
-  assert.equal(landscapeCardBackdrop.props.style[2].paddingTop, 16)
+  assert.deepEqual((inSheetLandscapeSheet.props.children as VNode).props.style[2], {
+    paddingTop: 0,
+    paddingBottom: 21 + 12,
+    paddingLeft: 44,
+    paddingRight: 44,
+  })
+
+  const inSheetLandscapeFullscreen = iosLandscapeInSheetMod.renderTree(
+    jsx(iosLandscapeInSheetMod.InSheet.Provider, {
+      value: true,
+      children: jsx(iosLandscapeInSheetMod.SafeModal, {
+        variant: 'fullscreen',
+        includeBottom: true,
+        visible: true,
+        children: jsx('PreviewBody', {}),
+      }),
+    }),
+  ) as VNode
+  assert.deepEqual((inSheetLandscapeFullscreen.props.children as VNode).props.style[1], {
+    paddingTop: 0,
+    paddingBottom: 21,
+    paddingLeft: 44,
+    paddingRight: 44,
+  })
+
+  const inSheetLandscapeFormSheet = iosLandscapeInSheetMod.renderTree(
+    jsx(iosLandscapeInSheetMod.InSheet.Provider, {
+      value: true,
+      children: jsx(iosLandscapeInSheetMod.SafeModal, {
+        variant: 'fullscreen',
+        presentationStyle: 'formSheet',
+        visible: true,
+        children: jsx('FormSheetBody', {}),
+      }),
+    }),
+  ) as VNode
+  assert.deepEqual((inSheetLandscapeFormSheet.props.children as VNode).props.style[1], {
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
+    paddingRight: 0,
+  })
+
+  // iPad floating pageSheet reports bottom=0 inside Sheet, while root window has bottom=20.
+  const ipadRoot = { top: 24, bottom: 20, left: 0, right: 0 }
+  const ipadFloatingSheet = { top: 0, bottom: 0, left: 0, right: 0 }
+  const ipadInSheetMod = loadSafeAreaModule({
+    platform: 'ios',
+    insets: ipadFloatingSheet,
+    rootInsets: ipadRoot,
+  })
+  const ipadSheetModal = ipadInSheetMod.renderTree(
+    jsx(ipadInSheetMod.InSheet.Provider, {
+      value: true,
+      children: jsx(ipadInSheetMod.SafeModal, {
+        variant: 'sheet',
+        visible: true,
+        children: jsx('SheetBody', {}),
+      }),
+    }),
+  ) as VNode
+  assert.deepEqual((ipadSheetModal.props.children as VNode).props.style[2], {
+    paddingTop: 24,
+    paddingBottom: 20 + 12,
+    paddingLeft: 0,
+    paddingRight: 0,
+  })
 
   // 3. pageSheet fullscreen modal still suppresses top padding on iOS.
   const pageSheetTree = iosFromSheet.renderTree(
@@ -593,4 +727,110 @@ test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows an
     },
     { paddingTop: 0, paddingBottom: 24, paddingLeft: 0, paddingRight: 0 },
   )
+})
+
+test('Sheet render tree skips nested SafeAreaProvider on Android and seeds initialMetrics on iOS', () => {
+  const loadSheet = (platform: 'android' | 'ios', insets: EdgeInsets) => {
+    const mod = loadSafeAreaModule({ platform, insets })
+    const sheetExports: Record<string, any> = {}
+    const source = readFileSync(new URL('../nav/sheet.tsx', import.meta.url), 'utf8')
+    runInNewContext(
+      ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText,
+      {
+        exports: sheetExports,
+        require: (name: string) => ({
+          'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+          'react-native': {
+            KeyboardAvoidingView: 'KeyboardAvoidingView',
+            Platform: { OS: platform },
+            StyleSheet: { create: (styles: unknown) => styles },
+            Text: 'Text',
+            View: 'View',
+          },
+          'react-native-safe-area-context': {
+            initialWindowMetrics: { insets: IOS_PORTRAIT },
+            SafeAreaProvider: 'SafeAreaProvider',
+          },
+          '../ui/press.tsx': { Press: 'Press' },
+          '../ui/safe-area.tsx': mod.safeAreaMod,
+          '../ui/top-bar.tsx': { TopBar: 'TopBar' },
+          '../ui/tokens.ts': { type: { settingsRow: {} }, useTheme: () => ({ p: { main: '#111', sidebar: '#222', line2: '#333', ink3: '#888', accent: '#06f' }, dark: false }) },
+          './in-sheet.ts': mod.inSheetMod,
+          './confirm-danger': { confirmDanger: () => {} },
+        } as Record<string, unknown>)[name] ?? {},
+      },
+    )
+    return { ...mod, Sheet: sheetExports.Sheet }
+  }
+
+  const androidSheet = loadSheet('android', ANDROID_LANDSCAPE_CUTOUT)
+  const androidTree = androidSheet.renderRawTree(jsx(androidSheet.Sheet, { children: jsx('Body', {}) }))
+  const androidNodes = androidSheet.flattenNodes(androidTree)
+  assert.equal(androidNodes.some(n => n.type === 'SafeAreaProvider'), false)
+  const androidView = androidNodes.find(n => n.type === 'View')!
+  assert.equal(androidView.props.style[0].paddingTop, 24)
+  assert.equal(androidView.props.style[0].paddingBottom, 0)
+  assert.equal(androidView.props.style[0].paddingLeft, 44)
+  assert.equal(androidView.props.style[0].paddingRight, 48)
+  assert.equal(androidNodes.some(n => n.type === 'KeyboardAvoidingView' && n.props.behavior === 'padding'), true)
+
+  const iosSheet = loadSheet('ios', IOS_PORTRAIT)
+  const iosTree = iosSheet.renderRawTree(jsx(iosSheet.Sheet, { children: jsx('Body', {}) })) as VNode
+  assert.equal(iosTree.type, 'SafeAreaProvider')
+  assert.deepEqual(iosTree.props.initialMetrics, { insets: IOS_PORTRAIT })
+  const iosViews = iosSheet.flattenNodes(iosTree).filter(n => n.type === 'View')
+  // Outer SafeScreen inside iOS Sheet suppresses top inset because UIKit pageSheet starts below the status bar.
+  assert.equal(iosViews[0].props.style[0].paddingTop, 0)
+  assert.equal(iosViews[0].props.style[0].paddingBottom, 0)
+})
+
+test('useAndroidDarkNavigationBar forces light icons while active on Android and restores theme polarity on cleanup', () => {
+  const cleanups: (() => void)[] = []
+  const navCalls: boolean[] = []
+  const bgCalls: string[] = []
+  const exportsObj: Record<string, any> = {}
+  const source = readFileSync(new URL('./system-bars.ts', import.meta.url), 'utf8')
+  runInNewContext(
+    ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS },
+    }).outputText,
+    {
+      exports: exportsObj,
+      require: (name: string) => ({
+        react: {
+          useEffect: (fn: () => void | (() => void)) => {
+            const cleanup = fn()
+            if (typeof cleanup === 'function') cleanups.push(cleanup)
+          },
+        },
+        'react-native': {
+          Platform: { OS: 'android' },
+          NativeModules: {
+            DsBotSystemBars: {
+              setNavigationBarStyle: (lightBar: boolean) => { navCalls.push(lightBar) },
+            },
+          },
+        },
+        'expo-system-ui': {
+          setBackgroundColorAsync: (color: string) => { bgCalls.push(color) },
+        },
+        './safe-area-layout.ts': { syncAndroidSystemBars },
+      } as Record<string, unknown>)[name] ?? {},
+    },
+  )
+
+  // Light theme sets lightBar=true (dark icons).
+  exportsObj.useAndroidSystemBars(false, '#fcfcfc')
+  assert.deepEqual(navCalls, [true])
+  assert.deepEqual(bgCalls, ['#fcfcfc'])
+
+  // Opening always-dark PhotoViewer forces lightBar=false (light icons).
+  exportsObj.useAndroidDarkNavigationBar(true)
+  assert.deepEqual(navCalls, [true, false])
+
+  // Closing PhotoViewer restores lightBar=true (dark icons for light theme).
+  cleanups.pop()?.()
+  assert.deepEqual(navCalls, [true, false, true])
 })

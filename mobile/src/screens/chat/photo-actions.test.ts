@@ -375,6 +375,7 @@ function mountViewer() {
     Text: 'Text',
     Dimensions: { get: () => ({ width: 400 }) },
     useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+    useAndroidDarkNavigationBar: () => {},
     useTeam: () => ({ call: () => new Promise(() => {}), callBinary: undefined }),
     Haptics: { notificationAsync: async () => {}, NotificationFeedbackType: { Success: 'success', Error: 'error' } },
     StyleSheet: { create: (styles: unknown) => styles },
