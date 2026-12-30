@@ -33,9 +33,17 @@ type BeforeRemoveListener = (event: BeforeRemoveEvent) => void
 
 function createNavigation() {
   const listeners = new Set<BeforeRemoveListener>()
+  const eventListeners = new Map<string, Set<() => void>>()
   const dispatched: unknown[] = []
   let removed = false
   let focused = true
+  let navState: { index: number; routes: { key: string }[] } | undefined
+
+  const emitEvent = (name: string) => {
+    const set = eventListeners.get(name)
+    if (!set) return
+    for (const listener of [...set]) listener()
+  }
 
   const emitBeforeRemove = (action: unknown) => {
     let prevented = false
@@ -51,9 +59,19 @@ function createNavigation() {
   const navigation = {
     navigate: () => {},
     isFocused: () => focused,
-    addListener: (name: string, listener: BeforeRemoveListener) => {
-      if (name === 'beforeRemove') listeners.add(listener)
-      return () => { listeners.delete(listener) }
+    getState: () => navState,
+    addListener: (name: string, listener: BeforeRemoveListener | (() => void)) => {
+      if (name === 'beforeRemove') {
+        listeners.add(listener as BeforeRemoveListener)
+        return () => { listeners.delete(listener as BeforeRemoveListener) }
+      }
+      let set = eventListeners.get(name)
+      if (!set) {
+        set = new Set()
+        eventListeners.set(name, set)
+      }
+      set.add(listener as () => void)
+      return () => { set.delete(listener as () => void) }
     },
     goBack: () => emitBeforeRemove({ type: 'GO_BACK', source: 'back-row' }),
     hardwareBack: () => emitBeforeRemove({ type: 'GO_BACK', source: 'hardware' }),
@@ -69,7 +87,15 @@ function createNavigation() {
     dispatched,
     isRemoved: () => removed,
     resetRemoved: () => { removed = false },
-    setFocused: (next: boolean) => { focused = next },
+    setFocused: (next: boolean) => {
+      if (focused === next) return
+      focused = next
+      emitEvent(next ? 'focus' : 'blur')
+    },
+    setRoutes: (keys: string[], index = keys.length - 1) => {
+      navState = { index, routes: keys.map(key => ({ key })) }
+      emitEvent('state')
+    },
   }
 }
 
@@ -2418,8 +2444,7 @@ test('back-to-back duty toggles revert dutyOn to confirmed state rather than unc
     await flushMicrotasks()
 
     const textWrite = calls.find(c => (c.body.duty as { text?: string } | undefined)?.text === 'Check CI')
-    assert.ok(textWrite, 'waiting duty text save runs after both toggles settle')
-    assert.deepEqual(JSON.parse(JSON.stringify(textWrite.body)), { id: 'b1', duty: { text: 'Check CI', on: false } })
+    assert.equal(textWrite, undefined, 'does not send duty text write when enabling duty failed and reverted to off')
     harness.unmount()
   }
 
@@ -2503,6 +2528,309 @@ test('back-to-back duty toggles revert dutyOn to confirmed state rather than unc
     const textWrite = calls.find(c => (c.body.duty as { text?: string } | undefined)?.text === 'Stay ON')
     assert.ok(textWrite)
     assert.deepEqual(JSON.parse(JSON.stringify(textWrite.body)), { id: 'b1', duty: { text: 'Stay ON', on: true } })
+    harness.unmount()
+  }
+})
+
+test('BotEdit does not pop or send duty text with on:false when duty ON toggle fails during beforeRemove flush', async () => {
+  const toggleGate = deferred<unknown>()
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  const baseTeam = botTeam()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(baseTeam, (name, body) => {
+    calls.push({ name, body })
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty && duty.on === true && duty.text === undefined) {
+      harness.setTeam(optimistic(harness.getTeam() as any, name, body) as unknown as Record<string, unknown>)
+      return toggleGate.promise
+    }
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Toggle 'Finds its own work' ON -> optimistic update mounts 'What it takes care of' Field.
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+  tree = harness.render('BotEdit', props)
+
+  // 2. Type duty text without blurring and press Back -> beforeRemove intercepts and awaits dutyTogglePending.
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('Check CI daily')
+  const firstBack = nav.navigation.goBack()
+  assert.equal(firstBack.prevented, true)
+  assert.equal(nav.isRemoved(), false)
+
+  // 3. Toggle ON fails while BotEdit is focused; optimistic state rolls back and unmounts the Field.
+  toggleGate.reject(new Error('Duty enable rejected'))
+  harness.setTeam(baseTeam)
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  await flushMicrotasks()
+
+  // BotEdit must stay on screen with ErrorNote visible and must NOT send duty: { text, on: false }.
+  assert.equal(nav.isRemoved(), false, 'BotEdit must not pop and hide the toggle failure ErrorNote')
+  assert.equal(nav.dispatched.length, 0)
+  assert.equal(calls.length, 1, 'no duty:{text,on:false} write is sent when enabling duty failed')
+  assert.ok(textContents(tree).includes('Duty enable rejected'), 'ErrorNote remains visible on BotEdit')
+
+  // 4. Subsequent Back leaves cleanly since the unmounted field is no longer dirty.
+  const secondBack = nav.navigation.goBack()
+  assert.equal(secondBack.prevented, false)
+  assert.equal(nav.isRemoved(), true)
+  harness.unmount()
+})
+
+test('succeeding non-field write while a field is still failed restores the failed field ErrorNote and allows onRevert to clear it', async () => {
+  const nav = createNavigation()
+  const harness = createHarness(botTeam({ name: 'Alice', color: 'blue' }), async (_name, body) => {
+    if (body.name === 'Taken') throw new Error('Name taken')
+    if (body.color === 'red') throw new Error('Color failed')
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Name field fails -> ErrorNote shows 'Name taken'.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Name taken'))
+
+  // 2. Non-field write (color 'red') fails -> ErrorNote shows 'Color failed'.
+  const colorGrid = collectNodes(tree).filter(n => n.type === 'View' && typeof n.props.onLayout === 'function')
+  for (const g of colorGrid) g.props.onLayout({ nativeEvent: { layout: { width: 324 } } })
+  tree = harness.render('BotEdit', props)
+  const redCell = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'radio' && n.props.accessibilityLabel === 'Red')
+  const greenCell = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'radio' && n.props.accessibilityLabel === 'Green')
+  assert.ok(redCell && greenCell)
+  redCell.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Color failed'))
+
+  // 3. Retry color 'green' succeeds -> restores 'Name taken' instead of leaving stale 'Color failed'.
+  greenCell.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(!textContents(tree).includes('Color failed'), 'stale non-field error must be cleared')
+  assert.ok(textContents(tree).includes('Name taken'), 'remaining failed field error is restored')
+
+  // 4. Revert Name back to 'Alice' -> onRevert / clearFieldError clears ErrorNote completely.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Alice')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(!textContents(tree).includes('Name taken'), 'reverting failed field clears restored field error')
+  assert.ok(!textContents(tree).includes('Color failed'))
+  harness.unmount()
+})
+
+test('canceled unlock on duty toggle does not trigger a second update-bot call from waiting duty text Field', async () => {
+  const toggleGate = deferred<unknown>()
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  const baseTeam = botTeam()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(baseTeam, (name, body) => {
+    calls.push({ name, body })
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty && duty.on === true && duty.text === undefined) {
+      harness.setTeam(optimistic(harness.getTeam() as any, name, body) as unknown as Record<string, unknown>)
+      return toggleGate.promise
+    }
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Toggle duty ON -> optimistic update mounts Field.
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+  tree = harness.render('BotEdit', props)
+
+  // 2. Type text and press Back -> flush awaits dutyTogglePending.
+  findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.').props.onChangeText('Check CI')
+  const backRes = nav.navigation.goBack()
+  assert.equal(backRes.prevented, true)
+
+  // 3. Duty toggle rejects with unlock/canceled.
+  toggleGate.reject(Object.assign(new Error('Unlock canceled'), { code: 'unlock/canceled' }))
+  await flushMicrotasks()
+
+  // Must NOT issue a second update-bot call (no second unlock prompt) and must not pop BotEdit.
+  assert.equal(calls.length, 1, 'no second update-bot call after unlock/canceled on duty toggle')
+  assert.equal(nav.isRemoved(), false)
+  harness.unmount()
+})
+
+test('switching botId or roomId in place resets BotEdit duty toggle refs and scopes deletingId per entity', async () => {
+  // 1. BotEdit: b1 has an in-flight duty toggle and in-flight delete; switching in place to b2 does not leak either.
+  {
+    const b1ToggleGate = deferred<unknown>()
+    const b1DeleteGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam({ id: 'b1', name: 'Bot1', duty: { on: false, text: '' } }),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue', duty: { on: false, text: '' } },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green', duty: { on: true, text: 'Old b2' } },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name, body) => {
+      calls.push({ name, body })
+      if (name === 'update-bot' && body.id === 'b1' && (body.duty as { on?: boolean } | undefined)?.on === true) {
+        return b1ToggleGate.promise
+      }
+      if (name === 'delete-bot' && body.id === 'b1') return b1DeleteGate.promise
+      return Promise.resolve({})
+    })
+    let tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    // Start b1 duty toggle ON and b1 delete.
+    const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+    assert.ok(dutySwitch)
+    dutySwitch.props.onPress()
+    const deleteRow = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete Bot'))
+    assert.ok(deleteRow)
+    deleteRow.props.onPress()
+
+    // Switch BotEdit in place to b2 while b1's toggle and delete are still pending.
+    tree = harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+
+    // Edit b2's duty text and blur -> must save immediately with b2's duty.on === true without waiting on b1.
+    const b2DutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    b2DutyInput.props.onChangeText('New b2')
+    b2DutyInput.props.onBlur()
+    await flushMicrotasks()
+
+    const b2Write = calls.find(c => c.name === 'update-bot' && c.body.id === 'b2')
+    assert.ok(b2Write, 'b2 save must not be blocked by b1 deleting or b1 pending duty toggle')
+    assert.deepEqual(JSON.parse(JSON.stringify(b2Write.body)), { id: 'b2', duty: { text: 'New b2', on: true } })
+
+    // Resolve b1's stale toggle and delete -> must not affect b2.
+    b1ToggleGate.reject(new Error('b1 toggle failed'))
+    b1DeleteGate.resolve({})
+    await flushMicrotasks()
+    harness.unmount()
+  }
+
+  // 2. GroupSettings: r1 has an in-flight delete; switching in place to r2 does not block r2 edits.
+  {
+    const r1DeleteGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoRoomsTeam = {
+      ...groupTeam(),
+      rooms: [
+        { id: 'r1', name: 'Room1', named: true, notice: 'n1', members: ['b1'], admin: 'b1', mode: 'admin' },
+        { id: 'r2', name: 'Room2', named: true, notice: 'n2', members: ['b1'], admin: 'b1', mode: 'admin' },
+      ],
+    }
+    const harness = createHarness(twoRoomsTeam, (name, body) => {
+      calls.push({ name, body })
+      if (name === 'delete-room' && body.id === 'r1') return r1DeleteGate.promise
+      return Promise.resolve({})
+    })
+    let tree = harness.render('GroupSettings', { route: { params: { roomId: 'r1' } }, navigation: nav.navigation })
+    const deleteRow = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete group'))
+    assert.ok(deleteRow)
+    deleteRow.props.onPress()
+
+    // Switch GroupSettings in place to r2 while r1 delete is in flight.
+    tree = harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
+    findInputByPlaceholder(tree, 'Name after members').props.onChangeText('Room2 Updated')
+    findInputByPlaceholder(tree, 'Name after members').props.onBlur()
+    await flushMicrotasks()
+
+    const r2Write = calls.find(c => c.name === 'update-room' && c.body.id === 'r2')
+    assert.ok(r2Write, 'r2 save must not be blocked by r1 delete')
+    assert.deepEqual(JSON.parse(JSON.stringify(r2Write.body)), { id: 'r2', name: 'Room2 Updated' })
+
+    r1DeleteGate.resolve({})
+    await flushMicrotasks()
+    harness.unmount()
+  }
+})
+
+test('unfocused POP_TO replay is invalidated if focus or route state changes while flushing, but still replays when unchanged', async () => {
+  // 1. Intervening focus -> blur transition (e.g. user leaves Folder, returns to BotEdit, opens Settings) invalidates stale POP_TO.
+  {
+    const saveGate = deferred<unknown>()
+    const nav = createNavigation()
+    nav.setRoutes(['Chat-1', 'BotEdit-1', 'Folder-1'])
+    nav.setFocused(false)
+    const harness = createHarness(botTeam(), () => saveGate.promise)
+    const props = { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+    const res = nav.navigation.popToChat()
+    assert.equal(res.prevented, true)
+
+    // While flush is in flight, user returns to BotEdit and opens Settings.
+    nav.setRoutes(['Chat-1', 'BotEdit-1'])
+    nav.setFocused(true)
+    nav.setRoutes(['Chat-1', 'BotEdit-1', 'Settings-1'])
+    nav.setFocused(false)
+
+    saveGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 0, 'stale POP_TO must not replay after intervening navigation')
+    assert.equal(nav.isRemoved(), false)
+    harness.unmount()
+  }
+
+  // 2. Intervening route push on top of Folder (BotEdit stays unfocused) also invalidates stale POP_TO.
+  {
+    const saveGate = deferred<unknown>()
+    const nav = createNavigation()
+    nav.setRoutes(['Chat-1', 'BotEdit-1', 'Folder-1'])
+    nav.setFocused(false)
+    const harness = createHarness(botTeam(), () => saveGate.promise)
+    const props = { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+    const res = nav.navigation.popToChat()
+    assert.equal(res.prevented, true)
+
+    // Route state changes while BotEdit stays unfocused.
+    nav.setRoutes(['Chat-1', 'BotEdit-1', 'Folder-1', 'Settings-1'])
+
+    saveGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 0, 'stale POP_TO must not replay after route state changed')
+    assert.equal(nav.isRemoved(), false)
+    harness.unmount()
+  }
+
+  // 3. No navigation transition while flushing -> unfocused POP_TO still replays normally.
+  {
+    const saveGate = deferred<unknown>()
+    const nav = createNavigation()
+    nav.setRoutes(['Chat-1', 'BotEdit-1', 'Folder-1'])
+    nav.setFocused(false)
+    const harness = createHarness(botTeam(), () => saveGate.promise)
+    const props = { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+    const res = nav.navigation.popToChat()
+    assert.equal(res.prevented, true)
+
+    saveGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 1, 'unfocused POP_TO replays when navigation state did not change')
+    assert.equal(nav.isRemoved(), true)
     harness.unmount()
   }
 })

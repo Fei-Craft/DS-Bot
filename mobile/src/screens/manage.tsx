@@ -85,6 +85,8 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   const flushingRef = useRef<{
     action: unknown
     wasFocused: boolean
+    navGen: number
+    navState: string | null
   } | null>(null)
   const bypassRef = useRef(false)
 
@@ -175,14 +177,26 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     const addListener = navigation?.addListener
     if (typeof addListener !== 'function') return
     let active = true
+    let navGen = 0
+    const bumpNavGen = () => { navGen += 1 }
+    const unsubFocus = addListener('focus', bumpNavGen)
+    const unsubBlur = addListener('blur', bumpNavGen)
+    const unsubState = addListener('state', bumpNavGen)
+    const stateSignature = () => {
+      const navState = typeof navigation?.getState === 'function' ? navigation.getState() : undefined
+      if (!navState || !Array.isArray(navState.routes)) return null
+      return `${navState.index ?? ''}:${navState.routes.map((r: { key?: string }) => r?.key ?? '').join(',')}`
+    }
     const entries = entriesRef.current!
     const isFocused = () => typeof navigation?.isFocused !== 'function' || navigation.isFocused()
-    const dispatchLeave = (action: unknown, wasFocused: boolean) => {
-      // Do not replay a stale leave action (GO_BACK, POP, or POP_TO) if this screen
-      // lost focus while flushing (e.g. user pushed Settings or Folder), and never
-      // replay a back action while unfocused.
-      if (!isFocused() && (wasFocused || isBackAction(action))) return
-      leave(() => navigation.dispatch(action))
+    const dispatchLeave = (state: { action: unknown; wasFocused: boolean; navGen: number; navState: string | null }) => {
+      // Do not replay a stale leave action (GO_BACK, POP, or POP_TO) if any navigation
+      // transition happened while flushing (focus/blur/state change), or if a back action
+      // would fire while unfocused.
+      if (state.navGen !== navGen) return
+      if (state.navState !== null && stateSignature() !== state.navState) return
+      if (!isFocused() && (state.wasFocused || isBackAction(state.action))) return
+      leave(() => navigation.dispatch(state.action))
     }
     const unsubscribe = addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
@@ -192,12 +206,14 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         event.preventDefault()
         flushingRef.current.action = event.data.action
         flushingRef.current.wasFocused = isFocused()
+        flushingRef.current.navGen = navGen
+        flushingRef.current.navState = stateSignature()
         return
       }
       const toFlush = dirty.filter(entry => !entry.canLeave())
       if (toFlush.length === 0) return
       event.preventDefault()
-      const state = { action: event.data.action, wasFocused: isFocused() }
+      const state = { action: event.data.action, wasFocused: isFocused(), navGen, navState: stateSignature() }
       flushingRef.current = state
       syncPreventRemove()
       void Promise.all(toFlush.map(entry => entry.flush())).then(results => {
@@ -206,7 +222,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         syncPreventRemove()
         const remaining = [...entries].filter(entry => entry.isDirty())
         if (results.every(Boolean) && remaining.every(entry => entry.canLeave())) {
-          dispatchLeave(state.action, state.wasFocused)
+          dispatchLeave(state)
         }
       })
     })
@@ -214,6 +230,9 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
       active = false
       flushingRef.current = null
       unsubscribe?.()
+      unsubFocus?.()
+      unsubBlur?.()
+      unsubState?.()
     }
   }, [navigation, entityKey])
 
@@ -253,9 +272,15 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
       const preserveError = keepError && lastFail.current?.fromField === false
       if (!preserveError && (failGen.current === startFailGen || supersededSameWrite)) {
         if (!hasFailedFields?.()) setError(null)
-        else if (fromField && lastFail.current?.fromField) {
+        else if (lastFail.current?.fromField === fromField) {
           const remaining = failedFieldError?.()
-          if (remaining !== null && remaining !== undefined) setError(remaining)
+          if (remaining !== null && remaining !== undefined) {
+            setError(remaining)
+            lastFail.current = { gen: lastFail.current.gen, keys: '', fromField: true }
+          } else if (!fromField) {
+            setError(null)
+            lastFail.current = null
+          }
         }
       }
       if (here.current) done?.(value)
@@ -539,13 +564,24 @@ export function BotEdit({ route, navigation }: any) {
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
   // What is still being typed goes with the Bot, not after it.
-  const deleting = useRef(false)
+  const deletingId = useRef<string | null>(null)
+  const entityIdRef = useRef(bot?.id ?? '')
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
   const confirmedDutyOn = useRef(false)
   const dutyToggleGen = useRef(0)
   const dutyToggleConfirmedGen = useRef(0)
-  const dutyTogglePending = useRef<Set<Promise<boolean>>>(new Set())
+  const dutyTogglePending = useRef<Set<Promise<'ok' | 'canceled' | 'failed' | 'skipped'>>>(new Set())
+  const nextBotId = bot?.id ?? ''
+  if (entityIdRef.current !== nextBotId) {
+    entityIdRef.current = nextBotId
+    const on = bot?.duty?.on === true
+    dutyOn.current = on
+    confirmedDutyOn.current = on
+    dutyToggleGen.current = 0
+    dutyToggleConfirmedGen.current = 0
+    dutyTogglePending.current = new Set()
+  }
   // Deleted elsewhere, or the phone turned to another computer: the fields leave with it
   // and have nothing left to save to.
   const gone = useRef(false)
@@ -561,12 +597,18 @@ export function BotEdit({ route, navigation }: any) {
     confirmedDutyOn.current = on
   }
   const save = async (patch: Record<string, unknown>) => {
-    if (deleting.current || gone.current) return false
+    if (deletingId.current === bot.id || gone.current) return false
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     return await run('update-bot', { id: bot.id, ...patch })
   }
+  const saveDutyToggle = async (on: boolean): Promise<'ok' | 'canceled' | 'failed' | 'skipped'> => {
+    if (deletingId.current === bot.id || gone.current) return 'skipped'
+    if (readOnlyNow.current) { fail(t('Opened in another window')); return 'failed' }
+    const result = await submit('update-bot', { id: bot.id, duty: { on } })
+    return result === true ? 'ok' : result === 'canceled' ? 'canceled' : 'failed'
+  }
   const saveField = async (patch: Record<string, unknown>, keepError = false) => {
-    if (deleting.current || gone.current) return 'skipped' as const
+    if (deletingId.current === bot.id || gone.current) return 'skipped' as const
     if (readOnlyNow.current) {
       const reason = t('Opened in another window')
       fail(reason, true)
@@ -575,9 +617,12 @@ export function BotEdit({ route, navigation }: any) {
     return await submit('update-bot', { id: bot.id, ...patch }, undefined, true, keepError)
   }
   const remove = () => {
-    if (readOnlyNow.current || deleting.current || gone.current) return
-    deleting.current = true
-    void once('delete-bot', { id: bot.id }, () => leave(() => openChat(navigation))).then(done => { deleting.current = done })
+    if (readOnlyNow.current || deletingId.current === bot.id || gone.current) return
+    const forBotId = bot.id
+    deletingId.current = forBotId
+    void once('delete-bot', { id: forBotId }, () => leave(() => openChat(navigation))).then(done => {
+      if (!done && deletingId.current === forBotId) deletingId.current = null
+    })
   }
   const upload = async () => {
     setPhotoError('')
@@ -621,10 +666,12 @@ export function BotEdit({ route, navigation }: any) {
         <Section>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => {
             const gen = ++dutyToggleGen.current
+            const forBotId = bot.id
             dutyOn.current = on
-            let pending!: Promise<boolean>
-            pending = save({ duty: { on } }).then(ok => {
-              if (ok && gen > dutyToggleConfirmedGen.current) {
+            let pending!: Promise<'ok' | 'canceled' | 'failed' | 'skipped'>
+            pending = saveDutyToggle(on).then(status => {
+              if (entityIdRef.current !== forBotId) return status
+              if (status === 'ok' && gen > dutyToggleConfirmedGen.current) {
                 dutyToggleConfirmedGen.current = gen
                 confirmedDutyOn.current = on
               }
@@ -632,17 +679,24 @@ export function BotEdit({ route, navigation }: any) {
               if (dutyTogglePending.current.size === 0) {
                 dutyOn.current = confirmedDutyOn.current
               }
-              return ok
+              return status
             })
             dutyTogglePending.current.add(pending)
           }} />
           {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={async text => {
-            let toggleOk = true
+            const forBotId = bot.id
+            let toggleFailed = false
+            let toggleCanceled = false
             while (dutyTogglePending.current.size > 0) {
               const results = await Promise.all([...dutyTogglePending.current])
-              if (results.some(ok => !ok)) toggleOk = false
+              if (entityIdRef.current !== forBotId) return 'skipped' as const
+              if (results.some(status => status === 'canceled')) toggleCanceled = true
+              if (results.some(status => status === 'failed')) toggleFailed = true
             }
-            return await saveField({ duty: { text, on: dutyOn.current } }, !toggleOk || !dutyOn.current)
+            if (deletingId.current === forBotId || gone.current) return 'skipped' as const
+            if (toggleCanceled) return 'canceled' as const
+            if (toggleFailed && !dutyOn.current) return false
+            return await saveField({ duty: { text, on: dutyOn.current } }, toggleFailed || !dutyOn.current)
           }} /> : null}
         </Section>
         <Section>
@@ -804,7 +858,7 @@ export function GroupSettings({ route, navigation }: any) {
   // those check the latest state when they finish, not the one they opened with.
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
-  const deleting = useRef(false)
+  const deletingId = useRef<string | null>(null)
   const gone = useRef(false)
   gone.current = room === undefined
   if (room === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
@@ -821,12 +875,12 @@ export function GroupSettings({ route, navigation }: any) {
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
   const update = async (patch: Record<string, unknown>) => {
-    if (deleting.current || gone.current) return false
+    if (deletingId.current === room.id || gone.current) return false
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     return await run('update-room', { id: room.id, ...patch })
   }
   const updateField = async (patch: Record<string, unknown>) => {
-    if (deleting.current || gone.current) return 'skipped' as const
+    if (deletingId.current === room.id || gone.current) return 'skipped' as const
     if (readOnlyNow.current) {
       const reason = t('Opened in another window')
       fail(reason, true)
@@ -835,9 +889,12 @@ export function GroupSettings({ route, navigation }: any) {
     return await submit('update-room', { id: room.id, ...patch }, undefined, true)
   }
   const remove = () => {
-    if (readOnlyNow.current || deleting.current || gone.current) return
-    deleting.current = true
-    void once('delete-room', { id: room.id }, () => leave(() => openChat(navigation))).then(done => { deleting.current = done })
+    if (readOnlyNow.current || deletingId.current === room.id || gone.current) return
+    const forRoomId = room.id
+    deletingId.current = forRoomId
+    void once('delete-room', { id: forRoomId }, () => leave(() => openChat(navigation))).then(done => {
+      if (!done && deletingId.current === forRoomId) deletingId.current = null
+    })
   }
   const setPermission = (permission: string | null) => {
     if (!readOnlyNow.current) pickPreset(permission, () => update({ permission }))
