@@ -23,11 +23,7 @@
     }
   },
   "curves": {
-    "app/ui/src/app.css": {
-      "cubic-bezier(.2,0,0,1)": 2
-    },
     "app/ui/src/message-parity.css": {
-      "cubic-bezier(.22,1,.36,1)": 1,
       "cubic-bezier(.4,0,1,1)": 1
     }
   },

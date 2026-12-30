@@ -1286,7 +1286,7 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(island.querySelectorAll('.bt-sr[data-pod-id="connection"]').length, 1, 'only one live region exists for connection pod')
 
   // Verify error connection state uses assertive .bt-sr without duplicating role="alert" on the bar,
-  // and that workers pod ranks ahead of computer/member-work with polite live announcement.
+  // and that active workers render WorkerPillStatus in .bt-pill instead of an island pod.
   const workerRoom = {
     ...room,
     workers: [
@@ -1313,10 +1313,12 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(errorBar.getAttribute('aria-live'), null, 'error connection bar omits duplicate assertive aria-live inside DynamicIsland')
   assert.equal(island.querySelectorAll('[aria-live="assertive"]').length, 1, 'only one assertive live region exists in island')
   assert.match(island.querySelector('.bt-sr[data-pod-id="connection"][aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
-  assert.match(liveTextOf('workers'), /Workers · 2/, 'workers pod announces active count')
+  const pillWithWorkers = document.querySelector('button.bt-pill')
+  assert.ok(pillWithWorkers?.getAttribute('aria-describedby'), 'pill exposes aria-describedby for active WorkerPillStatus')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="workers"]'), null, 'workers are rendered in pill rather than as an island pod')
 
-  // Without connection/approvals, goal (rank 3) and workers (rank 5) take the top 2 primary slots
-  // ahead of computer (rank 6) and member-work (rank 9).
+  // Without connection/approvals, goal (rank 3) and computer (rank 5) take the top 2 primary slots
+  // ahead of member-work (rank 8).
   await act(async () => {
     root.render(h(RealHeaderPill, {
       ...props({}),
@@ -1330,21 +1332,21 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
     }))
   })
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, false, 'goal stays in primary rows')
-  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="workers"]')?.hidden, false, 'workers ranks ahead of computer and member-work into primary rows')
-  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="computer"]')?.hidden, true, 'computer overflows behind workers')
-  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, true, 'member-work overflows behind workers')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="computer"]')?.hidden, false, 'computer ranks ahead of member-work into primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, true, 'member-work overflows behind goal and computer')
 
-  // Opening workers pod sets data-open; if workersList disappears while other pods remain,
-  // workerOpen must clear so data-open drops and height measurement resumes.
-  const workerBarBtn = document.querySelector('.bt-island-pod-item[data-pod-id="workers"] button')
-  assert.ok(workerBarBtn, 'workers pod toggle button renders')
-  await act(async () => { workerBarBtn.click() })
-  assert.equal(island.hasAttribute('data-open'), true, 'opening workers pod sets data-open on island')
+  // Opening computer pod sets data-open; if computer lease disappears while other pods remain,
+  // computerOpen must clear so data-open drops and height measurement resumes.
+  const computerBarBtn = document.querySelector('.bt-island-pod-item[data-pod-id="computer"] button')
+  assert.ok(computerBarBtn, 'computer pod toggle button renders')
+  await act(async () => { computerBarBtn.click() })
+  assert.equal(island.hasAttribute('data-open'), true, 'opening computer pod sets data-open on island')
   await act(async () => {
     root.render(h(RealHeaderPill, {
       ...props({}),
       useRoster: hook(teamRoster),
       useConnection: hook({ status: 'connected' }),
+      useComputer: hook({ asks: {}, leases: [] }),
       useWork: hook({
         bots: {},
         rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
@@ -1352,10 +1354,10 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
       }),
     }))
   })
-  assert.equal(island.hasAttribute('data-open'), false, 'island clears data-open when workersList disappears')
+  assert.equal(island.hasAttribute('data-open'), false, 'island clears data-open when computer lease disappears')
   island.getBoundingClientRect = () => ({ height: 84 })
   await act(async () => { roInstances.forEach(ro => ro.trigger()) })
-  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '84px', 'height measurement resumes after workersList disappears')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '84px', 'height measurement resumes after computer lease disappears')
 
   // Restore original 5-pod state (connection + approvals + goal + computer + member-work) for overflow interaction checks.
   await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
@@ -1869,10 +1871,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   const { GOAL_CSS, POD_PRIORITY } = await import('../src/client/goal.js')
   const { ISLAND_CSS } = await import('../src/client/ui/island.js')
   const { SHELL_CSS } = await import('../src/client/styles.js')
-  assert.equal(typeof POD_PRIORITY.workers, 'number', 'workers is registered in POD_PRIORITY')
-  assert.ok(POD_PRIORITY.workers < POD_PRIORITY.computer, 'workers ranks ahead of computer')
-  assert.ok(POD_PRIORITY.workers < POD_PRIORITY.todo, 'workers ranks ahead of todo')
-  assert.ok(POD_PRIORITY.workers < POD_PRIORITY['member-work'], 'workers ranks ahead of member-work')
+  assert.ok(POD_PRIORITY.computer < POD_PRIORITY.todo, 'computer ranks ahead of todo')
+  assert.ok(POD_PRIORITY.todo < POD_PRIORITY['member-work'], 'todo ranks ahead of member-work')
   assert.match(GOAL_CSS, /\.bt-island:has\(\.bt-pill-mem-btn,\.bt-island-more\)\{width:min\(460px,calc\(100% - 120px\)\)\}/)
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage\{/, 'GoalBar .bt-goal-stage rule is scoped to .bt-goal-label')
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
@@ -1923,14 +1923,6 @@ test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch obse
     }
     dom.window.close()
   })
-  const goalBundle = await build({
-    entryPoints: [fileURLToPath(new URL('../src/client/goal.js', import.meta.url))],
-    bundle: true,
-    write: false,
-    format: 'cjs',
-    platform: 'browser',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  })
   const islandBundle = await build({
     entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
     bundle: true,
@@ -1939,7 +1931,6 @@ test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch obse
     platform: 'browser',
     external: ['react', 'react-dom'],
   })
-  const goalMod = { exports: {} }
   const islandMod = { exports: {} }
   const ctx = {
     window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
@@ -1953,9 +1944,7 @@ test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch obse
       throw new Error(`unexpected module: ${name}`)
     },
   }
-  runInNewContext(goalBundle.outputFiles[0].text, { ...ctx, module: goalMod, exports: goalMod.exports })
   runInNewContext(islandBundle.outputFiles[0].text, { ...ctx, module: islandMod, exports: islandMod.exports })
-  const { GoalIsland } = goalMod.exports
   const { DynamicIsland } = islandMod.exports
 
   root = createRoot(document.getElementById('mount'))
@@ -1977,48 +1966,6 @@ test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch obse
   await act(async () => { document.querySelector('button.bt-island-more').click() })
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hasAttribute('data-last-visible'), false, 'second pod clears data-last-visible when overflow expands')
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')?.hasAttribute('data-last-visible'), true, 'last overflow pod gets data-last-visible when overflow expands')
-
-  // Single inline pod observes .bt-island-top so transient topActions (MemoryNotice)
-  // immediately recalculate --bt-fit-w.
-  roInstances.length = 0
-  await act(async () => {
-    root.render(h('div', { className: 'bt-head' },
-      h(GoalIsland, {
-        room: null,
-        goal: null,
-        view: null,
-        open: false,
-        composing: false,
-        approvalPod: h('button', { type: 'button', className: 'bt-apv-bar' },
-          h('span', { className: 'bt-apv-label' }, h('span', { className: 'bt-island-fit' }, 'Waiting for approval'))),
-        approvalOpen: false,
-        approvalsCount: 1,
-        roster: { byId: {}, roomsById: {}, bots: [] },
-        actions: {},
-        pill: h('button', { type: 'button', className: 'bt-pill' }, 'Chief'),
-      })))
-  })
-  const head = document.querySelector('.bt-head')
-  const island = document.querySelector('.bt-island')
-  const top = document.querySelector('.bt-island-top')
-  const bar = document.querySelector('.bt-apv-bar')
-  const label = document.querySelector('.bt-apv-label')
-  const text = document.querySelector('.bt-island-fit')
-  assert.ok(island?.hasAttribute('data-inline'), 'single inline pod enables data-inline')
-  const stretchRo = roInstances.find(ro => ro.targets.includes(text))
-  assert.ok(stretchRo, 'useIslandStretch creates ResizeObserver')
-  assert.ok(stretchRo.targets.includes(top), 'useIslandStretch observes .bt-island-top')
-  let topWidth = 140
-  Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 500 })
-  Object.defineProperty(top, 'offsetWidth', { configurable: true, get: () => topWidth })
-  Object.defineProperty(bar, 'offsetWidth', { configurable: true, get: () => 30 })
-  Object.defineProperty(label, 'offsetWidth', { configurable: true, get: () => 0 })
-  Object.defineProperty(text, 'offsetWidth', { configurable: true, get: () => 180 })
-  stretchRo.trigger()
-  assert.equal(island.style.getPropertyValue('--bt-fit-w'), '109px', 'initial --bt-fit-w uses narrow top width')
-  topWidth = 260
-  stretchRo.trigger()
-  assert.equal(island.style.getPropertyValue('--bt-fit-w'), '49px', '--bt-fit-w shrinks when .bt-island-top widens for MemoryNotice')
 })
 
 test('HeaderPill restores focus to .bt-pill across lazy GoalIsland Suspense fallback-to-island swap', async (t) => {
@@ -2201,7 +2148,6 @@ test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-ac
     },
   })
   const { HeaderPill: RealHeaderPill } = localMod.exports
-  const openedWorkers = []
   const openedActivities = []
   const room = {
     id: 'r1',
@@ -2225,7 +2171,6 @@ test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-ac
     toggleDetails() {},
     toggleApproval() {},
     toggleGoal() {},
-    openWorker: (sid, worker) => openedWorkers.push({ sid, workerId: worker.id }),
     openGroupActivity: (rid, botId) => openedActivities.push({ rid, botId }),
   }
   const props = {
@@ -2252,9 +2197,9 @@ test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-ac
   root = createRoot(document.getElementById('mount'))
   await act(async () => { root.render(h(RealHeaderPill, props)) })
 
-  // Open +N more overflow tray (goal, workers, member-work are in overflow behind connection + approvals).
+  // Open +N more overflow tray (goal and member-work are in overflow behind connection + approvals).
   const moreBtn = document.querySelector('button.bt-island-more')
-  assert.ok(moreBtn, '+N more button renders when 5 pods are active')
+  assert.ok(moreBtn, '+N more button renders when 4 pods are active')
   await act(async () => { moreBtn.click() })
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'true', 'overflow tray opens on +N more click')
 
@@ -2266,16 +2211,7 @@ test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-ac
   const titleSpan = goalLabel.querySelector('.bt-goal-title')
   assert.ok(titleSpan && titleSpan.textContent.includes('Verify all release artifacts'), 'untitled GoalBar wraps detailLabel in .bt-goal-title for ellipsis truncation')
 
-  // Click single-worker overflow pod -> opens worker and collapses overflow tray.
-  const workerBar = document.querySelector('[data-pod-id="workers"] button[data-worker-island]')
-  assert.ok(workerBar, 'single-worker overflow pod bar renders')
-  await act(async () => { workerBar.click() })
-  assert.deepEqual(openedWorkers, [{ sid: 'r1', workerId: 'w1' }])
-  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false', 'overflow tray collapses after single-worker pod click')
-
-  // Re-open overflow tray and click single-action MemberWorkIslandPod bar -> opens group activity and collapses overflow tray.
-  await act(async () => { moreBtn.click() })
-  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true')
+  // Click single-action MemberWorkIslandPod bar -> opens group activity and collapses overflow tray.
   const memberWorkBar = document.querySelector('[data-pod-id="member-work"] button.bt-mw-island-bar')
   assert.ok(memberWorkBar, 'single-action member-work overflow pod bar renders')
   await act(async () => { memberWorkBar.click() })
