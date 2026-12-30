@@ -55,6 +55,7 @@ export class CdpPage extends EventEmitter {
   #agentCreated = false
   #lastUrl = 'about:blank'
   #lastOpenerId = null
+  #canAccessOpener = true
   #lastNavServerAddr = null
   #requests = new Map() // requestId -> entry
   #framesById = new Map()
@@ -71,11 +72,13 @@ export class CdpPage extends EventEmitter {
     const rec = context.gateway.getPageRecord(targetId)
     if (rec?.url) this.#lastUrl = rec.url
     if (rec?.openerId) this.#lastOpenerId = rec.openerId
+    if (rec && rec.canAccessOpener === false) this.#canAccessOpener = false
   }
 
-  _rememberMeta({ url, openerId } = {}) {
+  _rememberMeta({ url, openerId, canAccessOpener } = {}) {
     if (typeof url === 'string' && url) this.#lastUrl = url
     if (openerId) this.#lastOpenerId = openerId
+    if (typeof canAccessOpener === 'boolean') this.#canAccessOpener = canAccessOpener
   }
 
   get isNativeCdp() { return true }
@@ -102,7 +105,9 @@ export class CdpPage extends EventEmitter {
   }
 
   async opener() {
-    const liveOpener = this.#context.gateway.getPageRecord(this.#targetId)?.openerId
+    const rec = this.#context.gateway.getPageRecord(this.#targetId)
+    if (rec?.canAccessOpener === false || (!rec && this.#canAccessOpener === false)) return null
+    const liveOpener = rec?.openerId
     if (liveOpener) this.#lastOpenerId = liveOpener
     const openerId = liveOpener ?? this.#lastOpenerId
     return openerId ? (this.#context.pageByTargetId(openerId) ?? null) : null
@@ -1125,7 +1130,11 @@ export class CdpContext extends EventEmitter {
 
     gw.on('targetInfoChanged', (info) => {
       if (info?.targetId) {
-        lookupPage(info.targetId)?._rememberMeta({ url: info.url, openerId: info.openerId })
+        lookupPage(info.targetId)?._rememberMeta({
+          url: info.url,
+          openerId: info.openerId,
+          ...(typeof info.canAccessOpener === 'boolean' ? { canAccessOpener: info.canAccessOpener } : {}),
+        })
       }
       if (info?.targetId && info.url && this.#pendingPopups.has(info.targetId)) {
         promotePendingPopup(info.targetId, info.url)

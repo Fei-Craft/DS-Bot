@@ -313,6 +313,7 @@ export class CdpGateway extends EventEmitter {
         isErrorPage: String(targetInfo.url ?? '').startsWith('chrome-error://'),
         title: targetInfo.title || '',
         openerId: targetInfo.openerId ?? null,
+        canAccessOpener: targetInfo.canAccessOpener !== false,
         mainFrameId: null,
         frames: new Map(),
         childSessions: new Map(),
@@ -563,7 +564,7 @@ export class CdpGateway extends EventEmitter {
         const record = this.#pageSessions.get(resolvedTargetId)
         if (record && record.sessionId === resolvedSessionId) {
           const staleSessionId = record.sessionId
-          const meta = { url: record.url, title: record.title, openerId: record.openerId }
+          const meta = { url: record.url, title: record.title, openerId: record.openerId, canAccessOpener: record.canAccessOpener }
           this.#cleanupTarget(resolvedTargetId)
           await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
             timeoutMs: SESSION_SETUP_WAIT_MS,
@@ -672,6 +673,7 @@ export class CdpGateway extends EventEmitter {
     const cached = this.#isolatedWorlds.get(cacheKey)
     if (cached !== undefined) return { executionContextId: cached, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
 
+    const targetedRoot = effectiveSession === record.sessionId
     const res = await this.send('Page.createIsolatedWorld', {
       frameId: effectiveFrameId,
       worldName: '__dsb_iso',
@@ -681,8 +683,14 @@ export class CdpGateway extends EventEmitter {
     if (!Number.isInteger(executionContextId)) {
       throw new BrowserEngineError(BROWSER_ERROR_CODES.TARGET_CLOSED, 'Page.createIsolatedWorld did not return executionContextId.', { retryability: 'transient' })
     }
-    this.#isolatedWorlds.set(cacheKey, executionContextId)
-    return { executionContextId, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
+    const liveRecord = targetedRoot ? this.#pageSessions.get(targetId) : null
+    const liveSession = liveRecord?.sessionId ?? effectiveSession
+    const liveLoaderId = liveRecord
+      ? (liveRecord.frames.get(effectiveFrameId)?.loaderId ?? loaderId)
+      : loaderId
+    const liveCacheKey = `${liveSession}:${effectiveFrameId}:${liveLoaderId}`
+    this.#isolatedWorlds.set(liveCacheKey, executionContextId)
+    return { executionContextId, sessionId: liveSession, frameId: effectiveFrameId, cacheKey: liveCacheKey }
   }
 
   invalidateIsolatedWorld(cacheKey) {
@@ -998,6 +1006,7 @@ export class CdpGateway extends EventEmitter {
             record.url = info.url
           }
           if (typeof info.title === 'string') record.title = info.title
+          if (typeof info.canAccessOpener === 'boolean') record.canAccessOpener = info.canAccessOpener
         }
         this.emit('targetInfoChanged', info)
       }
@@ -1239,6 +1248,7 @@ export class CdpGateway extends EventEmitter {
             isErrorPage: String(info.url ?? '').startsWith('chrome-error://'),
             title: info.title || '',
             openerId: info.openerId ?? null,
+            canAccessOpener: info.canAccessOpener !== false,
             mainFrameId: null,
             frames: new Map(),
             childSessions: new Map(),

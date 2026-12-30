@@ -927,6 +927,15 @@ export class BotViews {
     const liveContents = this.#liveContents(entry)
     const wasFocused = liveContents !== null
       && (typeof liveContents.isFocused === 'function' ? liveContents.isFocused() : wasVisible)
+    // Abort any in-flight CDP commands across all connected clients BEFORE removing session
+    // routes so closing/destroying a hung tab unblocks drain() immediately instead of waiting
+    // for #cdpCommandTimeoutMs (20s).
+    for (const client of this.#clients.get(botId) ?? []) {
+      client.abortEntrySessions?.(entry, 'Browser tab is closed')
+    }
+    for (const client of this.#drainingClients.get(botId) ?? []) {
+      client.abortEntrySessions?.(entry, 'Browser tab is closed')
+    }
     // Detach child CDP sessions leaves-first before detaching root session, and remove all
     // entry routes from every client's sessions Map so no stale route leaks on self-close.
     for (const [socket, sessionMap] of [...entry.sessionMaps]) {
@@ -2096,6 +2105,14 @@ export class BotViews {
         try { fn(err) } catch {}
       }
     }
+    const abortEntrySessions = (entry, reason = 'Browser tab is closed') => {
+      for (const [sessionId, route] of [...sessions]) {
+        if (route.entry === entry) abortSessionCommands(sessionId, reason)
+      }
+      const rootSid = entry.sessions.get(socket)
+      if (rootSid) abortSessionCommands(rootSid, reason)
+    }
+    clientState.abortEntrySessions = abortEntrySessions
     const dropEntrySessions = (entry, { releaseDebugger = true } = {}) => {
       const had = entry.sessions.delete(socket)
       if (had) entry.lastAttachedAt = Date.now()
@@ -2365,6 +2382,13 @@ export class BotViews {
       try {
         while (pending.length > 0 && isActive()) {
           const item = pending.shift()
+          if (item.sessionId) {
+            const activeQ = sessionQueues.get(item.sessionId)
+            if (activeQ?.donePromise) {
+              try { await activeQ.donePromise } catch {}
+              if (!isActive()) break
+            }
+          }
           activeDrainSessionId = item.sessionId
           try { await handleMessage(item.raw) } catch {} finally {
             activeDrainSessionId = null
@@ -2378,13 +2402,13 @@ export class BotViews {
     const enqueueSession = (sid, raw) => {
       let q = sessionQueues.get(sid)
       if (!q) {
-        q = { items: [], draining: false }
+        q = { items: [], draining: false, donePromise: null }
         sessionQueues.set(sid, q)
       }
       q.items.push(raw)
       if (q.draining) return
       q.draining = true
-      void (async () => {
+      q.donePromise = (async () => {
         try {
           while (q.items.length > 0 && isActive() && sessions.has(sid)) {
             const nextRaw = q.items.shift()
@@ -2392,6 +2416,7 @@ export class BotViews {
           }
         } finally {
           q.draining = false
+          q.donePromise = null
           if (q.items.length === 0 && sessionQueues.get(sid) === q) sessionQueues.delete(sid)
         }
       })()
@@ -2412,8 +2437,10 @@ export class BotViews {
         return
       }
       // Isolate healthy tabs from another tab's hung root command while preserving strict per-tab FIFO
-      // and keeping browser-level Target.attachToTarget/Target.createTarget behind drain().
-      if (parsedSessionId && sessions.has(parsedSessionId)
+      // (never route a session onto sessionQueues if an earlier command for the same session is still
+      // queued in pending[]) and keeping browser-level Target.attachToTarget/Target.createTarget behind drain().
+      const hasPendingForSession = parsedSessionId !== null && pending.some(item => item.sessionId === parsedSessionId)
+      if (parsedSessionId && sessions.has(parsedSessionId) && !hasPendingForSession
         && (sessionQueues.has(parsedSessionId) || (draining && activeDrainSessionId !== null && parsedSessionId !== activeDrainSessionId))) {
         enqueueSession(parsedSessionId, raw)
         return
@@ -2427,17 +2454,18 @@ export class BotViews {
   #targetInfo(entry) {
     const contents = this.#liveContents(entry)
     const liveUrl = contents?.getURL() || ''
-    // Keep uncommitted opener-linked popups reporting empty url (matching Chromium CDP)
-    // so CdpContext holds them in pendingPopups until navigation actually commits, while
-    // exposing the requested URL separately via pendingUrl.
-    const uncommittedPopup = Boolean(entry.cdpOpenerId && entry.initialLoading && !liveUrl)
+    // Keep uncommitted popups (both opener-linked and rel="noopener"/target="_blank")
+    // reporting empty url + openerId (matching Chromium CDP) so CdpContext holds them in
+    // pendingPopups and performWrite's targetWatch tracks them until navigation commits,
+    // while exposing canAccessOpener separately so CdpPage.opener() returns null for noopener.
+    const uncommittedPopup = Boolean(entry.openerId && entry.initialLoading && !liveUrl)
     return {
       targetId: entry.tabId, type: 'page', title: contents?.getTitle() || entry.fallbackTitle || '',
       url: uncommittedPopup ? '' : (liveUrl || entry.fallbackUrl || 'about:blank'),
       ...(uncommittedPopup && entry.fallbackUrl ? { pendingUrl: entry.fallbackUrl } : {}),
       attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
       dsbCreatedByBot: Boolean(entry.createdByBot),
-      browserContextId: `bot:${entry.botId}`, ...(entry.cdpOpenerId ? { openerId: entry.cdpOpenerId } : {}),
+      browserContextId: `bot:${entry.botId}`, ...(entry.openerId ? { openerId: entry.openerId } : {}),
     }
   }
 }

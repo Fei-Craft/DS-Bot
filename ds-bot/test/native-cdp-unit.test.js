@@ -4619,3 +4619,99 @@ test('R28 regression: bot-initiated handoff cancels unsolicited downloads, navig
   assert.equal(detachedSids.includes('s-idle-2'), false, 'Caller B stale probe failure must NEVER detach live S2')
   assert.equal(gwIdle.getPageRecord('t-idle')?.sessionId, 's-idle-2')
 })
+
+test('R29 regression: ensureIsolatedWorld returns live sessionId after Page.createIsolatedWorld auto-reattaches, and CdpPage.opener respects canAccessOpener=false while preserving pendingPopup openerId', async () => {
+  // 1. P2 #1: When Page.createIsolatedWorld triggers transparent root auto-reattach (S1 -> S2),
+  // ensureIsolatedWorld must cache & return S2 so evaluateInIsolatedWorld succeeds on first attempt.
+  let attachSeq = 0
+  const evalSessions = []
+  const trIso = new EventEmitter()
+  trIso.closed = false
+  trIso.isSessionFresh = () => true
+  trIso.forgetSession = () => {}
+  trIso.rejectSessionPending = () => {}
+  trIso.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      attachSeq += 1
+      return { sessionId: `s-iso-${attachSeq}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-iso', loaderId: 'L1', url: 'https://r29.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (opts?.sessionId === 's-iso-1') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return { executionContextId: 505 }
+    }
+    if (method === 'Runtime.evaluate') {
+      evalSessions.push(opts?.sessionId)
+      if (opts?.sessionId !== 's-iso-2') throw new Error(`wrong dead session ${opts?.sessionId}`)
+      return { result: { value: 'iso-ok' } }
+    }
+    return {}
+  }
+  const gwIso = new CdpGateway(trIso)
+  await gwIso.attachPage('t-iso', { url: 'https://r29.example/' })
+  const out = await gwIso.evaluateInIsolatedWorld('t-iso', '1 + 1')
+  assert.equal(out, 'iso-ok', 'evaluateInIsolatedWorld must use live reattached session S2')
+  assert.deepEqual(evalSessions, ['s-iso-2'], 'Runtime.evaluate must NOT be sent on dead session S1')
+
+  // 2. P1 #2: noopener popup with openerId + canAccessOpener=false is held pending until commit,
+  // emits popup on opener, and returns null from page.opener().
+  const trOp = new EventEmitter()
+  trOp.closed = false
+  trOp.isSessionFresh = () => true
+  trOp.forgetSession = () => {}
+  trOp.rejectSessionPending = () => {}
+  trOp.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-op-main' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-op-main', loaderId: 'L1', url: 'https://r29.example/' }, childFrames: [] } }
+    return {}
+  }
+  const gwOp = new CdpGateway(trOp)
+  await gwOp.attachPage('t-op-main', { url: 'https://r29.example/' })
+  const ctxOp = createCdpContext({ gateway: gwOp })
+  const mainPage = ctxOp.pageByTargetId('t-op-main') ?? ctxOp.pages()[0]
+  assert.ok(mainPage, 'main page should be registered in CdpContext')
+  const popupsOnMain = []
+  mainPage.on('popup', p => popupsOnMain.push(p))
+  const pendingSeen = []
+  ctxOp.on('pendingPopup', p => pendingSeen.push(p))
+  trOp.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-op-pop',
+      targetInfo: {
+        targetId: 't-op-pop',
+        type: 'page',
+        url: '',
+        pendingUrl: 'https://r29.example/slow-post',
+        openerId: 't-op-main',
+        canAccessOpener: false,
+      },
+      waitingForDebugger: false,
+    },
+  })
+  assert.equal(pendingSeen.length, 1, 'uncommitted noopener popup must be held in pendingPopups')
+  assert.equal(ctxOp.pages().some(p => p.targetId === 't-op-pop'), false, 'uncommitted popup must not surface before commit')
+  // Commit navigation:
+  trOp.emit('event', {
+    method: 'Target.targetInfoChanged',
+    params: {
+      targetInfo: {
+        targetId: 't-op-pop',
+        type: 'page',
+        url: 'https://r29.example/committed',
+        openerId: 't-op-main',
+        canAccessOpener: false,
+      },
+    },
+  })
+  const popPage = ctxOp.pageByTargetId('t-op-pop')
+  assert.ok(popPage, 'committed noopener popup should surface')
+  assert.equal(popupsOnMain.length, 1, 'opener page must still emit popup event for write-safety observation')
+  assert.equal(await popPage.opener(), null, 'noopener popup page.opener() must return null when canAccessOpener === false')
+})

@@ -2751,3 +2751,125 @@ test('R24 regression: hung root tab does not deadlock healthy tabs, Target.close
   manager.place(hiddenTab.tabId, { left: 0, top: 0, width: 400, height: 300 }, true)
   assert.equal(hiddenView.webContents.backgroundThrottling, false, 'shown tab must disable backgroundThrottling')
 })
+
+test('R29 regression: #teardownEntry aborts hung sendCommand immediately, uncommitted noopener popups keep empty url + openerId with canAccessOpener=false, and mixed pending/sessionQueues preserves strict per-tab FIFO', async t => {
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 15_000 })
+  t.after(() => manager.dispose())
+
+  // 1. P1 #1 + Helium P2 #2: Closing a hung tab via close() / webContents destroyed aborts in-flight
+  // sendCommand immediately instead of wedging drain() for cdpCommandTimeoutMs (15s).
+  const tabA = manager.create('a', { url: 'https://a.example/' })
+  const tabB = manager.create('a', { url: 'https://b.example/' })
+  const endpoint = await manager.endpoint('a')
+  const socket = await openSocket(endpoint)
+  t.after(() => socket.close())
+
+  const attA = await request(socket, 1, 'Target.attachToTarget', { targetId: tabA.tabId, flatten: true })
+  const attB = await request(socket, 2, 'Target.attachToTarget', { targetId: tabB.tabId, flatten: true })
+  const sidA = attA.result.sessionId
+  const sidB = attB.result.sessionId
+
+  let hungEntered
+  const hungEnteredP = new Promise(resolve => { hungEntered = resolve })
+  const origSendA = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      hungEntered()
+      return new Promise(() => {})
+    }
+    return origSendA(method, params, childSid)
+  }
+
+  const replies = new Map()
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+    else events.push(msg)
+  })
+
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'hang()' }, sessionId: sidA }))
+  await hungEnteredP
+  socket.send(JSON.stringify({ id: 11, method: 'Target.createTarget', params: { url: 'https://unblocked.example/' } }))
+  const tCloseStart = Date.now()
+  await manager.close('a', tabA.tabId)
+  await waitUntil(() => replies.has(10) && replies.has(11), '#teardownEntry must abort hung sendCommand immediately so queued createTarget completes')
+  assert.ok(Date.now() - tCloseStart < 2_000, 'closing hung tab must unblock drain() immediately, not wait 15s')
+  assert.match(replies.get(10).error?.message ?? '', /closed/i)
+  assert.equal(replies.get(11).error, undefined)
+
+  // 2. P1 #2: Uncommitted rel="noopener" / <a target="_blank"> popup emits empty url, pendingUrl,
+  // openerId (for pendingPopup + targetWatch), and canAccessOpener: false.
+  await request(socket, 12, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+  const openerContents = views[1].webContents
+  const popupDecision = openerContents.windowOpenHandler({
+    url: 'https://slow-post.example/order',
+    features: 'noopener',
+    disposition: 'foreground-tab',
+  })
+  assert.equal(popupDecision.action, 'allow')
+  const precreated = new views[1].webContents.constructor()
+  precreated.url = ''
+  precreated.opener = null
+  const popupWc = popupDecision.createWindow({ webContents: precreated })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const noopenerAttached = events.find(e => e.method === 'Target.attachedToTarget' && e.params?.targetInfo?.pendingUrl === 'https://slow-post.example/order')
+  assert.ok(noopenerAttached, 'uncommitted noopener popup must emit Target.attachedToTarget with pendingUrl')
+  assert.equal(noopenerAttached.params.targetInfo.url, '', 'uncommitted noopener popup must keep url empty before commit')
+  assert.equal(noopenerAttached.params.targetInfo.openerId, tabB.tabId, 'uncommitted noopener popup must carry openerId')
+  assert.equal(noopenerAttached.params.targetInfo.canAccessOpener, false, 'noopener popup must advertise canAccessOpener: false')
+  popupWc.url = 'https://slow-post.example/done'
+  popupWc.emit('did-navigate')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const committedEvt = events.find(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://slow-post.example/done')
+  assert.ok(committedEvt, 'noopener popup commit must broadcast Target.targetInfoChanged')
+
+  // 3. P1 #3: Browser-level M0 followed by burst [M1(tabC), M2(tabB)] then follow-up M3(tabB)
+  // while M1(tabC) is active in drain() MUST execute M2(tabB) strictly BEFORE M3(tabB).
+  const tabCId = replies.get(11).result.targetId
+  const attC = await request(socket, 20, 'Target.attachToTarget', { targetId: tabCId, flatten: true })
+  const sidC = attC.result.sessionId
+  const viewC = views.find(v => v.webContents.loadedUrls.includes('https://unblocked.example/'))
+  const viewB = views[1]
+
+  let releaseC
+  let cEntered
+  const cEnteredP = new Promise(resolve => { cEntered = resolve })
+  const origSendC = viewC.webContents.debugger.sendCommand.bind(viewC.webContents.debugger)
+  viewC.webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Page.captureScreenshot') {
+      cEntered()
+      return new Promise(resolve => { releaseC = () => resolve({ data: 'ok' }) })
+    }
+    return origSendC(method, params, childSid)
+  }
+
+  const orderB = []
+  let activeB = 0
+  let maxConcurrentB = 0
+  const origSendB = viewB.webContents.debugger.sendCommand.bind(viewB.webContents.debugger)
+  viewB.webContents.debugger.sendCommand = async (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      activeB += 1
+      maxConcurrentB = Math.max(maxConcurrentB, activeB)
+      orderB.push(params?.expression)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      activeB -= 1
+      return { result: { value: params?.expression } }
+    }
+    return origSendB(method, params, childSid)
+  }
+
+  // Send M0 (browser-level) + M1(tabC) + M2(tabB) in one burst:
+  socket.send(JSON.stringify({ id: 30, method: 'Browser.getVersion' }))
+  socket.send(JSON.stringify({ id: 31, method: 'Page.captureScreenshot', sessionId: sidC }))
+  socket.send(JSON.stringify({ id: 32, method: 'Runtime.evaluate', params: { expression: 'M2-first' }, sessionId: sidB }))
+  await cEnteredP
+  // While M1(tabC) is active in drain() and M2(tabB) is queued in pending[], send M3(tabB):
+  socket.send(JSON.stringify({ id: 33, method: 'Runtime.evaluate', params: { expression: 'M3-second' }, sessionId: sidB }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseC()
+  await waitUntil(() => replies.has(32) && replies.has(33), 'both M2 and M3 on tabB must complete')
+  assert.deepEqual(orderB, ['M2-first', 'M3-second'], 'M3(tabB) must NEVER overtake earlier M2(tabB) queued in pending[]')
+  assert.equal(maxConcurrentB, 1, 'same-tab root commands must never execute concurrently')
+})
