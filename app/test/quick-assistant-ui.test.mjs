@@ -1154,6 +1154,47 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.notEqual(sendPayloads[3].requestId, idBeforeStream)
     assert.equal(sendPayloads[3].fresh, true)
 
+    // 3. Buffer has 3 events (seq 1..3), sending '继续' fails, then a shorter reconnect
+    // snapshot (length 1 < prevLen 3) replaces the buffer with seq 10 containing '继续' ->
+    // pending retry state must still clear so the next '继续' is fresh.
+    followCb?.('frame', {
+      type: 'snapshot',
+      header: { id: 'sess-main' },
+      cursor: 3,
+      records: [
+        { event: { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } } },
+        { event: { seq: 2, type: 'assistant/message', data: { message: { content: 'ok' } } } },
+        { event: { seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'other' }] } } },
+      ],
+    })
+    tree = app.render()
+
+    failNext = true
+    findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+      .props.onChange({ target: { value: '继续' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 5)
+    const idBeforeShorterSnapshot = sendPayloads[4].requestId
+
+    followCb?.('frame', {
+      type: 'snapshot',
+      header: { id: 'sess-main' },
+      cursor: 10,
+      records: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } } },
+      ],
+    })
+    tree = app.render()
+
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(sendPayloads.length, 6)
+    assert.notEqual(sendPayloads[5].requestId, idBeforeShorterSnapshot)
+    assert.equal(sendPayloads[5].fresh, true)
+
     app.unmount()
   })
 })

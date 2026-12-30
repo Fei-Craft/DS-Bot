@@ -422,13 +422,14 @@ export function QuickAssistantApp({
         streamTerminalRef.current = false
         setStreamLost(false)
         setStreamError('')
-        const prevLen = Array.isArray(logRef.current?.events) ? logRef.current.events.length : 0
+        const prevCursor = typeof logRef.current?.cursor === 'number' ? logRef.current.cursor : -1
         const { log: nextLog, reopen } = applyFrame(logRef.current, data)
         logRef.current = nextLog
         if (pendingRetryRef.current?.sessionId === activeSessionId) {
           const nextEvents = Array.isArray(nextLog?.events) ? nextLog.events : []
-          for (let i = prevLen; i < nextEvents.length; i += 1) {
+          for (let i = nextEvents.length - 1; i >= 0; i -= 1) {
             const ev = nextEvents[i]
+            if (typeof ev?.seq === 'number' && ev.seq <= prevCursor) break
             if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue
             const rawContent = ev.data?.content
             const evText = Array.isArray(rawContent)
