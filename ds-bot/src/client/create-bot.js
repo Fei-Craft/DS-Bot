@@ -1,4 +1,4 @@
-import { createElement as h, useRef, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -35,6 +35,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [mode, setMode] = useState('model')
   const [workerModel, setWorkerModel] = useState(undefined)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [presetErrorDismissed, setPresetErrorDismissed] = useState(false)
   const [model, setModel] = useState(() => startModel(roster))
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
@@ -99,7 +100,17 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   }
   const defaultInfo = defaultPreset(presets, dsBotDefault)
   const createPresetError = Boolean(presetError) || (agentPreset === null && defaultInfo.error)
-  const showAdvanced = advancedOpen || createPresetError
+  useEffect(() => { setPresetErrorDismissed(false) }, [createPresetError])
+  const showAdvanced = advancedOpen || (createPresetError && !presetErrorDismissed)
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false)
+      if (createPresetError) setPresetErrorDismissed(true)
+    } else {
+      setAdvancedOpen(true)
+      setPresetErrorDismissed(false)
+    }
+  }
   const createPresetNote = presetError
     ? t('The preset list could not be loaded.')
     : pickedPreset === undefined && inheritedPreset.pending
@@ -175,7 +186,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           className: 'bt-create-adv-toggle',
           'aria-expanded': showAdvanced,
           'data-create-advanced': '',
-          onClick: () => setAdvancedOpen(open => !open),
+          onClick: toggleAdvanced,
         },
         h('span', null, t('Advanced')),
         h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': showAdvanced || undefined }, h(ChevronDownIcon))),

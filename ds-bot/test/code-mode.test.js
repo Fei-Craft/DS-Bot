@@ -1138,6 +1138,7 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
     const notices = []
     const workerRedactCalls = []
     const plainRedactCalls = []
+    const releasedListeners = []
     let vaultLocked = false
     const fakePlugin = {
       apply(_scopeCtx, _config, options) {
@@ -1165,7 +1166,7 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
       hiddenToolsFor: () => new Set(),
       connectorOffFor: () => [],
       onSaved: () => () => {},
-      onSessionReleased: () => () => {},
+      onSessionReleased: fn => { releasedListeners.push(fn); return () => {} },
       redactSecrets: text => {
         plainRedactCalls.push(text)
         return String(text).replaceAll('sk-group-secret', '[secret:NAMED]')
@@ -1235,6 +1236,14 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
     })
     assert.doesNotMatch(JSON.stringify(notices[0].msg), /sk-group-secret|GROUP_PRIVATE_KEY|\[secret:NAMED\]/)
 
+    // 3b. Transient release ('idle-unload') or agent/disposed must retain completed Worker
+    //     script outcomes until permanent retirement ('worker-retired') so reconcileWorkers
+    //     still receives the terminal result instead of degrading to needs_verification.
+    for (const listener of releasedListeners) await listener(run1.sessionId, { agent: agent1, reason: 'idle-unload' })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg')?.status, 'failed', 'idle-unload keeps settled Worker outcome')
+    ctx.emit('agent/disposed', { agent: agent1 })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg')?.status, 'failed', 'transient agent/disposed keeps settled Worker outcome')
+
     // 4. Follow-up on a rotated Worker sessionId still applies group redaction on the reused durable store.
     workerOwners.delete(run1.sessionId)
     workerOwners.set(run2.sessionId, run2)
@@ -1284,6 +1293,9 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
 
     assert.equal(plainRedactCalls.length, 0, 'group Worker paths must not bypass rt.redactWorkerText')
     assert.ok(workerRedactCalls.some(c => c.sid === run2.sessionId), 'reused store updates sessionId for follow-up redaction')
+
+    for (const listener of releasedListeners) await listener(run1.sessionId, { agent: agent1, reason: 'worker-retired' })
+    assert.equal(rt.codeModeScriptOutcome(run1.sessionId, 'c-bg'), undefined, 'worker-retired clears Worker script outcomes')
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })

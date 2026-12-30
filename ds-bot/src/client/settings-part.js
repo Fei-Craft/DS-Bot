@@ -97,8 +97,20 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
-  useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
-  const showAdvanced = advancedOpen || Boolean(presetError)
+  const [presetErrorDismissed, setPresetErrorDismissed] = useState(false)
+  const hasPresetError = Boolean(presetError)
+  useEffect(() => { if (openAdvanced) { setAdvancedOpen(true); setPresetErrorDismissed(false) } }, [openAdvanced])
+  useEffect(() => { setPresetErrorDismissed(false) }, [hasPresetError])
+  const showAdvanced = advancedOpen || (hasPresetError && !presetErrorDismissed)
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false)
+      if (hasPresetError) setPresetErrorDismissed(true)
+    } else {
+      setAdvancedOpen(true)
+      setPresetErrorDismissed(false)
+    }
+  }
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? h(SetSection, { key: 'mode', settingId: 'surface-mode' },
@@ -149,7 +161,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         className: 'bt-set-row bt-set-collapse',
         'aria-expanded': showAdvanced,
         'data-tour': 'advanced',
-        onClick: () => setAdvancedOpen(open => !open),
+        onClick: toggleAdvanced,
       },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),

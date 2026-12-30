@@ -701,6 +701,32 @@ test('switching a model Bot to a local agent is refused while Workers are pendin
   assert.match(JSON.stringify(refused.error), /Finish or stop active Workers before switching to a local agent/)
   assert.notEqual(rt.botOf('w1').model, cli)
 
+  // Even when existingCoordDb() is temporarily unavailable, pending in-memory workerOwners
+  // and on-disk/errored coordination storage must still fail-safe and block local switch.
+  const origExisting = rt.existingCoordDb
+  const origHasExisting = rt.hasExistingCoordDb
+  const origCoordErr = rt.coordDbError
+  rt.existingCoordDb = () => null
+  rt.hasExistingCoordDb = () => false
+  rt.coordDbError = () => null
+  rt.workerOwners.set('w-mem-active', { id: active.id, botId: 'w1', status: 'running' })
+  try {
+    const memRefused = await call('update-bot', { id: 'w1', model: cli, changeEngine: true })
+    assert.equal(memRefused.ok, false)
+    assert.match(JSON.stringify(memRefused.error), /Finish or stop active Workers before switching to a local agent/)
+
+    rt.workerOwners.delete('w-mem-active')
+    rt.hasExistingCoordDb = () => true
+    const dbDownRefused = await call('update-bot', { id: 'w1', model: cli, changeEngine: true })
+    assert.equal(dbDownRefused.ok, false)
+    assert.match(JSON.stringify(dbDownRefused.error), /coordination storage is unavailable/)
+  } finally {
+    rt.workerOwners.delete('w-mem-active')
+    rt.existingCoordDb = origExisting
+    rt.hasExistingCoordDb = origHasExisting
+    rt.coordDbError = origCoordErr
+  }
+
   journal.settle(active, { status: 'completed', summary: 'Completed before local switch' }, () => {})
   const { worker: roomWorker } = journal.accept({ botId: 'w1', roomId: 'r1', title: 'Room done', model: 'test/model' }, 'room-switch')
   journal.settle(roomWorker, { status: 'completed', summary: 'Completed before local switch' }, () => {})

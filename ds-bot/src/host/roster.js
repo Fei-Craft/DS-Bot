@@ -2,12 +2,15 @@
 // the first Main Bot of a new team.
 import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { serviceOf } from './services.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
+import { PENDING_WORKER_STATUSES } from './worker-journal.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
 
@@ -1034,8 +1037,27 @@ export function install(rt) {
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
     if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
     const checkPendingWorkersOnLocalSwitch = () => {
-      if (engineChanged && rt.isLocalAgentRef?.(modelRef) === true && rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) {
+      if (!engineChanged || rt.isLocalAgentRef?.(modelRef) !== true) return
+      const hasPendingOwner = rt.workerOwners instanceof Map
+        && [...rt.workerOwners.values()].some(owner => owner?.botId === bot.id && PENDING_WORKER_STATUSES.has(owner?.status))
+      if (hasPendingOwner) {
         throw new Error('Finish or stop active Workers before switching to a local agent')
+      }
+      const hasCoordWiring = typeof rt.existingCoordDb === 'function'
+        || typeof rt.hasExistingCoordDb === 'function'
+        || typeof rt.coordDbError === 'function'
+        || rt.coordDb !== undefined
+      const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (coordDb?.workers?.hasPending?.(bot.id)) {
+        throw new Error('Finish or stop active Workers before switching to a local agent')
+      }
+      const coordDbUnavailable = coordDb == null || coordDb.isClosed?.() === true
+      if (hasCoordWiring && coordDbUnavailable && (
+        rt.hasExistingCoordDb?.() === true
+        || rt.coordDbError?.() != null
+        || (typeof rt.home === 'string' && rt.home !== '' && existsSync(join(rt.home, 'coordination.sqlite')))
+      )) {
+        throw new Error('Cannot verify active Workers while coordination storage is unavailable; retry before switching to a local agent')
       }
     }
     checkPendingWorkersOnLocalSwitch()

@@ -229,8 +229,20 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [presetErrorDismissed, setPresetErrorDismissed] = useState(false)
   const presetHasError = Boolean(presetError || presetState(bot.agentPreset, presets, dsBotDefault).error)
-  const showAdvanced = advancedOpen || presetHasError
+  useEffect(() => { setPresetErrorDismissed(false) }, [bot.id, presetHasError])
+  useEffect(() => { setAdvancedOpen(false) }, [bot.id])
+  const showAdvanced = advancedOpen || (presetHasError && !presetErrorDismissed)
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false)
+      if (presetHasError) setPresetErrorDismissed(true)
+    } else {
+      setAdvancedOpen(true)
+      setPresetErrorDismissed(false)
+    }
+  }
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -336,7 +348,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         className: 'bt-set-row bt-bs-row bt-set-collapse',
         'aria-expanded': showAdvanced,
         'data-bot-advanced': '',
-        onClick: () => setAdvancedOpen(open => !open),
+        onClick: toggleAdvanced,
       },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),

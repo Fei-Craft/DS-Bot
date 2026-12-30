@@ -81118,8 +81118,24 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [savingPreset, setSavingPreset] = (0, import_react65.useState)(false);
   const [advancedOpen, setAdvancedOpen] = (0, import_react65.useState)(false);
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react65.useState)(false);
   const presetHasError = Boolean(presetError || presetState(bot.agentPreset, presets, dsBotDefault).error);
-  const showAdvanced = advancedOpen || presetHasError;
+  (0, import_react65.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [bot.id, presetHasError]);
+  (0, import_react65.useEffect)(() => {
+    setAdvancedOpen(false);
+  }, [bot.id]);
+  const showAdvanced = advancedOpen || presetHasError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (presetHasError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   const closeEditor = (0, import_react65.useCallback)(() => setEditing(false), []);
   (0, import_react65.useEffect)(() => {
     if (!confirming) return void 0;
@@ -81286,7 +81302,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
           className: "bt-set-row bt-bs-row bt-set-collapse",
           "aria-expanded": showAdvanced,
           "data-bot-advanced": "",
-          onClick: () => setAdvancedOpen((open) => !open)
+          onClick: toggleAdvanced
         },
         (0, import_react65.createElement)(
           "span",
@@ -98819,6 +98835,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [mode, setMode] = (0, import_react93.useState)("model");
   const [workerModel, setWorkerModel] = (0, import_react93.useState)(void 0);
   const [advancedOpen, setAdvancedOpen] = (0, import_react93.useState)(false);
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react93.useState)(false);
   const [model, setModel] = (0, import_react93.useState)(() => startModel(roster));
   const [agentModel, setAgentModel] = (0, import_react93.useState)("");
   const [ownLook, setOwnLook] = (0, import_react93.useState)(false);
@@ -98888,7 +98905,19 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
-  const showAdvanced = advancedOpen || createPresetError;
+  (0, import_react93.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [createPresetError]);
+  const showAdvanced = advancedOpen || createPresetError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (createPresetError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
@@ -99039,7 +99068,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
             className: "bt-create-adv-toggle",
             "aria-expanded": showAdvanced,
             "data-create-advanced": "",
-            onClick: () => setAdvancedOpen((open) => !open)
+            onClick: toggleAdvanced
           },
           (0, import_react93.createElement)("span", null, t("Advanced")),
           (0, import_react93.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": showAdvanced || void 0 }, (0, import_react93.createElement)(ChevronDownIcon))
@@ -116335,10 +116364,27 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react118.useState)(() => Boolean(openAdvanced));
+  const [presetErrorDismissed, setPresetErrorDismissed] = (0, import_react118.useState)(false);
+  const hasPresetError = Boolean(presetError);
   (0, import_react118.useEffect)(() => {
-    if (openAdvanced) setAdvancedOpen(true);
+    if (openAdvanced) {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
   }, [openAdvanced]);
-  const showAdvanced = advancedOpen || Boolean(presetError);
+  (0, import_react118.useEffect)(() => {
+    setPresetErrorDismissed(false);
+  }, [hasPresetError]);
+  const showAdvanced = advancedOpen || hasPresetError && !presetErrorDismissed;
+  const toggleAdvanced = () => {
+    if (showAdvanced) {
+      setAdvancedOpen(false);
+      if (hasPresetError) setPresetErrorDismissed(true);
+    } else {
+      setAdvancedOpen(true);
+      setPresetErrorDismissed(false);
+    }
+  };
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? (0, import_react118.createElement)(
@@ -116434,7 +116480,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           className: "bt-set-row bt-set-collapse",
           "aria-expanded": showAdvanced,
           "data-tour": "advanced",
-          onClick: () => setAdvancedOpen((open) => !open)
+          onClick: toggleAdvanced
         },
         (0, import_react118.createElement)(
           "span",

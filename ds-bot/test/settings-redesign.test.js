@@ -432,6 +432,18 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       } else {
         assert.equal(textOf(hint), note)
         assert.equal(hint.props.role, 'alert')
+        // Clicking Advanced while a preset error is active actually collapses and re-expands instead of dead-clicking.
+        const errToggle = findAll(tree, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+        assert.equal(errToggle.props['aria-expanded'], true)
+        errToggle.props.onClick()
+        const collapsed = draw()
+        const collapsedToggle = findAll(collapsed, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+        assert.equal(collapsedToggle.props['aria-expanded'], false)
+        const collapseBox = findAll(collapsed, n => String(n.props?.className ?? '').includes('bt-collapse') && !String(n.props?.className ?? '').includes('bt-collapse-'))[0]
+        assert.equal(collapseBox?.props?.['aria-hidden'], true)
+        collapsedToggle.props.onClick()
+        const reopened = draw()
+        assert.equal(findAll(reopened, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0].props['aria-expanded'], true)
       }
       findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
       assert.equal(Object.hasOwn(saves.at(-1), 'agentPreset'), false)

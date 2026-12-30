@@ -605,6 +605,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const recordWorkerScriptOutcome = (sessionId, toolCallId, patch) => {
+    if (workerScriptOutcomes.size >= 64 && !workerScriptOutcomes.has(sessionId)) {
+      for (const sid of workerScriptOutcomes.keys()) {
+        if (!rt.workerOwners?.has?.(sid) && !scopes.has(sid)) workerScriptOutcomes.delete(sid)
+      }
+    }
     let outcomes = workerScriptOutcomes.get(sessionId)
     if (outcomes === undefined) {
       outcomes = new Map()
@@ -1111,7 +1116,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       disposeSessionManager(id)
     }
     if (!isStaleAgentRelease) {
-      workerScriptOutcomes.delete(id)
+      if (PERMANENT_LOG_CLEANUP_REASONS.has(reason)) workerScriptOutcomes.delete(id)
       if (reason === 'worker-retired') {
         const key = storeKeys.get(id) ?? storeKeyFor(id)
         storeKeys.delete(id)
@@ -1198,7 +1203,6 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       evictEphemeralStoreFor(id)
       if (!isStaleDisposed) {
         clearEmptyStopState(id)
-        workerScriptOutcomes.delete(id)
       }
       if (trackedFallback?.agent === agent) fallbackKeys.delete(id)
     }
