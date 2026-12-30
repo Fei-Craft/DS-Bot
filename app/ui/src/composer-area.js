@@ -675,9 +675,6 @@ export const Composer = memo(function Composer({
   const [failedBotControlsKey, setFailedBotControlsKey] = useState(null)
   const botControlsFailed = failedBotControlsKey !== null && failedBotControlsKey === botControlsResetKey
   useEffect(() => {
-    pendingBotPickerRef.current = null
-  }, [botId, showBotFooter])
-  useEffect(() => {
     if (!showBotFooter) setFailedBotControlsKey(null)
     else setFailedBotControlsKey(prev => (prev === null || prev === botControlsResetKey ? prev : null))
   }, [botControlsResetKey, showBotFooter])
@@ -748,6 +745,38 @@ export const Composer = memo(function Composer({
   quotesRef.current = quotes
   const textRef = useRef(text)
   textRef.current = text
+  const restorePendingBotPicker = useCallback((pending) => {
+    if (!pending || !mountedRef.current) return
+    const rd = pending.restoreDraft
+    if (rd
+      && draftEditSeqRef.current === rd.editSeq
+      && textRef.current === rd.clearedText) {
+      textRef.current = rd.text
+      setText(rd.text)
+      setCaret(rd.caret)
+      if (rd.chatId) {
+        writeDraft({
+          chatId: rd.chatId,
+          part: sessionIdRef.current ?? rd.sessionId,
+          text: rd.text,
+          quotes: quotesRef.current ?? [],
+          files: (attachmentsRef.current ?? []).map(item => ({
+            kind: item.isImage ? 'image' : 'file',
+            file: item.file,
+            ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+          })),
+        })
+      }
+    }
+    setError(t('Couldn’t run command'))
+  }, [])
+  useEffect(() => {
+    const pending = pendingBotPickerRef.current
+    pendingBotPickerRef.current = null
+    if (pending && !showBotFooter && pending.restoreDraft?.chatKey === chatKeyRef.current) {
+      restorePendingBotPicker(pending)
+    }
+  }, [botId, showBotFooter, restorePendingBotPicker])
   const noteTextEdit = useCallback(() => {
     draftEditSeqRef.current += 1
     textEditSeqRef.current += 1
@@ -1876,7 +1905,7 @@ export const Composer = memo(function Composer({
     botControlsFailed,
   }
 
-  const openPicker = useCallback((kind) => {
+  const openPicker = useCallback((kind, restoreDraft = null) => {
     const live = pickerStateRef.current
     if (!live) return
     const isModel = kind === 'model'
@@ -1909,7 +1938,11 @@ export const Composer = memo(function Composer({
       return
     }
     if (!live.isAgentChat && live.showBotFooter && live.botId && !live.botControlsFailed) {
-      pendingBotPickerRef.current = { kind, botId: live.botId }
+      pendingBotPickerRef.current = {
+        kind,
+        botId: live.botId,
+        ...(restoreDraft ? { restoreDraft } : {}),
+      }
     }
   }, [])
 
@@ -2103,14 +2136,32 @@ export const Composer = memo(function Composer({
       else focusCaret()
       return
     }
+    const prevText = text
+    const prevCaret = caret
     const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
     textRef.current = nextText
     setText(nextText)
     setCaret(nextCaret)
     setError(null)
     const originChatKey = chatKey
+    const originChatId = chatId
+    const originSessionId = sessionId
+    const clearEditSeq = draftEditSeqRef.current
+    const prevPending = pendingBotPickerRef.current
     try {
-      void Promise.resolve(item.run?.()).catch((failure) => {
+      const result = item.run?.()
+      if (pendingBotPickerRef.current && pendingBotPickerRef.current !== prevPending && !pendingBotPickerRef.current.restoreDraft) {
+        pendingBotPickerRef.current.restoreDraft = {
+          text: prevText,
+          caret: prevCaret,
+          clearedText: nextText,
+          editSeq: clearEditSeq,
+          chatId: originChatId,
+          sessionId: originSessionId,
+          chatKey: originChatKey,
+        }
+      }
+      void Promise.resolve(result).catch((failure) => {
         if (mountedRef.current && chatKeyRef.current === originChatKey) {
           setError(hostText(failure?.message ?? String(failure)))
         }
@@ -2226,14 +2277,23 @@ export const Composer = memo(function Composer({
       }
       const live = pickerStateRef.current
       const liveCanOpenBotControls = Boolean(live?.showBotFooter && !live.botControlsDisabled && !live.botControlsFailed)
+      const bareRestoreDraft = {
+        text: rawText,
+        caret: rawText.length,
+        clearedText: '',
+        editSeq: submitEditSeq,
+        chatId: originChatId,
+        sessionId: originSessionId,
+        chatKey: originChatKey,
+      }
       const matched = menusMod
         ? menusMod.buildSlashCommands({
           roster: rosterRef.current,
           sessionId: originSessionId,
           actions,
-          onOpenModel: liveCanOpenBotControls ? () => openPicker('model') : null,
-          onOpenPermission: liveCanOpenBotControls ? () => openPicker('permission') : null,
-          onOpenFolder: liveCanOpenBotControls ? () => openPicker('folder') : null,
+          onOpenModel: liveCanOpenBotControls ? () => openPicker('model', bareRestoreDraft) : null,
+          onOpenPermission: liveCanOpenBotControls ? () => openPicker('permission', bareRestoreDraft) : null,
+          onOpenFolder: liveCanOpenBotControls ? () => openPicker('folder', bareRestoreDraft) : null,
         })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
@@ -3249,9 +3309,13 @@ export const Composer = memo(function Composer({
                 resetKey: botControlsResetKey,
                 actions,
                 onError: () => {
+                  const pending = pendingBotPickerRef.current
                   pendingBotPickerRef.current = null
                   BotControls.reset?.()
                   setFailedBotControlsKey(botControlsResetKey)
+                  if (pending && pending.botId === botId) {
+                    restorePendingBotPicker(pending)
+                  }
                 },
               },
               h(BotControls, {

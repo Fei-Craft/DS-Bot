@@ -2181,4 +2181,183 @@ test('bare /permission and /权限 in Bot DM are blocked locally with an error w
   }
 })
 
+test('cold-start queued /model, /permission, /folder restore draft and surface error when bot-controls chunk fails to load', async () => {
+  const { window: win, document: doc } = installMiniDom()
+  win.innerWidth = 1280
+  win.innerHeight = 800
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let rejectChunk = null
+  const { outputFiles: deferredFiles } = await build({
+    stdin: {
+      contents: `export { Composer } from './ui/src/composer-area.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-lazy-reject-plugin',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^\.\/bot-controls\.js$/ }, (args) => {
+          if (args.importer.endsWith('composer-area.js')) {
+            return { path: 'patched-bot-controls-lazy.js', namespace: 'patched-lazy' }
+          }
+          return null
+        })
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'lc-stub' }))
+        bundler.onLoad({ filter: /^patched-bot-controls-lazy\.js$/, namespace: 'patched-lazy' }, async () => {
+          const fs = await import('node:fs/promises')
+          const src = await fs.readFile(fileURLToPath(new URL('../ui/src/lazy-client/bot-controls-lazy.js', import.meta.url)), 'utf8')
+          return {
+            contents: src.replace(`() => import('../bot-controls.js')`, `() => globalThis.__importBotControls()`),
+            resolveDir: fileURLToPath(new URL('../ui/src/lazy-client', import.meta.url)),
+            loader: 'js',
+          }
+        })
+        bundler.onLoad({ filter: /.*/, namespace: 'lc-stub' }, () => ({ contents: stubs['primitives.js'], loader: 'js' }))
+      },
+    }],
+  })
+
+  const localMod = { exports: {} }
+  const localSandbox = {
+    module: localMod,
+    exports: localMod.exports,
+    window: win,
+    document: doc,
+    Element: doc.body.constructor.__proto__,
+    navigator: globalThis.navigator,
+    localStorage: globalThis.localStorage,
+    console: { ...console, error: () => {}, warn: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: cb => { cb(); return 1 },
+    cancelAnimationFrame: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+    __importBotControls: () => new Promise((_, reject) => { rejectChunk = reject }),
+  }
+  localSandbox.globalThis = localSandbox
+  runInNewContext(deferredFiles[0].text, localSandbox)
+  const { Composer: LazyComposer } = localMod.exports
+
+  const roster = makeRoster()
+  roster.byId['bot-other'] = {
+    ...roster.byId['bot-research'],
+    id: 'bot-other',
+    name: 'Other Bot',
+  }
+  const actions = makeActions()
+  let sentCount = 0
+  const host = doc.createElement('div')
+  doc.body.appendChild(host)
+  const root = createRoot(host)
+  const origConsoleError = console.error
+  console.error = () => {}
+  try {
+    const baseProps = {
+      sessionId: 'bot-research',
+      placeholder: 'Message Research Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => { sentCount += 1 },
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    }
+
+    // 1. Bare `/folder` submitted while bot-controls chunk is still suspended -> chunk rejects -> draft restored + error shown
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    assert.equal(host.querySelector('[data-bot-controls]'), null, 'BotControls is still suspended')
+    assert.equal(typeof rejectChunk, 'function', 'chunk import is in flight')
+
+    const textarea = host.querySelector('textarea')
+    const getProps = el => el[Object.keys(el).find(k => k.startsWith('__reactProps$'))]
+    await React.act(async () => {
+      getProps(textarea).onChange({ target: { value: '/folder', selectionStart: 7 } })
+    })
+    const sendBtn = host.querySelector('.dsb-send')
+    await React.act(async () => {
+      await getProps(sendBtn).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(textarea.value, '', 'draft cleared immediately while picker is queued')
+    assert.equal(sentCount, 0, 'queued /folder does not send a chat message')
+
+    const failFirst = rejectChunk
+    rejectChunk = null
+    await React.act(async () => {
+      failFirst(new Error('ChunkLoadError: 502 Bad Gateway'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(textarea.value, '/folder', 'original /folder draft is restored when suspended chunk rejects')
+    const errAlert1 = host.querySelector('.dsb-composer-error')
+    assert.ok(errAlert1 && errAlert1.getAttribute('role') === 'alert' && errAlert1.textContent.includes('Couldn’t run command'), 'surfaces Couldn’t run command error when queued chunk fails')
+
+    // 2. Slash menu `/model` queued while chunk is suspended on another Bot, then user types new text before chunk rejects
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    assert.equal(typeof rejectChunk, 'function', 'chunk import retried on Bot switch')
+    await React.act(async () => {
+      getProps(textarea).onChange({ target: { value: '/model', selectionStart: 6 } })
+    })
+    await React.act(async () => { await Promise.resolve() })
+    const modelOpt = Array.from(host.querySelectorAll('[role="option"]'))
+      .find(el => el.textContent.includes('/model'))
+    assert.ok(modelOpt, 'slash menu lists /model while chunk is suspended')
+    await React.act(async () => {
+      getProps(modelOpt).onClick()
+      await Promise.resolve()
+    })
+    assert.equal(textarea.value, '', 'slash menu selection clears /model token while picker is queued')
+
+    // User starts typing a new message before the chunk rejects
+    await React.act(async () => {
+      getProps(textarea).onChange({ target: { value: 'keep my new draft', selectionStart: 17 } })
+    })
+    const failSecond = rejectChunk
+    rejectChunk = null
+    await React.act(async () => {
+      failSecond(new Error('ChunkLoadError: 502 Bad Gateway'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(textarea.value, 'keep my new draft', 'chunk failure must not clobber text typed after queuing')
+    const errAlert2 = host.querySelector('.dsb-composer-error')
+    assert.ok(errAlert2 && errAlert2.textContent.includes('Couldn’t run command'), 'still surfaces Couldn’t run command error even when draft was edited')
+
+    // 3. Chunk rejects with NO queued command -> stays silent (no error banner)
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    assert.equal(typeof rejectChunk, 'function', 'chunk import retried when switching back')
+    const failThird = rejectChunk
+    rejectChunk = null
+    await React.act(async () => {
+      failThird(new Error('ChunkLoadError: 502 Bad Gateway'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(host.querySelector('.dsb-composer-error'), null, 'silent chunk failure without queued command does not show error banner')
+
+    await React.act(async () => { root.unmount() })
+  } finally {
+    console.error = origConsoleError
+  }
+})
+
+
 
