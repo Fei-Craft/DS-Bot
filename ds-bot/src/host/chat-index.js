@@ -552,6 +552,11 @@ export function install(rt) {
         deleteToolCalls: db.prepare('DELETE FROM tool_calls WHERE session = ?'),
         deleteToolOutputs: db.prepare('DELETE FROM tool_outputs WHERE session = ?'),
         deleteToolMarks: db.prepare('DELETE FROM tool_marks WHERE session = ?'),
+        sessionHasRows: db.prepare(`SELECT EXISTS(SELECT 1 FROM messages WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_outputs WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_calls WHERE session = ?)
+          + EXISTS(SELECT 1 FROM marks WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_marks WHERE session = ?) AS n`),
         before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
         from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
         between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq LIMIT ?'),
@@ -1991,7 +1996,14 @@ export function install(rt) {
       purgedSessions.add(id)
       forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
     }
-    if (rt.readOnly?.() !== undefined) return [...pending]
+    if (rt.readOnly?.() !== undefined) {
+      // The pending ids must survive a read-only window: the purge file is a plain file
+      // beside the index, writable even when the team state is not, and the next store
+      // load retries whatever it holds.
+      await writePendingPurges()
+      rt.warn('ds-bot: host is read-only; %d cleared part(s) stay pending for the chat index until the next retry: %s', pending.size, [...pending].join(', '))
+      return [...pending]
+    }
     await writePendingPurges()
     const index = await openIndex()
     if (disposed || index === null || index !== chatIndex) {
@@ -2000,10 +2012,20 @@ export function install(rt) {
     }
     const targets = [...pending]
     let removed = 0
+    let deletedRows = 0
     const failed = new Set()
     for (const id of targets) {
       await withSessionLock(id, async () => {
         if (disposed || index !== chatIndex) { failed.add(id); return }
+        try {
+          // Stale pending ids whose rows are long gone (a retried purge after a crash)
+          // must not open a write transaction or trigger a rebuild for nothing.
+          if (index.sessionHasRows.get(id, id, id, id, id).n === 0) return
+        } catch (error) {
+          failed.add(id)
+          rt.warn('ds-bot: clearing chat index rows for %s failed: %s', id, error)
+          return
+        }
         try {
           index.db.exec('BEGIN IMMEDIATE')
           // The FTS tables are external-content: write their 'delete' commands from the
@@ -2011,11 +2033,11 @@ export function install(rt) {
           // never leave cleared text matchable in lines/tool_lines.
           index.db.prepare("INSERT INTO lines(lines, rowid, text, via, session, seq, time, who) SELECT 'delete', id, text, COALESCE(via, ''), session, seq, time, who FROM messages WHERE session = ?").run(id)
           index.deleteSessionToolLines.run(id)
-          index.db.prepare('DELETE FROM messages WHERE session = ?').run(id)
-          index.db.prepare('DELETE FROM tool_outputs WHERE session = ?').run(id)
-          index.db.prepare('DELETE FROM tool_calls WHERE session = ?').run(id)
-          index.db.prepare('DELETE FROM marks WHERE session = ?').run(id)
-          index.db.prepare('DELETE FROM tool_marks WHERE session = ?').run(id)
+          deletedRows += index.db.prepare('DELETE FROM messages WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_outputs WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_calls WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM marks WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_marks WHERE session = ?').run(id).changes
           index.db.exec('COMMIT')
           removed += 1
           commitsSinceCheckpoint += 1
@@ -2029,7 +2051,7 @@ export function install(rt) {
     }
     if (disposed || index !== chatIndex) {
       for (const id of targets) failed.add(id)
-    } else if (removed > 0) {
+    } else if (deletedRows > 0) {
       // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
       // event loop once per cleared segment and repeat identical full-table work.
       try {

@@ -956,6 +956,8 @@ export function installReview(rt, memory) {
     }
   }
   function noteFailure(key, meta, seen) {
+    // A key a clear or archive dropped stays dead: no failure record, no retry timer.
+    if (droppedKeys.has(key)) return
     const prior = reviewFailures.get(key)
     // Failure continuity keys on the stuck cursor position `since`, never on the
     // batch's far end: new messages arriving while the cursor cannot move must
@@ -1086,7 +1088,9 @@ export function installReview(rt, memory) {
   // finds, `keeper` the Bot whose model reads, `who` whose memory it is. `alive` says
   // whether the keeper, and the group, are still there to keep it.
   async function reviewBatch({ key, since, batch, attempt, keeper, name, home, teamWrites, group = false, who, tag, alive, next, retrySeen, signal }) {
-    const interrupted = () => signal.aborted || !reviewOn()
+    // A key dropped while this batch ran retires it mid-flight: no cursor write and
+    // no re-enqueue may follow.
+    const interrupted = () => signal.aborted || !reviewOn() || droppedKeys.has(key)
     if (interrupted()) return
     // A batch was read from here: the failure metadata tracks the session's farthest
     // known seq (`farEnd`) so windowed failures whose cursor is capped at `windowMax`
@@ -1313,7 +1317,7 @@ export function installReview(rt, memory) {
   // when a busy conversation was skipped instead of executed — chains one, or the
   // review that only waits in the line would never run.
   function queueReview(seen) {
-    if (stopped || !reviewOn()) return
+    if (stopped || !reviewOn() || droppedKeys.has(seen.key)) return
     const prior = reviewQueue.get(seen.key)
     if (prior !== undefined) {
       if (seen.room !== undefined) reviewQueue.set(seen.key, { ...seen, room: joinLogs(prior.room, seen.room) })
@@ -1329,6 +1333,10 @@ export function installReview(rt, memory) {
       if (signal.aborted) return
       let waited = reviewQueue.get(seen.key)
       if (waited === undefined) return
+      if (droppedKeys.has(waited.key)) {
+        reviewQueue.delete(seen.key)
+        return
+      }
       if (waited.catchup === true && lastCatchupRan && catchupSpacingMs > 0) {
         // Keep the entry in reviewQueue while pausing so memoryReviews() stays exact,
         // concurrent group logs still merge, and a newly started turn preserves the snapshot.

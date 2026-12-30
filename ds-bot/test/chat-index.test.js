@@ -594,12 +594,14 @@ test('concurrent pending purge writes keep every id and leave no temp files behi
   const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
   lock.exec('BEGIN IMMEDIATE')
   const [first, second] = await Promise.all([rt.purgeChatIndexSessions(['s1']), rt.purgeChatIndexSessions(['s2'])])
-  assert.deepEqual(first.sort(), ['s1', 's2'], 'both concurrent purges carry both ids')
-  assert.deepEqual(second.sort(), ['s1', 's2'])
+  // s1 holds rows and is locked out; s2 has no rows at all, so its purge completes
+  // without touching the locked database and needs no retry.
+  assert.deepEqual(first.sort(), ['s1'], 'the locked id stays pending')
+  assert.deepEqual(second.sort(), ['s1'], 'the locked id stays pending')
   lock.exec('ROLLBACK')
   lock.close()
   const pendingFile = join(home, 'chat-index-purge.json')
-  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')).sort(), ['s1', 's2'], 'both pending ids survive concurrent writes')
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')).sort(), ['s1'], 'the locked pending id survives concurrent writes')
   const temps = readdirSync(home).filter(name => name.includes('.tmp'))
   assert.deepEqual(temps, [], 'no temp file is left behind')
   await rt.purgeChatIndexSessions([])

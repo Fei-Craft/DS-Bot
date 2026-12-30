@@ -147,6 +147,30 @@ export function install(rt) {
   const journalPath = join(root, 'journal.jsonl')
   // The half-written row of the change log, kept beside it as the evidence it is.
   const tornPath = join(root, 'journal.torn')
+  // Archive cutoff rows that could not be appended when their memory moved. The row is
+  // the boundary memory-history and memory-restore read, so it is retried from the
+  // shared log's next write or read, whether or not the moved directory still exists.
+  const pendingArchiveRowsPath = join(root, 'archive-rows-pending.json')
+  let pendingArchiveRows
+  const readPendingArchiveRows = () => {
+    if (pendingArchiveRows !== undefined) return pendingArchiveRows
+    try {
+      const parsed = JSON.parse(readFileSync(pendingArchiveRowsPath, 'utf8'))
+      pendingArchiveRows = Array.isArray(parsed) ? parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive') : []
+    } catch {
+      pendingArchiveRows = []
+    }
+    return pendingArchiveRows
+  }
+  const persistPendingArchiveRows = async () => {
+    const rows = readPendingArchiveRows()
+    try {
+      if (rows.length === 0) await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      else await writeFileFlushed(pendingArchiveRowsPath, JSON.stringify(rows))
+    } catch (error) {
+      rt.warn('ds-bot: pending memory archive rows not saved: %s', error)
+    }
+  }
   const dayFormat = new Intl.DateTimeFormat('en-CA', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit' })
   const today = () => dayFormat.format(Date.now())
 
@@ -1250,6 +1274,21 @@ export function install(rt) {
   async function recoverPending() {
     if (!canWriteNow()) return
     const lease = captureWriteLease('memory/recover')
+    const archiveRows = readPendingArchiveRows()
+    if (archiveRows.length > 0) {
+      const left = []
+      for (const row of archiveRows) {
+        try {
+          await journalRow(row, lease)
+        } catch {
+          left.push(row)
+        }
+      }
+      if (left.length !== archiveRows.length) {
+        pendingArchiveRows = left
+        await persistPendingArchiveRows()
+      }
+    }
     const record = await readPendingAsync(root)
     if (record === undefined) return
     const pendingFile = pendingPath(root)
@@ -1705,14 +1744,16 @@ export function install(rt) {
   }
 
   // A deleted Bot's memory moves to the archive, whole.
-  function archiveBotMemory(botId, { sessions: extraSessions = [] } = {}) {
+  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride } = {}) {
     const bot = rt.botOf(botId)
     const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId), ...extraSessions].filter(Boolean)
     for (const sessionId of sessions) renewMemory(sessionId)
     forgetBotReview?.(sessions)
     forgetTidyScope?.(scopeKey(ownScope(botId)))
     const dir = dirOf(ownScope(botId))
-    const privateBot = bot?.private === true || rt.isPrivate(botId)
+    // The caller may pin the privacy state it saw at entry: a Bot flipped public while
+    // the archive ran must still get a redacted row, never a named one.
+    const privateBot = privateOverride === true || bot?.private === true || rt.isPrivate(botId)
     summaries.delete(botId)
     summaryFailures.delete(botId)
     if (news.delete(botId)) rt.bumpLive?.('memoryNews')
@@ -1746,11 +1787,21 @@ export function install(rt) {
       // The memory is in the archive from here: a log row that cannot be written must not
       // hide where it went, which the privacy guard needs to keep a private archive closed.
       // A private Bot's row keeps only its scope: the shared log never names it or its folder.
-      await journalRow({
+      const archiveRow = {
         id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user',
         ...(privateBot ? {} : { botName: bot?.name, to: `archive/${name}` }),
-      }, lease)
-        .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
+      }
+      try {
+        await journalRow(archiveRow, lease)
+      } catch (error) {
+        // The move stands, so the caller still learns where the memory went; the cutoff
+        // row is queued and flushed by the next recovery, which every history and
+        // restore read runs first — the row needs only the shared log, not the moved
+        // directory.
+        readPendingArchiveRows().push(archiveRow)
+        await persistPendingArchiveRows()
+        rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
+      }
       return join(root, 'archive', name)
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
   }

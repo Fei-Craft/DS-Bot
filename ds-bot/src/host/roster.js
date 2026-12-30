@@ -2389,14 +2389,16 @@ export function install(rt) {
       const archived = rt.archiveBotMemory(id)
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
-      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
+      // Retired chat sessions from an earlier clear join the cascade: their pending
+      // cleanup records, caches and armed scheduled tasks must not outlive the Bot.
+      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts, ...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : [])])
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
         id: bot.id,
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
-        sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot), ...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : [])],
+        sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot)],
         ...(bot.archivePath === undefined ? {} : { archivePath: bot.archivePath }),
         ...(Array.isArray(bot.archivePaths) && bot.archivePaths.length > 0 ? { archivePaths: [...bot.archivePaths] } : {}),
         archiving: true,

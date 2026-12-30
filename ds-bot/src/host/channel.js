@@ -2452,6 +2452,15 @@ export function install(rt) {
     }
   }
 
+  // A part a clear retired: the clear's transaction put it in retiredChatSessions and
+  // it stays there for the Bot's lifetime.
+  const retiredByClear = sessionId => {
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (Array.isArray(bot.retiredChatSessions) && bot.retiredChatSessions.includes(sessionId)) return true
+    }
+    return false
+  }
+
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
@@ -2623,6 +2632,12 @@ export function install(rt) {
           if (effectiveMode === 'steer' && !canSteerNow()) {
             await ensureVisibleIfNeeded()
             effectiveMode = 'queue'
+          }
+          // The clear markers were checked once at entry; uploads and capability waits
+          // can outlast a whole clear. A retired part must not take a prompt at the
+          // last moment.
+          if (rt.isClearingSession?.(sessionId) === true || retiredByClear(sessionId)) {
+            throw Object.assign(new Error('This chat was just cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
           }
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
