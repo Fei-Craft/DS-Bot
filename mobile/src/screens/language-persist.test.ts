@@ -207,3 +207,129 @@ test('writePrefs rejection before subscriber mounts is still observable via read
   assert.equal(notified, 0)
   assert.deepEqual(mod.readLanguageError(), { id: 'ja', message: 'storage unavailable' })
 })
+
+test('persistLanguagePref serializes writes and coalesces superseded intermediate selections', async ctx => {
+  const started: string[] = []
+  let activeWrites = 0
+  let maxConcurrent = 0
+  const resolvers: Array<() => void> = []
+  const state: MockState = {
+    lang: 'fr',
+    loadError: null,
+    writeImpl: (patch) => {
+      started.push(patch.lang ?? '')
+      activeWrites++
+      maxConcurrent = Math.max(maxConcurrent, activeWrites)
+      return new Promise<void>(resolve => {
+        resolvers.push(() => {
+          activeWrites--
+          resolve()
+        })
+      })
+    },
+  }
+  const { mod, cleanup } = await loadFreshPersist(state)
+  ctx.after(cleanup)
+
+  const p1 = mod.persistLanguagePref('fr')
+  state.lang = 'zh'
+  const p2 = mod.persistLanguagePref('zh')
+  state.lang = 'en'
+  const p3 = mod.persistLanguagePref('en')
+
+  // Only the first write should be dispatched while in flight; 'zh' is coalesced by 'en'.
+  assert.deepEqual(started, ['fr'])
+  assert.equal(maxConcurrent, 1)
+  assert.equal(await p2, false)
+
+  resolvers.shift()!()
+  assert.equal(await p1, false)
+  assert.deepEqual(started, ['fr', 'en'])
+  assert.equal(maxConcurrent, 1)
+
+  resolvers.shift()!()
+  assert.equal(await p3, true)
+  assert.equal(mod.readPersistError(), null)
+})
+
+test('store.writePrefs does not mutate prefsCache on failure and serializes concurrent writes', async ctx => {
+  const token = `store-prefs-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const storage = new Map<string, string>()
+  let failNextSet = true
+  let activeSets = 0
+  let maxConcurrentSets = 0
+  const setResolvers: Array<() => void> = []
+  let holdSets = false
+  ;(globalThis as Record<string, unknown>)[`__${token}`] = {
+    getItemAsync: async (key: string) => storage.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => {
+      activeSets++
+      maxConcurrentSets = Math.max(maxConcurrentSets, activeSets)
+      try {
+        if (holdSets) {
+          await new Promise<void>(resolve => { setResolvers.push(resolve) })
+        }
+        if (failNextSet) {
+          failNextSet = false
+          throw new Error('secure store unavailable')
+        }
+        storage.set(key, value)
+      } finally {
+        activeSets--
+      }
+    },
+  }
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === './storage') {
+        return { url: `mock:storage/${token}`, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === `mock:storage/${token}`) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            const s = globalThis[${JSON.stringify(`__${token}`)}]
+            export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 0
+            export const getItemAsync = (k) => s.getItemAsync(k)
+            export const setItemAsync = (k, v) => s.setItemAsync(k, v)
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    hooks.deregister()
+    delete (globalThis as Record<string, unknown>)[`__${token}`]
+  })
+
+  const store = await import(`../store.ts?${token}`) as typeof import('../store.ts')
+  // 1) Initial failed writePrefs({ lang: 'zh' }) must NOT poison prefsCache.
+  await assert.rejects(store.writePrefs({ lang: 'zh' }), /secure store unavailable/)
+  assert.deepEqual(await store.readPrefs(), {})
+  assert.deepEqual(store.peekPrefs(), {})
+
+  // 2) Subsequent unrelated writePrefs({ theme: 'dark' }) persists only theme, not failed lang='zh'.
+  await store.writePrefs({ theme: 'dark' })
+  assert.deepEqual(await store.readPrefs(), { theme: 'dark' })
+  assert.deepEqual(JSON.parse(storage.get('dsbot.prefs') ?? '{}'), { theme: 'dark' })
+
+  // 3) Concurrent writePrefs calls serialize without overlapping setItemAsync and keep both keys.
+  holdSets = true
+  const w1 = store.writePrefs({ lang: 'ja' })
+  const w2 = store.writePrefs({ enterToSend: 'on' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(setResolvers.length, 1, 'second writePrefs must wait for first setItemAsync to settle')
+  setResolvers.shift()!()
+  await w1
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(setResolvers.length, 1)
+  setResolvers.shift()!()
+  await w2
+  assert.equal(maxConcurrentSets, 1)
+  assert.deepEqual(await store.readPrefs(), { theme: 'dark', lang: 'ja', enterToSend: 'on' })
+})

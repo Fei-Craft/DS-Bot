@@ -16,7 +16,7 @@ import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, no
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { BottomSheet, SheetRow } from '../ui/bottom-sheet.tsx'
 import { Button, ErrorNote } from '../ui/form.tsx'
-import { isZh, t } from '../ui/i18n.ts'
+import { listSeparator, t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { IconButton, Press } from '../ui/press.tsx'
 import { afterSheets } from '../ui/sheet-exit.ts'
@@ -153,7 +153,7 @@ function DrawerContent() {
 function ChatTitle({ title, bot, room, agent, bots }: { title: string; bot?: Parameters<typeof Avatar>[0]['bot']; room?: Room; agent?: Agent; bots: Bot[] }) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const names = room === undefined ? '' : (room.members ?? []).map(id => bots.find(b => b.id === id)?.name).filter(Boolean).join(isZh() ? '、' : ', ')
+  const names = room === undefined ? '' : (room.members ?? []).map(id => bots.find(b => b.id === id)?.name).filter(Boolean).join(listSeparator())
   const under = bot?.role ?? names
   return (
     <View style={styles.title}>

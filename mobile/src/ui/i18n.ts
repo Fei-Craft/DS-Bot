@@ -977,13 +977,15 @@ const clock = (time: number) => `${new Date(time).getHours()}:${pad(new Date(tim
 const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 const daysBefore = (time: number, now: number) => Math.round((midnight(new Date(now)) - midnight(new Date(time))) / 86400000)
 export const weekdayShort = (day: number): string => ISO_WEEK_BY_LOCALE[resolvedLang()][day] ?? String(day)
+export function listSeparator(locale: LocaleId = resolvedLang()): string {
+  return locale === 'zh' || locale === 'zh-TW' || locale === 'ja' ? '、' : ', '
+}
 // Formats ISO weekday numbers (1 = Mon … 7 = Sun) for schedule copy like
 // "Every {days} at {time}" without guessing locale from character scripts.
 export function weekdayList(days: readonly number[]): string {
   const locale = resolvedLang()
   const names = WEEK_BY_LOCALE[locale]
-  const sep = locale === 'zh' || locale === 'zh-TW' || locale === 'ja' ? '、' : ', '
-  return days.map(day => names[day === 7 ? 0 : day] ?? String(day)).join(sep)
+  return days.map(day => names[day === 7 ? 0 : day] ?? String(day)).join(listSeparator(locale))
 }
 export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)

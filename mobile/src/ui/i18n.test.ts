@@ -12,6 +12,7 @@ import {
   isForegroundLanguageActive,
   isLangLoaded,
   isSelectLangInFlight,
+  listSeparator,
   localAgentHostText,
   messageClock,
   MOBILE_LANGUAGE_OPTIONS,
@@ -659,6 +660,15 @@ test('selectLang for explicit unloaded locale matching OS locale emits a single 
   assert.equal(committed, true)
   assert.equal(target, 'ja')
   assert.deepEqual(emitted, [{ key: 'ja:ja', inFlight: false }])
+})
+
+test('listSeparator uses ideographic comma for zh, zh-TW, and ja and ASCII comma otherwise', () => {
+  assert.equal(listSeparator('zh'), '、')
+  assert.equal(listSeparator('zh-TW'), '、')
+  assert.equal(listSeparator('ja'), '、')
+  for (const locale of ['en', 'ko', 'es', 'fr', 'de'] as const) {
+    assert.equal(listSeparator(locale), ', ', `expected ', ' for ${locale}`)
+  }
 })
 
 

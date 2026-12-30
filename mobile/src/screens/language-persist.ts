@@ -38,21 +38,51 @@ export function readLanguageError(): LanguageError | null {
   return readLoadError() ?? readPersistError()
 }
 
+interface PendingPersist {
+  next: LangPref
+  seq: number
+  resolve: (ok: boolean) => void
+}
+
+let persistInFlight = false
+let queuedPersist: PendingPersist | null = null
+
+function drainPersistQueue(): void {
+  if (persistInFlight || queuedPersist === null) return
+  const task = queuedPersist
+  queuedPersist = null
+  persistInFlight = true
+  void writePrefs({ lang: task.next }).then(
+    () => {
+      let ok = false
+      if (persistSeq === task.seq) {
+        if (persistError !== null) setPersistError(null)
+        ok = true
+      }
+      persistInFlight = false
+      drainPersistQueue()
+      task.resolve(ok)
+    },
+    (err: unknown) => {
+      if (persistSeq === task.seq) {
+        const detail = extractErrorDetail(err)
+        setPersistError({ id: task.next, message: detail || t('Something went wrong') })
+      }
+      persistInFlight = false
+      drainPersistQueue()
+      task.resolve(false)
+    },
+  )
+}
+
 export function persistLanguagePref(next: LangPref): Promise<boolean> {
   const seq = ++persistSeq
   setPersistError(null)
-  return writePrefs({ lang: next }).then(
-    () => {
-      if (persistSeq === seq && persistError !== null) {
-        setPersistError(null)
-      }
-      return persistSeq === seq
-    },
-    (err: unknown) => {
-      if (persistSeq !== seq) return false
-      const detail = extractErrorDetail(err)
-      setPersistError({ id: next, message: detail || t('Something went wrong') })
-      return false
-    },
-  )
+  return new Promise<boolean>(resolve => {
+    if (queuedPersist !== null) {
+      queuedPersist.resolve(false)
+    }
+    queuedPersist = { next, seq, resolve }
+    drainPersistQueue()
+  })
 }
