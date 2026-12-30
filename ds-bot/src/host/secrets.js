@@ -16,6 +16,7 @@ import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { serviceOf } from './services.js'
 import { executionRoomId } from './threads.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
@@ -2790,6 +2791,7 @@ export function install(rt) {
     return llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: fresh, ...(system !== undefined ? { system } : {}) }))
   }
   ctx.on('llm/stream', function vaultStream(options, next) {
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || rewritten.has(options.messages)) return next()
     const id = rt.originalSessionId?.(options) ?? options.sessionId
     const stream = llmInput(options, next)
     if (!isGroupSession(id)) return stream
