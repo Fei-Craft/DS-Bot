@@ -6907,6 +6907,7 @@ export function install(rt) {
 
   /** @type {Map<string, { sessionId: string, exchangeId: string, roomId?: string, botId?: string, workId?: string }>} */
   const orphanedHandoffExchanges = new Map()
+  const flushingOrphanedExchanges = new Set()
   const hasPendingRoomExchange = (exchangeId) => typeof exchangeId === 'string' && exchangeId !== '' && (
     rt.roomWaiters.has(exchangeId)
     || pendingLateTurnInvites.has(exchangeId)
@@ -6962,7 +6963,7 @@ export function install(rt) {
       const handle = existingDb()
       if (handle !== null && !handle.isClosed?.()) {
         const works = handle.listWorks({ botId, kind: 'room_work', roomId, activeOnly: true, limit: null })
-        const matched = works.find(w => isDelegationWork(w) && typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey.endsWith(`:${exchangeId}`))
+        const matched = works.find(w => isDelegationWork(w) && w.activeDeliveryKey === `room-call:${w.workId}:${exchangeId}`)
         workId = matched?.workId
       }
     }
@@ -6987,6 +6988,7 @@ export function install(rt) {
   const flushOrphanedHandoffExchanges = async (roomId, botId) => {
     let settled = 0
     for (const [exchangeId, record] of [...orphanedHandoffExchanges]) {
+      if (flushingOrphanedExchanges.has(exchangeId)) continue
       if (roomId !== undefined && record.roomId !== undefined && record.roomId !== roomId) continue
       if (botId !== undefined && record.botId !== undefined && record.botId !== botId) continue
       const waiter = rt.roomWaiters.get(exchangeId)
@@ -7012,7 +7014,13 @@ export function install(rt) {
             detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
           })
         } else if (isCallWork(work)) {
-          await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
+          // Both turn/end and bare handoff retirement can flush before the waiter is released.
+          flushingOrphanedExchanges.add(exchangeId)
+          try {
+            await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
+          } finally {
+            flushingOrphanedExchanges.delete(exchangeId)
+          }
           if (orphanedHandoffExchanges.get(exchangeId) !== record) continue
         } else {
           handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })
@@ -9349,16 +9357,18 @@ export function install(rt) {
   }
   rt.settleUnadmittedRoomCall = (sessionId, source, failure) => {
     if (typeof source.work !== 'string' || typeof source.idempotencyKey !== 'string') return false
-    const owner = rt.groupOwners.get(sessionId)
-    const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
-    if (room === undefined) return false
+    const resolved = resolveGroupMemberOwner(sessionId, source)
+    if (!resolved) return false
+    const { room, member } = resolved
+    if (source.roomId !== undefined && source.roomId !== room.id) return false
     const work = writableDb()?.getWork(source.work)
-    if (!work || work.activeDeliveryKey !== source.idempotencyKey) return false
-    // A forwarded claim can still carry the delivery issued to this member's previous part.
-    if (work.sessionId !== sessionId) {
-      if (!isCallWork(work) || work.roomId !== room.id || work.botId !== owner.botId || room.sessions[owner.botId] !== sessionId) return false
-      if (!room.segments?.[owner.botId]?.some(part => part.sessionId === work.sessionId)) return false
-    }
+    if (!work || work.activeDeliveryKey !== source.idempotencyKey || work.roomId !== room.id || work.botId !== member.id) return false
+    // Either end of a forwarded delivery may already be archived. A work id alone
+    // does not establish that either session belongs to this member's parts.
+    const ownsPart = sid => typeof sid === 'string' && sid !== '' && (
+      room.sessions?.[member.id] === sid || room.segments?.[member.id]?.some(part => part?.sessionId === sid)
+    )
+    if (!ownsPart(sessionId) || (work.sessionId !== sessionId && (!isCallWork(work) || !ownsPart(work.sessionId)))) return false
     void settleRoomCallWork(room, work.workId, failure === undefined ? 'stopped' : 'failed', { error: failure })
       .catch(error => rt.warn('ds-bot: group recovery for %s failed to settle: %s', work.workId, error))
     return true
@@ -12940,6 +12950,12 @@ export function install(rt) {
   }
   rt.postToRoom = postToRoom
 
+  const settleAfterLateReply = room => {
+    void settleRoomReports(room.id)
+      .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+      .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+  }
+
   async function lateRoomReply(sessionId, info, reply, { shown = false, toolCount = 0, turn, duration, steps = '' } = {}) {
     // A background notice can speak, but it never owns the handoff's call or its files.
     if (info?.handoffNotice || (info?.handoff === true && info.resume !== true)) {
@@ -12947,14 +12963,21 @@ export function install(rt) {
       const owner = resolveGroupMemberOwner(sessionId, info)
       if (owner === undefined) return
       const text = stripOwnName(owner.member.name, reply)
+      const turnTrust = isSessionTurnTainted(sessionId, turn) ? 'external_untrusted' : undefined
+      enterLate(owner.room.id, sessionId)
       try {
         // Publish held narration first, without binding it to the handoff's exchange.
         if (steps !== '') {
-          await postStep(sessionId, undefined, steps)
+          await postStep(sessionId, undefined, steps, { turn })
             .catch(error => rt.warn('ds-bot: step lines of %s not posted before the reply: %s', owner.member.name, error?.message ?? error))
         }
-        if (!isPass(text)) await postToRoom(owner.room, owner.member, text, { late: true, route: roomVisible() })
+        if (!isPass(text)) await postToRoom(owner.room, owner.member, text, {
+          late: true, route: roomVisible(), callerSessionId: sessionId, trustResolved: true,
+          ...(turnTrust ? { trust: turnTrust } : {}),
+        })
       } finally {
+        leaveLate(owner.room.id, sessionId)
+        settleAfterLateReply(owner.room)
         await retireBareHandoff(sessionId, info)
       }
       return
@@ -13250,9 +13273,7 @@ export function install(rt) {
       publishingRoomExchanges.delete(info?.exchangeId)
       leaveLate(room.id, sessionId)
       void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
-      void settleRoomReports(room.id)
-        .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
-        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      settleAfterLateReply(room)
     }
   }
   rt.lateRoomReply = lateRoomReply

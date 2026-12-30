@@ -5495,7 +5495,7 @@ export function install(rt) {
     if (!isNoticeOrHandoff(snap.info)) rt.clearGroupPresented?.(id)
     // Joined and later items are redelivered on their own and do not close this
     // turn's room info or pre-step claimed room sources.
-    if (!snap.switched) {
+    if (!snap.switched && reason?.reason?.kind !== 'disposed') {
       settleUncommittedClaimedRooms(
         id,
         groupOwner,
@@ -6219,7 +6219,10 @@ export function install(rt) {
     const failure = rawFailure !== undefined && snap.overflowFailure
       ? { ...rawFailure, code: rawFailure.code === REQUEST_TOO_LARGE ? REQUEST_TOO_LARGE : 'CONTEXT_WINDOW_EXCEEDED' }
       : rawFailure
-    const claimedRoomSources = snap.claimed.filter(source => source?.role === 'room' && distinctTurnSource(snap.info, source))
+    // A host reload replays pre-step claims. Do not terminate their durable calls.
+    const claimedRoomSources = reason?.reason?.kind === 'disposed' ? [] : snap.claimed.filter(
+      source => source?.role === 'room' && distinctTurnSource(snap.info, source),
+    )
     if (!snap.switched) {
       for (const source of snap.claimed) {
         if (typeof source?.exchangeId === 'string' && source.exchangeId !== '') {

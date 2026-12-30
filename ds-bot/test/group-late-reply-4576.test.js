@@ -1388,3 +1388,99 @@ test('R5: a different member cannot fail the old part’s waiter', async t => {
   assert.equal(failed.mock.callCount(), 0)
   assert.equal(rt.roomWaiters.get(exchangeId), waiter)
 })
+
+for (const combined of [false, true]) {
+  test('R6: background notice preserves turn trust, handoff=' + combined, async t => {
+    const host = await startHost(t)
+    const seen = t.mock.method(host.rt, 'lateRoomReply')
+    const notice = { ...toolNotice, trust: 'external_untrusted' }
+    host.beginWithSource('gb', combined ? handoffFor('handoff') : notice)
+    if (combined) host.emit('gb', 'user/message', { source: notice, content: [] })
+    // The new part is clean. The reply belongs to the old part's turn.
+    await switchWriterPart(host)
+    host.finish('gb', 'Background result')
+    await seen.mock.calls[0].result
+    const post = host.agentOf('r1').calls.find(m => JSON.stringify(m.content).includes('Background result'))
+    assert.equal(post.source.trust, 'external_untrusted')
+  })
+}
+
+test('R6: held notice narration keeps the room busy until publication ends', async t => {
+  const { rt, agentOf } = await startHost(t)
+  assert.equal(rt.roomHasPendingWork('r1'), false)
+  const published = rt.lateRoomReply('gb', { handoffNotice: true }, '[PASS]', { steps: 'Working' })
+  const pending = rt.roomHasPendingWork('r1')
+  await published
+  assert.equal(pending, true)
+  const relay = agentOf('r1').calls.at(-1)
+  assert.equal(relay.source.progress, true)
+  rt.roomRelayTaken('r1', relay.source.exchangeId)
+  assert.equal(rt.roomHasPendingWork('r1'), false)
+})
+
+test('R6: the archived original member can settle its own unadmitted call', async t => {
+  const { host: { rt }, callMessage, work } = await switchedCall(t)
+  assert.equal(rt.settleUnadmittedRoomCall('gb', { ...callMessage.source, idempotencyKey: 'stale' }), false)
+  assert.equal(rt.settleUnadmittedRoomCall('gb', callMessage.source), true)
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+})
+
+test('R6: a forwarded claim can fail after a second rollover', async t => {
+  const { host, callMessage, bare, work } = await switchedCall(t)
+  host.beginWithSource('gb-2', bare)
+  claimForwardedCall(host, callMessage)
+  await switchWriterPart(host, 'gb-2', 'gb-3')
+  host.finish('gb-2', undefined, { kind: 'error', error: { code: 'API_ERROR', message: 'boom' } })
+  assert.equal(host.rt.coordDb.getWork(work.workId).status, 'failed')
+})
+
+for (const suppressed of [false, true]) {
+  test('R6: disposal preserves a forwarded claim for replay, suppressed=' + suppressed, async t => {
+    const { host, callMessage, bare, work } = await switchedCall(t)
+    host.beginWithSource('gb-2', bare)
+    claimForwardedCall(host, callMessage)
+    if (suppressed) host.rt.live.get('gb-2').suppressedSubagent = true
+    const finish = t.mock.method(host.rt, 'finishLateRoomExchange')
+    host.finish('gb-2', undefined, { kind: 'aborted', reason: { kind: 'disposed' } })
+    const saved = host.rt.coordDb.getWork(work.workId)
+    assert.equal(saved.status, 'running')
+    assert.equal(saved.activeDeliveryKey, callMessage.source.idempotencyKey)
+    assert.equal(finish.mock.callCount(), 0)
+  })
+}
+
+test('R6: a second flush cannot release a keyless call waiter during settlement', async t => {
+  const { rt, workId, waiter, exchangeId, done } = await waitingWriter(t, { acknowledge: false })
+  rt.live.get('gb').switched = true
+  const read = rt.coordDb.getWork.bind(rt.coordDb)
+  t.mock.method(rt.coordDb, 'getWork', id => {
+    const row = read(id)
+    return id === workId && row ? { ...row, activeDeliveryKey: undefined } : row
+  })
+  const resolved = t.mock.method(waiter, 'resolve')
+  assert.ok(rt.noteOrphanedHandoffExchange('gb-2', handoffFor(exchangeId)))
+  const first = rt.flushOrphanedHandoffExchanges('r1', 'b')
+  const second = rt.flushOrphanedHandoffExchanges('r1', 'b')
+  const premature = resolved.mock.callCount()
+  await Promise.all([first, second])
+  assert.equal(premature, 0)
+  assert.equal(read(workId).status, 'stopped')
+  assert.deepEqual(resolved.mock.calls.map(c => c.arguments), [[null]])
+  await settle(() => done() !== undefined)
+})
+
+test('R6: a suffix of a delivery exchange is not an orphaned handoff', async t => {
+  const { host: { rt }, work } = await switchedCall(t)
+  const key = 'room-call:' + work.workId + ':other:tail'
+  rt.coordDb.recordDirectDeliveryAttempt({ workId: work.workId, sessionId: 'gb-2', idempotencyKey: key })
+  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', handoffFor('tail')), false)
+  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', handoffFor('other:tail')), true)
+})
+
+test('R6: a work id cannot replace missing membership of the issuing part', async t => {
+  const { host: { rt }, callMessage, work } = await switchedCall(t)
+  rt.roomOf('r1').segments.b = []
+  assert.equal(rt.settleUnadmittedRoomCall('gb', callMessage.source), false)
+  assert.equal(rt.settleUnadmittedRoomCall('gb-2', callMessage.source), false)
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+})
