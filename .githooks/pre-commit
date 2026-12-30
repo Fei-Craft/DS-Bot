@@ -24,19 +24,19 @@ trap 'rm -rf "$WORK"; exit 143' TERM
 
 mkdir -p "$WORK/tree"
 SCAN_DIR="$WORK/tree"
-SYMLINKS_FILE="$WORK/symlinks.z"
+SYMLINKS_FILE="$WORK/symlinks.json"
 if command -v cygpath >/dev/null 2>&1; then
   SCAN_DIR="$(cygpath -m "$WORK/tree")"
-  SYMLINKS_FILE="$(cygpath -m "$WORK/symlinks.z")"
+  SYMLINKS_FILE="$(cygpath -m "$WORK/symlinks.json")"
 fi
 
 # Export only staged added/copied/modified/renamed/typechanged regular files
 # (plus the root/package metadata files that scripts/scan.mjs requires) into
-# $SCAN_DIR, and pass staged symlink (120000) paths separately via
-# --symlinks-file so scripts/scan.mjs validates FORBIDDEN_FILES on symlinks
-# without materializing them on disk (consistent across POSIX and Windows
-# core.symlinks=false, while keeping metadata symlinks like LICENSE from
-# satisfying required regular-file checks).
+# $SCAN_DIR, and pass staged symlink (120000) paths and target blobs separately
+# via --symlinks-file so scripts/scan.mjs validates FORBIDDEN_FILES and
+# TEXT_RULES on symlinks without materializing or following them on disk
+# (consistent across POSIX and Windows core.symlinks=false, while keeping
+# metadata symlinks like LICENSE from satisfying required regular-file checks).
 # Write the NUL-delimited path lists sequentially to temp files (no pipes) so
 # any failure in staged-file enumeration or `git ls-files` aborts under `set -eu`.
 # Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
@@ -46,12 +46,19 @@ node --input-type=module -e '
   import { writeFileSync } from "node:fs";
   import { getStagedEntries } from "./scripts/check-format.mjs";
   const symlinksFile = process.argv[1];
-  let symlinksOut = "";
-  for (const { path, symlink } of getStagedEntries(process.cwd(), { includeSymlinks: true })) {
-    if (symlink) symlinksOut += path + "\0";
-    else process.stdout.write(path + "\0");
+  const symlinks = [];
+  for (const { path, sha, symlink } of getStagedEntries(process.cwd(), { includeSymlinks: true })) {
+    if (symlink) {
+      const target = execFileSync("git", ["cat-file", "blob", sha], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      symlinks.push({ path, target });
+    } else {
+      process.stdout.write(path + "\0");
+    }
   }
-  writeFileSync(symlinksFile, symlinksOut, "utf8");
+  writeFileSync(symlinksFile, JSON.stringify(symlinks), "utf8");
   const rawMeta = execFileSync("git", [
     "-c", "core.quotepath=false",
     "ls-files", "--stage", "-z", "--",

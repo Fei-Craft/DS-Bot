@@ -330,6 +330,19 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   }
   gitOk(repo, ['reset', 'HEAD', '--', ...forbiddenLinks])
 
+  // 9d. Staging symlinks (120000) whose target contains personal or non-public paths must be blocked by pre-commit TEXT_RULES.
+  const personalTarget = ['', 'home', 'alice', 'notes.md'].join('/')
+  const personalTargetSha = gitOk(repo, ['hash-object', '-w', '--stdin'], personalTarget).trim()
+  const nonPublicTargetSha = gitOk(repo, ['hash-object', '-w', '--stdin'], '../spec/internal.md').trim()
+  gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${personalTargetSha},docs/notes.md`])
+  gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${nonPublicTargetSha},docs/internal.md`])
+  const sensitiveTargetCommit = runGit(repo, ['commit', '-m', 'add symlinks with sensitive targets'])
+  assert.notEqual(sensitiveTargetCommit.status, 0, 'staged symlinks with personal/non-public targets must be blocked by pre-commit')
+  const sensitiveTargetOut = `${sensitiveTargetCommit.stdout}\n${sensitiveTargetCommit.stderr}`
+  assert.match(sensitiveTargetOut, /personal-path/)
+  assert.match(sensitiveTargetOut, /not-public-path-in-docs/)
+  gitOk(repo, ['reset', 'HEAD', '--', 'docs/notes.md', 'docs/internal.md'])
+
   // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
   writeFileSync(join(repo, 'intent-only.js'), '')
   gitOk(repo, ['add', '-N', 'intent-only.js'])
@@ -576,6 +589,34 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
     })
     assert.notEqual(failEmptyEnv.status, 0, `setup-hooks ${setupArgs.join(' ')} must exit non-zero on empty env override`)
     assert.match(failEmptyEnv.stderr, /command\/environment/)
+    assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
+    assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
+  }
+
+  // Git < 2.26 fallback (where `git config --show-scope` is unsupported):
+  // command/env override with --force must still fail closed before mutating local/worktree config.
+  if (process.platform !== 'win32') {
+    const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim()
+    assert.ok(realGit, 'expected git on PATH')
+    const shimDir = tempDir('ds-bot-git-shim-')
+    const gitShim = join(shimDir, 'git')
+    writeFileSync(
+      gitShim,
+      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "--show-scope" ]; then\n    echo "error: unknown option \\\`show-scope'" >&2\n    exit 129\n  fi\ndone\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    )
+    const oldGitEnv = {
+      ...gitEnv(),
+      PATH: `${shimDir}:${process.env.PATH ?? ''}`,
+      GIT_CONFIG_PARAMETERS: "'core.hooksPath=/forced/old-git-env'",
+    }
+    const failOldGit = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: oldGitEnv,
+    })
+    assert.notEqual(failOldGit.status, 0, 'setup-hooks --force must fail closed on Git < 2.26 with command/env override')
+    assert.match(failOldGit.stderr, /command\/environment/)
     assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
     assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
   }

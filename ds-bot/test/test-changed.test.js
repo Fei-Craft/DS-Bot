@@ -271,7 +271,7 @@ describe('test-changed dependency graph and selection', () => {
       assert.deepEqual(workflow.tests, ['test/ci-workflows.test.js'])
       const releaseMilestone = selectAffectedTests([{ path: 'scripts/check-release-milestone.mjs' }], { pluginRoot: root })
       assert.deepEqual(releaseMilestone.tests, ['test/ci-workflows.test.js', 'test/release-milestone.test.js'])
-      for (const hookPath of ['.githooks/pre-commit', 'scripts/setup-hooks.mjs', 'scripts/check-format.mjs', '.editorconfig']) {
+      for (const hookPath of ['.githooks/pre-commit', 'scripts/setup-hooks.mjs', 'scripts/check-format.mjs', '.editorconfig', '.gitattributes']) {
         const res = selectAffectedTests([{ path: hookPath }], { pluginRoot: root })
         assert.deepEqual(res.tests, ['test/format-hooks.test.js'], `${hookPath} must map to test/format-hooks.test.js`)
       }

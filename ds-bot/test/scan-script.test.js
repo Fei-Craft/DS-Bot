@@ -317,10 +317,13 @@ test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink
   writeFileSync(outsideSecret, `token = ${syntheticToken()}\n`)
 
   try {
+    mkdirSync(join(exported, 'docs'), { recursive: true })
     symlinkSync('nonexistent-target', join(exported, '.env'))
     symlinkSync('nonexistent-target', join(exported, 'spec'))
     symlinkSync('nonexistent-target', join(exported, 'node_modules'))
-    symlinkSync(outsideSecret, join(exported, 'benign-link.txt'))
+    symlinkSync('../outside-secret.txt', join(exported, 'benign-link.txt'))
+    symlinkSync(['', 'home', 'alice', 'notes.md'].join('/'), join(exported, 'docs', 'notes.md'))
+    symlinkSync('../spec/internal.md', join(exported, 'docs', 'internal.md'))
   } catch (err) {
     if (process.platform === 'win32' && err?.code === 'EPERM') {
       t.skip('symlink creation requires elevated privileges on this Windows host')
@@ -336,6 +339,8 @@ test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink
   assert.ok(mustFixIds(res.findings, 'spec').includes('forbidden-file'), 'symlink spec must be flagged as forbidden-file')
   assert.ok(mustFixIds(res.findings, 'node_modules').includes('forbidden-file'), 'symlink node_modules must be flagged as forbidden-file')
   assert.deepEqual(mustFixIds(res.findings, 'benign-link.txt'), [], 'symlinks must not follow targets when reading content')
+  assert.ok(mustFixIds(res.findings, 'docs/notes.md').includes('personal-path'), 'symlink target personal path must be flagged')
+  assert.ok(mustFixIds(res.findings, 'docs/internal.md').includes('not-public-path-in-docs'), 'symlink target non-public path in docs must be flagged')
 
   // Replacing a required root metadata file with a symlink must still fail the required-file check without ENOENT.
   rmSync(join(exported, 'LICENSE'))
@@ -346,14 +351,23 @@ test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink
   assert.ok(mustFixIds(licenseRes.findings, 'LICENSE').includes('license'), 'symlink LICENSE must not satisfy required regular LICENSE file')
 })
 
-test('scan.mjs --symlinks-file flags forbidden symlink paths without requiring symlinks on disk', () => {
+test('scan.mjs --symlinks-file flags forbidden symlink paths and target text without requiring symlinks on disk', () => {
   const { work, repo } = initMinimalGitRepo()
   const exported = join(work, 'symlinks-file-export')
   writeMinimalRepo(exported)
   rmSync(join(exported, 'LICENSE'))
 
-  const symlinksFile = join(work, 'symlinks.z')
-  writeFileSync(symlinksFile, ['.env', 'spec', 'node_modules', '.scan-extra', 'LICENSE', 'scripts/run', ''].join('\0'))
+  const symlinksFile = join(work, 'symlinks.json')
+  writeFileSync(symlinksFile, JSON.stringify([
+    { path: '.env', target: 'nonexistent-target' },
+    { path: 'spec', target: 'nonexistent-target' },
+    { path: 'node_modules', target: 'nonexistent-target' },
+    { path: '.scan-extra', target: 'nonexistent-target' },
+    { path: 'LICENSE', target: 'nonexistent-license' },
+    { path: 'scripts/run', target: 'nonexistent-target' },
+    { path: 'docs/notes.md', target: ['', 'home', 'alice', 'notes.md'].join('/') },
+    { path: 'docs/internal.md', target: '../spec/internal.md' },
+  ]))
 
   const outDir = tempDir('ds-bot-scan-out-')
   const jsonPath = join(outDir, 'findings.json')
@@ -369,8 +383,19 @@ test('scan.mjs --symlinks-file flags forbidden symlink paths without requiring s
   }
   assert.ok(mustFixIds(findings, 'LICENSE').includes('license'), 'symlink LICENSE in --symlinks-file must not satisfy required regular LICENSE')
   assert.deepEqual(mustFixIds(findings, 'scripts/run'), [], 'benign symlink path must not trigger findings')
+  assert.ok(mustFixIds(findings, 'docs/notes.md').includes('personal-path'), 'symlink target personal path in --symlinks-file must be flagged')
+  assert.ok(mustFixIds(findings, 'docs/internal.md').includes('not-public-path-in-docs'), 'symlink target non-public path in --symlinks-file must be flagged')
 
-  // Missing argument value or nonexistent --symlinks-file must fail closed with exit code 2.
+  // Missing argument value, invalid JSON, or nonexistent --symlinks-file must fail closed with exit code 2.
+  const badJsonFile = join(work, 'bad-symlinks.json')
+  writeFileSync(badJsonFile, 'not-json')
+  const badJson = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', badJsonFile],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(badJson.status, 2, 'malformed --symlinks-file JSON must exit 2')
+  assert.match(badJson.stderr, /--symlinks-file/)
   const missingArg = spawnSync(
     process.execPath,
     [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file'],

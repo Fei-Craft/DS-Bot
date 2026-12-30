@@ -11,7 +11,7 @@
 // Git). They hold markers that must not appear in this repository and must not be named in it
 // either, such as a maintainer's machine or account names.
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -39,7 +39,7 @@ if (!root) {
 }
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
 const symlinksFileIdx = args.indexOf('--symlinks-file')
-let rawSymlinks = null
+let parsedSymlinks = null
 if (symlinksFileIdx !== -1) {
   const symlinksFile = args[symlinksFileIdx + 1]
   if (!symlinksFile || symlinksFile.startsWith('--')) {
@@ -47,7 +47,12 @@ if (symlinksFileIdx !== -1) {
     process.exit(2)
   }
   try {
-    rawSymlinks = readFileSync(symlinksFile, 'utf8')
+    const raw = readFileSync(symlinksFile, 'utf8')
+    const data = JSON.parse(raw)
+    if (!Array.isArray(data) || !data.every(item => item && typeof item.path === 'string' && typeof item.target === 'string')) {
+      throw new Error('expected JSON array of { path, target } objects')
+    }
+    parsedSymlinks = data
   } catch (err) {
     console.error(`scan.mjs: failed to read --symlinks-file "${symlinksFile}": ${err.message}`)
     process.exit(2)
@@ -105,33 +110,39 @@ const FORBIDDEN_FILES = [
 
 const findings = []
 const walkedEntries = walk(root)
-  .map(({ path, symlink }) => ({ file: relative(root, path).split('\\').join('/'), symlink }))
-if (rawSymlinks !== null) {
+  .map(({ path, symlink, target }) => ({ file: relative(root, path).split('\\').join('/'), symlink, target }))
+if (parsedSymlinks !== null) {
   const seen = new Set(walkedEntries.map(e => e.file))
-  for (const raw of rawSymlinks.split('\0')) {
-    if (!raw) continue
-    const file = raw.split('\\').join('/')
+  for (const { path: rawPath, target } of parsedSymlinks) {
+    if (!rawPath) continue
+    const file = rawPath.split('\\').join('/')
     if (seen.has(file)) continue
     seen.add(file)
-    walkedEntries.push({ file, symlink: true })
+    walkedEntries.push({ file, symlink: true, target })
   }
 }
 const entries = walkedEntries
   .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
 const files = entries.filter(e => !e.symlink).map(e => e.file)
 
-for (const { file, symlink } of entries) {
+for (const { file, symlink, target } of entries) {
   for (const rule of FORBIDDEN_FILES) {
     const matchesPath = rule.re.test(file) || (symlink && rule.re.test(`${file}/`))
     if (matchesPath && (file !== '.scan-extra' || !scanExtraAllowed || symlink)) add(MUST, 'forbidden-file', file, 0, rule.why)
   }
-  if (symlink) continue
   // The scanner and an allowed local pattern file name the patterns they look for.
-  if (file === SELF || (file === '.scan-extra' && scanExtraAllowed)) continue
+  if (!symlink && (file === SELF || (file === '.scan-extra' && scanExtraAllowed))) continue
   const isScanExtraFile = /(^|\/)\.scan-extra$/.test(file)
-  const data = readFileSync(join(root, file))
-  if (data.includes(0)) continue
-  const lines = data.toString('utf8').split('\n')
+  let text
+  if (symlink) {
+    if (target === null || target.includes('\0')) continue
+    text = target
+  } else {
+    const data = readFileSync(join(root, file))
+    if (data.includes(0)) continue
+    text = data.toString('utf8')
+  }
+  const lines = text.split('\n')
   lines.forEach((line, index) => {
     let lineExtra = null
     const getExtra = () => (lineExtra ??= extraMatchInfo(line))
@@ -326,7 +337,7 @@ function walk(dir) {
   return readdirSync(dir).flatMap(name => {
     const path = join(dir, name)
     const st = lstatSync(path)
-    if (st.isSymbolicLink()) return [{ path, symlink: true }]
-    return st.isDirectory() ? walk(path) : [{ path, symlink: false }]
+    if (st.isSymbolicLink()) return [{ path, symlink: true, target: readlinkSync(path, 'utf8') }]
+    return st.isDirectory() ? walk(path) : [{ path, symlink: false, target: null }]
   })
 }
