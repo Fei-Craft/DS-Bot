@@ -15,22 +15,26 @@ const FALLBACK_SIZE = { width: 200, height: 48 }
 const ACTIVATION_KEYS = new Set(['Enter', ' ', 'Spacebar'])
 const MENU_ITEM = '[role="menuitem"]'
 
-// The visible viewport, mirroring `viewBottom()` (an on-screen keyboard shrinks the visual
-// viewport, not `innerHeight`), paired with `layoutHeight` because `position: fixed` `bottom`
-// is measured from the layout viewport bottom (`window.innerHeight`) rather than `visualViewport`.
+// The visible viewport rectangle in layout-viewport coordinates (zoom/pan or an on-screen
+// keyboard shrinks or shifts `visualViewport`, not `innerWidth`/`innerHeight`), paired with
+// `layoutHeight` because `position: fixed` `bottom` is measured from `window.innerHeight`.
 function viewportSize() {
-  if (typeof window === 'undefined') return { width: 1280, height: 800, layoutHeight: 800 }
+  if (typeof window === 'undefined') return { left: 0, top: 0, width: 1280, height: 800, layoutHeight: 800 }
   const visual = window.visualViewport
+  const hasVisualWidth = Number.isFinite(visual?.width) && visual.width > 0
+  const hasVisualHeight = Number.isFinite(visual?.height) && visual.height > 0
+  const rawLayoutWidth = Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null
   const rawLayoutHeight = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null
-  const width = Number.isFinite(visual?.width) && visual.width > 0 ? visual.width : window.innerWidth
-  const rawHeight = Number.isFinite(visual?.height) && visual.height > 0
-    ? visual.height + (Number.isFinite(visual.offsetTop) ? visual.offsetTop : 0)
-    : rawLayoutHeight
-  const height = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 800
+  const left = hasVisualWidth && Number.isFinite(visual.offsetLeft) ? visual.offsetLeft : 0
+  const top = hasVisualHeight && Number.isFinite(visual.offsetTop) ? visual.offsetTop : 0
+  const width = hasVisualWidth ? visual.width : (rawLayoutWidth ?? 1280)
+  const height = hasVisualHeight ? visual.height : (rawLayoutHeight ?? 800)
   return {
-    width: Number.isFinite(width) && width > 0 ? width : 1280,
+    left,
+    top,
+    width,
     height,
-    layoutHeight: rawLayoutHeight ?? height,
+    layoutHeight: rawLayoutHeight ?? (top + height),
   }
 }
 
@@ -48,14 +52,25 @@ function measuredSize(node) {
   }
 }
 
-// Top-left at the pointer, clamped inside the window. A menu pushed back past the pointer
+// Top-left at the pointer, clamped inside the visible viewport. A menu pushed back past the pointer
 // anchors to the opposite corner and lifts, so the open animation still grows from the click.
-function placeAt(x, y, size) {
-  const { width: viewWidth, height: viewHeight, layoutHeight } = viewportSize()
-  const pointerX = Number.isFinite(x) ? x : EDGE
-  const pointerY = Number.isFinite(y) ? y : EDGE
-  const left = Math.round(Math.min(Math.max(EDGE, pointerX), Math.max(EDGE, viewWidth - size.width - EDGE)))
-  const top = Math.round(Math.min(Math.max(EDGE, pointerY), Math.max(EDGE, viewHeight - size.height - EDGE)))
+function placeAt(target, size) {
+  const { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight, layoutHeight } = viewportSize()
+  const minLeft = viewLeft + EDGE
+  const minTop = viewTop + EDGE
+  let rawX = target?.x
+  let rawY = target?.y
+  if (rawX === 0 && rawY === 0 && typeof target?.trigger?.getBoundingClientRect === 'function') {
+    const r = target.trigger.getBoundingClientRect()
+    if (r && (r.width > 0 || r.height > 0)) {
+      rawX = r.left + Math.min(r.width / 2, 24)
+      rawY = r.bottom
+    }
+  }
+  const pointerX = Number.isFinite(rawX) ? rawX : minLeft
+  const pointerY = Number.isFinite(rawY) ? rawY : minTop
+  const left = Math.round(Math.min(Math.max(minLeft, pointerX), Math.max(minLeft, viewLeft + viewWidth - size.width - EDGE)))
+  const top = Math.round(Math.min(Math.max(minTop, pointerY), Math.max(minTop, viewTop + viewHeight - size.height - EDGE)))
   const origin = `${top < pointerY ? 'bottom' : 'top'} ${left < pointerX ? 'right' : 'left'}`
   return top < pointerY
     ? { left, bottom: Math.max(EDGE, Math.round(layoutHeight - top - size.height)), '--bt-origin': origin }
@@ -94,12 +109,12 @@ function revealFileRef(target, notice) {
 }
 
 /**
- * `FileRefMenu({ target, onReveal, onNotice, onClose })` — the one-item "Show in folder" menu opened by
+ * `FileRefMenu({ target, onReveal, onNotice, onClose, shouldIgnoreScroll })` — the one-item "Show in folder" menu opened by
  * right-clicking a file chip. `target` is `null` (nothing rendered) or the frozen
  * `{ x, y, path, sessionId, botId?, trigger? }` the pointer opened it at. Activating the item
  * calls `onReveal(target)` (or the default `workspace-open` reveal when omitted) and then `onClose()`.
  */
-export function FileRefMenu({ target, onReveal, onNotice, onClose }) {
+export function FileRefMenu({ target, onReveal, onNotice, onClose, shouldIgnoreScroll }) {
   const menuRef = useRef(null)
   const itemRef = useRef(null)
   const firedRef = useRef(false)
@@ -112,6 +127,8 @@ export function FileRefMenu({ target, onReveal, onNotice, onClose }) {
   noticeRef.current = onNotice
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  const ignoreScrollRef = useRef(shouldIgnoreScroll)
+  ignoreScrollRef.current = shouldIgnoreScroll
 
   const open = Boolean(target)
 
@@ -131,7 +148,7 @@ export function FileRefMenu({ target, onReveal, onNotice, onClose }) {
   }, [])
 
   const place = useMemo(
-    () => (target ? placeAt(target.x, target.y, size ?? FALLBACK_SIZE) : null),
+    () => (target ? placeAt(target, size ?? FALLBACK_SIZE) : null),
     [target, size],
   )
 
@@ -160,7 +177,10 @@ export function FileRefMenu({ target, onReveal, onNotice, onClose }) {
     if (!open || typeof window === 'undefined') return undefined
     const inside = node => Boolean(node) && menuRef.current?.contains?.(node) === true
     const onPointerDown = (event) => { if (!inside(event?.target)) close() }
-    const onScroll = (event) => { if (!inside(event?.target)) close() }
+    const onScroll = (event) => {
+      if (inside(event?.target) || ignoreScrollRef.current?.(event) === true) return
+      close()
+    }
     const onKeyDown = (event) => {
       if (stepMenuFocus(menuRef.current, event)) return
       if (!ACTIVATION_KEYS.has(event?.key)) return

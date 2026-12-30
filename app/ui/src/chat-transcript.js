@@ -961,20 +961,21 @@ const TRANSCRIPT_ROSTER_FIELDS = [
 const loadFileRefMenu = createChunkLoader(() => import('./file-ref-menu.js'), 'file-ref-menu')
 const LazyFileRefMenu = createRetryableLazy(loadFileRefMenu, m => m.FileRefMenu)
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
 export function canRevealFileRefLocally() {
   if (typeof window === 'undefined') return false
   if (window.dsBotApp || globalThis.dsBotApp) return true
   const loc = window.location ?? globalThis.location
   let host = typeof loc?.hostname === 'string' && loc.hostname ? loc.hostname : ''
   if (!host && typeof loc?.href === 'string' && loc.href) {
-    try { host = new URL(loc.href).hostname } catch { host = '' }
+    try { host = new URL(loc.href).hostname } catch {}
   }
-  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
-  return normalized === 'localhost' || normalized === '::1' || normalized.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  return LOOPBACK_HOSTS.has(host.trim().toLowerCase())
 }
 
 export function isRevealableFileRefPath(p) {
-  return typeof p === 'string' && p.trim() !== '' && p !== '.' && p !== '..' && !/[\\/]$/.test(p) && !/^[A-Za-z]:$/.test(p)
+  return typeof p === 'string' && p.trim() !== '' && p !== '.' && p !== '..' && !/(?:[\\/]|^[A-Za-z]:)$/.test(p)
 }
 
 function findInFlow(start, flow, match) {
@@ -1087,11 +1088,31 @@ export const Transcript = memo(function Transcript({
   const messageJumpRef = useRef(messageJump)
   messageJumpRef.current = messageJump
   const programmaticScrollRef = useRef(false)
+  const pendingScrollRef = useRef(null)
+
+  const isProgrammaticScroll = (node) => {
+    if (programmaticScrollRef.current) return true
+    if (!node) return false
+    const top = node.scrollTop ?? 0
+    const pending = pendingScrollRef.current
+    if (pending && Math.abs(top - pending.top) <= 1.5) return true
+    const smooth = smoothScrollRef.current
+    return Boolean(smooth && top >= smooth.lastTop - 2 && Date.now() <= smooth.until)
+  }
+
+  const markPendingScroll = (top) => {
+    const mark = { top }
+    pendingScrollRef.current = mark
+    const clear = () => { if (pendingScrollRef.current === mark) pendingScrollRef.current = null }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(clear))
+    else setTimeout(clear, 0)
+  }
 
   // Programmatic positioning must never read back as user scrolling: sync the tracked
-  // offsets first, and ignore any scroll event a synchronous setter fires before the
-  // write's matching ref update.
+  // offsets first, ignore any synchronous scroll event, and hold the written target until
+  // the browser's async scroll frame settles so streaming pinTail does not close FileRefMenu.
   const writeScrollTop = (node, top) => {
+    const prevTop = node.scrollTop ?? 0
     lastScrollTopRef.current = top
     lastScrollEndRef.current = scrollEnd(node)
     programmaticScrollRef.current = true
@@ -1101,7 +1122,9 @@ export const Transcript = memo(function Transcript({
     } finally {
       programmaticScrollRef.current = false
     }
-    lastScrollTopRef.current = node.scrollTop ?? top
+    const nextTop = node.scrollTop ?? top
+    lastScrollTopRef.current = nextTop
+    if (nextTop !== prevTop) markPendingScroll(nextTop)
   }
 
   const pinTail = useCallback((node, end = scrollEnd(node)) => {
@@ -1180,6 +1203,7 @@ export const Transcript = memo(function Transcript({
     } else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
+    pendingScrollRef.current = null
     compactRevealRef.current = null
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node.scrollTop ?? 0
@@ -1391,44 +1415,24 @@ export const Transcript = memo(function Transcript({
   useEffect(closeFileRefMenu, [closeFileRefMenu, sessionId, activeSessionId, viewedSessionId, dmDisplaySessionId, isRoom])
   const onFlowContextMenu = useCallback((event) => {
     const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
-    if (event.defaultPrevented || !canRevealFileRefLocally() || sel?.isCollapsed === false) {
-      closeFileRefMenu()
-      return
-    }
+    if (event.defaultPrevented || !canRevealFileRefLocally() || sel?.isCollapsed === false) return closeFileRefMenu()
     const flow = event.currentTarget
     const start = event.target?.nodeType === 1 ? event.target : event.target?.parentElement
     const chip = flow && start && flow.contains(start)
       ? findInFlow(start, flow, el => (
-        (el.localName || el.tagName || '').toLowerCase() === 'button'
-        && el.classList?.contains('dsb-file-ref')
-        && el.hasAttribute?.('data-file-ref')
-          ? el
-          : null
+        (el.tagName || '').toLowerCase() === 'button' && el.classList?.contains('dsb-file-ref') && el.hasAttribute?.('data-file-ref') ? el : null
       ))
       : null
     const path = chip && !chip.hasAttribute('data-file-dir') ? chip.getAttribute('data-file-ref') : null
-    if (!isRevealableFileRefPath(path)) {
-      closeFileRefMenu()
-      return
-    }
+    if (!isRevealableFileRefPath(path)) return closeFileRefMenu()
     const attrInFlow = name => findInFlow(chip, flow, el => el.getAttribute?.(name)?.trim() || null)
     const resolvedSessionId = attrInFlow('data-bt-message-session') || attrInFlow('data-bt-row-session') || displayedSessionId
-    if (!resolvedSessionId) {
-      closeFileRefMenu()
-      return
-    }
+    if (!resolvedSessionId) return closeFileRefMenu()
     const resolvedBotId = isRoom
       ? (findInFlow(chip, flow, el => (el.classList?.contains('bt-group-msg') ? el.getAttribute?.('data-bot-id')?.trim() || null : null)) || undefined)
-      : (!isClassic && typeof bot?.id === 'string' && bot.id.trim() ? bot.id.trim() : undefined)
-    let x = Number.isFinite(event.clientX) ? event.clientX : 0
-    let y = Number.isFinite(event.clientY) ? event.clientY : 0
-    if (x === 0 && y === 0 && typeof chip.getBoundingClientRect === 'function') {
-      const r = chip.getBoundingClientRect()
-      if (r && (r.width > 0 || r.height > 0)) {
-        x = r.left + Math.min(r.width / 2, 24)
-        y = r.bottom
-      }
-    }
+      : (!isClassic && typeof bot?.id === 'string' ? bot.id.trim() || undefined : undefined)
+    const x = Number.isFinite(event.clientX) ? event.clientX : 0
+    const y = Number.isFinite(event.clientY) ? event.clientY : 0
     event.preventDefault()
     event.stopPropagation()
     setFileRefMenu({ x, y, path, sessionId: resolvedSessionId, ...(resolvedBotId ? { botId: resolvedBotId } : {}), trigger: chip })
@@ -1790,8 +1794,11 @@ export const Transcript = memo(function Transcript({
   useTailEase(scrollerRef, activeSessionId, writeScrollTop, [messageJump, pinTail])
 
   const onScroll = () => {
-    if (!programmaticScrollRef.current && fileRefMenuRef.current) setFileRefMenu(null)
     const node = scrollerRef.current
+    if (!isProgrammaticScroll(node)) {
+      pendingScrollRef.current = null
+      if (fileRefMenuRef.current) setFileRefMenu(null)
+    }
     if (!node || messageJump || stopJumpCentering.current) return
     // Ignore transient zero-box scroll events fired while a conversation seat is `display: none`.
     if (node.clientHeight === 0 || node.clientWidth === 0) {
@@ -2354,6 +2361,7 @@ export const Transcript = memo(function Transcript({
     if (!node || !Number.isFinite(delta) || delta === 0) return
     lastScrollTopRef.current = node.scrollTop ?? (lastScrollTopRef.current + delta)
     lastScrollEndRef.current = scrollEnd(node)
+    markPendingScroll(lastScrollTopRef.current)
   }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, preparing = false) => {
     const wasPreparing = dmVisibleRef.current.preparing
@@ -2679,6 +2687,7 @@ export const Transcript = memo(function Transcript({
         target: fileRefMenu,
         onNotice: actions?.notice,
         onClose: closeFileRefMenu,
+        shouldIgnoreScroll: e => e?.target === scrollerRef.current && isProgrammaticScroll(scrollerRef.current),
       }))
       : null)
 })
