@@ -402,9 +402,27 @@ export function createBackupScheduler({
     return status()
   }
 
+  function urlOriginOrEmpty(raw) {
+    if (typeof raw !== 'string' || raw.trim() === '') return ''
+    try {
+      return new URL(raw.trim()).origin
+    } catch {
+      return ''
+    }
+  }
+
   async function testConnection(overridePatch = null) {
     const effective = overridePatch ? normalizeConfig(mergeConfigPatch(config, overridePatch), home) : config
     const secrets = resolvedSecrets()
+    if (overridePatch) {
+      if (urlOriginOrEmpty(effective.webdav.url) !== urlOriginOrEmpty(config.webdav.url)) {
+        secrets.webdavPassword = ''
+      }
+      if (urlOriginOrEmpty(effective.s3.endpoint) !== urlOriginOrEmpty(config.s3.endpoint)) {
+        secrets.s3AccessKey = ''
+        secrets.s3SecretKey = ''
+      }
+    }
     if (typeof overridePatch?.webdavPassword === 'string' && overridePatch.webdavPassword !== '') {
       validateCredentialValue(overridePatch.webdavPassword, 'WebDAV backup password')
       secrets.webdavPassword = overridePatch.webdavPassword
@@ -891,7 +909,7 @@ export function install(rt) {
           archivePath: body?.archivePath,
           filename: body?.filename,
           target: body?.target,
-          mode: body?.mode === 'replace' ? 'replace' : 'merge',
+          mode: body?.mode === undefined ? 'merge' : body.mode,
           passphrase: typeof body?.passphrase === 'string' ? body.passphrase : '',
         })
       case 'chat-export': {

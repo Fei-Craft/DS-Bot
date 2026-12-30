@@ -825,6 +825,42 @@ function assertNoPrivacyOverlaps(state) {
   }
 }
 
+function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
+  const sessionIds = new Set()
+  const addSid = (sid) => {
+    if (typeof sid === 'string' && sid !== '') sessionIds.add(sid)
+  }
+  const addSegments = (segments) => {
+    if (!Array.isArray(segments)) return
+    for (const seg of segments) addSid(seg?.sessionId)
+  }
+  for (const botId of botIds) {
+    const bot = bots?.[botId]
+    if (!bot || typeof bot !== 'object') continue
+    addSid(bot.sessionId)
+    addSegments(bot.segments)
+    if (Array.isArray(bot.tasks)) {
+      for (const task of bot.tasks) {
+        addSid(task?.sessionId)
+        addSegments(task?.segments)
+      }
+    }
+  }
+  for (const roomId of roomIds) {
+    const room = rooms?.[roomId]
+    if (!room || typeof room !== 'object') continue
+    addSid(room.sessionId)
+    addSegments(room.parts)
+    if (room.sessions && typeof room.sessions === 'object' && !Array.isArray(room.sessions)) {
+      for (const sid of Object.values(room.sessions)) addSid(sid)
+    }
+    if (room.segments && typeof room.segments === 'object' && !Array.isArray(room.segments)) {
+      for (const segs of Object.values(room.segments)) addSegments(segs)
+    }
+  }
+  return sessionIds
+}
+
 /**
  * Merge an incoming sanitized `state.json` into an existing local `state.json`.
  * Preserves machine-local `workspaceId`, `mainBotIds`, `prefs`, and any local Bots/rooms
@@ -938,6 +974,25 @@ export function mergeStates(localState, incomingState) {
 
   // Validate privacy folder overlap invariants across merged bots, rooms, and privateArchives.
   assertNoPrivacyOverlaps(base)
+
+  // Copy per-session state maps (exchangeTurns, contextParts, closedCards, closedCardSeqs)
+  // for sessions belonging to newly merged Bots and rooms (after private/missing member pruning).
+  const addedSessionIds = collectEntitySessionIds(base.bots, base.rooms, addedBots, addedRooms)
+  if (addedSessionIds.size > 0) {
+    for (const mapKey of ['exchangeTurns', 'contextParts', 'closedCards', 'closedCardSeqs']) {
+      const srcMap = src[mapKey]
+      if (!srcMap || typeof srcMap !== 'object' || Array.isArray(srcMap)) continue
+      base[mapKey] = base[mapKey] && typeof base[mapKey] === 'object' && !Array.isArray(base[mapKey])
+        ? base[mapKey]
+        : {}
+      for (const sid of addedSessionIds) {
+        if (isUnsafeObjectKey(sid)) continue
+        if (Object.hasOwn(srcMap, sid) && !Object.hasOwn(base[mapKey], sid)) {
+          base[mapKey][sid] = structuredClone(srcMap[sid])
+        }
+      }
+    }
+  }
 
   // Merge capabilities items without overwriting existing IDs.
   if (src.capabilities?.items && typeof src.capabilities.items === 'object') {

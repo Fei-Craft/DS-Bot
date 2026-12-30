@@ -798,5 +798,100 @@ test('CLI restore rejects conflicting --merge and --mode replace flags', () => {
   }
 })
 
+test('CLI merge restore preserves exchangeTurns so hidden bot-to-bot turns stay hidden on ds-bot export', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-cli-exchange-turns-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    const archivePath = join(root, 'backup.zip')
+    const exportPath = join(root, 'exported.json')
+
+    mkdirSync(srcHome, { recursive: true })
+    const sid = 'sess-b2b-1'
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-b2b': {
+          id: 'bot-b2b',
+          name: 'RelayBot',
+          sessionId: sid,
+          segments: [{ sessionId: sid }],
+        },
+      },
+      rooms: {},
+      exchangeTurns: {
+        [sid]: [2],
+      },
+    }))
+    const sessDir = join(srcDsh, 'sessions', '_no-cwd', sid)
+    mkdirSync(sessDir, { recursive: true })
+    writeFileSync(
+      join(sessDir, 'session.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: sid, createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Hello human turn' } },
+          { seq: 3, type: 'assistant/message', time: 1736931602000, data: { turn: 1, message: { content: 'Visible reply' } } },
+          // Turn 2 is a pure bot-to-bot exchange turn (no human message in turn 2)
+          { seq: 4, type: 'turn/start', time: 1736931603000, data: { turn: 2 } },
+          { seq: 5, type: 'assistant/message', time: 1736931604000, data: { turn: 2, message: { content: 'Hidden internal bot-to-bot reply' } } },
+        ],
+        { compressed: false },
+      ),
+    )
+
+    // Back up source workspace
+    runCli(['backup', '--home', srcHome, '--dsh-home', srcDsh, '--out', archivePath, '--json'])
+
+    // Prepare destination workspace with an existing unrelated Bot
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-existing': { id: 'bot-existing', name: 'Existing' } },
+      rooms: {},
+    }))
+
+    // Merge restore into destination workspace
+    runCli(['restore', archivePath, '--home', dstHome, '--dsh-home', dstDsh, '--mode', 'merge', '--json'])
+
+    const restoredState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.deepEqual(restoredState.exchangeTurns?.[sid], [2])
+
+    // Export merged Bot and verify the pure bot-to-bot turn stays hidden
+    runCli(['export', '--home', dstHome, '--dsh-home', dstDsh, '--bot', 'bot-b2b', '--format', 'json', '--out', exportPath, '--json'])
+    const exported = JSON.parse(readFileSync(exportPath, 'utf8'))
+    assert.deepEqual(exported.messages.map(m => m.text), ['Hello human turn', 'Visible reply'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('CLI backup rejects combining --out with an explicit non-local --target', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-out-target-'))
+  try {
+    const home = join(dir, 'bot')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    for (const target of ['s3', 'webdav']) {
+      const outPath = join(dir, `${target}.zip`)
+      const proc = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'backup', '--home', home, '--target', target, '--out', outPath, '--json'],
+        { encoding: 'utf8' },
+      )
+      assert.equal(proc.status, 2, `--out with --target ${target} must exit with code 2`)
+      const parsed = JSON.parse(proc.stdout)
+      assert.equal(parsed.ok, false)
+      assert.match(parsed.error, /cannot combine --out with --target/i)
+      assert.equal(existsSync(outPath), false, 'archive must not be written when flags conflict')
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 
 

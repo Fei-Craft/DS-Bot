@@ -660,6 +660,7 @@ export function createS3Target({
     async list() {
       const all = []
       let token = null
+      let truncated = false
       for (let page = 0; page < MAX_S3_LIST_PAGES; page += 1) {
         const url = listUrl(token)
         const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
@@ -670,8 +671,15 @@ export function createS3Target({
         const xml = await res.text()
         const parsed = parseS3ListXml(xml, cleanPrefix)
         all.push(...parsed.items)
-        if (!parsed.isTruncated || !parsed.nextContinuationToken) break
+        if (!parsed.isTruncated || !parsed.nextContinuationToken) {
+          truncated = false
+          break
+        }
+        truncated = true
         token = parsed.nextContinuationToken
+      }
+      if (truncated) {
+        throw new Error(`S3 list truncated after ${MAX_S3_LIST_PAGES} pages; refusing to return an incomplete backup listing`)
       }
       return all.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
     },

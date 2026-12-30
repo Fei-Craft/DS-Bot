@@ -219,6 +219,16 @@ export function writeBufferChunk(stream, buf) {
   })
 }
 
+// Worst-case RFC 1951 DEFLATE stored-block overhead for ~4 GiB is ~328 KiB (5 bytes per 65,535 bytes).
+// Reserve a 1 MiB safety margin so incompressible streams near UINT32_MAX always advertise Zip64 (v4.5)
+// in the local header before streaming, matching the 24-byte Zip64 trailing data descriptor.
+const DEFLATE_ZIP64_MARGIN = 1024 * 1024
+
+export function needsLocalZip64Header(uncompSize, method) {
+  return uncompSize >= UINT32_MAX
+    || (method === METHOD_DEFLATE && uncompSize >= UINT32_MAX - DEFLATE_ZIP64_MARGIN)
+}
+
 /**
  * Stream a ZIP archive directly to `outputPath` on disk without buffering all entry data in RAM.
  * Each entry supports `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean }`.
@@ -252,7 +262,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         const uncompSize = st.size
         const wantCompress = entry.compress !== false && uncompSize > 32
         const method = wantCompress ? METHOD_DEFLATE : METHOD_STORE
-        const useLocalZip64 = uncompSize >= UINT32_MAX
+        const useLocalZip64 = needsLocalZip64Header(uncompSize, method)
         const versionNeeded = useLocalZip64 ? 45 : 20
         const flags = UTF8_FLAG | DATA_DESCRIPTOR_FLAG
 
@@ -360,7 +370,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         }
         offset += compSize
 
-        const needZ64Descriptor = compSize >= UINT32_MAX || actualUncomp >= UINT32_MAX
+        const needZ64Descriptor = useLocalZip64 || compSize >= UINT32_MAX || actualUncomp >= UINT32_MAX
         let descriptor
         if (needZ64Descriptor) {
           descriptor = Buffer.alloc(24)

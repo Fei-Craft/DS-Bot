@@ -7,7 +7,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
-import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile, writeBufferChunk } from '../src/host/zip.js'
+import { createZipBuffer, createZipFile, needsLocalZip64Header, normalizeZipPath, readZipBuffer, readZipFile, writeBufferChunk } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { createRuntime } from '../index.js'
 import { install as installStore } from '../src/host/store.js'
@@ -36,6 +36,7 @@ import {
 import {
   backupRoutes,
   createBackupScheduler,
+  install as installBackupScheduler,
   nextAnchoredDelayMs,
 } from '../src/host/backup-scheduler.js'
 
@@ -4233,6 +4234,260 @@ test('WebDAV and S3 XML entity decoding avoids double-unescaping and out-of-rang
   const s3List = await s3.list()
   assert.equal(s3List.length, 1)
   assert.equal(s3List[0].name, 'ds-bot-2026-01-15-000000-&lt;-&#x110000;.zip')
+})
+
+test('mergeStates preserves exchangeTurns, contextParts, closedCards, and closedCardSeqs for newly merged Bots and rooms', () => {
+  const local = {
+    version: 1,
+    workspaceId: 'local-ws',
+    mainBotIds: ['bot-local'],
+    bots: {
+      'bot-local': { id: 'bot-local', name: 'Local', sessionId: 'sess-local' },
+      'bot-priv': { id: 'bot-priv', name: 'Private', private: true, sessionId: 'sess-priv' },
+    },
+    rooms: {},
+    exchangeTurns: {
+      'sess-local': [1],
+      'sess-collide': [99],
+    },
+    contextParts: {
+      'sess-local': { gen: 1 },
+      'sess-collide': { gen: 99 },
+    },
+    closedCards: {
+      'sess-local': { c1: 'ok' },
+    },
+    closedCardSeqs: {
+      'sess-local': { 'c1@1': 'ok' },
+    },
+  }
+  const incoming = {
+    version: 1,
+    bots: {
+      'bot-local': { id: 'bot-local', name: 'IncomingLocal', sessionId: 'sess-skipped' },
+      'bot-new': {
+        id: 'bot-new',
+        name: 'Merged',
+        sessionId: 'sess-new',
+        segments: [{ sessionId: 'sess-new-seg' }, { sessionId: 'sess-collide' }],
+        tasks: [{ id: 't1', sessionId: 'sess-task', segments: [{ sessionId: 'sess-task-seg' }] }],
+      },
+    },
+    rooms: {
+      'room-new': {
+        id: 'room-new',
+        name: 'NewRoom',
+        sessionId: 'sess-room',
+        members: ['bot-new', 'bot-priv'],
+        parts: [{ sessionId: 'sess-room-part' }],
+        sessions: { 'bot-new': 'sess-room-bot', 'bot-priv': 'sess-room-priv' },
+        segments: { 'bot-new': [{ sessionId: 'sess-room-bot-seg' }], 'bot-priv': [{ sessionId: 'sess-room-priv-seg' }] },
+      },
+    },
+    exchangeTurns: {
+      'sess-new': [2, 4],
+      'sess-new-seg': [7],
+      'sess-task': [3],
+      'sess-task-seg': [5],
+      'sess-room': [6],
+      'sess-room-part': [8],
+      'sess-room-bot': [9],
+      'sess-room-bot-seg': [10],
+      'sess-collide': [123],
+      'sess-skipped': [55],
+      'sess-room-priv': [66],
+      'sess-room-priv-seg': [67],
+    },
+    contextParts: {
+      'sess-new': { gen: 2 },
+      'sess-collide': { gen: 123 },
+      'sess-skipped': { gen: 55 },
+    },
+    closedCards: {
+      'sess-new': { cardA: 'answered' },
+      'sess-skipped': { cardSkip: 'nope' },
+    },
+    closedCardSeqs: {
+      'sess-new': { 'cardA@12': 'answered' },
+      'sess-skipped': { 'cardSkip@1': 'nope' },
+    },
+  }
+
+  const { state: merged } = mergeStates(local, incoming)
+
+  assert.deepEqual(merged.exchangeTurns['sess-local'], [1])
+  assert.deepEqual(merged.exchangeTurns['sess-new'], [2, 4])
+  assert.deepEqual(merged.exchangeTurns['sess-new-seg'], [7])
+  assert.deepEqual(merged.exchangeTurns['sess-task'], [3])
+  assert.deepEqual(merged.exchangeTurns['sess-task-seg'], [5])
+  assert.deepEqual(merged.exchangeTurns['sess-room'], [6])
+  assert.deepEqual(merged.exchangeTurns['sess-room-part'], [8])
+  assert.deepEqual(merged.exchangeTurns['sess-room-bot'], [9])
+  assert.deepEqual(merged.exchangeTurns['sess-room-bot-seg'], [10])
+  // Colliding local key must be preserved, not overwritten:
+  assert.deepEqual(merged.exchangeTurns['sess-collide'], [99])
+  // Skipped bot & pruned private-bot room sessions must not be copied:
+  assert.equal(Object.hasOwn(merged.exchangeTurns, 'sess-skipped'), false)
+  assert.equal(Object.hasOwn(merged.exchangeTurns, 'sess-room-priv'), false)
+  assert.equal(Object.hasOwn(merged.exchangeTurns, 'sess-room-priv-seg'), false)
+
+  assert.deepEqual(merged.contextParts['sess-new'], { gen: 2 })
+  assert.deepEqual(merged.contextParts['sess-collide'], { gen: 99 })
+  assert.equal(Object.hasOwn(merged.contextParts, 'sess-skipped'), false)
+
+  assert.deepEqual(merged.closedCards['sess-new'], { cardA: 'answered' })
+  assert.equal(Object.hasOwn(merged.closedCards, 'sess-skipped'), false)
+
+  assert.deepEqual(merged.closedCardSeqs['sess-new'], { 'cardA@12': 'answered' })
+  assert.equal(Object.hasOwn(merged.closedCardSeqs, 'sess-skipped'), false)
+})
+
+test('testConnection does not leak stored WebDAV password or S3 keys when overriding to a different origin', async () => {
+  const home = makeTempHome()
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const seenAuthHeaders = []
+    const fetchImpl = async (url, init) => {
+      seenAuthHeaders.push({ url: String(url), auth: init?.headers?.Authorization ?? init?.headers?.authorization ?? null })
+      return new Response('', { status: 207 })
+    }
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({
+        webdavPassword: 'super-secret-dav-pass',
+        s3AccessKey: 'AKIA_SAVED',
+        s3SecretKey: 'SECRET_SAVED',
+      }),
+      writeSecret: () => {},
+      fetchImpl,
+    })
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav-a.example/backups', username: 'alice' },
+      s3: { endpoint: 'https://s3-a.example', bucket: 'bkt', region: 'us-east-1' },
+    })
+
+    // 1. Same origin override (different path): stored password IS reused.
+    seenAuthHeaders.length = 0
+    await scheduler.testConnection({ target: 'webdav', webdav: { url: 'https://dav-a.example/other' } })
+    assert.equal(seenAuthHeaders.length, 1)
+    assert.equal(
+      seenAuthHeaders[0].auth,
+      `Basic ${Buffer.from('alice:super-secret-dav-pass').toString('base64')}`,
+    )
+
+    // 2. Different origin override without webdavPassword: stored password MUST NOT be sent.
+    seenAuthHeaders.length = 0
+    await scheduler.testConnection({ target: 'webdav', webdav: { url: 'https://dav-b.example/backups' } })
+    assert.equal(seenAuthHeaders.length, 1)
+    assert.notEqual(
+      seenAuthHeaders[0].auth,
+      `Basic ${Buffer.from('alice:super-secret-dav-pass').toString('base64')}`,
+    )
+    assert.equal(
+      seenAuthHeaders[0].auth,
+      `Basic ${Buffer.from('alice:').toString('base64')}`,
+    )
+
+    // 3. Different origin override WITH explicit webdavPassword: uses explicit password.
+    seenAuthHeaders.length = 0
+    await scheduler.testConnection({
+      target: 'webdav',
+      webdav: { url: 'https://dav-b.example/backups' },
+      webdavPassword: 'new-host-password',
+    })
+    assert.equal(
+      seenAuthHeaders[0].auth,
+      `Basic ${Buffer.from('alice:new-host-password').toString('base64')}`,
+    )
+
+    // 4. Different S3 endpoint origin without explicit keys: stored S3 keys MUST NOT be reused.
+    await assert.rejects(
+      () => scheduler.testConnection({ target: 's3', s3: { endpoint: 'https://s3-b.example', bucket: 'bkt' } }),
+      /S3 access key and secret key are required/i,
+    )
+
+    await scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('backup-restore endpoint rejects unknown restore mode values instead of coercing to merge', async () => {
+  const home = makeTempHome()
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const archive = await createBackupArchive({ home, includeSessions: false })
+    const rt = {
+      ctx: fakeContext(),
+      home,
+      dshHome: join(home, 'dsh'),
+      state: { version: 1, bots: {}, rooms: {} },
+      readOnly: () => undefined,
+      secretEndpoint: () => ({ secrets: [] }),
+    }
+    installBackupScheduler(rt)
+    try {
+      for (const badMode of ['overwrite', 'replce', '']) {
+        await assert.rejects(
+          () => rt.backupEndpoint('backup-restore', {
+            archiveBase64: archive.buffer.toString('base64'),
+            mode: badMode,
+          }),
+          /Invalid restore mode/i,
+        )
+      }
+    } finally {
+      await rt.backupScheduler.dispose()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('createS3Target.list throws an explicit error when listing remains truncated after 100 pages', async () => {
+  let pageCalls = 0
+  const s3 = createS3Target({
+    endpoint: 'https://s3.example.test',
+    bucket: 'my-bucket',
+    prefix: 'backups',
+    region: 'us-east-1',
+    accessKeyId: 'ak',
+    secretAccessKey: 'sk',
+    fetchImpl: async () => {
+      pageCalls += 1
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok-${pageCalls}</NextContinuationToken>
+  <Contents>
+    <Key>backups/ds-bot-2026-01-15-000000-${String(pageCalls).padStart(4, '0')}.zip</Key>
+    <Size>128</Size>
+    <LastModified>2026-01-15T00:00:00.000Z</LastModified>
+  </Contents>
+</ListBucketResult>`
+      return new Response(xml, { status: 200 })
+    },
+  })
+  await assert.rejects(
+    () => s3.list(),
+    /S3 list truncated after 100 pages/i,
+  )
+  assert.equal(pageCalls, 100)
+})
+
+test('needsLocalZip64Header promotes near-4GiB deflated files to Zip64 local header version', () => {
+  const UINT32_MAX = 0xffffffff
+  const METHOD_STORE = 0
+  const METHOD_DEFLATE = 8
+  assert.equal(needsLocalZip64Header(1024, METHOD_DEFLATE), false)
+  assert.equal(needsLocalZip64Header(UINT32_MAX - 2 * 1024 * 1024, METHOD_DEFLATE), false)
+  // Within DEFLATE expansion margin of UINT32_MAX -> must advertise Zip64 (versionNeeded = 45)
+  assert.equal(needsLocalZip64Header(UINT32_MAX - 1024, METHOD_DEFLATE), true)
+  assert.equal(needsLocalZip64Header(UINT32_MAX - 512 * 1024, METHOD_DEFLATE), true)
+  // Stored files cannot expand, so below UINT32_MAX does not need Zip64
+  assert.equal(needsLocalZip64Header(UINT32_MAX - 1024, METHOD_STORE), false)
+  assert.equal(needsLocalZip64Header(UINT32_MAX, METHOD_STORE), true)
 })
 
 

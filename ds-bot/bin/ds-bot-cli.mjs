@@ -600,6 +600,16 @@ export async function main(argv) {
         const explicitOut = typeof flags.out === 'string' && flags.out.trim() !== ''
           ? resolve(expandHomePath(flags.out))
           : ''
+        const explicitTarget = typeof flags.target === 'string' && flags.target.trim() !== ''
+          ? flags.target.trim().toLowerCase()
+          : ''
+        const targetKind = explicitTarget || 'local'
+        if (explicitOut && explicitTarget && explicitTarget !== 'local') {
+          const message = `Cannot combine --out with --target ${explicitTarget}. Omit --out to upload to ${explicitTarget}, or use --target local.`
+          if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+          else console.error(message)
+          return 2
+        }
         const result = await createBackupArchive({
           home,
           dshHome,
@@ -614,7 +624,6 @@ export async function main(argv) {
           else console.error(`Backup deferred (${result.reason}): ${result.detail}`)
           return 1
         }
-        const targetKind = typeof flags.target === 'string' ? flags.target.trim().toLowerCase() : 'local'
         let outputLocation = ''
         let pruned = []
         try {
