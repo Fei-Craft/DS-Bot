@@ -1737,7 +1737,7 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   // Next arrow switches carousel to slide 2 and navigate CTA closes dialog & opens Plugins.
   const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
   const prevBtn = dom.window.document.querySelector('.bt-rn-nav-prev')
-  assert.equal(prevBtn.disabled, true)
+  assert.equal(prevBtn.disabled, false, 'previous wraps to the last highlight')
   assert.equal(nextBtn.disabled, false)
   await act(async () => { nextBtn.click() })
   assert.equal(slides[1].getAttribute('data-active'), 'true')
@@ -1747,6 +1747,21 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   await act(async () => { ctaBtn.click() })
   assert.equal(closed, 1)
   assert.deepEqual(opened, [['plugins', undefined]])
+
+  // Unset prefs.settingsExpanded defaults to classic ('legacy') mode.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: {},
+      platform: 'desktop',
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const defaultSlides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(defaultSlides[0].getAttribute('data-value'), 'legacy', 'unset settingsExpanded defaults to classic mode')
+  assert.equal(defaultSlides[0].querySelectorAll('.bt-rn-card-seg button')[0].getAttribute('aria-pressed'), 'true')
 
   // Read-only mode disables choice & navigate controls while keeping carousel browsing enabled.
   await act(async () => {
@@ -1899,13 +1914,41 @@ test('teamActions.setPrefs updates local roster.prefs.settingsExpanded immediate
     earlierMounted: new Set(),
   })
 
-  const pending = actions.setPrefs({ settingsExpanded: true })
+  const pendingOff = actions.setPrefs({ settingsExpanded: false })
   // Let call('set-prefs') resolve while after() is still blocked on pull.
   await Promise.resolve()
   await Promise.resolve()
-  assert.equal(roster.getSnapshot().prefs.settingsExpanded, true)
+  assert.equal(roster.getSnapshot().prefs.settingsExpanded, false)
   releaseAfter()
-  await pending
+  await pendingOff
+
+  let releaseAfterOn = null
+  const afterGateOn = new Promise((resolve) => { releaseAfterOn = resolve })
+  const actionsOn = teamActions({
+    call: async () => ({ ok: true }),
+    after: async (promise) => {
+      const res = await promise
+      await afterGateOn
+      return res
+    },
+    partFor: id => id,
+    roster,
+    ui,
+    live: makeStore({}),
+    cards: makeStore({}),
+    heldCards: new Map(),
+    turnClock: makeStore({}),
+    panelFolded: () => false,
+    questionDrafts: { get: () => null, set: () => {}, clear: () => {} },
+    foldWrites: { note: () => {}, reconcile: s => s },
+    earlierMounted: new Set(),
+  })
+  const pendingOn = actionsOn.setPrefs({ settingsExpanded: true })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal('settingsExpanded' in roster.getSnapshot().prefs, false, 'setting true restores default by deleting settingsExpanded')
+  releaseAfterOn()
+  await pendingOn
 })
 
 test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls back on error, and falls back to releases link outside packaged app', withDom(async ({ dom, root }) => {
@@ -2038,7 +2081,7 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
 
   // Injected stylesheet disables transitions on animated card/control elements for effects=off and effects=reduced.
   const cardStyleText = [...dom.window.document.head.querySelectorAll('style')].map(s => s.textContent).join('\n')
-  assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+:is\(\.bt-rn-slide,\.bt-rn-nav,\.bt-rn-dot-pill,\.bt-rn-cast,\.bt-rn-shine\),body\[data-bt-effects=reduced\]\s+:is\(\.bt-rn-slide,\.bt-rn-nav,\.bt-rn-dot-pill,\.bt-rn-cast,\.bt-rn-shine\)\{transition:none\}/)
+  assert.match(cardStyleText, /body:is\(\[data-bt-effects=off\],\[data-bt-effects=reduced\]\) :is\(\.bt-rn-card-panel,\.bt-rn-nav,\.bt-rn-dot-pill\)\{transition:none\}/)
   assert.doesNotMatch(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-track/)
 }))
 
@@ -2117,23 +2160,66 @@ test('the deck draws each feature once, returns to earlier cards and resets on v
   const click = selector => act(async () => { $(selector).click() })
   await render('0.5.0')
   assert.equal(face(), 'settings-layout')
-  assert.equal($('.bt-rn-more').open, false)
-  await click('.bt-rn-more summary')
-  assert.ok($('.bt-rn-more .bt-rn-link'))
-  assert.ok($('.bt-rn-more .bt-rn-list'))
+  assert.equal($('.bt-rn-more'), null)
+  assert.ok($('.bt-rn-foot .bt-rn-link'))
+  assert.ok($('.bt-rn-foot .bt-rn-ok'))
+  assert.ok($('.bt-rn-body .bt-rn-list'))
+  assert.equal($('.bt-rn-list').closest('details'), null)
   await click('.bt-rn-nav-next')
   assert.equal(face(), 'extensions-hub')
   await click('.bt-rn-nav-next')
   assert.equal(face(), 'alpha-channel')
-  assert.equal($('.bt-rn-nav-next').textContent, 'Got it')
+  assert.equal($('.bt-rn-nav-next').getAttribute('aria-label'), 'Next feature')
+  await click('.bt-rn-nav-next')
+  assert.equal(face(), 'settings-layout')
+  await click('.bt-rn-nav-prev')
+  assert.equal(face(), 'alpha-channel')
   await click('.bt-rn-nav-prev')
   assert.equal(face(), 'extensions-hub')
   await render('0.5.1')
   assert.equal(face(), 'settings-layout')
-  assert.equal($('.bt-rn-more').open, false)
+  assert.equal($('.bt-rn-more'), null)
   assert.deepEqual(calls, [])
   await click('.bt-rn-settings')
   assert.deepEqual(calls, ['close', ['overview', null, { reopen: true }]])
+}))
+
+test('only curated cards appear, preserving every note, the selected highlight and read-only preferences', withDom(async ({ dom, root }) => {
+  const { ReleaseNotesDialog } = loadWithRealReact(await getUiBundleCode())
+  const entry = getReleaseEntry('0.5.0', RELEASE_NOTES)
+  const { items, cards } = entry.notes.en
+  const calls = []
+  const render = (highlights, readOnly = false) => act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: entry.version, readOnly, actions: { setPrefs: prefs => calls.push(prefs) },
+      releases: [{ ...entry, notes: { en: { items, cards: highlights } } }],
+    }))
+  })
+  const $ = selector => dom.window.document.querySelector(selector)
+  const all = selector => [...dom.window.document.querySelectorAll(selector)]
+  const click = selector => act(async () => { $(selector).click() })
+  await render(cards.slice(0, 2), true)
+  assert.deepEqual(all('.bt-rn-slide').map(s => s.dataset.cardId), ['settings-layout', 'extensions-hub'])
+  assert.ok($('.bt-look-theme').disabled)
+  await click('.bt-look-theme')
+  assert.ok($('.bt-rn-nav-prev').disabled)
+  await click('.bt-rn-nav-next')
+  assert.ok($('.bt-rn-nav-next').disabled)
+  assert.deepEqual(all('.bt-rn-item').map(item => item.textContent), items)
+  assert.equal($('.bt-rn-slide[data-active=true]').dataset.cardId, 'extensions-hub')
+  assert.equal($('.bt-rn-slide[data-active=false] .bt-rn-card-panel').inert, true)
+  await render([cards[1], cards[0]], true)
+  assert.equal($('.bt-rn-slide[data-active=true]').dataset.cardId, 'extensions-hub')
+  assert.ok($('.bt-rn-nav-prev').disabled)
+  await render(cards)
+  assert.equal($('.bt-rn-slide[data-active=true]').dataset.cardId, 'settings-layout')
+  assert.deepEqual(calls, [])
+  await click('.bt-look-theme:last-child')
+  assert.equal(calls[0].theme, 'fei')
+  await render(undefined)
+  assert.equal($('.bt-rn-carousel'), null)
+  assert.equal($('.bt-rn-more'), null)
+  assert.deepEqual(all('.bt-rn-item').map(item => item.textContent), items)
 }))
 
 test('a single update has no draw controls and still exposes its notes and dismiss action', withDom(async ({ dom, root }) => {

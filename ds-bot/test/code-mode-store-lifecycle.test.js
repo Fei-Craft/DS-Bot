@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
-import { ScriptOutputLedger } from '../src/host/code-mode/output.js'
+import { ScriptOutputLedger, sanitizeLogSegment } from '../src/host/code-mode/output.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 import { manifestEntry } from '../src/host/storage-manifest.js'
 import { fakeContext } from './fake-ctx.js'
@@ -228,6 +228,32 @@ test('script-logs directories are cleaned on permanent session release (not idle
   delete rt.state.bots.b2
   await rt.save()
   assert.deepEqual(listLogs(), ['README.txt', 'm1'])
+
+  // 4. Long (>255-byte) sessionIds use the same hashed directory segment as ScriptOutputLedger,
+  //    staying protected while live and getting deleted on permanent session release (#4884).
+  const longSessionId = `session-${'z'.repeat(300)}`
+  const longLogSeg = sanitizeLogSegment(longSessionId, 'session')
+  const legacySessionId = `session-${'y'.repeat(100)}`
+  const legacyHashedSeg = sanitizeLogSegment(legacySessionId, 'session')
+  rt.state.bots.m1.tasks = [
+    { id: 't-long', sessionId: longSessionId, status: 'done' },
+    { id: 't-legacy', sessionId: legacySessionId, status: 'done' },
+  ]
+  const longLedger = new ScriptOutputLedger({ logDir: logRoot, sessionId: longSessionId, callId: `call_${'c'.repeat(400)}` })
+  longLedger.writeLogSection('result', 'ok')
+  // Pre-upgrade 81..255-byte session log dir stays retained while live and is cleaned on permanent release.
+  seedLog(legacySessionId)
+  seedLog(legacyHashedSeg)
+  assert.equal(existsSync(join(logRoot, longLogSeg)), true)
+  await rt.save()
+  assert.equal(existsSync(join(logRoot, longLogSeg)), true, 'active long sessionId script-logs must survive prune')
+  assert.equal(existsSync(join(logRoot, legacySessionId)), true, 'pre-upgrade 81..255-byte sessionId script-logs must survive prune while live')
+  assert.equal(existsSync(join(logRoot, legacyHashedSeg)), true, 'hashed 81..255-byte sessionId script-logs must survive prune while live')
+  rt.releaseSession(longSessionId, { reason: 'task-archived', force: true })
+  assert.equal(existsSync(join(logRoot, longLogSeg)), false, 'permanent release must delete hashed long sessionId script-logs')
+  rt.releaseSession(legacySessionId, { reason: 'task-archived', force: true })
+  assert.equal(existsSync(join(logRoot, legacySessionId)), false, 'permanent release must delete pre-upgrade 81..255-byte script-logs')
+  assert.equal(existsSync(join(logRoot, legacyHashedSeg)), false, 'permanent release must delete hashed 81..255-byte script-logs')
 })
 
 test('read-only hosts and lost-lease hosts never delete script-logs directories', async (t) => {
@@ -511,24 +537,21 @@ test('offReleased tracks detached unsettled executor.settled across sync() off-s
   let releaseListener
   let savedListener
   const agentsList = []
-  const executorsBySession = new Map()
+  const mountedExecutors = []
   const activeExecutors = new WeakMap()
   const fakePlugin = {
     createFallbackRegistry() {
       return { isFallback: true }
     },
-    apply(_scopeCtx, cfg) {
+    apply() {
       let resolveSettled
       const settled = new Promise(resolve => { resolveSettled = resolve })
       const exec = {
-        mode: cfg.mode,
         disposeSync() {},
         settled,
         finish: resolveSettled,
       }
-      const list = executorsBySession.get(cfg.mode) ?? []
-      list.push(exec)
-      executorsBySession.set(cfg.mode, list)
+      mountedExecutors.push(exec)
       return exec
     },
   }
@@ -546,7 +569,7 @@ test('offReleased tracks detached unsettled executor.settled across sync() off-s
   ctx.set('agents', { list: () => agentsList, get: id => agentsList.find(a => a.session.id === id) })
 
   const owned = new Set(['s-sync-race', 's-switch-race'])
-  const botModes = new Map([['s-sync-race', 'layered'], ['s-switch-race', 'layered']])
+  const botModes = new Map([['s-sync-race', 'on'], ['s-switch-race', 'on']])
   const rt = {
     ctx,
     home,
@@ -563,7 +586,7 @@ test('offReleased tracks detached unsettled executor.settled across sync() off-s
     name: 'test-detached-settle',
     inject: ['tools'],
     apply(child) {
-      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' } })
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: {} })
     },
   })
   await fiber
@@ -572,7 +595,7 @@ test('offReleased tracks detached unsettled executor.settled across sync() off-s
   const syncAgent = makeAgent('s-sync-race')
   agentsList.push(syncAgent)
   rt.scopeCodeMode(syncAgent)
-  const syncExec = executorsBySession.get('layered').at(-1)
+  const syncExec = mountedExecutors.at(-1)
   const syncLedger = new ScriptOutputLedger({ logDir: logRoot, sessionId: 's-sync-race', callId: 'c1' })
   syncLedger.writeLogSection('start', 'initial log')
   const syncLogDir = join(logRoot, 's-sync-race')
@@ -592,25 +615,26 @@ test('offReleased tracks detached unsettled executor.settled across sync() off-s
   await syncReleaseTask
   assert.equal(existsSync(syncLogDir), false, 'log dir must be deleted after detached sync() executor settles')
 
-  // (b) Mode hot-switch (layered -> script) detaches exec1 while exec1.settled is still pending,
+  // (b) Live Agent replacement detaches exec1 while exec1.settled is still pending,
   //     then permanent release arrives before exec1 finishes.
-  const switchAgent = makeAgent('s-switch-race')
-  agentsList.push(switchAgent)
-  rt.scopeCodeMode(switchAgent)
-  const exec1 = executorsBySession.get('layered').at(-1)
-  botModes.set('s-switch-race', 'script')
-  rt.scopeCodeMode(switchAgent) // Hot-switches: detaches exec1 (pending) and mounts exec2.
-  const exec2 = executorsBySession.get('script').at(-1)
+  const switchAgent1 = makeAgent('s-switch-race')
+  agentsList.push(switchAgent1)
+  rt.scopeCodeMode(switchAgent1)
+  const exec1 = mountedExecutors.at(-1)
+  const switchAgent2 = makeAgent('s-switch-race')
+  agentsList.push(switchAgent2)
+  rt.scopeCodeMode(switchAgent2) // Replaces Agent: detaches exec1 (pending) and mounts exec2.
+  const exec2 = mountedExecutors.at(-1)
   const switchLedger = new ScriptOutputLedger({ logDir: logRoot, sessionId: 's-switch-race', callId: 'c2' })
   switchLedger.writeLogSection('start', 'from exec1')
   const switchLogDir = join(logRoot, 's-switch-race')
   assert.equal(existsSync(switchLogDir), true)
 
   owned.delete('s-switch-race')
-  const switchReleaseTask = releaseListener('s-switch-race', { agent: switchAgent, reason: 'bot-deleted' })
-  exec2.finish() // Newer executor settles first while older hot-switched exec1 is still running.
+  const switchReleaseTask = releaseListener('s-switch-race', { agent: switchAgent2, reason: 'bot-deleted' })
+  exec2.finish() // Newer executor settles first while older replaced exec1 is still running.
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(existsSync(switchLogDir), true, 'offReleased must still wait for older hot-switched executor settlement')
+  assert.equal(existsSync(switchLogDir), true, 'offReleased must still wait for older replaced executor settlement')
 
   switchLedger.writeLogSection('late-from-exec1', 'recreates or appends before exec1 closes')
   switchLedger.close()

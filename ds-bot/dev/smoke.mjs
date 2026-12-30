@@ -385,6 +385,31 @@ for (const round of [1, 2, 3, 4]) {
   })
 }
 
+// Back after a long quiet: going on with the old work stays, something new moves on. This
+// Bot has a roomy model (dev/bench.sh), so nothing but the quiet can start a new part.
+const parts = name => (botNamed(name).segments ?? []).length
+await step('Sleeper writes a long piece', async () => {
+  await api('create-bot', { name: 'Sleeper', model: models.find(model => model.ref.includes('bench-roomy'))?.ref })
+  await settle()
+  return send(botNamed('Sleeper').id, '长文 200 旧事')
+}, () => expect(parts('Sleeper') === 0, 'Sleeper moved on by itself'))
+await step('Sleeper is asked to go on after a long quiet, and stays', async () => {
+  await api('set-prefs', { restHours: 1 / 3600 })
+  await sleep(1_500)
+  return send(botNamed('Sleeper').id, '你好，接着说')
+}, (_value, calls) => expect(saidText(calls, /"action":"same"/), 'nobody asked whether this is new')
+  ?? expect(parts('Sleeper') === 0, 'Sleeper moved on in the middle of its work'))
+await step('Sleeper hears about something new after a long quiet, and moves on', async () => {
+  await sleep(1_500)
+  return send(botNamed('Sleeper').id, '你好，另一件事')
+}, (_value, calls) => expect(saidText(calls, /"action":"new"/), 'nobody asked whether this is new')
+  ?? expect(parts('Sleeper') === 1, 'Sleeper did not move on')
+  ?? expect(saidText(calls, /^收到：你好，另一件事/), 'the message that opened the new part was not answered'))
+await step('a long quiet counts as usual again', async () => {
+  await api('delete-bot', { id: botNamed('Sleeper').id })
+  return api('set-prefs', { restHours: null })
+}, () => expect(botNamed('Sleeper') === undefined, 'Sleeper still there'))
+
 await step('exchange log between Chief and Writer', () => api('exchange', { a: chief().id, b: botNamed('Writer').id }), entries => expect(entries.length >= 2, `got ${entries.length}`))
 
 // Writer hands Chief's work on to Coder and waits, and the team view shows it; Coder's

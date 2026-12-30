@@ -9,7 +9,6 @@ const documentFixture = { body: { nodeName: 'BODY' }, hidden: false }
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export * from './src/client/code-mode-menu.js'",
       "export { BotSettingsForm } from './src/client/bot-settings.js'",
       "export { ToolCell, isBotTool } from './src/client/cells.js'",
     ].join('\n'),
@@ -58,7 +57,7 @@ runInNewContext(outputFiles[0].text, {
   },
 })
 
-const { CODE_MODE_OPTIONS, CodeModeMenu, codeModeHint, BotSettingsForm, ToolCell, isBotTool } = module.exports
+const { BotSettingsForm, ToolCell, isBotTool } = module.exports
 
 function walk(node, found = []) {
   if (Array.isArray(node)) { for (const child of node) walk(child, found); return found }
@@ -85,77 +84,22 @@ function textOf(node) {
 const bot = { id: 'coder', name: 'Coder', role: 'Engineer', instructions: '' }
 const roster = { bots: [bot], byId: { coder: bot }, mainBotIds: [], mainBotId: null, rooms: [], roomsById: {}, exchangeTurns: {}, models: [], memory: false }
 
-test('CODE_MODE_OPTIONS lists Default, Layered, Hybrid, Script, Code only, and Off with descriptions', () => {
-  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.id), [null, 'layered', 'hybrid', 'script', 'code-only', 'off'])
-  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.label), ['Default', 'Layered', 'Hybrid', 'Script', 'Code only', 'Off'])
-  assert.equal(codeModeHint(undefined), 'Follow the profile setting (Layered by default).')
-  assert.equal(codeModeHint(null), 'Follow the profile setting (Layered by default).')
-  assert.equal(codeModeHint('unknown'), 'Follow the profile setting (Layered by default).')
-  assert.equal(codeModeHint('layered'), 'Batch core tools in run_code; discover MCP on demand.')
-  assert.equal(codeModeHint('off'), 'Call each tool directly.')
-  assert.equal(codeModeHint('hybrid'), 'Direct tools plus run_code; MCP tools run inside scripts.')
-  assert.equal(codeModeHint('script'), 'Orchestrate tools via run_code; interactive tools stay direct.')
-  assert.equal(codeModeHint('code-only'), 'Run all visible tools inside run_code.')
-})
-
-test('CodeModeMenu renders the active option, opens into document.body, and calls onPick on change', () => {
-  menusOpen = true
-  try {
-    portals.length = 0
-    const picked = []
-    const tree = walk(CodeModeMenu({ value: 'hybrid', onPick: next => picked.push(next) }))
-    const trigger = tree.find(node => String(node.props?.className ?? '').includes('bt-preset-trigger'))
-    assert.ok(trigger)
-    assert.equal(textOf(trigger), 'Hybrid')
-    assert.equal(trigger.props['aria-label'], 'Code mode: Hybrid')
-
-    assert.equal(portals.length, 1)
-    assert.equal(portals[0].container, documentFixture.body)
-    assert.match(String(portals[0].node.props.className), /bt-preset-menu/)
-
-    const items = walk(portals[0].node).filter(node => node.props?.role === 'menuitemradio')
-    assert.equal(items.length, 6)
-    assert.deepEqual(items.map(item => item.props['aria-checked']), [false, false, true, false, false, false])
-
-    // Re-picking the active option is a no-op; picking another option or Default emits the normalized value.
-    items[2].props.onClick()
-    items[3].props.onClick()
-    items[1].props.onClick()
-    items[0].props.onClick()
-    assert.deepEqual(picked, ['script', 'layered', null])
-
-    // Unknown or missing values normalize to Default.
-    portals.length = 0
-    const fallbackTree = walk(CodeModeMenu({ value: 'invalid', onPick: () => {} }))
-    const fallbackTrigger = fallbackTree.find(node => String(node.props?.className ?? '').includes('bt-preset-trigger'))
-    assert.equal(textOf(fallbackTrigger), 'Default')
-  } finally {
-    menusOpen = false
+test('BotSettingsForm omits any Code mode switch or picker for both model Bots and local-agent Bots', () => {
+  const actions = { updateBot: () => Promise.resolve() }
+  for (const [label, botPatch, rosterPatch] of [
+    ['default model Bot', {}, {}],
+    ['explicitly off Bot', { codeMode: 'off' }, {}],
+    ['legacy hybrid Bot', { codeMode: 'hybrid' }, { codeModeDefault: false }],
+    ['profile default off', {}, { codeModeDefault: false }],
+    ['local-agent Bot', { engine: 'codex' }, {}],
+  ]) {
+    const tree = walk(BotSettingsForm({ bot: { ...bot, ...botPatch }, roster: { ...roster, ...rosterPatch }, actions, run: value => value }))
+    assert.equal(
+      tree.some(node => node.props?.label === 'Code mode' || node.props?.title === 'Code mode'),
+      false,
+      `${label} must not expose a Code mode UI switch`,
+    )
   }
-})
-
-test('BotSettingsForm renders Code mode for model Bots and omits it for local-agent Bots', () => {
-  const writes = []
-  const actions = { updateBot: (id, patch) => { writes.push([id, patch]); return Promise.resolve() } }
-  const modelTree = walk(BotSettingsForm({ bot: { ...bot, codeMode: 'script' }, roster, actions, run: value => value }))
-  const picker = modelTree.find(node => node.type === CodeModeMenu)
-  assert.ok(picker, 'model Bot settings render CodeModeMenu')
-  assert.equal(picker.props.value, 'script')
-  const row = modelTree.find(node => String(node.props?.className ?? '').includes('bt-bs-row')
-    && walk(node).some(child => child.props?.className === 'bt-bs-label' && child.props?.children?.[0] === 'Code mode'))
-  assert.ok(row, 'Code mode row is rendered')
-  const hint = walk(row).find(node => node.props?.className === 'bt-set-hint')?.props?.children?.[0]
-  assert.equal(hint, codeModeHint('script'))
-
-  picker.props.onPick('code-only')
-  picker.props.onPick(null)
-  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
-    ['coder', { codeMode: 'code-only' }],
-    ['coder', { codeMode: null }],
-  ])
-
-  const localTree = walk(BotSettingsForm({ bot: { ...bot, engine: 'codex' }, roster, actions, run: value => value }))
-  assert.equal(localTree.some(node => node.type === CodeModeMenu), false)
 })
 
 test('cells.js marks wait_for_script and tool_search as Bot tools, leaves run_code native, and renders their states', () => {
