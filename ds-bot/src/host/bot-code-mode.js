@@ -684,12 +684,24 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     storeLatestSession.set(key, id)
     let store = sessionStores.get(key)
     if (store === undefined) {
+      const isGroupWorker = Boolean(rt.workerOwners?.get?.(id)?.roomId)
+      const canMutate = isGroupWorker || key.startsWith('worker-')
+        ? () => {
+            const sid = storeLatestSession.get(key) ?? id
+            const inGroup = isGroupWorker || Boolean(rt.workerOwners?.get?.(sid)?.roomId)
+            if (inGroup && rt.groupVaultUnavailable?.() === true) {
+              return 'Cannot save group Worker state while the secrets vault is locked.'
+            }
+            return true
+          }
+        : undefined
       store = new ScriptSessionStore({
         redact: (typeof rt.redactWorkerText === 'function' || typeof rt.redactSecrets === 'function')
           ? text => redactForSession(storeLatestSession.get(key) ?? id, text)
           : undefined,
         filePath: storeDir !== undefined && isDurableStoreKey(key) ? join(storeDir, storeFileName(key)) : undefined,
         canPersist: canWriteTeam,
+        canMutate,
         onPersistError: (op, error) => {
           rt.warn?.('ds-bot: failed to %s code-mode store for %s: %s', op, key, error)
         },

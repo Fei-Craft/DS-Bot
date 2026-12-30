@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { scopeOf as dshScopeOf } from '@deepseek-ai/dsh-scope'
+import { bindScopeParent, scopeOf as dshScopeOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
@@ -2931,6 +2931,7 @@ export function install(rt) {
       for (const lift of held.taskGlobalLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.taskGlobalLifts = []
       held.taskGlobalDenied = new Set()
+      held.taskGlobalRestoreRetry = undefined
       held.taskGlobalChecked = undefined
       for (const lift of held.connectorLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.connectorLifts = []
@@ -3957,6 +3958,7 @@ export function install(rt) {
     const router = rt.isRouterPrimarySession?.(agent.session?.id) === true
     if (!isTask && !router) {
       held.taskGlobalChecked = undefined
+      held.taskGlobalRestoreRetry = undefined
       held.routerGlobalMaskIncomplete = false
       updatePrefixMaskIncomplete(held)
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
@@ -3988,15 +3990,16 @@ export function install(rt) {
       // rules clear, whether enumeration works or not. Prefix masks cannot
       // expand blind, but these are exact names.
       let served = rawServed
-      if (rawServed !== undefined && (held.taskGlobalDenied?.size ?? 0) > 0) {
+      if (rawServed !== undefined && ((held.taskGlobalDenied?.size ?? 0) > 0 || (held.taskGlobalRestoreRetry?.size ?? 0) > 0)) {
         served = new Set(rawServed)
-        for (const name of held.taskGlobalDenied) served.add(name)
+        for (const name of held.taskGlobalDenied ?? []) served.add(name)
+        for (const name of held.taskGlobalRestoreRetry ?? []) served.add(name)
       }
       const deny = new Set()
       // The host also assembles inherited tools from its registry, independently
       // of the prompt schemas. Mask them at the Agent scope, not only in prose.
       const candidates = router
-        ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? [])]
+        ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? []), ...(held.taskGlobalRestoreRetry ?? [])]
         : TASK_HIDDEN_GLOBAL_TOOLS
       for (const name of candidates) {
         if (!isTask && router && rt.workerToolAllowed(agent.session.id, name)) continue
@@ -4004,7 +4007,18 @@ export function install(rt) {
       }
       const before = held.taskGlobalDenied ?? new Set()
       if (deny.size === before.size && [...deny].every(name => before.has(name))) {
-        if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
+        if (held.taskGlobalRestoreRetry !== undefined) {
+          for (const name of held.taskGlobalRestoreRetry) {
+            if (!deny.has(name) || before.has(name)) held.taskGlobalRestoreRetry.delete(name)
+          }
+          if (held.taskGlobalRestoreRetry.size === 0) held.taskGlobalRestoreRetry = undefined
+        }
+        const retryIncomplete = (held.taskGlobalRestoreRetry?.size ?? 0) > 0
+        if (retryIncomplete) {
+          held.routerGlobalMaskIncomplete = true
+          updatePrefixMaskIncomplete(held)
+        }
+        if (rawServed !== undefined && !retryIncomplete) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
         return false
       }
       const prevLifts = held.taskGlobalLifts ?? []
@@ -4012,6 +4026,7 @@ export function install(rt) {
       held.taskGlobalDenied = new Set()
       for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       if (deny.size === 0) {
+        held.taskGlobalRestoreRetry = undefined
         if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
         if (prevLifts.length > 0) servedReader?.invalidate()
         return prevLifts.length > 0 || before.size > 0
@@ -4032,7 +4047,18 @@ export function install(rt) {
         }
       }
       held.taskGlobalDenied = applied
-      if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
+      if (held.taskGlobalRestoreRetry !== undefined) {
+        for (const name of held.taskGlobalRestoreRetry) {
+          if (!deny.has(name) || applied.has(name)) held.taskGlobalRestoreRetry.delete(name)
+        }
+        if (held.taskGlobalRestoreRetry.size === 0) held.taskGlobalRestoreRetry = undefined
+      }
+      const retryIncomplete = (held.taskGlobalRestoreRetry?.size ?? 0) > 0
+      if (retryIncomplete) {
+        held.routerGlobalMaskIncomplete = true
+        updatePrefixMaskIncomplete(held)
+      }
+      if (rawServed !== undefined && !retryIncomplete) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
       if (prevLifts.length > 0) servedReader?.invalidate()
       else if (applied.size > 0) servedReader?.removeDenied(applied)
       return didLiftDenied(before, applied)
@@ -5673,28 +5699,77 @@ export function install(rt) {
       }
       const prevLifts = held?.taskGlobalLifts ?? []
       const prevDenied = [...(held?.taskGlobalDenied ?? [])]
-      if (held !== undefined && prevLifts.length > 0 && !maskingTaskGlobals.has(agent) && typeof agent?.ctx?.tools?.restrict === 'function') {
+      const needsGlobalLift = held !== undefined && prevLifts.length > 0
+        && !maskingTaskGlobals.has(agent) && typeof agent?.ctx?.tools?.restrict === 'function'
+      const hiddenForCheck = hiddenToolsFor(id, agent, { forScheduledCheck: true })
+      // Temporarily register Router-hidden check-allowed team tools on `agent.ctx.tools`
+      // instead of bypassing agent scope, so `agentPreset` and external `agent.ctx.tools.restrict()`
+      // boundaries filter BOTH global tools and team tools uniformly.
+      const tempTeamDefs = typeof agent?.ctx?.tools?.register === 'function'
+        ? rt.teamTools.filter(def => def?.name && !isDenied(def.name) && !hiddenForCheck.has(def.name) && !held?.added?.has(def.name) && !held?.foreign?.has(def.name))
+        : []
+      if (needsGlobalLift || tempTeamDefs.length > 0) {
         withToolMutation(id, () => {
-          maskingTaskGlobals.add(agent)
-          held.taskGlobalLifts = []
-          held.taskGlobalDenied = new Set()
+          const tempDisposers = []
+          if (needsGlobalLift) {
+            maskingTaskGlobals.add(agent)
+            held.taskGlobalLifts = []
+            held.taskGlobalDenied = new Set()
+          }
           try {
-            for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
+            if (needsGlobalLift) {
+              for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
+            }
+            const agentKey = agent?.ctx === undefined ? undefined : dshScopeOf(agent.ctx)
+            const toolsSvc = serviceOf(ctx, 'tools')
+            const probeLookup = agentKey !== undefined && typeof toolsSvc?.getRegistration === 'function'
+              ? (name, key) => toolsSvc.getRegistration(name, key)
+              : (agentKey !== undefined && typeof toolsSvc?.registrations?.get === 'function'
+                ? (name, key) => toolsSvc.registrations.get(name, key)
+                : undefined)
+            let probeKey
+            if (probeLookup !== undefined && tempTeamDefs.length > 0) {
+              probeKey = {}
+              bindScopeParent(probeKey, agentKey)
+            }
+            for (const def of tempTeamDefs) {
+              try {
+                const dispose = runSelfToolOp(() => agent.ctx.tools.register(def))
+                if (probeKey !== undefined && probeLookup(def.name, probeKey) === undefined) {
+                  if (typeof dispose === 'function') {
+                    try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
+                  }
+                  continue
+                }
+                if (typeof dispose === 'function') tempDisposers.push(dispose)
+              } catch { /* already registered or restricted by host scope */ }
+            }
             scopedSnapshot = runReadScoped()
           } finally {
-            const restored = applyDenyNames(agent, prevDenied)
-            held.taskGlobalLifts = restored.lifts
-            held.taskGlobalDenied = restored.applied
-            maskingTaskGlobals.delete(agent)
+            for (const dispose of tempDisposers.reverse()) {
+              try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
+            }
+            if (needsGlobalLift) {
+              const restored = applyDenyNames(agent, prevDenied)
+              held.taskGlobalLifts = restored.lifts
+              held.taskGlobalDenied = restored.applied
+              const failedRestore = prevDenied.filter(name => !restored.applied.has(name))
+              if (failedRestore.length > 0) {
+                const retry = (held.taskGlobalRestoreRetry ??= new Set())
+                for (const name of failedRestore) retry.add(name)
+                held.taskGlobalChecked = undefined
+                held.routerGlobalMaskIncomplete = true
+                updatePrefixMaskIncomplete(held)
+              }
+              maskingTaskGlobals.delete(agent)
+            }
           }
         }, { notify: false })
       } else {
         scopedSnapshot = runReadScoped()
       }
     }
-    const hiddenForCheck = hiddenToolsFor(id, agent, { forScheduledCheck: true })
-    const extraTeamDefs = rt.teamTools.filter(def => def?.name && !isDenied(def.name) && !hiddenForCheck.has(def.name))
-    return { scopedSnapshot, extraTeamDefs, isDenied }
+    return { scopedSnapshot, isDenied }
   }
   Object.assign(rt, {
     pickRoom,

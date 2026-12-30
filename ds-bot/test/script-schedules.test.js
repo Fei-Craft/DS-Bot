@@ -1367,7 +1367,10 @@ test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked g
 
   const rt = createRuntime(host, { home, memoryReview: false })
   await rt.load()
-  // Add two non-Router read-only team tools: `mail_list` (allowed) and `denied_team_tool` (plugin-scopedDenied).
+  // Add three non-Router read-only team tools:
+  // - `mail_list` (allowed)
+  // - `denied_team_tool` (plugin-scopedDenied)
+  // - `preset_denied_team_tool` (denied via external `agent.ctx.tools.restrict()` / agentPreset)
   rt.addTeamTool(defineTool({
     name: 'mail_list',
     description: 'List recent mail headers',
@@ -1382,6 +1385,13 @@ test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked g
     output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
     async execute() { return 'must-not-run' },
   }))
+  rt.addTeamTool(defineTool({
+    name: 'preset_denied_team_tool',
+    description: 'Team tool restricted by agentPreset / external agent.ctx.tools.restrict()',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute() { return 'must-not-run-either' },
+  }))
   const origPluginDeniedRules = rt.pluginDeniedRules
   rt.pluginDeniedRules = (botId) => {
     const base = origPluginDeniedRules?.(botId) ?? { prefixes: [], exact: [], scopedDenied: new Set(), protectedTools: new Set() }
@@ -1394,24 +1404,26 @@ test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked g
   const agentsById = new Map([['m1', agent]])
   rt.resolveAgent = async id => agentsById.get(id)
   rt.withSessionLease = async (_id, fn) => fn()
-  // Simulate an agentPreset or external per-agent restriction denying `secret_read`.
-  agent.ctx.tools.restrict({ deny: ['secret_read'] })
+  // Simulate an agentPreset or external per-agent restriction denying both global `secret_read`
+  // AND non-Router team tool `preset_denied_team_tool`.
+  agent.ctx.tools.restrict({ deny: ['secret_read', 'preset_denied_team_tool'] })
   // Hide unused tools / mount Router native root & mask globals (`web_fetch`, etc.).
   rt.hideBotUnusedTools(agent)
   rt.flushPendingToolMasks()
 
   // On normal Router turns, `web_fetch` (Router-masked global), `mail_list` (non-Router team tool),
-  // and `secret_read` (externally restricted) are all hidden.
+  // `preset_denied_team_tool`, and `secret_read` (externally restricted) are all hidden.
   assert.equal(host.tools.get('web_fetch', agent), undefined, 'Router normal surface must deny web_fetch')
   assert.equal(host.tools.get('mail_list', agent), undefined, 'Router normal surface must deny non-Router team tool mail_list')
+  assert.equal(host.tools.get('preset_denied_team_tool', agent), undefined, 'Router normal surface must deny preset_denied_team_tool')
   assert.equal(host.tools.get('secret_read', agent), undefined, 'Router normal surface must deny secret_read')
   assert.equal(rt.workerToolAllowed('m1', 'web_fetch'), false)
 
   // 1. Scheduled check script runs on Router `m1`:
   //    - recovers Router-masked `web_fetch` even though root scope only exposes `run_code` (P1 #1)
-  //    - recovers non-Router team tool `mail_list` via `extraTeamDefs` + `{ forScheduledCheck: true }`
+  //    - recovers non-Router team tool `mail_list` through scoped temporary registration (never bypassing `restrict()`)
   //    - preserves plugin `scopedDenied` (`denied_team_tool` stays unavailable)
-  //    - preserves external per-agent `restrict({ deny: ['secret_read'] })` so `secret_read` stays absent (P1 #4)
+  //    - preserves external per-agent `restrict({ deny: ['secret_read', 'preset_denied_team_tool'] })` on BOTH globals AND team tools
   //    - registers `mcp__late__op` while `rt.inScheduledCheck() === true` (P1 #3)
   const checkRes = await rt.scriptSchedules.testDraft({
     target: 'm1',
@@ -1424,6 +1436,7 @@ test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked g
         mail,
         hasSecretRead: typeof tools.secret_read,
         hasDeniedTeamTool: typeof tools.denied_team_tool,
+        hasPresetDeniedTeamTool: typeof tools.preset_denied_team_tool,
         hasWorkerStart: typeof tools.worker_start,
       });
     `,
@@ -1434,17 +1447,82 @@ test('real DSH 0.4 PTC-rooted host: Router check scripts recover Router-masked g
     mail: 'inbox-ok',
     hasSecretRead: 'undefined',
     hasDeniedTeamTool: 'undefined',
+    hasPresetDeniedTeamTool: 'undefined',
     hasWorkerStart: 'undefined',
   })
 
-  // Immediately after the check finishes, `web_fetch` is STILL masked on Router `m1`,
+  // Immediately after the check finishes, `web_fetch` AND `mail_list` are STILL masked on Router `m1`,
   // AND the newly registered `mcp__late__op` was NOT cached as allowed by `inScheduledCheck()` (P1 #3)!
   rt.flushPendingToolMasks()
   await new Promise(resolve => setImmediate(resolve))
   rt.flushPendingToolMasks()
   assert.equal(host.tools.get('web_fetch', agent), undefined, 'web_fetch must stay masked on Router after check')
+  assert.equal(host.tools.get('mail_list', agent), undefined, 'temporary mail_list registration must be disposed after check')
   assert.equal(host.tools.get('mcp__late__op', agent), undefined, 'late global registered during inScheduledCheck must stay masked on Router')
   assert.equal(rt.workerToolAllowed('m1', 'mcp__late__op'), false)
+
+  // 1b. On a host where another plugin (e.g. exec-host-policy) already owns `tools.setHosts`,
+  //     Router global masking relies on `held.taskGlobalLifts` (`agent.ctx.tools.restrict()`).
+  //     If restoring a Router global denial throws transiently inside `scriptCheckOverlayFor`'s finally,
+  //     `taskGlobalChecked` is invalidated and `taskGlobalRestoreRetry` + `routerGlobalMaskIncomplete`
+  //     ensure the next `hideBotUnusedTools` / `syncScopedTools` immediately re-applies the missed deny.
+  {
+    const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tools/pipeline')
+    const home2 = mkdtempSync(join(tmpdir(), 'dsb-script-sched-restore-'))
+    writeFileSync(join(home2, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['m1'],
+      revision: 1,
+      bots: {
+        m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', model: 'mock/m', instructions: '', createdAt: 1 },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+    const host2 = new Context()
+    t.after(async () => {
+      await host2.fiber.dispose()
+      rmSync(home2, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await mountAgentLoopTestDependencies(host2)
+    await mountAgentLoopTestHarness(host2, { root: home2 })
+    host2.provide('connection', { fetch: { register: () => () => {} }, listen: () => () => {} })
+    // Claim `setHosts` before `createRuntime` so `tools.js` uses per-agent `restrict()` masks.
+    host2.tools.setHosts(new NativeToolRegistry('test-exec-host-policy'))
+    host2.tools.register(defineTool({
+      name: 'web_fetch',
+      description: 'Fetch a URL',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+      async execute() { return 'ok' },
+    }))
+    const rt2 = createRuntime(host2, { home: home2, memoryReview: false })
+    await rt2.load()
+    const agent2 = await createTestAgent(host2, SessionId('m1'), { provider: 'mock', model: 'm' }, { cwd: home2 })
+    rt2.hideBotUnusedTools(agent2)
+    rt2.flushPendingToolMasks()
+    assert.equal(host2.tools.get('web_fetch', agent2), undefined, 'fixture: per-agent restrict() masks web_fetch on Router')
+    const origRestrict = agent2.ctx.tools.restrict.bind(agent2.ctx.tools)
+    let failWebFetchRestore = true
+    agent2.ctx.tools.restrict = (filter) => {
+      if (failWebFetchRestore && Array.isArray(filter?.deny) && filter.deny.includes('web_fetch')) {
+        throw new Error('transient restrict failure')
+      }
+      return origRestrict(filter)
+    }
+    try {
+      rt2.scriptCheckOverlayFor(agent2, 'm1', () => ({ defs: [], resolve: undefined, byName: new Map() }))
+      assert.notEqual(host2.tools.get('web_fetch', agent2), undefined, 'fixture: simulated restore failure left web_fetch exposed')
+    } finally {
+      failWebFetchRestore = false
+      agent2.ctx.tools.restrict = origRestrict
+    }
+    rt2.hideBotUnusedTools(agent2)
+    rt2.flushPendingToolMasks()
+    assert.equal(host2.tools.get('web_fetch', agent2), undefined, 'invalidated taskGlobalChecked cache must recover web_fetch denial on next sync')
+  }
 
   // 2. Also verify a Router agent whose active root is STILL PTC (`PtcToolRegistry`, no NativeToolRegistry swap):
   //    `setHosts` hides `run_code` on normal Router turns, and during `scriptCheckOverlayFor`

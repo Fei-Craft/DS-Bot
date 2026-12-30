@@ -127,6 +127,7 @@ export class ScriptSessionStore {
       redact,
       filePath,
       canPersist,
+      canMutate,
       onPersistError,
     } = options ?? {}
 
@@ -137,6 +138,7 @@ export class ScriptSessionStore {
     this.redact = this._isIdentityRedact ? (s => s) : redact
     this.filePath = typeof filePath === 'string' && filePath.length > 0 ? filePath : null
     this._canPersist = typeof canPersist === 'function' ? canPersist : () => true
+    this._canMutate = typeof canMutate === 'function' ? canMutate : null
     this._onPersistError = typeof onPersistError === 'function' ? onPersistError : null
     this._entries = new Map()
     this._revisions = new Map()
@@ -428,6 +430,12 @@ export class ScriptSessionStore {
       }
     }
 
+    const assertMutable = () => {
+      const allowed = store._canMutate?.()
+      if (typeof allowed === 'string' && allowed !== '') throw new Error(allowed)
+      if (allowed === false) throw new Error('Session store mutations are currently unavailable')
+    }
+
     const tx = {
       get(key) {
         if (typeof key !== 'string' || FORBIDDEN_KEYS.has(key)) return undefined
@@ -440,6 +448,7 @@ export class ScriptSessionStore {
 
       set(key, value, desc) {
         assertOpen()
+        assertMutable()
         assertValidKey(key)
         if (value === undefined) {
           return tx.delete(key)
@@ -480,6 +489,7 @@ export class ScriptSessionStore {
 
       delete(key) {
         assertOpen()
+        assertMutable()
         assertValidKey(key)
         if (store._entries.has(key)) {
           overlay.set(key, null)
@@ -519,6 +529,13 @@ export class ScriptSessionStore {
           settled = true
           overlay.clear()
           throw new Error('Nothing was saved: the Bot or group this store belonged to was deleted')
+        }
+        try {
+          assertMutable()
+        } catch (error) {
+          settled = true
+          overlay.clear()
+          throw error
         }
         if (expectedRevMap) {
           for (const [key, expectedRev] of expectedRevMap.entries()) {

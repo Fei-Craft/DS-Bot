@@ -1138,6 +1138,7 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
     const notices = []
     const workerRedactCalls = []
     const plainRedactCalls = []
+    let vaultLocked = false
     const fakePlugin = {
       apply(_scopeCtx, _config, options) {
         const sid = options.manager ? [...capturedOpts.keys()].length === 0 ? run1.sessionId : run2.sessionId : 'unknown'
@@ -1156,6 +1157,7 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
       pastOwners: new Map(),
       hasLoaded: () => true,
       readOnly: () => undefined,
+      groupVaultUnavailable: () => vaultLocked,
       isBotSession: id => workerOwners.has(id) || id === 'b1',
       isRouterPrimarySession: id => id === 'b1',
       selfOf: id => (workerOwners.has(id) || id === 'b1' ? 'b1' : undefined),
@@ -1171,6 +1173,7 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
       redactWorkerText: (sid, text) => {
         workerRedactCalls.push({ sid, text })
         const w = workerOwners.get(sid)
+        if (w?.roomId && vaultLocked) return text === '' ? '' : '[hidden until vault unlocks]'
         return w?.roomId
           ? String(text).replaceAll('sk-group-secret', '[secret]').replaceAll('GROUP_PRIVATE_KEY', '[secret]')
           : String(text).replaceAll('sk-group-secret', '[secret:NAMED]')
@@ -1236,6 +1239,42 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
     tx2.set('k2', 'follow=sk-group-secret GROUP_PRIVATE_KEY')
     tx2.commit()
     assert.equal(opts2.sessionStore.get('k2'), 'follow=[secret] [secret]')
+
+    // 5. While the secrets vault is locked (`groupVaultUnavailable() === true`),
+    //    group Worker store mutations must be rejected BEFORE commit so the display
+    //    placeholder `[hidden until vault unlocks]` can never collapse object keys
+    //    or overwrite existing persisted state, while display redaction stays active.
+    const txSeed = opts2.sessionStore.beginTransaction()
+    txSeed.set('progress', { done: 1, remaining: 9 })
+    txSeed.commit()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 })
+
+    vaultLocked = true
+    assert.equal(opts2.redactSecrets('visible while locked'), '[hidden until vault unlocks]')
+    const txOverwrite = opts2.sessionStore.beginTransaction()
+    assert.throws(
+      () => txOverwrite.set('progress', { done: 3, remaining: 7 }),
+      /vault is locked/i,
+      'locked vault must reject group Worker store writes before redacting keys',
+    )
+    txOverwrite.rollback()
+    const txDelete = opts2.sessionStore.beginTransaction()
+    assert.throws(
+      () => txDelete.delete('progress'),
+      /vault is locked/i,
+      'locked vault must reject group Worker store deletes',
+    )
+    txDelete.rollback()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 }, 'in-memory entry must remain intact')
+    opts2.sessionStore.reload()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 1, remaining: 9 }, 'persisted entry on disk must remain intact')
+
+    vaultLocked = false
+    const txAfterUnlock = opts2.sessionStore.beginTransaction()
+    txAfterUnlock.set('progress', { done: 3, remaining: 7 })
+    txAfterUnlock.commit()
+    assert.deepEqual(opts2.sessionStore.get('progress'), { done: 3, remaining: 7 }, 'writes resume normally after vault unlock')
+
     assert.equal(plainRedactCalls.length, 0, 'group Worker paths must not bypass rt.redactWorkerText')
     assert.ok(workerRedactCalls.some(c => c.sid === run2.sessionId), 'reused store updates sessionId for follow-up redaction')
   } finally {

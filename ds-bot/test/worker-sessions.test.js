@@ -2010,6 +2010,27 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     }
   }
 
+  // 1d. Scheduled-check flags must never bypass privateTools / TASK_HIDDEN_GLOBAL_TOOLS / commands on Worker sessions.
+  {
+    const checkCtx = new Context()
+    const checkDb = openCoordinationDb({ path: ':memory:' })
+    try {
+      const w = begin(checkDb, 'check-guard', 'ws-guard')
+      const checkRt = runtime(checkCtx, checkDb, {
+        onAdopted: index => { index() },
+        inScheduledCheck: () => true,
+      })
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'delegate_work', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'delegate_work', { executing: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'schedule_create', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'worker_start', { forScheduledCheck: true }), false)
+      assert.equal(checkRt.workerToolAllowed(w.sessionId, 'worker_report', { forScheduledCheck: true }), true)
+    } finally {
+      await checkCtx.fiber.dispose()
+      checkDb.close()
+    }
+  }
+
   // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
   for (const mode of ['fail', 'succeed', 'stop']) {
     const ctx = new Context()

@@ -157,12 +157,12 @@ export function install(rt) {
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
   function allowed(id, name, options) {
+    if (owners.has(id)) return !commands.has(name) && !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     if ((options?.executing === true && rt.inScheduledCheck?.() === true) || options?.forScheduledCheck === true) {
       return !workerOnly.has(name) && !commands.has(name)
     }
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
-    if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async function guardWorkerTools(exec, next) {

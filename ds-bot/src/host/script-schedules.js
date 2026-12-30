@@ -736,19 +736,7 @@ export function createScriptSchedules(rt) {
     const baseDefs = snapshot.defs
     const baseResolve = snapshot.resolve
     const unmaskedByName = overlay === undefined ? new Map() : snapshot.byName
-    const extraTeamByName = new Map((overlay?.extraTeamDefs ?? []).map(def => [def.name, def]))
-    let defs = baseDefs
-    if (overlay !== undefined && overlay.extraTeamDefs.length > 0) {
-      const seen = new Set(baseDefs.map(def => def?.name).filter(Boolean))
-      const combined = [...baseDefs]
-      for (const def of overlay.extraTeamDefs) {
-        if (def?.name && !seen.has(def.name)) {
-          seen.add(def.name)
-          combined.push(def)
-        }
-      }
-      defs = combined
-    }
+    const defs = baseDefs
     const effectiveResolve = baseResolve === undefined
       ? undefined
       : (name, scope, step) => {
@@ -756,7 +744,6 @@ export function createScriptSchedules(rt) {
           const direct = baseResolve(name, scope, step)
           if (direct !== undefined) return direct
           if (unmaskedByName.has(name)) return unmaskedByName.get(name)
-          if (extraTeamByName.has(name)) return extraTeamByName.get(name)
           return undefined
         }
     const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
