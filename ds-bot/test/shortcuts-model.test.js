@@ -569,6 +569,21 @@ test('shortcuts-display and isMacPlatform agree across empty, iOS, unrecognized,
       assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
       assert.equal(formatBindingAria(binding), 'Control+K')
     })
+
+    for (const nonAppleUa of [
+      'Mozilla/5.0 (X11; Linux x86_64) Kiosk/1.0',
+      'Axios/1.7.0',
+    ]) {
+      withNavigator({
+        userAgentData: { platform: '' },
+        platform: '',
+        userAgent: nonAppleUa,
+      }, () => {
+        assert.equal(isMacPlatform(), false, `should not match non-Apple UA: ${nonAppleUa}`)
+        assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
+        assert.equal(formatBindingAria(binding), 'Control+K')
+      })
+    }
   } finally {
     if (prevDesc) Object.defineProperty(globalThis, 'navigator', prevDesc)
     else delete globalThis.navigator

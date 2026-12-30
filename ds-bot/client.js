@@ -114714,14 +114714,15 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
 }
 
 // src/client/shortcuts-platform.js
+var APPLE_PLATFORM_RE = /mac|\bios\b|iphone|ipad|ipod/i;
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
   const uaPlatform = navigator.userAgentData?.platform;
   if (uaPlatform) {
-    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
+    if (APPLE_PLATFORM_RE.test(uaPlatform)) return true;
     if (/win|linux|android|cros/i.test(uaPlatform)) return false;
   }
-  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+  return APPLE_PLATFORM_RE.test(navigator.platform || navigator.userAgent || "");
 }
 
 // src/client/shortcuts-display.js
