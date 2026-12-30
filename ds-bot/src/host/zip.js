@@ -827,6 +827,9 @@ function dosDateTime(date = new Date()) {
  */
 export function createZipBuffer(entries, { strictWindows = process.platform === 'win32' } = {}) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
+  if (entries.length > 0xffff) {
+    throw new Error(`createZipBuffer exceeds 65,535-entry ZIP32 limit (${entries.length} entries); use createZipFile for Zip64 archives`)
+  }
   const localParts = []
   const centralParts = []
   let offset = 0
@@ -845,6 +848,9 @@ export function createZipBuffer(entries, { strictWindows = process.platform === 
         ? entry.data
         : Buffer.from(entry.data ?? [])
     const nameBuf = Buffer.from(name, 'utf8')
+    if (nameBuf.length > 0xffff) {
+      throw new Error(`ZIP entry filename exceeds 65,535 bytes: ${name}`)
+    }
     const checksum = crc32(rawData)
     const wantCompress = entry.compress !== false && rawData.length > 32
     let method = METHOD_STORE
@@ -855,6 +861,9 @@ export function createZipBuffer(entries, { strictWindows = process.platform === 
         method = METHOD_DEFLATE
         payload = deflated
       }
+    }
+    if (payload.length > 0xffffffff || rawData.length > 0xffffffff || offset > 0xffffffff) {
+      throw new Error('createZipBuffer exceeds 4 GiB ZIP32 limit; use createZipFile for Zip64 archives')
     }
     const { dosTime, dosDate } = dosDateTime(entry.mtime)
 
@@ -897,6 +906,9 @@ export function createZipBuffer(entries, { strictWindows = process.platform === 
   }
 
   const centralDir = Buffer.concat(centralParts)
+  if (centralDir.length > 0xffffffff || offset > 0xffffffff) {
+    throw new Error('createZipBuffer exceeds 4 GiB ZIP32 limit; use createZipFile for Zip64 archives')
+  }
   const eocd = Buffer.alloc(22)
   eocd.writeUInt32LE(EOCD_SIG, 0)
   eocd.writeUInt16LE(0, 4) // disk number
@@ -944,6 +956,9 @@ export function readZipBuffer(
   const centralSize = buf.readUInt32LE(eocdOffset + 12)
   const centralOffset = buf.readUInt32LE(eocdOffset + 16)
 
+  if (entryCount === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
+    throw new Error('ZIP64 archives are not supported by readZipBuffer; use readZipFile instead')
+  }
   if (entryCount > maxEntries) {
     throw new Error(`ZIP archive exceeds maximum entry count (${maxEntries})`)
   }
@@ -971,6 +986,9 @@ export function readZipBuffer(
     const extraLen = buf.readUInt16LE(cursor + 30)
     const commentLen = buf.readUInt16LE(cursor + 32)
     const localOffset = buf.readUInt32LE(cursor + 42)
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error('ZIP64 entries are not supported by readZipBuffer; use readZipFile instead')
+    }
     if (cursor + 46 + nameLen + extraLen + commentLen > centralOffset + centralSize) {
       throw new Error('Invalid ZIP archive: truncated central directory entry')
     }

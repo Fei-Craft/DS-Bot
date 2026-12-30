@@ -386,20 +386,26 @@ function compileExclusionMatcher(excludedSubpaths, { caseInsensitive = false } =
   }
 }
 
-function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntries) {
+function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntries, warnings = null) {
   if (!existsSync(rootDir)) return
   const entries = readdirSync(rootDir, { withFileTypes: true })
   const inDshSessions = zipPrefix === 'dsh-home' && (relBase === 'sessions' || relBase.startsWith('sessions/'))
+  const inDshAttachments = zipPrefix === 'dsh-home' && (relBase === 'attachments' || relBase.startsWith('attachments/'))
   for (const dirent of entries) {
     if (OS_JUNK_NAMES.has(dirent.name.toLowerCase())) continue
     if (isTempFilename(dirent.name)) continue
-    if (/\.(?:sqlite(?:-wal|-shm|-journal)?|lock)$/i.test(dirent.name)) continue
     const fullPath = join(rootDir, dirent.name)
     const relPath = relBase ? `${relBase}/${dirent.name}` : dirent.name
     if (isExcluded(relPath)) continue
+    if (!inDshAttachments && /\.(?:sqlite(?:-wal|-shm|-journal)?|lock)$/i.test(dirent.name)) {
+      if (Array.isArray(warnings) && /\.(?:sqlite|lock)$/i.test(dirent.name)) {
+        warnings.push(`Skipped SQLite/lock file "${zipPrefix}/${relPath}" during backup.`)
+      }
+      continue
+    }
     if (dirent.isSymbolicLink()) continue
     if (dirent.isDirectory()) {
-      collectDirectoryFiles(fullPath, relPath, zipPrefix, isExcluded, outEntries)
+      collectDirectoryFiles(fullPath, relPath, zipPrefix, isExcluded, outEntries, warnings)
     } else if (dirent.isFile()) {
       if (inDshSessions && parseCanonicalSessionRelPath(relPath) === null) continue
       const st = statSync(fullPath)
@@ -496,7 +502,7 @@ export async function createBackupArchive({
     includeSessions,
     includeSecrets,
   })
-  const isExcluded = compileExclusionMatcher(excludedSubpaths)
+  const isExcluded = compileExclusionMatcher(excludedSubpaths, { caseInsensitive: true })
 
   const tempWorkDir = await mkdtemp(join(tmpdir(), 'ds-bot-backup-'))
   await chmod(tempWorkDir, 0o700).catch(() => {})
@@ -575,7 +581,7 @@ export async function createBackupArchive({
 
       if (item.kind === 'dir' && st.isDirectory()) {
         const before = zipEntries.length
-        collectDirectoryFiles(fullPath, item.name, zipPrefix, isExcluded, zipEntries)
+        collectDirectoryFiles(fullPath, item.name, zipPrefix, isExcluded, zipEntries, backupWarnings)
         if (item.scope === 'dsh-home' && item.name === 'sessions' && zipEntries.length > before) {
           includedSessions = true
           // Snapshot each canonical session log into tempWorkDir before validating
@@ -739,10 +745,14 @@ function isUnsafeObjectKey(key) {
   return UNSAFE_OBJECT_KEYS.has(key)
 }
 
-function collectTaskDirs(tasks) {
-  const list = Array.isArray(tasks)
+function normalizeTaskList(tasks) {
+  return Array.isArray(tasks)
     ? tasks
     : (isPlainObject(tasks) ? Object.values(tasks) : [])
+}
+
+function collectTaskDirs(tasks) {
+  const list = normalizeTaskList(tasks)
   const out = []
   for (const task of list) {
     if (!task || typeof task !== 'object') continue
@@ -902,12 +912,10 @@ function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
     if (!bot || typeof bot !== 'object') continue
     addSid(bot.sessionId)
     addSegments(bot.segments)
-    if (Array.isArray(bot.tasks)) {
-      for (const task of bot.tasks) {
-        addSid(task?.sessionId)
-        addSegments(task?.inheritedSegments)
-        addSegments(task?.segments)
-      }
+    for (const task of normalizeTaskList(bot.tasks)) {
+      addSid(task?.sessionId)
+      addSegments(task?.inheritedSegments)
+      addSegments(task?.segments)
     }
   }
   for (const roomId of roomIds) {
@@ -969,26 +977,57 @@ export function mergeStates(localState, incomingState) {
     }
   }
 
-  // Merge deletedBots if present (compatible with soft-delete tombstones).
-  if (Array.isArray(src.deletedBots)) {
-    base.deletedBots = Array.isArray(base.deletedBots) ? base.deletedBots : []
-    const existingDeleted = new Set(base.deletedBots.map(d => (typeof d === 'string' ? d : d?.id)).filter(Boolean))
-    for (const entry of src.deletedBots) {
-      const key = typeof entry === 'string' ? entry : entry?.id
-      if (key && !existingDeleted.has(key)) {
-        base.deletedBots.push(structuredClone(entry))
-        existingDeleted.add(key)
+  // Merge deletedBots if present (compatible with soft-delete tombstones, preserving
+  // local container shape when local and incoming deletedBots shapes differ).
+  if (Array.isArray(src.deletedBots) || isPlainObject(src.deletedBots)) {
+    const incomingEntries = []
+    if (Array.isArray(src.deletedBots)) {
+      for (const entry of src.deletedBots) {
+        const key = typeof entry === 'string' ? entry : entry?.id
+        if (typeof key === 'string' && key !== '' && !isUnsafeObjectKey(key)) {
+          incomingEntries.push([key, entry])
+        }
+      }
+    } else {
+      for (const [id, entry] of Object.entries(src.deletedBots)) {
+        if (!id || isUnsafeObjectKey(id)) continue
+        incomingEntries.push([id, entry])
       }
     }
-  } else if (src.deletedBots && typeof src.deletedBots === 'object') {
-    base.deletedBots = base.deletedBots && typeof base.deletedBots === 'object' && !Array.isArray(base.deletedBots)
-      ? base.deletedBots
-      : {}
-    for (const [id, entry] of Object.entries(src.deletedBots)) {
-      if (isUnsafeObjectKey(id)) continue
-      if (!Object.hasOwn(base.deletedBots, id)) {
-        base.deletedBots[id] = structuredClone(entry)
+
+    if (Array.isArray(base.deletedBots)) {
+      const existingDeleted = new Set(base.deletedBots.map(d => (typeof d === 'string' ? d : d?.id)).filter(Boolean))
+      for (const [key, entry] of incomingEntries) {
+        if (existingDeleted.has(key)) continue
+        const normalized = Array.isArray(src.deletedBots)
+          ? structuredClone(entry)
+          : (isPlainObject(entry) ? { id: key, ...structuredClone(entry) } : key)
+        base.deletedBots.push(normalized)
+        existingDeleted.add(key)
       }
+    } else if (isPlainObject(base.deletedBots)) {
+      for (const [key, entry] of incomingEntries) {
+        if (Object.hasOwn(base.deletedBots, key)) continue
+        const normalized = isPlainObject(src.deletedBots)
+          ? structuredClone(entry)
+          : (typeof entry === 'string' ? { id: key } : structuredClone(entry))
+        base.deletedBots[key] = normalized
+      }
+    } else if (Array.isArray(src.deletedBots)) {
+      const out = []
+      const seen = new Set()
+      for (const [key, entry] of incomingEntries) {
+        if (seen.has(key)) continue
+        out.push(structuredClone(entry))
+        seen.add(key)
+      }
+      base.deletedBots = out
+    } else {
+      const out = {}
+      for (const [key, entry] of incomingEntries) {
+        if (!Object.hasOwn(out, key)) out[key] = structuredClone(entry)
+      }
+      base.deletedBots = out
     }
   }
 

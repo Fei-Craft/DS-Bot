@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { createZipBuffer, createZipFile, needsLocalZip64Header, normalizeZipPath, readZipBuffer, readZipFile, writeBufferChunk } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
+import { redactor } from '../src/host/secrets-redact.js'
 import { createRuntime } from '../index.js'
 import { install as installStore } from '../src/host/store.js'
 import { install as installSecrets } from '../src/host/secrets.js'
@@ -34,6 +35,7 @@ import {
   signAwsV4Request,
 } from '../src/host/backup-targets.js'
 import {
+  MAX_RESTORE_ARCHIVE_BASE64_BYTES,
   backupRoutes,
   createBackupScheduler,
   install as installBackupScheduler,
@@ -5224,6 +5226,193 @@ test('backup-scheduler skips upload and pruneRetention when archive is unverifie
     assert.equal(st.config.history.length, 1)
     assert.equal(st.config.history[0].filename, validArchiveName)
 
+    scheduler.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive excludes non-canonical-case sensitive browser files matching restore case-insensitive rules', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(join(srcHome, 'browser-profiles', 'bot1', 'default'), { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(srcHome, 'browser-profiles', 'bot1', 'COOKIES.JSON'), 'secret-cookies')
+    writeFileSync(join(srcHome, 'browser-profiles', 'bot1', 'default', 'cookies'), 'sqlite-cookies')
+    writeFileSync(join(srcHome, 'browser-profiles', 'bot1', 'default', 'Preferences'), '{"ok":true}')
+
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+    const entryPaths = backup.manifest.entries.map(e => e.path)
+    assert.equal(entryPaths.some(p => /cookies/i.test(p)), false, 'non-canonical-case cookie files must be excluded from backup')
+    assert.ok(entryPaths.includes('bot-home/browser-profiles/bot1/default/Preferences'))
+
+    // Must restore cleanly without rejecting its own archive.
+    mkdirSync(dstHome, { recursive: true })
+    const restored = await restoreBackupArchive({ archiveBuffer: backup.buffer, home: dstHome, dshHome: dstRoot, mode: 'merge' })
+    assert.ok(restored.report.restoredFiles >= 1)
+    assert.equal(existsSync(join(dstHome, 'browser-profiles', 'bot1', 'default', 'Preferences')), true)
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive preserves *.sqlite/*.lock user attachments and warns when skipping plugin-data *.sqlite/*.lock', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(join(srcRoot, 'attachments'), { recursive: true })
+    mkdirSync(join(srcHome, 'plugin-data'), { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(srcRoot, 'attachments', 'data.sqlite'), 'user-attachment-sqlite')
+    writeFileSync(join(srcRoot, 'attachments', 'build.lock'), 'user-attachment-lock')
+    writeFileSync(join(srcHome, 'plugin-data', 'keep.json'), '{"ok":true}')
+    writeFileSync(join(srcHome, 'plugin-data', 'cache.sqlite'), 'plugin-db')
+    writeFileSync(join(srcHome, 'plugin-data', 'worker.lock'), 'plugin-lock')
+
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+    const entryPaths = backup.manifest.entries.map(e => e.path)
+    assert.ok(entryPaths.includes('dsh-home/attachments/data.sqlite'), 'user attachment .sqlite must be backed up')
+    assert.ok(entryPaths.includes('dsh-home/attachments/build.lock'), 'user attachment .lock must be backed up')
+    assert.equal(entryPaths.includes('bot-home/plugin-data/cache.sqlite'), false)
+    assert.equal(entryPaths.includes('bot-home/plugin-data/worker.lock'), false)
+    assert.ok(Array.isArray(backup.warnings))
+    assert.ok(backup.warnings.some(w => w.includes('bot-home/plugin-data/cache.sqlite')), 'must warn when skipping plugin-data .sqlite')
+    assert.ok(backup.warnings.some(w => w.includes('bot-home/plugin-data/worker.lock')), 'must warn when skipping plugin-data .lock')
+
+    mkdirSync(dstHome, { recursive: true })
+    await restoreBackupArchive({ archiveBuffer: backup.buffer, home: dstHome, dshHome: dstRoot, mode: 'merge' })
+    assert.equal(readFileSync(join(dstRoot, 'attachments', 'data.sqlite'), 'utf8'), 'user-attachment-sqlite')
+    assert.equal(readFileSync(join(dstRoot, 'attachments', 'build.lock'), 'utf8'), 'user-attachment-lock')
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('mergeStates preserves local deletedBots on container shape mismatch and copies object-shaped bot.tasks sessions', () => {
+  // 1. Local object map + incoming array preserves local tombstones and merges incoming ones.
+  const mergedObjBase = mergeStates(
+    {
+      version: 1,
+      bots: {},
+      rooms: {},
+      deletedBots: { 'local-del': { id: 'local-del', deletedAt: 100 } },
+    },
+    {
+      version: 1,
+      bots: {
+        'bot-new': {
+          id: 'bot-new',
+          name: 'Bot New',
+          tasks: {
+            t1: {
+              id: 't1',
+              sessionId: 'sess-task-obj',
+              inheritedSegments: [{ sessionId: 'sess-task-inh' }],
+              segments: [{ sessionId: 'sess-task-seg' }],
+            },
+          },
+        },
+      },
+      rooms: {},
+      deletedBots: ['inc-del-str', { id: 'inc-del-obj', deletedAt: 200 }],
+      exchangeTurns: {
+        'sess-task-obj': [1],
+        'sess-task-inh': [2],
+        'sess-task-seg': [3],
+      },
+      closedCards: {
+        'sess-task-obj': ['c1'],
+      },
+    },
+  )
+  assert.equal(Array.isArray(mergedObjBase.state.deletedBots), false)
+  assert.deepEqual(mergedObjBase.state.deletedBots['local-del'], { id: 'local-del', deletedAt: 100 })
+  assert.deepEqual(mergedObjBase.state.deletedBots['inc-del-str'], { id: 'inc-del-str' })
+  assert.deepEqual(mergedObjBase.state.deletedBots['inc-del-obj'], { id: 'inc-del-obj', deletedAt: 200 })
+  assert.deepEqual(mergedObjBase.state.exchangeTurns['sess-task-obj'], [1])
+  assert.deepEqual(mergedObjBase.state.exchangeTurns['sess-task-inh'], [2])
+  assert.deepEqual(mergedObjBase.state.exchangeTurns['sess-task-seg'], [3])
+  assert.deepEqual(mergedObjBase.state.closedCards['sess-task-obj'], ['c1'])
+
+  // 2. Local array + incoming object map preserves local array tombstones and merges incoming ones.
+  const mergedArrBase = mergeStates(
+    {
+      version: 1,
+      bots: {},
+      rooms: {},
+      deletedBots: ['local-arr-del'],
+    },
+    {
+      version: 1,
+      bots: {},
+      rooms: {},
+      deletedBots: { 'inc-map-del': { deletedAt: 300 } },
+    },
+  )
+  assert.equal(Array.isArray(mergedArrBase.state.deletedBots), true)
+  assert.equal(mergedArrBase.state.deletedBots[0], 'local-arr-del')
+  assert.deepEqual(mergedArrBase.state.deletedBots[1], { id: 'inc-map-del', deletedAt: 300 })
+})
+
+test('redactor anonymous mode redacts short multiline trimmed and withoutTrailingNewlines variants', () => {
+  const redact = redactor(
+    [
+      { name: 'PIN', value: 'ab\n' },
+      { name: 'PAD', value: '  x\n' },
+      { name: 'TWO', value: 'a\nb\n' },
+    ],
+    { anonymous: true },
+  )
+  assert.equal(redact('pin is ab and full ab\n'), 'pin is [secret] and full [secret]')
+  assert.equal(redact('val x here'), 'val [secret] here')
+  assert.equal(redact('crlf a\r\nb end'), 'crlf [secret] end')
+})
+
+test('createZipBuffer/readZipBuffer enforce explicit ZIP32 bounds and backup-scheduler caps archiveBase64 size', async () => {
+  // 1. createZipBuffer rejects > 65,535 entries with an explicit ZIP32 error (not RangeError).
+  const fakeTooMany = Array.from({ length: 0x10000 })
+  assert.throws(
+    () => createZipBuffer(fakeTooMany),
+    /exceeds 65,535-entry ZIP32 limit/i,
+  )
+
+  // 2. readZipBuffer explicitly rejects Zip64 EOCD sentinels.
+  const z64Sentinel = Buffer.alloc(22, 0)
+  z64Sentinel.writeUInt32LE(0x06054b50, 0)
+  z64Sentinel.writeUInt16LE(0xffff, 8)
+  z64Sentinel.writeUInt16LE(0xffff, 10)
+  z64Sentinel.writeUInt32LE(0xffffffff, 12)
+  z64Sentinel.writeUInt32LE(0xffffffff, 16)
+  assert.throws(
+    () => readZipBuffer(z64Sentinel),
+    /ZIP64 archives are not supported by readZipBuffer/i,
+  )
+
+  // 3. backup-scheduler restore enforces the 25 MB server-side base64 cap before decoding.
+  const root = makeTempHome()
+  const home = join(root, 'bot')
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome: root,
+      isReadOnly: () => false,
+      warn: () => {},
+    })
+    const oversizedChars = Math.ceil((MAX_RESTORE_ARCHIVE_BASE64_BYTES + 3) / 3) * 4
+    const oversizedBase64 = 'A'.repeat(oversizedChars)
+    await assert.rejects(
+      () => scheduler.restore({ archiveBase64: oversizedBase64, mode: 'merge' }),
+      err => err?.code === 'bot/archive-too-large' && /25 MB/i.test(err.message),
+    )
     scheduler.dispose()
   } finally {
     rmSync(root, { recursive: true, force: true })

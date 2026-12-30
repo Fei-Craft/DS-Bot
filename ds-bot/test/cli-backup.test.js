@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -943,6 +943,76 @@ test('CLI backup surfaces warnings and exits non-zero when session log validatio
     assert.equal(rotatePayload.location, '')
     assert.deepEqual(rotatePayload.pruned, [])
     assert.equal(existsSync(existingValid), true, 'existing valid backup must not be pruned by an unverified run')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('CLI export writes transcripts with mode 0o600 on POSIX', () => {
+  if (process.platform === 'win32') return
+  const { dshRoot, home } = makeCliHome()
+  const outFile = join(dshRoot, 'private-export.md')
+  try {
+    // Pre-create with 0o644 to verify overwrite also tightens permissions to 0o600.
+    writeFileSync(outFile, 'old', { mode: 0o644 })
+    chmodSync(outFile, 0o644)
+
+    const proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'export', '--bot', 'bot-cli', '--format', 'md', '--out', outFile, '--home', home, '--dsh-home', dshRoot, '--json'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(proc.status, 0, proc.stderr)
+    assert.equal(statSync(outFile).mode & 0o777, 0o600, 'exported transcript must be mode 0o600')
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
+test('CLI backup rejects invalid --retention with exit 2 and validates remote credentials before archiving', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-cli-validate-'))
+  try {
+    const home = join(root, 'bot')
+    mkdirSync(home, { recursive: true })
+    // Intentionally omit state.json so if createBackupArchive ran first, it would fail with "state.json is missing".
+    for (const badVal of ['abc', '-1', '1.5']) {
+      const proc = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'backup', '--home', home, '--dsh-home', root, '--retention', badVal, '--json'],
+        { encoding: 'utf8' },
+      )
+      assert.equal(proc.status, 2, `invalid --retention ${badVal} must exit 2`)
+      const payload = JSON.parse(proc.stdout)
+      assert.equal(payload.ok, false)
+      assert.match(payload.error, /Invalid --retention/i)
+    }
+
+    // Remote S3 target with encrypted secrets.json and no env credentials must fail on vault/credentials BEFORE checking state.json.
+    writeFileSync(join(home, 'backup-config.json'), JSON.stringify({
+      target: 's3',
+      s3: { endpoint: 'https://s3.example.test', bucket: 'my-bucket', region: 'us-east-1', prefix: 'ds-bot/' },
+    }))
+    const encryptedVault = encryptSecrets({ version: 1, secrets: [] }, 'vault-secret-pass')
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify(encryptedVault))
+    const s3Proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--home', home, '--dsh-home', root, '--target', 's3', '--json'],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          DS_BOT_BACKUP_S3_ACCESS_KEY: '',
+          DS_BOT_BACKUP_S3_SECRET_KEY: '',
+          DS_BOT_SECRETS_PASSPHRASE: '',
+          DS_BOT_SECRETS_PASSPHRASE_FILE: '',
+        },
+      },
+    )
+    assert.equal(s3Proc.status, 1)
+    const s3Payload = JSON.parse(s3Proc.stdout)
+    assert.equal(s3Payload.ok, false)
+    assert.match(s3Payload.error, /Remote backup credentials|encrypted/i)
+    assert.doesNotMatch(s3Payload.error, /state\.json is missing/i, 'must validate remote credentials before archiving')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

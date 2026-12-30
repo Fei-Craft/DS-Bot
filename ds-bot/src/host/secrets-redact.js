@@ -71,18 +71,18 @@ export function redactor(entries, { anonymous = false, metadata = [] } = {}) {
     const seen = new Set()
     addEncoded(seen, value, label, short, 0)
     const withoutTrailingNewlines = lf.replace(/\n+$/, '')
-    if (withoutTrailingNewlines !== lf && withoutTrailingNewlines.length >= MIN_VALUE) {
+    if (withoutTrailingNewlines !== lf && withoutTrailingNewlines.length >= minLength) {
       addEncoded(seen, withoutTrailingNewlines, label, withoutTrailingNewlines.length < WHOLE_VALUE, 0)
     }
     const trimmed = lf.trim()
-    if (trimmed !== lf && trimmed.length >= MIN_VALUE) {
+    if (trimmed !== lf && trimmed.length >= minLength) {
       addEncoded(seen, trimmed, label, trimmed.length < WHOLE_VALUE, 0)
     }
     if (multiline) {
       const crlf = lf.replace(/\n/g, '\r\n')
       addEncoded(seen, lf, label, short, 0)
       addEncoded(seen, crlf, label, short, 0)
-      if (withoutTrailingNewlines !== lf && withoutTrailingNewlines.includes('\n') && withoutTrailingNewlines.length >= MIN_VALUE) {
+      if (withoutTrailingNewlines !== lf && withoutTrailingNewlines.includes('\n') && withoutTrailingNewlines.length >= minLength) {
         addEncoded(seen, withoutTrailingNewlines.replace(/\n/g, '\r\n'), label, withoutTrailingNewlines.length < WHOLE_VALUE, 0)
       }
       const spaced = lf.replace(/\n/g, ' ')

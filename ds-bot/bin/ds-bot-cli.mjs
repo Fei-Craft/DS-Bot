@@ -11,7 +11,7 @@
 //   ds-bot restore <archive.zip>    restore a backup archive in replace or --merge mode
 //   ds-bot export [...]             export a Bot or group conversation to md, json, or docx
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -610,61 +610,58 @@ export async function main(argv) {
           else console.error(message)
           return 2
         }
-        const result = await createBackupArchive({
-          home,
-          dshHome,
-          includeSessions,
-          includeSecrets,
-          passphrase,
-          outputPath: explicitOut,
-          keepTempFile: !explicitOut,
-        })
-        if (result.deferred) {
-          if (asJson) console.log(JSON.stringify(result, null, 2))
-          else console.error(`Backup deferred (${result.reason}): ${result.detail}`)
-          return 1
+        if (targetKind !== 'local' && targetKind !== 'webdav' && targetKind !== 's3') {
+          const message = `Unsupported backup target "${targetKind}". Expected local, webdav, or s3.`
+          if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+          else console.error(message)
+          return 2
         }
-        let outputLocation = ''
-        let pruned = []
-        try {
-          const readSavedBackupConfig = () => {
-            const cfgPath = join(home, BACKUP_CONFIG_FILE)
-            let raw
-            try {
-              raw = readFileSync(cfgPath, 'utf8')
-            } catch (err) {
-              if (err?.code === 'ENOENT') return normalizeConfig({}, home)
-              throw new Error(`Cannot read ${cfgPath}: ${err?.message ?? err}`)
-            }
-            let parsed
-            try {
-              parsed = JSON.parse(raw)
-            } catch (err) {
-              throw new Error(`Invalid JSON in ${cfgPath}: ${err?.message ?? err}`)
-            }
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-              throw new Error(`Invalid backup config in ${cfgPath}: expected a JSON object`)
-            }
-            return normalizeConfig(parsed, home)
+        let explicitRetention
+        if (flags.retention !== undefined) {
+          const rawRetention = typeof flags.retention === 'string' ? flags.retention.trim() : ''
+          if (!/^\d+$/.test(rawRetention) || !Number.isSafeInteger(Number(rawRetention))) {
+            const message = `Invalid --retention value "${flags.retention}". Expected a non-negative integer.`
+            if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+            else console.error(message)
+            return 2
           }
-          if (explicitOut) {
-            outputLocation = explicitOut
-          } else if (result.verified !== true) {
-            outputLocation = ''
-          } else if (targetKind === 'local') {
-            const cfg = readSavedBackupConfig()
+          explicitRetention = Number(rawRetention)
+        }
+
+        const readSavedBackupConfig = () => {
+          const cfgPath = join(home, BACKUP_CONFIG_FILE)
+          let raw
+          try {
+            raw = readFileSync(cfgPath, 'utf8')
+          } catch (err) {
+            if (err?.code === 'ENOENT') return normalizeConfig({}, home)
+            throw new Error(`Cannot read ${cfgPath}: ${err?.message ?? err}`)
+          }
+          let parsed
+          try {
+            parsed = JSON.parse(raw)
+          } catch (err) {
+            throw new Error(`Invalid JSON in ${cfgPath}: ${err?.message ?? err}`)
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error(`Invalid backup config in ${cfgPath}: expected a JSON object`)
+          }
+          return normalizeConfig(parsed, home)
+        }
+
+        let resolvedTarget = null
+        let resolvedRetention = explicitRetention
+        if (!explicitOut) {
+          const cfg = readSavedBackupConfig()
+          if (resolvedRetention === undefined) {
+            resolvedRetention = cfg.schedule.retention
+          }
+          if (targetKind === 'local') {
             const dir = typeof flags.dir === 'string' && flags.dir.trim() !== ''
               ? flags.dir.trim()
               : (cfg.local.dir || join(home, 'backups'))
-            const localTarget = buildBackupTarget({ target: 'local', local: { dir } })
-            const uploaded = await localTarget.uploadFile(result.filename, result.archivePath)
-            outputLocation = uploaded.location
-            const retention = flags.retention !== undefined ? Number(flags.retention) : cfg.schedule.retention
-            if (Number.isInteger(retention) && retention > 0) {
-              pruned = await pruneRetention({ list: () => localTarget.list(), remove: n => localTarget.remove(n), maxBackups: retention })
-            }
-          } else if (targetKind === 'webdav' || targetKind === 's3') {
-            const cfg = readSavedBackupConfig()
+            resolvedTarget = buildBackupTarget({ target: 'local', local: { dir } })
+          } else {
             let webdavPassword = process.env.DS_BOT_BACKUP_WEBDAV_PASSWORD ?? ''
             let s3AccessKey = process.env.DS_BOT_BACKUP_S3_ACCESS_KEY ?? ''
             let s3SecretKey = process.env.DS_BOT_BACKUP_S3_SECRET_KEY ?? ''
@@ -690,20 +687,42 @@ export async function main(argv) {
                 s3SecretKey = byName.get(BACKUP_SECRET_NAMES.s3SecretKey)
               }
             }
-            const remoteTarget = buildBackupTarget(
+            resolvedTarget = buildBackupTarget(
               { ...cfg, target: targetKind },
               { webdavPassword, s3AccessKey, s3SecretKey },
             )
-            const uploaded = typeof remoteTarget.uploadFile === 'function'
-              ? await remoteTarget.uploadFile(result.filename, result.archivePath)
-              : await remoteTarget.upload(result.filename, readFileSync(result.archivePath))
-            outputLocation = uploaded.location
-            const retention = flags.retention !== undefined ? Number(flags.retention) : cfg.schedule.retention
-            if (Number.isInteger(retention) && retention > 0) {
-              pruned = await pruneRetention({ list: () => remoteTarget.list(), remove: n => remoteTarget.remove(n), maxBackups: retention })
-            }
+          }
+        }
+
+        const result = await createBackupArchive({
+          home,
+          dshHome,
+          includeSessions,
+          includeSecrets,
+          passphrase,
+          outputPath: explicitOut,
+          keepTempFile: !explicitOut,
+        })
+        if (result.deferred) {
+          if (asJson) console.log(JSON.stringify(result, null, 2))
+          else console.error(`Backup deferred (${result.reason}): ${result.detail}`)
+          return 1
+        }
+        let outputLocation = ''
+        let pruned = []
+        try {
+          if (explicitOut) {
+            outputLocation = explicitOut
+          } else if (result.verified !== true) {
+            outputLocation = ''
           } else {
-            throw new Error(`Unsupported backup target "${targetKind}". Expected local, webdav, or s3.`)
+            const uploaded = typeof resolvedTarget.uploadFile === 'function'
+              ? await resolvedTarget.uploadFile(result.filename, result.archivePath)
+              : await resolvedTarget.upload(result.filename, readFileSync(result.archivePath))
+            outputLocation = uploaded.location
+            if (Number.isInteger(resolvedRetention) && resolvedRetention > 0) {
+              pruned = await pruneRetention({ list: () => resolvedTarget.list(), remove: n => resolvedTarget.remove(n), maxBackups: resolvedRetention })
+            }
           }
         } finally {
           if (!explicitOut) {
@@ -1499,7 +1518,10 @@ export async function main(argv) {
           ? resolve(expandHomePath(flags.out))
           : resolve(process.cwd(), outFilename)
         mkdirSync(dirname(outPath), { recursive: true })
-        writeFileSync(outPath, outBytes)
+        writeFileSync(outPath, outBytes, { mode: 0o600 })
+        if (process.platform !== 'win32') {
+          try { chmodSync(outPath, 0o600) } catch { /* best-effort on non-POSIX filesystems */ }
+        }
         const summary = {
           ok: true,
           format,

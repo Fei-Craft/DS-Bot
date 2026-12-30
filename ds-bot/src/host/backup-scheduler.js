@@ -12,6 +12,8 @@ import { BACKUP_SECRET_NAMES, buildBackupTarget, normalizeS3Prefix, pruneRetenti
 import { exportConversation } from './chat-export.js'
 
 export const BACKUP_CONFIG_FILE = 'backup-config.json'
+export const MAX_RESTORE_ARCHIVE_BASE64_BYTES = 25 * 1024 * 1024
+const MAX_RESTORE_ARCHIVE_BASE64_CHARS = Math.ceil(MAX_RESTORE_ARCHIVE_BASE64_BYTES / 3) * 4
 const MAX_HISTORY_ITEMS = 25
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([60_000, 300_000, 900_000])
 const DEFAULT_DEFER_DELAY_MS = 30_000
@@ -763,7 +765,27 @@ export function createBackupScheduler({
 
     try {
       if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
-        archiveBuffer = Buffer.from(archiveBase64.trim(), 'base64')
+        const trimmed = archiveBase64.trim()
+        if (trimmed.length > MAX_RESTORE_ARCHIVE_BASE64_CHARS * 2) {
+          throw Object.assign(
+            new Error('Archive exceeds 25 MB upload limit. Use "ds-bot restore <archive.zip>" for large archives.'),
+            { code: 'bot/archive-too-large' },
+          )
+        }
+        const compact = trimmed.replace(/\s+/g, '')
+        if (compact.length > MAX_RESTORE_ARCHIVE_BASE64_CHARS) {
+          throw Object.assign(
+            new Error('Archive exceeds 25 MB upload limit. Use "ds-bot restore <archive.zip>" for large archives.'),
+            { code: 'bot/archive-too-large' },
+          )
+        }
+        archiveBuffer = Buffer.from(compact, 'base64')
+        if (archiveBuffer.length > MAX_RESTORE_ARCHIVE_BASE64_BYTES) {
+          throw Object.assign(
+            new Error('Archive exceeds 25 MB upload limit. Use "ds-bot restore <archive.zip>" for large archives.'),
+            { code: 'bot/archive-too-large' },
+          )
+        }
       } else if (typeof archivePath === 'string' && archivePath.trim() !== '') {
         const rawCandidate = resolve(expandHome(archivePath.trim()))
         let candidateReal
