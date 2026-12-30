@@ -2,9 +2,7 @@
 
 export const KO = {
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
-  "DS Bot models": "DS Bot 모델",
   "Profile id": "프로필 ID",
-  "Choose a model or local agent": "모델 또는 로컬 에이전트 선택",
   "When should Router pick this profile?": '사용할 때',
   "Use lowercase letters, digits, \"-\" or \"_\" for profile id.": "프로필 ID는 소문자, 숫자, \"-\", \"_\"만 사용할 수 있습니다.",
   "A profile with that id already exists.": "같은 ID의 프로필이 이미 존재합니다.",
