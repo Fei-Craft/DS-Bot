@@ -902,7 +902,8 @@ async function runWorker() {
 
   // ---- B7d: Group room_work QUEUED (parked in DSH inbox via maintenance) before crash ->
   // settleRoomBatches adopts via group-owned observer (NEVER generic activeClaims), wakes once,
-  // records answer in room ledger, and settles done via settleRoomCallWork ----
+  // records answer in room ledger, and wakes caller via settleRoomCallWork (keeping top-level
+  // room_caller waiting with its unread result until memberTurn durably delivers it) ----
   if (scenario === 'B7d') {
     const bots = {
       botA: { id: 'botA', name: 'Alice', color: '#111' },
@@ -918,6 +919,7 @@ async function runWorker() {
       seen: {},
       sessions: { botA: 'sess-b7d-alice', botB: 'sess-b7d-bob' },
     }
+    const wakesFile = 'room-b7d-wakes.jsonl'
     const setupGroupRt = (rt) => {
       const ledgerFile = 'room-b7d-ledger.jsonl'
       Object.assign(rt, {
@@ -956,6 +958,7 @@ async function runWorker() {
       setupGroupRt(rt)
       await createPersistedSession(ctx, 'sess-b7d-alice')
       const bobHandle = await createPersistedSession(ctx, 'sess-b7d-bob')
+      await createPersistedSession(ctx, 'room-sess-room-b7d')
       const batch = rt.openRoomCall(room, 'botA', [bots.botB])
       const bobSlot = batch.children[0]
       const deliveryKey = `room-call:${bobSlot.work.workId}:ex-b7d-1`
@@ -976,13 +979,28 @@ async function runWorker() {
     }
     const { ctx, rt } = await bootRealWorkerRuntime(home, {
       llmHandler: () => textStream('bob-b7d-adopted-queued-answer'),
+      onSessionEvent: (session, event) => {
+        if (session.id !== 'room-sess-room-b7d' || event.type !== 'agent/inbox/spliced') return
+        for (const msg of event.data?.inserted ?? []) {
+          if (msg?.source?.role === 'post' && msg.source.route?.kind === 'result') {
+            appendLog(home, wakesFile, {
+              parentWorkId: msg.source.parentWorkId,
+              askedBy: msg.source.askedBy,
+              route: msg.source.route,
+              resultOnly: msg.source.resultOnly === true,
+              throughSeq: msg.source.throughSeq,
+              names: msg.source.wakeSnapshot?.names ?? [],
+            })
+          }
+        }
+      },
     })
     setupGroupRt(rt)
     await rt.adoptLiveWork()
     await waitUntil(() => {
       const works = rt.coordDb.listWorks({ kind: 'room_work', limit: 20 })
       const bobWork = works.find(w => w.botId === 'botB')
-      return bobWork?.status === 'done'
+      return bobWork?.status === 'done' && readLog(home, wakesFile).length > 0
     })
     await ctx.fiber.dispose()
     return
@@ -1899,7 +1917,7 @@ if (process.env.DSB_CRASH_WORKER === '1') {
       }
     })
 
-    it('B7d: group room_work parked queued in DSH inbox before crash -> settleRoomBatches adopts via group-owned observer, wakes once, writes room ledger, and settles done via settleRoomCallWork', () => {
+    it('B7d: group room_work parked queued in DSH inbox before crash -> settleRoomBatches adopts via group-owned observer, wakes once, writes room ledger, and wakes caller via settleRoomCallWork without premature caller settlement', () => {
       const home = makeHome('b7d')
       const crash = spawnPhase(home, 'B7d', 'crash')
       assert.equal(crash.status, 137, `expected hard crash 137, got ${crash.status}: ${crash.stderr}`)
@@ -1912,6 +1930,13 @@ if (process.env.DSB_CRASH_WORKER === '1') {
       assert.equal(llmCalls.filter(c => c.sessionId === 'sess-b7d-bob').length, 1, 'parked group message must wake exactly once')
       const roomLines = readLog(home, 'room-b7d-ledger.jsonl')
       assert.ok(roomLines.some(line => line.botId === 'botB' && line.text === 'bob-b7d-adopted-queued-answer'), 'adopted group reply must flow into room ledger')
+      const wakes = readLog(home, 'room-b7d-wakes.jsonl')
+      assert.equal(wakes.length, 1, 'settleRoomCallWork must enqueue caller result wake into the group session')
+      assert.equal(wakes[0].askedBy, 'botA')
+      assert.equal(wakes[0].route?.kind, 'result')
+      assert.equal(wakes[0].resultOnly, true)
+      assert.deepEqual(wakes[0].names, ['Bob'])
+      assert.ok(Number.isInteger(wakes[0].throughSeq) && wakes[0].throughSeq > 0)
 
       const db = openCoordinationDb({ home, readonly: true })
       try {
@@ -1919,7 +1944,13 @@ if (process.env.DSB_CRASH_WORKER === '1') {
         const bobWork = works.find(w => w.botId === 'botB')
         const aliceCaller = works.find(w => w.botId === 'botA')
         assert.equal(bobWork?.status, 'done')
-        assert.equal(aliceCaller?.status, 'done', 'caller room_work must settle through settleRoomCallWork')
+        assert.ok(aliceCaller, 'expected persisted Alice caller room_work')
+        assert.equal(wakes[0].parentWorkId, aliceCaller.workId)
+        assert.equal(db.listWaits({ workId: aliceCaller.workId, status: 'open' }).length, 0, 'caller child wait must close through settleRoomCallWork')
+        assert.equal(aliceCaller.apiMeta?.results?.some(r => r.botId === 'botB' && Number.isInteger(r.seq)), true, 'caller apiMeta.results must record Bob ledger entry via settleRoomCallWork')
+        assert.equal(aliceCaller.status, 'waiting', 'top-level room_caller must stay waiting until memberTurn durably delivers results')
+        const unread = db.listInbox(aliceCaller.workId, { unreadOnly: true, includeNotes: false })
+        assert.ok(unread.some(row => row.kind === 'result' && row.seq === wakes[0].throughSeq), 'caller result inbox row must stay unread until durable delivery')
       } finally {
         db.close()
       }
