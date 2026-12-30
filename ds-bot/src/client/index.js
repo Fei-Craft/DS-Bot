@@ -14,6 +14,7 @@ import {
   ownerOfSession as resolveSessionOwner,
   pruneRemovedChatDrafts,
   sectionFoldWrites,
+  seenKeyOf,
   startComputerBridge,
 } from './team-core/index.js'
 import { themeCss, shellTokens, surfaceColors, registry, registerShape, registerTheme, allThemes, themesOf, layoutOf, effectsOf, widthOf, flatWidthOf } from './themes.js'
@@ -38,6 +39,7 @@ import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwTurnTail } from './btw.js'
 import { WorkerTurnTail } from './worker-result.js'
+import { WORKER_CSS } from './worker-view.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
 import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
@@ -720,6 +722,7 @@ export function apply(ctx) {
         if (openReview === undefined) { a.notice(t('This window cannot open the change review')); return }
         openChangesReview(changes)
       },
+      cancelChanges: cancelChangesReview,
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions }) => {
         const session = ctx.sessions.binding(sessionId)?.session
         if (session === undefined) return
@@ -746,6 +749,7 @@ export function apply(ctx) {
         ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget
           ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null }
           : state))
+        dismissShellPanel()
         setPlain(false)
         show(target)
         const jump = messageJumpTarget(id, message)
@@ -774,6 +778,7 @@ export function apply(ctx) {
         clearEarlierJump()
         const fromInbox = ui.getSnapshot().inbox === true
         ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
+        dismissShellPanel()
         setPlain(true)
         show(sessionId)
       },
@@ -782,7 +787,10 @@ export function apply(ctx) {
       setSurface: (mode) => {
         if (mode !== 'bot' && mode !== 'agent') return
         if (surface.getSnapshot().mode === mode) {
-          if (mode === 'bot') ensureBotHome()
+          if (mode === 'bot') {
+            dismissShellPanel()
+            ensureBotHome()
+          }
           return
         }
         if (mode === 'agent') {
@@ -872,6 +880,10 @@ export function apply(ctx) {
         } catch (error) {
           a.reportError(error, 'right-sidebar')
         }
+      },
+      showsFilesOf: (sessionId) => {
+        const current = roster.getSnapshot()
+        return seenKeyOf(current, mainView()) === seenKeyOf(current, sessionId)
       },
       canOpenFiles: () => ctx.get('sidebarRight') !== undefined && ctx.get('sidebarRightTabs')?.get('files') !== undefined,
       openFiles: (a) => {
@@ -1142,6 +1154,15 @@ export function apply(ctx) {
     },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment),
   })
+  // Close an active DSH shell panel (e.g. Scheduled tasks, Extensions) when
+  // navigating back to a conversation. In narrow drawer layouts, close the open
+  // drawer before selectPanel(null) so upstream narrowExpanded=false cannot flip
+  // it back open (#3166, #4854).
+  function dismissShellPanel() {
+    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return
+    if (hasOpenDshDrawer()) ctx.layout.toggleSidebar()
+    ctx.layout.selectPanel(null)
+  }
   // Move unsubmitted question-card text back to the main composer when a pending
   // question disappears externally (never on explicit submit, skip, scroll, or switch).
   ctx.effect(() => {
@@ -1159,7 +1180,6 @@ export function apply(ctx) {
     },
     openSession: (id) => {
       actions.closeSettings()
-      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
       actions.openSession(id)
     },
   }), 'ds-bot: approval notifications')
@@ -1390,6 +1410,7 @@ export function apply(ctx) {
     [ABOUT_CSS, 'about'],
     [MEMBER_CSS, 'members'],
     [APPROVAL_CARD_CSS, 'approvals'],
+    [WORKER_CSS, 'workers'],
     [TASK_CSS, 'tasks'],
     [DELEGATIONS_CSS, 'delegations'],
     [GROUP_ACTIVITY_CSS, 'group-activity'],
