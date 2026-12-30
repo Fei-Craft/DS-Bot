@@ -40,8 +40,8 @@ export function untimedCards(exact) {
   ))
 }
 
-// Whether a question or view waits for its answer at this call: the one with its number in the log,
-// or with its time. The id alone counts only for a card saved with neither; any other one stays in
+// Whether a card (a question, a view, a form that waits for the user) belongs to this call: the one
+// with its number in the log, or with its time. The id alone counts only for a card saved with neither; any other one stays in
 // the dock until its call is known.
 export function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
   if (record.callId !== modelCallId) return false
@@ -49,3 +49,20 @@ export function isWaitingCall(record, { callId, modelCallId = callId, callSeq, c
   if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime
   return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime)
 }
+
+// When the log has the call. A call still being written has no entry yet.
+export const callTimeOf = call => (call.kind === 'tool-result' || call.phase === 'result' ? call.callTime : call.phase === 'start' ? call.time : undefined) ?? undefined
+
+// What a call in the transcript is known by.
+export const callMarks = call => ({ callId: call.callId, modelCallId: call.modelCallId, callSeq: call.callSeq, callTime: callTimeOf(call) })
+
+// Whether this call of this Session raised the form. Call ids repeat across a Bot's chat parts.
+export const isRequestOf = (request, sessionId, marks) => (
+  typeof request?.callId === 'string' && (request.sessionId ?? sessionId) === sessionId && isWaitingCall(request, marks)
+)
+
+// The newest one counts when only the call id tells, as that id is on the newest call.
+export const requestOfCall = (requests, sessionId, marks) => (requests ?? []).findLast(request => isRequestOf(request, sessionId, marks))
+
+// What a page knows a browser or computer handoff by. One from an older host has only its call id.
+export const holdIdOf = hold => hold?.id ?? hold?.callId

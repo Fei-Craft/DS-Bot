@@ -859,7 +859,7 @@ export default {
     return {
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
-        const { text, buttons } = message
+        const { text, buttons, deliveryKey } = message
         const rawText = String(text ?? '')
         const chunks = chunkMarkdown(rawText, TEXT_LIMIT, { unit: 'utf16' })
         const prev = delivered.get(message)
@@ -874,7 +874,12 @@ export default {
             const components = index === chunks.length - 1 ? componentsFor(buttons) : []
             let sent
             try {
-              sent = await rest(`/channels/${chat.key}/messages`, { body: { content: chunk, components }, delivery: true })
+              // Keep the original chunk index across retries. Discord limits nonces to 25 characters.
+              const nonce = deliveryKey ? `${deliveryKey.replaceAll('-', '').slice(0, 20)}-${index}` : undefined
+              sent = await rest(`/channels/${chat.key}/messages`, {
+                body: { content: chunk, components, ...(nonce ? { nonce, enforce_nonce: true } : {}) },
+                delivery: true,
+              })
             } catch (error) {
               throw unknownTimeout(error)
             }
