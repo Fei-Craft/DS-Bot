@@ -47684,6 +47684,79 @@ function liveSprings(apply2) {
   };
 }
 
+// src/client/motion-scroll.js
+var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
+var scrollTrackers = /* @__PURE__ */ new WeakMap();
+function findScrollParent(node) {
+  let el = node?.parentElement ?? null;
+  let fallback = null;
+  while (el && el.nodeType === 1) {
+    const oy = typeof getComputedStyle === "function" ? getComputedStyle(el).overflowY : el.style?.overflowY;
+    if (VERTICAL_SCROLL_OVERFLOW.has(oy)) {
+      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1 || (el.scrollTop ?? 0) > 0) return el;
+      if (fallback === null) fallback = el;
+    }
+    el = el.parentElement;
+  }
+  return fallback;
+}
+function retainScrollTracker(scroller) {
+  if (!scroller || typeof scroller.addEventListener !== "function") return () => {
+  };
+  let entry = scrollTrackers.get(scroller);
+  if (!entry) {
+    const record = () => {
+      entry.top = scroller.scrollTop ?? 0;
+    };
+    entry = { top: scroller.scrollTop ?? 0, refs: 0, record };
+    scroller.addEventListener("scroll", record, { passive: true });
+    scroller.addEventListener("pointerdown", record, { passive: true, capture: true });
+    scroller.addEventListener("keydown", record, { passive: true, capture: true });
+    scrollTrackers.set(scroller, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    entry.refs -= 1;
+    if (entry.refs <= 0) {
+      scroller.removeEventListener("scroll", entry.record);
+      scroller.removeEventListener("pointerdown", entry.record, true);
+      scroller.removeEventListener("keydown", entry.record, true);
+      scrollTrackers.delete(scroller);
+    }
+  };
+}
+function noteScrollTop(node) {
+  if (!node) return;
+  const direct = scrollTrackers.get(node);
+  if (direct) {
+    direct.top = node.scrollTop ?? 0;
+    return;
+  }
+  const scroller = findScrollParent(node);
+  const entry = scroller ? scrollTrackers.get(scroller) : null;
+  if (entry) entry.top = scroller.scrollTop ?? 0;
+}
+var scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
+function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
+  if (!scroller || !Number.isFinite(savedTop)) return;
+  const current2 = scroller.scrollTop ?? 0;
+  const entry = scrollTrackers.get(scroller);
+  if (shrunkMax !== null && Number.isFinite(shrunkMax) && current2 < shrunkMax - 1.5) {
+    if (entry) entry.top = current2;
+    return;
+  }
+  if (savedTop <= current2 + 0.5) return;
+  const max = Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0));
+  const next = Math.min(savedTop, max);
+  if (next > current2 + 0.5) {
+    scroller.scrollTop = next;
+    if (entry) entry.top = scroller.scrollTop ?? next;
+  }
+}
+
 // src/client/motion-controls.js
 var import_react2 = require("react");
 var CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]';
@@ -47958,100 +48031,9 @@ function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
     tops.current = next;
   }, [key]);
 }
-
-// src/client/motion.js
-var import_react3 = require("react");
-var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
-var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
-function useViewport(enabled = true) {
-  const [tick2, setTick] = (0, import_react3.useState)(0);
-  (0, import_react3.useEffect)(() => {
-    const viewport2 = window.visualViewport;
-    if (!enabled || !viewport2) return void 0;
-    const bump = () => setTick((value) => value + 1);
-    viewport2.addEventListener("resize", bump);
-    viewport2.addEventListener("scroll", bump);
-    return () => {
-      viewport2.removeEventListener("resize", bump);
-      viewport2.removeEventListener("scroll", bump);
-    };
-  }, [enabled]);
-  return tick2;
-}
-var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
-var scrollTrackers = /* @__PURE__ */ new WeakMap();
-function findScrollParent(node) {
-  let el = node?.parentElement ?? null;
-  let fallback = null;
-  while (el && el.nodeType === 1) {
-    const oy = typeof getComputedStyle === "function" ? getComputedStyle(el).overflowY : el.style?.overflowY;
-    if (VERTICAL_SCROLL_OVERFLOW.has(oy)) {
-      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1 || (el.scrollTop ?? 0) > 0) return el;
-      if (fallback === null) fallback = el;
-    }
-    el = el.parentElement;
-  }
-  return fallback;
-}
-function retainScrollTracker(scroller) {
-  if (!scroller || typeof scroller.addEventListener !== "function") return () => {
-  };
-  let entry = scrollTrackers.get(scroller);
-  if (!entry) {
-    const record = () => {
-      entry.top = scroller.scrollTop ?? 0;
-    };
-    entry = { top: scroller.scrollTop ?? 0, refs: 0, record };
-    scroller.addEventListener("scroll", record, { passive: true });
-    scroller.addEventListener("pointerdown", record, { passive: true, capture: true });
-    scroller.addEventListener("keydown", record, { passive: true, capture: true });
-    scrollTrackers.set(scroller, entry);
-  }
-  entry.refs += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    entry.refs -= 1;
-    if (entry.refs <= 0) {
-      scroller.removeEventListener("scroll", entry.record);
-      scroller.removeEventListener("pointerdown", entry.record, true);
-      scroller.removeEventListener("keydown", entry.record, true);
-      scrollTrackers.delete(scroller);
-    }
-  };
-}
-function noteScrollTop(node) {
-  if (!node) return;
-  const direct = scrollTrackers.get(node);
-  if (direct) {
-    direct.top = node.scrollTop ?? 0;
-    return;
-  }
-  const scroller = findScrollParent(node);
-  const entry = scroller ? scrollTrackers.get(scroller) : null;
-  if (entry) entry.top = scroller.scrollTop ?? 0;
-}
-var scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
-function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
-  if (!scroller || !Number.isFinite(savedTop)) return;
-  const current2 = scroller.scrollTop ?? 0;
-  const entry = scrollTrackers.get(scroller);
-  if (shrunkMax !== null && Number.isFinite(shrunkMax) && current2 < shrunkMax - 1.5) {
-    if (entry) entry.top = current2;
-    return;
-  }
-  if (savedTop <= current2 + 0.5) return;
-  const max = Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0));
-  const next = Math.min(savedTop, max);
-  if (next > current2 + 0.5) {
-    scroller.scrollTop = next;
-    if (entry) entry.top = scroller.scrollTop ?? next;
-  }
-}
 function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
-  const last = (0, import_react3.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
-  (0, import_react3.useLayoutEffect)(() => {
+  const last = (0, import_react2.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
+  (0, import_react2.useLayoutEffect)(() => {
     const node = box.current;
     const state = last.current;
     if (node !== state.node) {
@@ -48141,7 +48123,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) clearMorph();
     };
   });
-  (0, import_react3.useEffect)(() => () => {
+  (0, import_react2.useEffect)(() => () => {
     const state = last.current;
     state.observer?.disconnect();
     state.releaseScroll?.();
@@ -48151,6 +48133,26 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     state.scrollerChecked = false;
     state.node = null;
   }, []);
+}
+
+// src/client/motion.js
+var import_react3 = require("react");
+var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
+var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
+function useViewport(enabled = true) {
+  const [tick2, setTick] = (0, import_react3.useState)(0);
+  (0, import_react3.useEffect)(() => {
+    const viewport2 = window.visualViewport;
+    if (!enabled || !viewport2) return void 0;
+    const bump = () => setTick((value) => value + 1);
+    viewport2.addEventListener("resize", bump);
+    viewport2.addEventListener("scroll", bump);
+    return () => {
+      viewport2.removeEventListener("resize", bump);
+      viewport2.removeEventListener("scroll", bump);
+    };
+  }, [enabled]);
+  return tick2;
 }
 function useLinger(value, ms) {
   const [kept, setKept] = (0, import_react3.useState)(value);
