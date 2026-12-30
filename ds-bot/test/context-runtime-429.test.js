@@ -759,7 +759,7 @@ for (const message of [
 
 test('nested quota_exceeded uses the outer refill period and keeps hard exhaustion blocking', () => {
   const code = 'CONTEXT_WINDOW_EXCEEDED'
-  for (const message of ['Quota exceeded: 30000 tokens per minute', 'Quota exceeded: 30000 tokens/min', 'Quota exceeded per 20 seconds', 'Too many requests']) {
+  for (const message of ['Quota exceeded: 30000 tokens per minute', 'Quota exceeded: 30000 tokens/min', 'Quota exceeded per 20 seconds']) {
     for (const error of [
       { code, message, details: { status: 429, providerCode: 'quota_exceeded' } },
       { code, message, details: { code: 'quota_exceeded', message: 'Quota exceeded' } },
@@ -1091,4 +1091,80 @@ test('weekly, monthly, yearly and annual quota exhaustion stays non-retryable QU
   const monthlyCap = 'Monthly quota for the entire organization: maximum input tokens allowed is 30000.'
   assert.equal(parseContextWindowLimit(monthlyCap), undefined)
   assert.equal(isContextOverflowMessage(monthlyCap), false)
+})
+
+test('FastAPI/vLLM detail arrays/objects and non-whitelisted JSON error envelopes keep overflow, output-config, and rate-limit diagnostics', () => {
+  const overflowMsg = "This model's maximum context length is 32768 tokens."
+  const envelopes = [
+    ['FastAPI detail array', '400 ' + JSON.stringify({ detail: [{ type: 'value_error', loc: ['body'], msg: overflowMsg }] })],
+    ['detail object', '400 ' + JSON.stringify({ detail: { message: overflowMsg } })],
+    ['error_msg', '400 ' + JSON.stringify({ error_msg: overflowMsg })],
+    ['base_resp.status_msg', '400 ' + JSON.stringify({ base_resp: { status_msg: overflowMsg } })],
+    ['data.message', '400 ' + JSON.stringify({ data: { message: overflowMsg } })],
+    ['err_msg', '400 ' + JSON.stringify({ err_msg: overflowMsg })],
+    ['non-whitelisted fault.text', '400 ' + JSON.stringify({ fault: { text: overflowMsg } })],
+    ['non-whitelisted with status 400', '400 ' + JSON.stringify({ status: 400, fault: { text: overflowMsg } })],
+  ]
+  for (const [label, message] of envelopes) {
+    assert.equal(parseContextWindowLimit(message), 32_768, label)
+    assert.equal(isContextOverflowMessage(message), true, label)
+    assert.equal(normalizeFailureCode({ code: 'INVALID_REQUEST', status: 400, message }), 'CONTEXT_WINDOW_EXCEEDED', label)
+  }
+
+  const outputCfg = '400 ' + JSON.stringify({ detail: [{ msg: 'max_tokens must be <= 4096' }] })
+  const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+  assert.equal(overload.isOutputConfigLimitMessage(outputCfg), true)
+  assert.equal(isContextOverflowMessage(outputCfg), false)
+  assert.equal(cr.learnWindowCeiling({ provider: 'vllm', model: 'm' }, { error: { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message: outputCfg }, lastInputTokens: 20_000 }), undefined)
+
+  const rateLimitDetail = JSON.stringify({ detail: [{ msg: 'Too many requests per minute' }] })
+  assert.equal(isRateLimitFailure({ code: 'CONTEXT_WINDOW_EXCEEDED', message: rateLimitDetail }), true)
+  assert.equal(normalizeFailureCode({ code: 'CONTEXT_WINDOW_EXCEEDED', message: rateLimitDetail }), 'RATE_LIMIT')
+
+  assert.equal(parseContextWindowLimit(JSON.stringify({ metadata: { message: overflowMsg } })), undefined)
+})
+
+test('RFC 6585 Too Many Requests prefix does not downgrade permanent or plain quota exhaustion to RATE_LIMIT', () => {
+  const hardCases = [
+    { code: 'RATE_LIMIT', status: 429, message: '429 Too Many Requests: ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Monthly quota exceeded. Please upgrade your plan.' } }) },
+    { code: 'RATE_LIMIT', status: 429, message: '429 Too Many Requests: ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Quota exceeded. Please upgrade your plan.' } }) },
+    { code: 'RATE_LIMIT', status: 429, message: '429 Too Many Requests: You exceeded your current quota, please check your plan and billing details.' },
+    { code: 'RATE_LIMIT', status: 429, message: '429 Too Many Requests: ' + JSON.stringify({ error: { message: 'You exceeded your current quota, please check your plan and billing details.' } }) },
+    { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Too many requests', details: { status: 429, providerCode: 'quota_exceeded' } },
+  ]
+  for (const failure of hardCases) {
+    assert.equal(normalizeFailureCode(failure), 'QUOTA', JSON.stringify(failure))
+    assert.equal(isPermanentTurnFailure(failure), true, JSON.stringify(failure))
+    assert.equal(isTransientTurnFailure(failure), false, JSON.stringify(failure))
+  }
+  const refillable = {
+    code: 'RATE_LIMIT',
+    status: 429,
+    message: '429 Too Many Requests: ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Quota exceeded: 30000 tokens per minute' } }),
+  }
+  assert.equal(normalizeFailureCode(refillable), 'RATE_LIMIT')
+  assert.equal(isTransientTurnFailure(refillable), true)
+})
+
+test('billing-period usage limits and quota_exceeded/rate_limit_exceeded behind outer Rate limit wording stay non-retryable QUOTA', () => {
+  const hardCases = [
+    { code: 'HTTP_429', status: 429, message: 'Weekly usage limit reached. Resets next week.' },
+    { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message: 'Monthly usage limit reached.' },
+    { code: 'HTTP_429', status: 429, message: '429 Rate limit exceeded: You exceeded your monthly quota.' },
+    { code: 'HTTP_429', status: 429, message: '429 ' + JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'You exceeded your monthly quota.' } }) },
+    { code: 'HTTP_429', status: 429, message: '429 Rate limit exceeded ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'You exceeded your monthly quota.' } }) },
+    { code: 'HTTP_429', status: 429, message: '429 Rate limit exceeded ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'You exceeded your current quota.' } }) },
+  ]
+  for (const failure of hardCases) {
+    assert.equal(normalizeFailureCode(failure), 'QUOTA', JSON.stringify(failure))
+    assert.equal(isPermanentTurnFailure(failure), true, JSON.stringify(failure))
+    assert.equal(isTransientTurnFailure(failure), false, JSON.stringify(failure))
+  }
+  const refillable = {
+    code: 'HTTP_429',
+    status: 429,
+    message: '429 Rate limit exceeded ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Quota exceeded: 30000 tokens per minute' } }),
+  }
+  assert.equal(normalizeFailureCode(refillable), 'RATE_LIMIT')
+  assert.equal(isTransientTurnFailure(refillable), true)
 })

@@ -265,12 +265,13 @@ const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|li
 const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached)$/i
 const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance)|billing[\s_-]+(?:hard[\s_-]+limit|(?:limit|quota)[\s_-]+(?:reached|exceeded))|payment required|out of (?:quota|balance|credits?)|credit balance is too low)\b/i
 const BILLING_PERIOD_LIMIT = /\b(?:weekly|monthly|yearly|annual)\b|\bper\s+(?:\d+\s+)?(?:weeks?|months?|years?)\b|\/\s*(?:weeks?|months?|years?)\b/i
-// Short-window throttles refill automatically; billing-period caps (weekly/monthly/yearly/annual)
-// are hard quota exhaustion and must not be retried as transient RATE_LIMIT.
+const BILLING_PERIOD_EXHAUSTION = /\b(?:quota|usage\s+limit|(?:limit|cap)\b[^.\n;]{0,40}\b(?:reached|exceeded|exhausted)|(?:reached|exceeded|exhausted)\b[^.\n;]{0,40}\b(?:limit|cap|quota))\b/i
+// Only explicit short refill windows prove a transient rate-limit bucket; generic
+// HTTP 429 ("Too Many Requests") or "rate limit" wrappers say nothing about refill
+// and billing-period caps (weekly/monthly/yearly/annual) are hard quota exhaustion.
 const REFILLABLE_LIMIT = new RegExp(
   [
-    String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|too[\s_-]*many[\s_-]*requests)\b`,
-    String.raw`\b(?:hourly|daily)\b`,
+    String.raw`\b(?:tpm|rpm|tpd|rpd|hourly|daily)\b`,
     String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
     String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
     String.raw`\btokens?\s*\/\s*(?:s|m|h)\b`,
@@ -281,10 +282,12 @@ const REFILLABLE_LIMIT = new RegExp(
 // Rate, quota, and time-period limits are never per-request context-window
 // overflows and must never be exempted by combined input+output token phrasing.
 export const RATE_OR_QUOTA_LIMIT = new RegExp(
-  `${REFILLABLE_LIMIT.source}|${BILLING_PERIOD_LIMIT.source}|\\b(?:quota|usage\\s+limit)\\b`,
+  `${REFILLABLE_LIMIT.source}|${BILLING_PERIOD_LIMIT.source}|\\b(?:rate[\\s_-]*limit|too[\\s_-]*many[\\s_-]*requests|quota|usage\\s+limit)\\b`,
   'i',
 )
 const PLAIN_QUOTA_EXHAUSTION = /\bexceeded\s+(?:your\s+)?(?:current\s+)?(?:(?:weekly|monthly|yearly|annual)\s+)?quota\b|\b(?:weekly|monthly|yearly|annual)\s+quota\s+(?:exceeded|reached|exhausted)\b/i
+const isBillingPeriodQuotaExhaustion = text => typeof text === 'string'
+  && BILLING_PERIOD_LIMIT.test(text) && BILLING_PERIOD_EXHAUSTION.test(text) && !REFILLABLE_LIMIT.test(text)
 
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
@@ -483,9 +486,10 @@ function fieldLimitCode(item, outerMessage) {
     if (/^quota[\s_-]*exceeded$/i.test(value)) quotaExceeded = true
     else if (RATE_LIMIT_CODE_RE.test(value) || RATE_LIMIT_TEXT.test(value)) rateLimited = true
   }
+  if (isBillingPeriodQuotaExhaustion(item.message)) return 'QUOTA'
   if (quotaExceeded) {
-    // A provider's explicit throttle type describes the bucket. Generic
-    // wrapper codes like HTTP_429 and RATE_LIMIT say nothing about refill.
+    if (isBillingPeriodQuotaExhaustion(outerMessage)) return 'QUOTA'
+    // A provider's explicit throttle type or a short refill window describes a refillable bucket.
     const refillable = EXPLICIT_THROTTLE.test(item.type)
       || REFILLABLE_LIMIT.test(item.message) || REFILLABLE_LIMIT.test(outerMessage)
     return refillable ? 'RATE_LIMIT' : 'QUOTA'
@@ -493,7 +497,8 @@ function fieldLimitCode(item, outerMessage) {
   if (rateLimited) return 'RATE_LIMIT'
 }
 
-const EMBEDDED_ERROR_TEXT_KEYS = ['message', 'detail', 'msg', 'Message', 'error_description', 'error_message', 'raw', 'description', 'reason']
+const EMBEDDED_ERROR_TEXT_KEYS = ['message', 'detail', 'msg', 'Message', 'error_description', 'error_message', 'error_msg', 'status_msg', 'err_msg', 'raw', 'description', 'reason']
+const EMBEDDED_ROOT_IGNORED_KEYS = new Set(['metadata', 'meta', 'rate_limit', 'rateLimit', 'usage', 'trace', 'headers'])
 
 function embeddedRateLimitInfo(text) {
   const targets = []
@@ -502,6 +507,13 @@ function embeddedRateLimitInfo(text) {
   let visited = 0
   const MAX_DEPTH = 4
   const MAX_NODES = 32
+
+  const hasStructuredSignal = (item) => {
+    if ([item.status, item.statusCode, item.httpStatusCode, item.code].includes(429)) return true
+    if (fieldLimitCode(item, '') !== undefined) return true
+    return [item.code, item.type, item.status, item.errorCode, item.providerCode]
+      .some(field => typeof field === 'string' && EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(field.trim()))
+  }
 
   const pushText = (value, depth) => {
     if (typeof value !== 'string') return
@@ -521,6 +533,7 @@ function embeddedRateLimitInfo(text) {
   const visitItem = (item, depth, isRoot = false) => {
     if (item == null || depth > MAX_DEPTH || visited >= MAX_NODES) return
     if (typeof item === 'string') {
+      visited += 1
       pushText(item, depth)
       const trimmed = item.trim()
       if (RATE_LIMIT_CODE_RE.test(trimmed) || EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) {
@@ -539,18 +552,48 @@ function embeddedRateLimitInfo(text) {
     targets.push(item)
     for (const key of EMBEDDED_ERROR_TEXT_KEYS) pushText(item[key], depth)
     if (isRoot) return
-    for (const nested of [item.error, item.details, item.errors, item.metadata, item.cause]) {
+    if (item.detail !== null && typeof item.detail === 'object') visitItem(item.detail, depth + 1, false)
+    for (const nested of [item.error, item.details, item.errors, item.data, item.base_resp, item.metadata, item.cause]) {
       if (nested !== undefined) visitItem(nested, depth + 1, false)
+    }
+  }
+
+  const collectFallbackStrings = (value, depth, isRoot = false, fallbackSeen = new Set()) => {
+    if (value == null || depth > MAX_DEPTH || visited >= MAX_NODES) return
+    if (typeof value === 'string') {
+      if (value.trim() !== '') {
+        visited += 1
+        pushText(value, depth)
+      }
+      return
+    }
+    if (typeof value !== 'object') return
+    if (fallbackSeen.has(value)) return
+    fallbackSeen.add(value)
+    if (Array.isArray(value)) {
+      for (const entry of value) collectFallbackStrings(entry, depth + 1, false, fallbackSeen)
+      return
+    }
+    visited += 1
+    for (const [key, entry] of Object.entries(value)) {
+      if (isRoot && EMBEDDED_ROOT_IGNORED_KEYS.has(key)) continue
+      collectFallbackStrings(entry, depth + 1, false, fallbackSeen)
     }
   }
 
   const visitRoot = (body, depth) => {
     if (body === null || typeof body !== 'object' || Array.isArray(body) || depth > MAX_DEPTH) return
+    const descBefore = descriptions.length
+    const targetsBefore = targets.length
     const errors = Array.isArray(body.errors) ? body.errors : []
-    for (const item of [body.error, body.data?.error, body.details?.error, body.details, ...errors]) {
+    if (body.detail !== null && typeof body.detail === 'object') visitItem(body.detail, depth, false)
+    for (const item of [body.error, body.data, body.base_resp, body.details, ...errors]) {
       visitItem(item, depth, false)
     }
     visitItem(body, depth, true)
+    const extractedText = descriptions.slice(descBefore).some(value => typeof value === 'string' && value.trim() !== '')
+    const extractedSignal = targets.slice(targetsBefore).some(hasStructuredSignal)
+    if (!extractedText && !extractedSignal) collectFallbackStrings(body, depth, true)
   }
 
   let cursor = 0
@@ -562,8 +605,10 @@ function embeddedRateLimitInfo(text) {
   if (!cursor) return { message: text }
   descriptions.push(text.slice(cursor))
   const message = descriptions.filter(value => typeof value === 'string' && value.trim()).join('; ')
+  const innerMessage = descriptions.slice(1).filter(value => typeof value === 'string' && value.trim()).join('; ')
   let status
-  let rateLimitCode = RATE_LIMIT_TEXT.test(descriptions[0])
+  const prefixRateLimit = RATE_LIMIT_TEXT.test(descriptions[0])
+  let rateLimitCode = false
   let quotaCode = false
   let contextOverflowCode = false
   for (const item of targets) {
@@ -571,7 +616,7 @@ function embeddedRateLimitInfo(text) {
       .find(value => Number.isInteger(value) && value >= 400 && value <= 599)
     if (numeric === 429) status = 429
     else if (status === undefined && numeric !== undefined) status = numeric
-    const limit = fieldLimitCode(item, message)
+    const limit = fieldLimitCode(item, innerMessage)
     if (limit === 'RATE_LIMIT') rateLimitCode = true
     if (limit === 'QUOTA') quotaCode = true
     for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
@@ -581,19 +626,21 @@ function embeddedRateLimitInfo(text) {
       if (EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) contextOverflowCode = true
     }
   }
-  return { status, rateLimitCode, quotaCode, contextOverflowCode, message }
+  return { status, rateLimitCode, prefixRateLimit, quotaCode, contextOverflowCode, message }
 }
 
 // A numeric cap alone can be a daily budget. Only an independent overflow
 // clause can disambiguate it from a rate hint in the same provider message.
 function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
   const message = embedded.message
-  if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message)) return 'QUOTA'
+  if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message) || isBillingPeriodQuotaExhaustion(message)) return 'QUOTA'
   // Gemini's RESOURCE_EXHAUSTED uses the same quota guidance for periodic
-  // limits. Plain OpenAI or billing-period exhaustion without a short refill window is permanent.
+  // limits. Plain OpenAI exhaustion without a structured rate-limit code or
+  // short refill window is permanent even behind an HTTP 429 / Too Many Requests prefix.
   if (!embedded.rateLimitCode && PLAIN_QUOTA_EXHAUSTION.test(message)
     && !REFILLABLE_LIMIT.test(message)) return 'QUOTA'
-  if (embedded.rateLimitCode || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
+  if (embedded.rateLimitCode || embedded.prefixRateLimit
+    || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
   const hasLimit = value => RATE_LIMIT_TEXT.test(value) || RATE_OR_QUOTA_LIMIT.test(value)
   // A declared throttle can include instructions to shorten the prompt or a model cap.
   // A separate RPM hint beside a real context overflow is only metadata.
