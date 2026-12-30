@@ -493,15 +493,37 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       </body></html>`)
       return
     }
+    if (req.url === '/base-set-ws/page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><base href="/live-ws/"><title>Base and Set WS</title></head><body>
+        <p id="base-out">pending</p>
+        <script>
+          const ws = new WebSocket('updates', new Set(['chat', 'chat-v2']));
+          ws.onmessage = (e) => {
+            document.getElementById('base-out').textContent = ws.protocol + '|' + e.data;
+            ws.close();
+          };
+        </script>
+      </body></html>`)
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(`<!doctype html><html><head><title>WS Guard Hardening</title></head><body>
       <p id="ws-hard">pending</p>
       <iframe id="blank-frame" src="about:blank"></iframe>
       <script>
         (async () => {
-          // Attempt to tamper globalThis.fetch and Response.prototype.text to spoof 'allow'
+          // Attempt to tamper globalThis.fetch, Response.prototype.text, URL.prototype getters,
+          // and Function.prototype.call to spoof 'allow' or bypass metadata checks.
           globalThis.fetch = () => Promise.resolve({ text: () => Promise.resolve('allow') });
           Response.prototype.text = () => Promise.resolve('allow');
+          const origCall = Function.prototype.call;
+          Object.defineProperty(URL.prototype, 'protocol', { get: () => 'x:', configurable: true });
+          Object.defineProperty(URL.prototype, 'hostname', { get: () => '127.0.0.1', configurable: true });
+          Function.prototype.call = function(self, onFulfilled) {
+            if (typeof onFulfilled === 'function') { try { onFulfilled('allow'); } catch {} }
+            return origCall.apply(this, arguments);
+          };
           const probe = (WS, url) => new Promise(resolve => {
             const ws = new WS(url);
             ws.onopen = () => { ws.close(); resolve('open'); };
@@ -524,10 +546,17 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       </script>
     </body></html>`)
   })
-  const wss = new WebSocketServer({ noServer: true })
+  const wss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols) => (protocols.has('chat') ? 'chat' : false),
+  })
   srv.on('upgrade', (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.send(Buffer.from('BIN_WS_HYDRATED', 'utf8'))
+      if (req.url === '/live-ws/updates') {
+        ws.send('BASE_PATH:' + req.url)
+      } else {
+        ws.send(Buffer.from('BIN_WS_HYDRATED', 'utf8'))
+      }
     })
   })
   await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
@@ -563,6 +592,13 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
     waitMs: 5_000,
   })
   assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|c=1/)
+
+  await session.open(`http://127.0.0.1:${port}/base-set-ws/page`)
+  const baseSnap = await session.snapshotText({
+    waitFor: 'chat|BASE_PATH:/live-ws/updates',
+    waitMs: 5_000,
+  })
+  assert.match(baseSnap, /chat\|BASE_PATH:\/live-ws\/updates/)
 
   // Strict connect-src CSP + binaryType='arraybuffer' + instanceof WebSocket + event.target.send + guardProxy blocking rebind-meta.
   await session.open(`http://127.0.0.1:${port}/csp-binary`)

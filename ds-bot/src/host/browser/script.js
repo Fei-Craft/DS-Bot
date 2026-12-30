@@ -21,11 +21,11 @@ export const toolDefs = [
   {
     name: 'browser_exec',
     needsBrowser: true,
-    description: 'Run a JavaScript or TypeScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), waitFor(targetOrText, opts?), tabs("list"|"select"|"close", index?), page(label?), newPage(url?), pages(), dialog("status"|"accept"|"dismiss", promptText?), finish({keep}?), screenshot, handoff, resume, back, done. Batch multi-step actions into one script and return or call done(value).',
+    description: 'Run an async JS/TS script in this Bot\'s browser with the built-in browser helpers. Batch multi-step actions and return or call done(value).',
     parameters: {
-      script: { type: 'string', required: true, description: 'Async JavaScript or TypeScript function body. Await helpers. No imports.' },
-      session: { type: 'string', description: 'Optional persistent VM session name to preserve `state` and globals across consecutive browser_exec calls.' },
-      timeoutMs: { type: 'integer', description: 'Optional execution timeout in milliseconds (1000–120000).' },
+      script: { type: 'string', required: true, description: 'Async JS/TS function body. Await helpers. No imports.' },
+      session: { type: 'string', description: 'Persistent VM session name' },
+      timeoutMs: { type: 'integer', description: 'Timeout ms (1000–120000)' },
     },
     async execute(args, ctx) {
       const rawTimeout = Number(args?.timeoutMs)

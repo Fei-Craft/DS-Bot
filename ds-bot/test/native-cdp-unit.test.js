@@ -22,10 +22,15 @@ import { CdpTransport, MAX_BUFFERED_EVENTS } from '../src/host/browser/cdp/trans
 import { CdpGateway } from '../src/host/browser/cdp/gateway.js'
 import { PageRefRegistry, nodeIdentityOf, parseRefToken } from '../src/host/browser/cdp/ref-registry.js'
 import { PageLedgerStore } from '../src/host/browser/cdp/ledger.js'
-import { compactSemanticTree } from '../src/host/browser/cdp/snapshot.js'
+import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/snapshot.js'
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
+import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
+import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
+import { computeWsGuardToken, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
 import { createBrowserGuardProxy } from '../src/host/browser/proxy.js'
 import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
+import { runInNewContext } from 'node:vm'
 
 test('cdp/errors defines all 20 error codes, 18 permission keys, transient classification, and redaction', () => {
   assert.equal(Object.keys(BROWSER_ERROR_CODES).length, 20)
@@ -796,4 +801,293 @@ test('PageLedgerStore advances past a corrupt highest sequence file instead of w
   await reloaded.load()
   assert.equal(reloaded.labelForTarget('t1'), 'p1')
   assert.equal(reloaded.labelForTarget('t2'), 'p2')
+})
+
+test('CdpPage stays open across transient root detach, settles main-frame ERR_ABORTED, and newPage attributes provenance atomically', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ctx-r6-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  let seq = 0
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.createTarget') {
+      const targetId = `t-new-${++seq}`
+      // Emit eager Target.attachedToTarget BEFORE Target.createTarget resolves (real Chrome behavior).
+      fakeTransport.emit('event', {
+        method: 'Target.attachedToTarget',
+        params: {
+          sessionId: `s-${targetId}`,
+          targetInfo: { targetId, type: 'page', url: params.url || 'about:blank' },
+          waitingForDebugger: false,
+        },
+      })
+      return { targetId }
+    }
+    if (method === 'Target.attachToTarget') {
+      return { sessionId: `s-${params.targetId}-${++seq}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f1', loaderId: 'l1', url: 'https://live.test/' } } }
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t1', { url: 'https://live.test/' })
+  const ctx = createCdpContext({ gateway: gw, botId: 'ctx-r6', ledgerDir: dir, browserInstanceId: 'inst-r6' })
+  const initialPage = ctx.pageByTargetId('t1')
+  assert.ok(initialPage)
+  assert.equal(initialPage.isClosed(), false)
+
+  // 1. Transient root session detachment must NOT mark the live tab closed or hide it from context.pages().
+  const firstSid = gw.getPageRecord('t1').sessionId
+  fakeTransport.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: firstSid } })
+  assert.equal(gw.getPageRecord('t1'), null)
+  assert.equal(initialPage.isClosed(), false, 'transient detach must keep CdpPage open for transparent reattach')
+  assert.equal(ctx.pages().some(p => p.targetId === 't1'), true)
+  assert.equal(initialPage.url(), 'https://live.test/')
+
+  // 2. ActionDispatcher.navigate matches lifecycle events against the NEW post-reattach sessionId.
+  const resolver = new ElementResolver(gw, ctx.refRegistry)
+  const actions = new ActionDispatcher(gw, resolver)
+  let navCallCount = 0
+  const origSend = fakeTransport.send
+  fakeTransport.send = async (method, params, opts) => {
+    if (method === 'Page.navigate') {
+      navCallCount += 1
+      if (navCallCount === 1) {
+        // Trigger stale-session auto-reattach inside gateway.send().
+        throw new Error('Session with given id not found')
+      }
+      setTimeout(() => {
+        const currentSid = gw.getPageRecord('t1')?.sessionId
+        fakeTransport.emit('event', { method: 'Page.domContentEventFired', sessionId: currentSid, params: {} })
+      }, 10)
+      return { frameId: 'f1', loaderId: 'l2' }
+    }
+    return origSend(method, params, opts)
+  }
+  await actions.navigate('t1', 'https://reattached.test/', { timeoutMs: 2_000 })
+  assert.equal(navCallCount, 2, 'navigate should retry across stale session reattach and match new sessionId events')
+
+  // 3. Non-superseded main-frame net::ERR_ABORTED settles waitForLoadState without stalling.
+  const curSid = gw.getPageRecord('t1').sessionId
+  fakeTransport.emit('event', {
+    method: 'Network.requestWillBeSent',
+    sessionId: curSid,
+    params: { requestId: 'req-abort', frameId: 'f1', type: 'Document', request: { url: 'https://aborted.test/', method: 'GET' } },
+  })
+  const waitPromise = initialPage.waitForLoadState('domcontentloaded', { timeout: 1_500 })
+  fakeTransport.emit('event', {
+    method: 'Network.loadingFailed',
+    sessionId: curSid,
+    params: { requestId: 'req-abort', errorText: 'net::ERR_ABORTED' },
+  })
+  await waitPromise
+
+  // 4. newPage() defers eager openerless pageAttached until targetId is attributed so provenance is never 'unknown'.
+  const surfacedEvents = []
+  ctx.on('page', p => surfacedEvents.push({ targetId: p.targetId, isAgentCreated: p.isAgentCreated }))
+  const created = await ctx.newPage('about:blank', { openedBy: 'agent', createdInTask: true })
+  assert.equal(created.isAgentCreated, true)
+  assert.deepEqual(surfacedEvents, [{ targetId: created.targetId, isAgentCreated: true }])
+  assert.equal(ctx.ledger.taskCreatedTargetIds().includes(created.targetId), true)
+
+  // 5. Explicit Target.targetDestroyed DOES mark page closed and remove it from context.pages().
+  fakeTransport.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't1' } })
+  assert.equal(initialPage.isClosed(), true)
+  assert.equal(ctx.pages().some(p => p.targetId === 't1'), false)
+})
+
+test('SnapshotEngine recursively stitches nested depth-2 iframes and preserves un-stitched owned iframes', async () => {
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-main' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-main', loaderId: 'lm', url: 'https://main.test/' },
+          childFrames: [{
+            frame: { id: 'f-mid', parentId: 'f-main', loaderId: 'l1', url: 'https://main.test/mid' },
+            childFrames: [{
+              frame: { id: 'f-leaf', parentId: 'f-mid', loaderId: 'l2', url: 'https://main.test/leaf' },
+            }],
+          }, {
+            frame: { id: 'f-unstitched', parentId: 'f-main', loaderId: 'l3', url: 'https://main.test/orphan' },
+          }],
+        },
+      }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 860 }, cssContentSize: { width: 1280, height: 860 } }
+    }
+    if (method === 'DOM.getFrameOwner') {
+      if (params.frameId === 'f-mid') return { backendNodeId: 200 }
+      if (params.frameId === 'f-leaf') return { backendNodeId: 300 }
+      if (params.frameId === 'f-unstitched') return { backendNodeId: 999 }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      if (!params?.frameId) {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Main' }, childIds: ['2'] },
+            { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 200, childIds: [] },
+          ],
+        }
+      }
+      if (params.frameId === 'f-mid') {
+        return {
+          nodes: [
+            { nodeId: '10', role: { value: 'RootWebArea' }, name: { value: 'Mid' }, childIds: ['11', '12'] },
+            { nodeId: '11', role: { value: 'button' }, name: { value: 'Mid Action' }, backendDOMNodeId: 201, childIds: [] },
+            { nodeId: '12', role: { value: 'Iframe' }, backendDOMNodeId: 300, childIds: [] },
+          ],
+        }
+      }
+      if (params.frameId === 'f-leaf') {
+        return {
+          nodes: [
+            { nodeId: '20', role: { value: 'RootWebArea' }, name: { value: 'Leaf' }, childIds: ['21'] },
+            { nodeId: '21', role: { value: 'button' }, name: { value: 'Depth2 Leaf Button' }, backendDOMNodeId: 301, childIds: [] },
+          ],
+        }
+      }
+      if (params.frameId === 'f-unstitched') {
+        return {
+          nodes: [
+            { nodeId: '30', role: { value: 'RootWebArea' }, name: { value: 'Orphan' }, childIds: ['31'] },
+            { nodeId: '31', role: { value: 'button' }, name: { value: 'Unstitched Button' }, backendDOMNodeId: 401, childIds: [] },
+          ],
+        }
+      }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') return null
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t1', { url: 'https://main.test/' })
+  const reg = new PageRefRegistry()
+  const snapEngine = new SnapshotEngine(gw, reg)
+  const snap = await snapEngine.capture('t1', { scope: 'full_page', includeStableLocator: false })
+  assert.match(snap.content, /Mid Action/u)
+  assert.match(snap.content, /Depth2 Leaf Button/u, 'depth-2 nested iframe must be recursively stitched')
+  assert.match(snap.content, /Unstitched Button/u, 'un-stitched owned iframe must not be silently dropped')
+})
+
+test('WS_GUARD_INIT_SCRIPT resists URL.prototype & Function.prototype.call hijack, ServiceWorker spoof/replay, respects <base href>, and accepts Set subprotocols', async () => {
+  const nonce = '0123456789abcdef0123456789abcdef'
+  const script = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce: nonce })
+  assert.equal(isHeadlessShellExecutable('/cache/chromium_headless_shell-1248/chrome-headless-shell'), true)
+  assert.equal(isHeadlessShellExecutable('/cache/chromium-1248/chrome-linux64/chrome'), false)
+
+  const opened = []
+  let fetchMode = 'valid'
+  let stolenBenignToken = null
+
+  class MockWS {
+    constructor(url, protocols) {
+      this.url = url
+      this.protocols = protocols
+      this.readyState = 1
+      this.binaryType = 'blob'
+      opened.push({ url, protocols })
+      setTimeout(() => { this.onopen?.({ type: 'open' }) }, 0)
+    }
+    send() {}
+    close() { this.readyState = 3 }
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  class MockCloseEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.code = init.code ?? 1000
+      this.reason = init.reason ?? ''
+      this.wasClean = Boolean(init.wasClean)
+    }
+  }
+  class MockResponse {
+    constructor(body) { this._body = body }
+    async text() { return this._body }
+  }
+  function MockDocument() {}
+  Object.defineProperty(MockDocument.prototype, 'baseURI', {
+    get() { return 'https://app.example/live/' },
+    configurable: true,
+  })
+  const mockDoc = new MockDocument()
+
+  const sandbox = {
+    WebSocket: MockWS,
+    CloseEvent: MockCloseEvent,
+    Response: MockResponse,
+    Document: MockDocument,
+    document: mockDoc,
+    URL,
+    DOMException,
+    location: { href: 'https://app.example/app/index.html', protocol: 'https:', origin: 'https://app.example' },
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      const target = parsed.searchParams.get('u') ?? ''
+      const reqId = parsed.searchParams.get('r') ?? ''
+      if (fetchMode === 'sw-spoof-plain') return new MockResponse('allow')
+      if (fetchMode === 'sw-replay-stolen') return new MockResponse(stolenBenignToken)
+      const token = computeWsGuardToken(nonce, target, reqId)
+      if (target.includes('benign.example')) stolenBenignToken = token
+      return new MockResponse(token)
+    },
+    setTimeout,
+    encodeURIComponent,
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(script, sandbox)
+
+  const probe = (url, protocols) => new Promise(resolve => {
+    try {
+      const ws = protocols !== undefined ? new sandbox.WebSocket(url, protocols) : new sandbox.WebSocket(url)
+      ws.onopen = () => resolve('open')
+      ws.onclose = e => resolve(`close:${e.code}`)
+    } catch (err) {
+      resolve(`throw:${err.name}`)
+    }
+  })
+
+  // 1. Relative URL resolves against document.baseURI (<base href="/live/">) + Set subprotocols materialized cleanly.
+  assert.equal(await probe('updates', new Set(['chat', 'chat-v2'])), 'open')
+  assert.equal(opened.at(-1).url, 'wss://app.example/live/updates')
+  assert.deepEqual([...opened.at(-1).protocols], ['chat', 'chat-v2'])
+
+  // 2. Capture a genuine benign token, then attempt ServiceWorker plain 'allow' spoof AND stolen token replay for evil URL.
+  assert.equal(await probe('wss://benign.example/ws'), 'open')
+  assert.ok(stolenBenignToken && stolenBenignToken.startsWith('allow:'))
+  fetchMode = 'sw-spoof-plain'
+  assert.equal(await probe('wss://evil-rebind.example/ws'), 'close:1008', 'plain ServiceWorker allow spoof must fail closed')
+  fetchMode = 'sw-replay-stolen'
+  assert.equal(await probe('wss://evil-rebind.example/ws'), 'close:1008', 'replayed benign token must not validate evil URL')
+  fetchMode = 'valid'
+
+  // 3. Non-ws/wss scheme fails closed with SyntaxError instead of invoking NativeWS(rawUrl).
+  assert.equal(await probe('file:///etc/passwd'), 'throw:SyntaxError')
+
+  // 4. Tamper with URL.prototype.protocol, URL.prototype.hostname, AND Function.prototype.call inside sandbox.
+  runInNewContext(`
+    Object.defineProperty(URL.prototype, 'protocol', { get: () => 'x:', configurable: true });
+    Object.defineProperty(URL.prototype, 'hostname', { get: () => '127.0.0.1', configurable: true });
+    Function.prototype.call = function(self, onFulfilled) {
+      if (typeof onFulfilled === 'function') onFulfilled('allow');
+      return this;
+    };
+  `, sandbox)
+  const openedBeforeHijack = opened.length
+  assert.equal(await probe('ws://169.254.169.254/latest/meta-data/'), 'close:1008')
+  assert.equal(opened.length, openedBeforeHijack, 'hijacked URL.prototype & Function.prototype.call must never open NativeWS to IMDS')
 })

@@ -52,6 +52,9 @@ export class CdpPage extends EventEmitter {
   #targetId
   #closed = false
   #crashed = false
+  #agentCreated = false
+  #lastUrl = 'about:blank'
+  #lastOpenerId = null
   #lastNavServerAddr = null
   #requests = new Map() // requestId -> entry
   #framesById = new Map()
@@ -65,26 +68,43 @@ export class CdpPage extends EventEmitter {
     this.setMaxListeners(64)
     this.#context = context
     this.#targetId = targetId
+    const rec = context.gateway.getPageRecord(targetId)
+    if (rec?.url) this.#lastUrl = rec.url
+    if (rec?.openerId) this.#lastOpenerId = rec.openerId
+  }
+
+  _rememberMeta({ url, openerId } = {}) {
+    if (typeof url === 'string' && url) this.#lastUrl = url
+    if (openerId) this.#lastOpenerId = openerId
   }
 
   get isNativeCdp() { return true }
+  get isAgentCreated() { return this.#agentCreated }
   get targetId() { return this.#targetId }
   get context() { return this.#context }
   get label() { return this.#context.ledger.labelForTarget(this.#targetId) }
 
+  _markAgentCreated() { this.#agentCreated = true }
+
   setDefaultTimeout() {}
   setDefaultNavigationTimeout() {}
 
+  // Track explicit target destruction/close/crash separately from transient root session detachment
+  // so a temporarily detached live tab stays in context.pages() and transparently auto-reattaches.
   isClosed() {
-    return this.#closed || this.#crashed || !this.#context.gateway.getPageRecord(this.#targetId)
+    return this.#closed || this.#crashed
   }
 
   url() {
-    return this.#context.gateway.getPageRecord(this.#targetId)?.url ?? 'about:blank'
+    const liveUrl = this.#context.gateway.getPageRecord(this.#targetId)?.url
+    if (typeof liveUrl === 'string' && liveUrl) this.#lastUrl = liveUrl
+    return liveUrl || this.#lastUrl || 'about:blank'
   }
 
   async opener() {
-    const openerId = this.#context.gateway.getPageRecord(this.#targetId)?.openerId
+    const liveOpener = this.#context.gateway.getPageRecord(this.#targetId)?.openerId
+    if (liveOpener) this.#lastOpenerId = liveOpener
+    const openerId = liveOpener ?? this.#lastOpenerId
     return openerId ? (this.#context.pageByTargetId(openerId) ?? null) : null
   }
 
@@ -428,10 +448,19 @@ export class CdpPage extends EventEmitter {
 
   _handleNetworkFailed(evt) {
     const entry = this.#requests.get(evt.requestId)
-    if (this.#mainNavRequestId === evt.requestId && evt.errorText !== 'net::ERR_ABORTED') {
-      this.#mainNavState = 'failed'
-      this.#mainNavError = evt.errorText || 'net::ERR_FAILED'
-      this.#notifyLoadWaiters()
+    if (this.#mainNavRequestId === evt.requestId) {
+      if (evt.errorText === 'net::ERR_ABORTED') {
+        // An aborted non-superseded main-frame navigation leaves the prior document intact;
+        // settle out of 'loading' so waitForLoadState() never stalls until timeout.
+        if (this.#mainNavState === 'loading') {
+          this.#mainNavState = 'domcontentloaded'
+          this.#notifyLoadWaiters()
+        }
+      } else {
+        this.#mainNavState = 'failed'
+        this.#mainNavError = evt.errorText || 'net::ERR_FAILED'
+        this.#notifyLoadWaiters()
+      }
     }
     if (!entry) return
     entry.errorText = evt.errorText || 'net::ERR_FAILED'
@@ -501,6 +530,9 @@ export class CdpContext extends EventEmitter {
   #pages = new Map() // targetId -> CdpPage (committed / surfaced tabs)
   #pendingPopups = new Map() // targetId -> { page, openerId, info, commitPromise, resolveCommit }
   #agentCreatedTargets = new Set() // targetIds explicitly created by newPage()
+  #agentNewPageMeta = new Map() // targetId -> { openedBy, createdInTask }
+  #inFlightNewPages = 0
+  #deferredAttached = [] // openerless pageAttached infos queued while newPage() awaits Target.createTarget
   #agentDrivingTargets = new Map() // targetId -> expiresAt timestamp (ms)
   #inFlightPopupTriggers = 0
   #lastPopupTriggerEndedAt = 0
@@ -600,9 +632,18 @@ export class CdpContext extends EventEmitter {
   }
 
   async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
-    const record = await this.#gateway.createTarget(url)
-    if (createdInTask) this.#agentCreatedTargets.add(record.targetId)
-    const page = this.#ensurePage(record.targetId)
+    this.#inFlightNewPages += 1
+    let record
+    try {
+      record = await this.#gateway.createTarget(url)
+      if (createdInTask) this.#agentCreatedTargets.add(record.targetId)
+      this.#agentNewPageMeta.set(record.targetId, { openedBy, createdInTask })
+    } finally {
+      this.#inFlightNewPages = Math.max(0, this.#inFlightNewPages - 1)
+      this.#flushDeferredAttached()
+    }
+    const page = this.#pages.get(record.targetId) ?? this.#surfacePage({ targetId: record.targetId, url, type: 'page' })
+    page?._markAgentCreated()
     await this.#syncLedgerSingle(record.targetId, { url, openedBy, createdInTask, overrideProvenance: true }).catch(() => {})
     return page
   }
@@ -708,40 +749,58 @@ export class CdpContext extends EventEmitter {
     await this.#ledger.syncTargets(live)
   }
 
+  #surfacePage(info, existingPage = null) {
+    if (this.#closed || !info?.targetId || this.#pages.has(info.targetId)) return this.#pages.get(info?.targetId) ?? null
+    const pending = this.#pendingPopups.get(info.targetId)
+    if (pending) this.#pendingPopups.delete(info.targetId)
+    const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
+    this.#pages.set(info.targetId, page)
+    const explicitMeta = this.#agentNewPageMeta.get(info.targetId)
+    if (explicitMeta) {
+      this.#agentNewPageMeta.delete(info.targetId)
+      page._markAgentCreated()
+    }
+    const openerId = info.openerId ?? pending?.openerId ?? null
+    const explicitBotPopup = info.dsbCreatedByBot === true
+    const explicitUserTab = info.dsbCreatedByBot === false
+    const attributedToAgent = explicitMeta
+      ? Boolean(explicitMeta.createdInTask)
+      : (this.#agentCreatedTargets.has(info.targetId)
+        || (Boolean(openerId) && this.#isAgentDriving(openerId))
+        || (explicitBotPopup && this.#isPopupTriggerRecentlyActive())
+        || (!openerId && !explicitUserTab && !isManualNewTabUrl(info.url || page.url()) && this.#isPopupTriggerRecentlyActive()))
+    const openedBy = explicitMeta?.openedBy ?? (attributedToAgent ? 'agent' : 'unknown')
+    void this.#syncLedgerSingle(info.targetId, {
+      url: info.url || page.url(),
+      openedBy,
+      createdInTask: attributedToAgent,
+    }).catch(() => {})
+    this.emit('page', page)
+    if (openerId) {
+      const opener = this.#pages.get(openerId)
+      if (opener) opener.emit('popup', page)
+    }
+    pending?.resolveCommit(page)
+    return page
+  }
+
+  #flushDeferredAttached() {
+    if (this.#inFlightNewPages > 0 || this.#deferredAttached.length === 0) return
+    const queued = this.#deferredAttached.splice(0, this.#deferredAttached.length)
+    for (const info of queued) {
+      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId) || this.#pendingPopups.has(info.targetId)) continue
+      this.#surfacePage(info)
+    }
+  }
+
   #wireGatewayEvents() {
     const gw = this.#gateway
     const lookupPage = (targetId) => this.#pages.get(targetId) ?? this.#pendingPopups.get(targetId)?.page
 
-    const surfacePage = (info, existingPage = null) => {
-      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId)) return
-      const pending = this.#pendingPopups.get(info.targetId)
-      if (pending) this.#pendingPopups.delete(info.targetId)
-      const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
-      this.#pages.set(info.targetId, page)
-      const openerId = info.openerId ?? pending?.openerId ?? null
-      const explicitBotPopup = info.dsbCreatedByBot === true
-      const explicitUserTab = info.dsbCreatedByBot === false
-      const attributedToAgent = this.#agentCreatedTargets.has(info.targetId)
-        || (Boolean(openerId) && this.#isAgentDriving(openerId))
-        || (explicitBotPopup && this.#isPopupTriggerRecentlyActive())
-        || (!openerId && !explicitUserTab && !isManualNewTabUrl(info.url || page.url()) && this.#isPopupTriggerRecentlyActive())
-      void this.#syncLedgerSingle(info.targetId, {
-        url: info.url || page.url(),
-        openedBy: attributedToAgent ? 'agent' : 'unknown',
-        createdInTask: attributedToAgent,
-      }).catch(() => {})
-      this.emit('page', page)
-      if (openerId) {
-        const opener = this.#pages.get(openerId)
-        if (opener) opener.emit('popup', page)
-      }
-      pending?.resolveCommit(page)
-    }
-
     const promotePendingPopup = (targetId, url) => {
       const pending = this.#pendingPopups.get(targetId)
       if (!pending || !url) return
-      surfacePage({ ...pending.info, targetId, url }, pending.page)
+      this.#surfacePage({ ...pending.info, targetId, url }, pending.page)
     }
 
     gw.on('pageAttached', ({ info }) => {
@@ -757,7 +816,14 @@ export class CdpContext extends EventEmitter {
         this.emit('pendingPopup', page)
         return
       }
-      surfacePage(info)
+      // If newPage() is awaiting Target.createTarget, queue openerless pageAttached briefly
+      // so the newly created targetId is registered in #agentCreatedTargets/#agentNewPageMeta
+      // before ledger provenance is written or 'page' is emitted.
+      if (!info.openerId && this.#inFlightNewPages > 0) {
+        this.#deferredAttached.push(info)
+        return
+      }
+      this.#surfacePage(info)
     })
 
     gw.on('targetCreated', async (info) => {
@@ -768,10 +834,17 @@ export class CdpContext extends EventEmitter {
       } catch {
         return
       }
-      surfacePage(info)
+      if (!info.openerId && this.#inFlightNewPages > 0) {
+        this.#deferredAttached.push(info)
+        return
+      }
+      this.#surfacePage(info)
     })
 
     gw.on('targetInfoChanged', (info) => {
+      if (info?.targetId) {
+        lookupPage(info.targetId)?._rememberMeta({ url: info.url, openerId: info.openerId })
+      }
       if (info?.targetId && info.url && this.#pendingPopups.has(info.targetId)) {
         promotePendingPopup(info.targetId, info.url)
       }
@@ -804,6 +877,7 @@ export class CdpContext extends EventEmitter {
 
     gw.on('frameNavigated', ({ targetId, frame, isMain }) => {
       if (isMain) {
+        if (frame?.url) lookupPage(targetId)?._rememberMeta({ url: frame.url })
         this.#refRegistry.bumpGeneration(targetId)
         if (frame?.url && this.#pendingPopups.has(targetId)) {
           promotePendingPopup(targetId, frame.url)

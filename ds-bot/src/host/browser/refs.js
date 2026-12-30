@@ -1,4 +1,4 @@
-const REF = { type: 'string', required: true, description: 'Element ref from the latest snapshot (e.g. e12 or @12), or stable locator (loc=css:... / loc=role:... / loc=href:...)' }
+const REF = { type: 'string', required: true, description: 'Element ref from the latest snapshot (e.g. e12 or @12) or loc=...' }
 
 export const id = 'refs'
 export const label = 'ARIA refs'
@@ -27,15 +27,15 @@ export const toolDefs = [
   {
     name: 'browser_snapshot',
     needsBrowser: true,
-    description: 'Return the current page snapshot (viewport-first by default). Supports scope ("viewport"|"full_page"|"subtree"), root (ref for subtree), query (search full page with refs), from (read past truncation), scroll ("down"|"up"|"bottom"|"top"), and waitFor/waitMs.',
+    description: 'Return the page snapshot (viewport-first). Supports scope, root, query, from, scroll, waitFor, waitMs.',
     parameters: {
-      scope: { type: 'string', enum: ['viewport', 'only_within_viewport', 'full_page', 'subtree'], description: 'Snapshot scope: viewport (default), full_page, or subtree (requires root)' },
-      root: { type: 'string', description: 'Element ref (e.g. e12) required when scope is "subtree"' },
-      from: { type: 'integer', description: 'Character offset to continue reading a truncated snapshot' },
-      query: { type: 'string', description: 'Case-insensitive text to search across the full page snapshot and return matching sections with refs' },
-      scroll: { type: 'string', enum: ['down', 'up', 'bottom', 'top'], description: 'Scroll the page before taking the snapshot (useful for infinite scroll / lazy-loaded feeds)' },
-      waitFor: { type: 'string', description: 'Wait up to waitMs (default 5000) until this text appears on the page before snapshotting' },
-      waitMs: { type: 'integer', description: 'Wait up to 10000 ms for async page updates before snapshotting' },
+      scope: { type: 'string', enum: ['viewport', 'only_within_viewport', 'full_page', 'subtree'], description: 'viewport (default), full_page, or subtree' },
+      root: { type: 'string', description: 'Ref for scope="subtree"' },
+      from: { type: 'integer', description: 'Offset for truncated output' },
+      query: { type: 'string', description: 'Search text across full page with refs' },
+      scroll: { type: 'string', enum: ['down', 'up', 'bottom', 'top'], description: 'Scroll before snapshotting' },
+      waitFor: { type: 'string', description: 'Wait until text appears' },
+      waitMs: { type: 'integer', description: 'Wait ms (max 10000)' },
     },
     async execute(args, ctx) {
       return ctx.session.snapshotText({

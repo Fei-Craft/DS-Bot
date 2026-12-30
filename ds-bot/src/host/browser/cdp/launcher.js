@@ -2,6 +2,7 @@
 // Reuses DS Bot's IP-pinned SSRF guard proxy (`proxy.js`), URL safety checks (`url-safety.js`),
 // and cross-platform executable discovery (`executable.js`).
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,36 +164,254 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
 
 export const WS_GUARD_PATH = '/__dsb_internal_ws_guard__'
 
-export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = false } = {}) {
+/**
+ * Compute a per-request, URL-bound allow token for WS_GUARD_PATH responses.
+ * Binding both `targetWsUrl` and `reqId` under the session-private `guardNonce` ensures
+ * even a malicious same-origin ServiceWorker that observes benign guard responses cannot
+ * forge or replay an allow token for a metadata or DNS-rebound WebSocket URL.
+ */
+export function computeWsGuardToken(guardNonce, targetWsUrl, reqId = '') {
+  return `allow:${createHash('sha256').update(`${String(guardNonce || '')}|${String(targetWsUrl || '')}|${String(reqId || '')}`, 'utf8').digest('hex')}`
+}
+
+export function createWsGuardInitScript({
+  allowLoopback = true,
+  hasGuardProxy = false,
+  guardNonce = randomBytes(16).toString('hex'),
+} = {}) {
   const allowLoopbackLiteral = allowLoopback ? 'true' : 'false'
   const hasGuardProxyLiteral = hasGuardProxy ? 'true' : 'false'
+  const guardNonceLiteral = JSON.stringify(String(guardNonce || ''))
   return `(() => {
   const NativeWS = globalThis.WebSocket;
   if (typeof NativeWS !== 'function' || NativeWS.__dsbGuarded) return;
+  const _bind = Function.prototype.bind;
+  const _call = Function.prototype.call;
+  const uncurry = (fn) => _bind.call(_call, fn);
+  const fnCall = uncurry(_call);
+  const getOwnDesc = Object.getOwnPropertyDescriptor;
+  const getProtoOf = Object.getPrototypeOf;
+  const getterOf = (proto, prop) => {
+    const d = proto ? getOwnDesc(proto, prop) : null;
+    return d && typeof d.get === 'function' ? uncurry(d.get) : null;
+  };
+  const setterOf = (proto, prop) => {
+    const d = proto ? getOwnDesc(proto, prop) : null;
+    return d && typeof d.set === 'function' ? uncurry(d.set) : null;
+  };
+  const isWorkerScope = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
+  const locProtoObj = typeof WorkerLocation === 'function'
+    ? WorkerLocation.prototype
+    : (typeof Location === 'function' ? Location.prototype : null);
+  const captureLocGetter = (prop) => {
+    // Never dereference globalThis.location inside a paused Worker before Runtime.runIfWaitingForDebugger:
+    // Blink initializes WorkerLocation after resume, so reading WorkerLocation.prototype directly avoids a renderer crash.
+    if (!isWorkerScope && globalThis.location) {
+      const own = getOwnDesc(globalThis.location, prop);
+      if (own && typeof own.get === 'function') return uncurry(own.get);
+    }
+    return getterOf(locProtoObj, prop);
+  };
+
   const NativeString = globalThis.String;
+  const NativeNumber = globalThis.Number;
+  const NumberIsInteger = Number.isInteger;
+  const NativeParseInt = globalThis.parseInt;
+  const NativeUint8Array = globalThis.Uint8Array;
+  const NativeInt32Array = globalThis.Int32Array;
   const NativeArrayIsArray = Array.isArray;
-  const NativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
+  const NativeFetch = typeof globalThis.fetch === 'function' ? _bind.call(globalThis.fetch, globalThis) : null;
   const NativeURL = globalThis.URL;
   const NativeCloseEvent = globalThis.CloseEvent;
-  const NativePromiseThen = Promise.prototype.then;
-  const NativePromiseResolve = Promise.resolve.bind(Promise);
-  const NativeResponseText = typeof Response === 'function' ? Response.prototype.text : null;
+  const NativeDOMException = typeof globalThis.DOMException === 'function' ? globalThis.DOMException : null;
+  const NativeSyntaxError = globalThis.SyntaxError;
+  const NativeDocument = !isWorkerScope && typeof globalThis.document === 'object' && globalThis.document ? globalThis.document : null;
+  const promiseThen = uncurry(Promise.prototype.then);
+  const NativePromiseResolve = _bind.call(Promise.resolve, Promise);
+  const responseText = typeof Response === 'function' && Response.prototype.text ? uncurry(Response.prototype.text) : null;
   const nativeEncodeURI = globalThis.encodeURIComponent;
-  const rawSetTimeout = typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null;
+  const rawSetTimeout = typeof globalThis.setTimeout === 'function' ? _bind.call(globalThis.setTimeout, globalThis) : null;
   const nativeSetTimeout = (fn, delay) => {
     if (rawSetTimeout) return rawSetTimeout(fn, delay);
     if (typeof globalThis.setTimeout === 'function') return globalThis.setTimeout(fn, delay);
-    FunctionCall.call(NativePromiseThen, NativePromiseResolve(), fn);
+    promiseThen(NativePromiseResolve(), fn);
     return 0;
   };
-  const FunctionCall = Function.prototype.call;
   const ObjectCreate = Object.create;
   const ObjectDefineProperties = Object.defineProperties;
   const ObjectDefineProperty = Object.defineProperty;
-  const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? globalThis.addEventListener.bind(globalThis) : null;
-  const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? globalThis.removeEventListener.bind(globalThis) : null;
+  const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? _bind.call(globalThis.addEventListener, globalThis) : null;
+  const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? _bind.call(globalThis.removeEventListener, globalThis) : null;
+
+  const urlProtocol = getterOf(NativeURL.prototype, 'protocol');
+  const urlHostname = getterOf(NativeURL.prototype, 'hostname');
+  const urlHref = getterOf(NativeURL.prototype, 'href');
+  const locHrefGetter = captureLocGetter('href');
+  const locProtoGetter = captureLocGetter('protocol');
+  const locOriginGetter = captureLocGetter('origin');
+  const docBaseUriGetter = (typeof Document === 'function' ? getterOf(Document.prototype, 'baseURI') : null)
+    || (typeof Node === 'function' ? getterOf(Node.prototype, 'baseURI') : null);
+  const strTrim = uncurry(String.prototype.trim);
+  const strLower = uncurry(String.prototype.toLowerCase);
+  const strReplace = uncurry(String.prototype.replace);
+  const strSlice = uncurry(String.prototype.slice);
+  const strSplit = uncurry(String.prototype.split);
+  const strIndexOf = uncurry(String.prototype.indexOf);
+  const strStartsWith = uncurry(String.prototype.startsWith);
+  const strEndsWith = uncurry(String.prototype.endsWith);
+  const strCharCodeAt = uncurry(String.prototype.charCodeAt);
+  const regexExec = uncurry(RegExp.prototype.exec);
+  const arrPush = uncurry(Array.prototype.push);
+  const arrSplice = uncurry(Array.prototype.splice);
+  const arrSlice = uncurry(Array.prototype.slice);
+  const symIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
+  const wsReadyState = getterOf(NativeWS.prototype, 'readyState');
+  const wsUrl = getterOf(NativeWS.prototype, 'url');
+  const wsProtocol = getterOf(NativeWS.prototype, 'protocol');
+  const wsExtensions = getterOf(NativeWS.prototype, 'extensions');
+  const wsBufferedAmount = getterOf(NativeWS.prototype, 'bufferedAmount');
+  const wsGetBinaryType = getterOf(NativeWS.prototype, 'binaryType');
+  const wsSetBinaryType = setterOf(NativeWS.prototype, 'binaryType');
+  const wsSetOnOpen = setterOf(NativeWS.prototype, 'onopen');
+  const wsSetOnMessage = setterOf(NativeWS.prototype, 'onmessage');
+  const wsSetOnError = setterOf(NativeWS.prototype, 'onerror');
+  const wsSetOnClose = setterOf(NativeWS.prototype, 'onclose');
+  const wsSend = uncurry(NativeWS.prototype.send);
+  const wsClose = uncurry(NativeWS.prototype.close);
+  const etAddEventListener = typeof EventTarget === 'function' && EventTarget.prototype.addEventListener
+    ? uncurry(EventTarget.prototype.addEventListener) : null;
+  const etRemoveEventListener = typeof EventTarget === 'function' && EventTarget.prototype.removeEventListener
+    ? uncurry(EventTarget.prototype.removeEventListener) : null;
+  const etDispatchEvent = typeof EventTarget === 'function' && EventTarget.prototype.dispatchEvent
+    ? uncurry(EventTarget.prototype.dispatchEvent) : null;
+  const evIsTrusted = typeof Event === 'function' ? getterOf(Event.prototype, 'isTrusted') : null;
+  const cspEffDir = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'effectiveDirective') : null;
+  const cspViolDir = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'violatedDirective') : null;
+  const cspBlockedUri = typeof SecurityPolicyViolationEvent === 'function' ? getterOf(SecurityPolicyViolationEvent.prototype, 'blockedURI') : null;
+
   const ALLOW_LOOPBACK = ${allowLoopbackLiteral};
   const HAS_GUARD_PROXY = ${hasGuardProxyLiteral};
+  const GUARD_NONCE = ${guardNonceLiteral};
+  let guardReqSeq = 0;
+  const HEX = '0123456789abcdef';
+  const SHA256_K = new NativeInt32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const sha256Hex = (input) => {
+    const raw = [];
+    for (let i = 0; i < input.length; i += 1) {
+      let c = strCharCodeAt(input, i);
+      if (c < 0x80) {
+        arrPush(raw, c);
+      } else if (c < 0x800) {
+        arrPush(raw, 0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < input.length) {
+        const c2 = strCharCodeAt(input, i + 1);
+        if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+          c = 0x10000 + (((c - 0xd800) << 10) | (c2 - 0xdc00));
+          i += 1;
+          arrPush(raw, 0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+        } else {
+          arrPush(raw, 0xef, 0xbf, 0xbd);
+        }
+      } else if (c >= 0xd800 && c <= 0xdfff) {
+        arrPush(raw, 0xef, 0xbf, 0xbd);
+      } else {
+        arrPush(raw, 0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+    }
+    const byteLen = raw.length;
+    const totalLen = ((byteLen + 9 + 63) >> 6) << 6;
+    const buf = new NativeUint8Array(totalLen);
+    for (let i = 0; i < byteLen; i += 1) buf[i] = raw[i];
+    buf[byteLen] = 0x80;
+    const bitLenHi = (byteLen / 0x20000000) | 0;
+    const bitLenLo = (byteLen << 3) >>> 0;
+    buf[totalLen - 8] = (bitLenHi >>> 24) & 0xff;
+    buf[totalLen - 7] = (bitLenHi >>> 16) & 0xff;
+    buf[totalLen - 6] = (bitLenHi >>> 8) & 0xff;
+    buf[totalLen - 5] = bitLenHi & 0xff;
+    buf[totalLen - 4] = (bitLenLo >>> 24) & 0xff;
+    buf[totalLen - 3] = (bitLenLo >>> 16) & 0xff;
+    buf[totalLen - 2] = (bitLenLo >>> 8) & 0xff;
+    buf[totalLen - 1] = bitLenLo & 0xff;
+    let h0 = 0x6a09e667 | 0, h1 = 0xbb67ae85 | 0, h2 = 0x3c6ef372 | 0, h3 = 0xa54ff53a | 0;
+    let h4 = 0x510e527f | 0, h5 = 0x9b05688c | 0, h6 = 0x1f83d9ab | 0, h7 = 0x5be0cd19 | 0;
+    const w = new NativeInt32Array(64);
+    for (let off = 0; off < totalLen; off += 64) {
+      for (let i = 0; i < 16; i += 1) {
+        const j = off + i * 4;
+        w[i] = (buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3];
+      }
+      for (let i = 16; i < 64; i += 1) {
+        const v1 = w[i - 15], v2 = w[i - 2];
+        const s0 = ((v1 >>> 7) | (v1 << 25)) ^ ((v1 >>> 18) | (v1 << 14)) ^ (v1 >>> 3);
+        const s1 = ((v2 >>> 17) | (v2 << 15)) ^ ((v2 >>> 19) | (v2 << 13)) ^ (v2 >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i += 1) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+    }
+    const hs = [h0, h1, h2, h3, h4, h5, h6, h7];
+    let out = '';
+    for (let i = 0; i < 8; i += 1) {
+      const v = hs[i];
+      for (let sh = 28; sh >= 0; sh -= 4) out += HEX[(v >>> sh) & 0xf];
+    }
+    return out;
+  };
+  const RE_BRACKETS = /^\\[|\\]$/g;
+  const RE_ZONE = /%.*$/;
+  const RE_TRAILING_DOT = /\\.$/;
+  const RE_IPV4 = /^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/;
+
+  const getLocHref = () => {
+    const loc = globalThis.location;
+    if (!loc) return '';
+    try { return locHrefGetter ? NativeString(locHrefGetter(loc) || '') : NativeString(loc.href || ''); } catch { return ''; }
+  };
+  const getLocProto = () => {
+    const loc = globalThis.location;
+    if (!loc) return '';
+    try { return locProtoGetter ? NativeString(locProtoGetter(loc) || '') : NativeString(loc.protocol || ''); } catch { return ''; }
+  };
+  const getLocOrigin = () => {
+    const loc = globalThis.location;
+    if (!loc) return '';
+    try { return locOriginGetter ? NativeString(locOriginGetter(loc) || '') : NativeString(loc.origin || ''); } catch { return ''; }
+  };
+  const resolveBaseHref = () => {
+    const doc = NativeDocument || (typeof document !== 'undefined' ? document : null);
+    if (docBaseUriGetter && doc) {
+      try {
+        const b = docBaseUriGetter(doc);
+        if (typeof b === 'string' && b) return b;
+      } catch {}
+    }
+    return getLocHref();
+  };
+  const throwSyntax = (msg) => {
+    if (NativeDOMException) throw new NativeDOMException(msg, 'SyntaxError');
+    throw new NativeSyntaxError(msg);
+  };
 
   const isMetaV4 = (a, b, c, d) =>
     (a === 169 && b === 254)
@@ -200,30 +419,30 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     || (a === 100 && b === 100 && c === 100 && d === 200);
 
   const parseIpv6Bytes = (bare) => {
-    if (!bare || bare.indexOf(':') === -1) return null;
-    const pieces = bare.split('::');
+    if (!bare || strIndexOf(bare, ':') === -1) return null;
+    const pieces = strSplit(bare, '::');
     if (pieces.length > 2) return null;
     const expand = (part) => {
       if (!part) return [];
-      const tokens = part.split(':');
+      const tokens = strSplit(part, ':');
       const words = [];
       for (let i = 0; i < tokens.length; i += 1) {
         const tok = tokens[i];
         if (!tok) return null;
-        if (tok.indexOf('.') !== -1) {
-          const octs = tok.split('.');
+        if (strIndexOf(tok, '.') !== -1) {
+          const octs = strSplit(tok, '.');
           if (octs.length !== 4) return null;
           const nums = [];
           for (let j = 0; j < 4; j += 1) {
-            const n = Number(octs[j]);
-            if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-            nums.push(n);
+            const n = NativeNumber(octs[j]);
+            if (!NumberIsInteger(n) || n < 0 || n > 255) return null;
+            arrPush(nums, n);
           }
-          words.push((nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
+          arrPush(words, (nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
         } else {
-          const w = parseInt(tok, 16);
-          if (!Number.isInteger(w) || w < 0 || w > 0xffff) return null;
-          words.push(w);
+          const w = NativeParseInt(tok, 16);
+          if (!NumberIsInteger(w) || w < 0 || w > 0xffff) return null;
+          arrPush(words, w);
         }
       }
       return words;
@@ -233,8 +452,11 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     if (!left || !right) return null;
     const missing = 8 - left.length - right.length;
     if (missing < 0 || (pieces.length === 1 && missing !== 0)) return null;
-    const words = left.concat(new Array(missing).fill(0), right);
-    const bytes = new Uint8Array(16);
+    const words = [];
+    for (let i = 0; i < left.length; i += 1) arrPush(words, left[i]);
+    for (let i = 0; i < missing; i += 1) arrPush(words, 0);
+    for (let i = 0; i < right.length; i += 1) arrPush(words, right[i]);
+    const bytes = new NativeUint8Array(16);
     for (let i = 0; i < 8; i += 1) {
       bytes[i * 2] = (words[i] >> 8) & 0xff;
       bytes[i * 2 + 1] = words[i] & 0xff;
@@ -244,11 +466,14 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
 
   // Mirrors ds-bot/src/host/browser/url-safety.js isMetadataBrowserHost() completely.
   const isMeta = (h) => {
-    const s = String(h || '').trim().toLowerCase().replace(/^\\[|\\]$/g, '').replace(/%.*$/, '').replace(/\\.$/, '');
+    let s = strLower(strTrim(NativeString(h || '')));
+    s = strReplace(s, RE_BRACKETS, '');
+    s = strReplace(s, RE_ZONE, '');
+    s = strReplace(s, RE_TRAILING_DOT, '');
     if (!s) return true;
-    if (s === 'metadata.google.internal' || s === 'metadata' || s.endsWith('.metadata.google.internal')) return true;
-    const v4 = /^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/.exec(s);
-    if (v4) return isMetaV4(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
+    if (s === 'metadata.google.internal' || s === 'metadata' || strEndsWith(s, '.metadata.google.internal')) return true;
+    const v4 = regexExec(RE_IPV4, s);
+    if (v4) return isMetaV4(NativeNumber(v4[1]), NativeNumber(v4[2]), NativeNumber(v4[3]), NativeNumber(v4[4]));
     const b = parseIpv6Bytes(s);
     if (!b) return false;
     if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true;
@@ -275,36 +500,51 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     return (isMapped || isCompat || isSiit) ? isMetaV4(b[12], b[13], b[14], b[15]) : false;
   };
   const isLoopback = (h) => {
-    const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '').replace(/\\.$/, '');
-    return s === '127.0.0.1' || s === 'localhost' || s === '::1' || s.endsWith('.localhost');
+    let s = strLower(NativeString(h || ''));
+    s = strReplace(s, RE_BRACKETS, '');
+    s = strReplace(s, RE_TRAILING_DOT, '');
+    return s === '127.0.0.1' || s === 'localhost' || s === '::1' || strEndsWith(s, '.localhost');
   };
   function GuardedWebSocket(url, protocols) {
-    // Coerce url and protocols strictly ONCE to prevent stateful toString() TOCTOU bypasses.
+    // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
+    // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
     const rawUrl = NativeString(url);
     let safeProtocols;
     if (protocols !== undefined) {
-      if (NativeArrayIsArray(protocols)) {
+      if (typeof protocols === 'string' || protocols === null || (typeof protocols !== 'object' && typeof protocols !== 'function')) {
+        safeProtocols = NativeString(protocols);
+      } else if (NativeArrayIsArray(protocols)) {
         safeProtocols = [];
-        for (let i = 0; i < protocols.length; i += 1) safeProtocols.push(NativeString(protocols[i]));
+        for (let i = 0; i < protocols.length; i += 1) arrPush(safeProtocols, NativeString(protocols[i]));
+      } else if (symIterator && typeof protocols[symIterator] === 'function') {
+        safeProtocols = [];
+        for (const item of protocols) arrPush(safeProtocols, NativeString(item));
       } else {
         safeProtocols = NativeString(protocols);
       }
     }
     let parsed;
     try {
-      parsed = new NativeURL(rawUrl, globalThis.location && globalThis.location.href);
+      const baseHref = resolveBaseHref();
+      parsed = baseHref ? new NativeURL(rawUrl, baseHref) : new NativeURL(rawUrl);
     } catch {
-      return safeProtocols !== undefined ? new NativeWS(rawUrl, safeProtocols) : new NativeWS(rawUrl);
+      throwSyntax("Failed to construct 'WebSocket': The URL '" + rawUrl + "' is invalid.");
     }
-    // WHATWG WebSocket spec upgrades http:/https: and relative URLs to ws:/wss:.
-    let proto = parsed.protocol;
+    // Read native URL properties via pre-captured prototype getters so URL.prototype tampering cannot bypass checks.
+    const rawProto = urlProtocol ? urlProtocol(parsed) : '';
+    let proto = rawProto;
     if (proto === 'http:') proto = 'ws:';
     else if (proto === 'https:') proto = 'wss:';
     if (proto !== 'ws:' && proto !== 'wss:') {
-      return safeProtocols !== undefined ? new NativeWS(rawUrl, safeProtocols) : new NativeWS(rawUrl);
+      throwSyntax("Failed to construct 'WebSocket': The URL's scheme must be either 'ws' or 'wss'.");
     }
-    const normalizedHref = proto + parsed.href.slice(parsed.protocol.length);
-    if (ALLOW_LOOPBACK && isLoopback(parsed.hostname)) {
+    const fullHref = urlHref ? urlHref(parsed) : '';
+    const hostname = urlHostname ? urlHostname(parsed) : '';
+    if (!fullHref || !hostname) {
+      throwSyntax("Failed to construct 'WebSocket': The URL '" + rawUrl + "' is invalid.");
+    }
+    const normalizedHref = proto + strSlice(fullHref, rawProto.length);
+    if (ALLOW_LOOPBACK && isLoopback(hostname)) {
       return safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
     }
 
@@ -322,17 +562,20 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
 
     const proxy = ObjectCreate(GuardedWebSocket.prototype);
     ObjectDefineProperties(proxy, {
-      readyState: { get() { return real ? real.readyState : state; }, enumerable: true },
-      url: { get() { return real ? real.url : normalizedHref; }, enumerable: true },
-      protocol: { get() { return real ? real.protocol : ''; }, enumerable: true },
-      extensions: { get() { return real ? real.extensions : ''; }, enumerable: true },
-      bufferedAmount: { get() { return real ? real.bufferedAmount : 0; }, enumerable: true },
+      readyState: { get() { return real ? (wsReadyState ? wsReadyState(real) : real.readyState) : state; }, enumerable: true },
+      url: { get() { return real ? (wsUrl ? wsUrl(real) : real.url) : normalizedHref; }, enumerable: true },
+      protocol: { get() { return real ? (wsProtocol ? wsProtocol(real) : real.protocol) : ''; }, enumerable: true },
+      extensions: { get() { return real ? (wsExtensions ? wsExtensions(real) : real.extensions) : ''; }, enumerable: true },
+      bufferedAmount: { get() { return real ? (wsBufferedAmount ? wsBufferedAmount(real) : real.bufferedAmount) : 0; }, enumerable: true },
       binaryType: {
-        get() { return real ? real.binaryType : pendingBinaryType; },
+        get() { return real ? (wsGetBinaryType ? wsGetBinaryType(real) : real.binaryType) : pendingBinaryType; },
         set(v) {
           if (v === 'blob' || v === 'arraybuffer') {
             pendingBinaryType = v;
-            if (real) real.binaryType = v;
+            if (real) {
+              if (wsSetBinaryType) wsSetBinaryType(real, v);
+              else real.binaryType = v;
+            }
           }
         },
         enumerable: true,
@@ -341,34 +584,42 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
       onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
       onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
       onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
-      send: { value(d) { if (real) real.send(d); }, enumerable: true },
-      close: { value(code, reason) { closedEarly = true; if (real) real.close(code, reason); else state = 3; }, enumerable: true },
+      send: { value(d) { if (real) wsSend(real, d); }, enumerable: true },
+      close: { value(code, reason) { closedEarly = true; if (real) wsClose(real, code, reason); else state = 3; }, enumerable: true },
       addEventListener: {
         value(type, listener, options) {
-          if (real) { real.addEventListener(type, listener, options); return; }
+          if (real) {
+            if (etAddEventListener) etAddEventListener(real, type, listener, options);
+            else real.addEventListener(type, listener, options);
+            return;
+          }
           if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
           const cap = captureOf(options);
           for (let i = 0; i < pendingListeners.length; i += 1) {
             const p = pendingListeners[i];
             if (p.type === type && p.listener === listener && p.capture === cap) return;
           }
-          pendingListeners.push({ type, listener, options, capture: cap });
+          arrPush(pendingListeners, { type, listener, options, capture: cap });
         },
         enumerable: true,
       },
       removeEventListener: {
         value(type, listener, options) {
-          if (real) { real.removeEventListener(type, listener, options); return; }
+          if (real) {
+            if (etRemoveEventListener) etRemoveEventListener(real, type, listener, options);
+            else real.removeEventListener(type, listener, options);
+            return;
+          }
           const cap = captureOf(options);
           for (let i = pendingListeners.length - 1; i >= 0; i -= 1) {
             const p = pendingListeners[i];
-            if (p.type === type && p.listener === listener && p.capture === cap) pendingListeners.splice(i, 1);
+            if (p.type === type && p.listener === listener && p.capture === cap) arrSplice(pendingListeners, i, 1);
           }
         },
         enumerable: true,
       },
       dispatchEvent: {
-        value(e) { return real ? real.dispatchEvent(e) : false; },
+        value(e) { return real ? (etDispatchEvent ? etDispatchEvent(real, e) : real.dispatchEvent(e)) : false; },
         enumerable: true,
       },
     });
@@ -376,14 +627,20 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     const openReal = () => {
       if (closedEarly) return;
       real = safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
-      real.binaryType = pendingBinaryType;
-      real.onopen = (e) => { if (onopen) onopen.call(proxy, e); };
-      real.onmessage = (e) => { if (onmessage) onmessage.call(proxy, e); };
-      real.onerror = (e) => { if (onerror) onerror.call(proxy, e); };
-      real.onclose = (e) => { if (onclose) onclose.call(proxy, e); };
+      if (wsSetBinaryType) wsSetBinaryType(real, pendingBinaryType);
+      else real.binaryType = pendingBinaryType;
+      const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, e); };
+      const onMsgWrap = (e) => { if (onmessage) fnCall(onmessage, proxy, e); };
+      const onErrWrap = (e) => { if (onerror) fnCall(onerror, proxy, e); };
+      const onCloseWrap = (e) => { if (onclose) fnCall(onclose, proxy, e); };
+      if (wsSetOnOpen) wsSetOnOpen(real, onOpenWrap); else real.onopen = onOpenWrap;
+      if (wsSetOnMessage) wsSetOnMessage(real, onMsgWrap); else real.onmessage = onMsgWrap;
+      if (wsSetOnError) wsSetOnError(real, onErrWrap); else real.onerror = onErrWrap;
+      if (wsSetOnClose) wsSetOnClose(real, onCloseWrap); else real.onclose = onCloseWrap;
       for (let i = 0; i < pendingListeners.length; i += 1) {
         const p = pendingListeners[i];
-        real.addEventListener(p.type, p.listener, p.options);
+        if (etAddEventListener) etAddEventListener(real, p.type, p.listener, p.options);
+        else real.addEventListener(p.type, p.listener, p.options);
       }
       pendingListeners.length = 0;
     };
@@ -396,41 +653,47 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
           ObjectDefineProperty(ev, 'target', { value: proxy, configurable: true });
           ObjectDefineProperty(ev, 'currentTarget', { value: proxy, configurable: true });
         } catch {}
-        try { if (onclose) onclose.call(proxy, ev); } catch {}
-        const listenersCopy = pendingListeners.slice();
+        try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
+        const listenersCopy = arrSlice(pendingListeners);
         pendingListeners.length = 0;
         for (let i = 0; i < listenersCopy.length; i += 1) {
           const p = listenersCopy[i];
           if (p.type !== 'close') continue;
           try {
-            if (typeof p.listener === 'function') p.listener.call(proxy, ev);
-            else if (p.listener && typeof p.listener.handleEvent === 'function') p.listener.handleEvent(ev);
+            if (typeof p.listener === 'function') fnCall(p.listener, proxy, ev);
+            else if (p.listener && typeof p.listener.handleEvent === 'function') fnCall(p.listener.handleEvent, p.listener, ev);
           } catch {}
         }
       }, 0);
     };
 
-    if (isMeta(parsed.hostname)) { block(); return proxy; }
+    if (isMeta(hostname)) { block(); return proxy; }
 
-    const locProto = globalThis.location ? globalThis.location.protocol : '';
+    const locProto = getLocProto();
     const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
     const base = (locProto === 'http:' || locProto === 'https:')
-      ? globalThis.location.origin
-      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (globalThis.origin.startsWith('http://') || globalThis.origin.startsWith('https://')))
+      ? getLocOrigin()
+      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (strStartsWith(globalThis.origin, 'http://') || strStartsWith(globalThis.origin, 'https://')))
         ? globalThis.origin
         : null;
     // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
-    if (!base || !NativeFetch || !NativeResponseText) { block(); return proxy; }
+    if (!base || !NativeFetch || !responseText) { block(); return proxy; }
 
-    const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref);
+    const reqId = NativeString(++guardReqSeq);
+    const expectedVerdict = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
+    const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref) + '&r=' + nativeEncodeURI(reqId);
     let cspBlocked = false;
     let onCspViolation = null;
     if (HAS_GUARD_PROXY && NativeAddEventListener && NativeRemoveEventListener) {
       onCspViolation = (ev) => {
-        if (!ev || ev.isTrusted !== true) return;
-        const dir = String(ev.effectiveDirective || ev.violatedDirective || '');
-        const uri = String(ev.blockedURI || '');
-        if (dir.indexOf('connect-src') !== -1 && (uri.indexOf('${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
+        const trusted = evIsTrusted ? evIsTrusted(ev) : (ev && ev.isTrusted === true);
+        if (!trusted) return;
+        const effDir = cspEffDir ? cspEffDir(ev) : ev.effectiveDirective;
+        const violDir = cspViolDir ? cspViolDir(ev) : ev.violatedDirective;
+        const blkUri = cspBlockedUri ? cspBlockedUri(ev) : ev.blockedURI;
+        const dir = NativeString(effDir || violDir || '');
+        const uri = NativeString(blkUri || '');
+        if (strIndexOf(dir, 'connect-src') !== -1 && (strIndexOf(uri, '${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
           cspBlocked = true;
         }
       };
@@ -444,14 +707,13 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     };
 
     const guardReq = NativeFetch(guardUrl);
-    const textPromise = FunctionCall.call(NativePromiseThen, guardReq, (r) => FunctionCall.call(NativeResponseText, r));
-    FunctionCall.call(
-      NativePromiseThen,
+    const textPromise = promiseThen(guardReq, (r) => responseText(r));
+    promiseThen(
       textPromise,
       (verdict) => {
         clearCspListener();
         if (closedEarly) return;
-        if (verdict !== 'allow') { block(); return; }
+        if (verdict !== expectedVerdict) { block(); return; }
         openReal();
       },
       () => {
@@ -488,7 +750,8 @@ export const WS_GUARD_INIT_SCRIPT = createWsGuardInitScript()
  * SharedWorkers, and ServiceWorkers) and falls back to per-session Fetch + worker guards.
  */
 export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false, hasGuardProxy = !pacOnly } = {}) {
-  const wsGuardScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy })
+  const guardNonce = randomBytes(16).toString('hex')
+  const wsGuardScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy, guardNonce })
   let browserFetchEnabled = false
 
   const isAllowed = async (rawUrl, { navigation = false } = {}) => {
@@ -515,7 +778,10 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
       let verdict = 'block'
       try {
         const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
-        if (await isAllowed(targetWsUrl, { navigation: false })) verdict = 'allow'
+        const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
+        if (await isAllowed(targetWsUrl, { navigation: false })) {
+          verdict = computeWsGuardToken(guardNonce, targetWsUrl, reqId)
+        }
       } catch {
         verdict = 'block'
       }
@@ -544,10 +810,9 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     if (ok) return
     const worker = evt.sessionId ? gateway.getWorkerSession(evt.sessionId) : null
     if (worker) {
-      await Promise.all([
-        gateway.transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {}),
-        gateway.transport.send('Target.closeTarget', { targetId: worker.targetId }).catch(() => {}),
-      ])
+      // Terminate only the worker's JS execution; Target.closeTarget on a dedicated worker
+      // can tear down its parent renderer process in Chromium.
+      await gateway.transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {})
       return
     }
     if (evt.targetId && evt.sessionId) {

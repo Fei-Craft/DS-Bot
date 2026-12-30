@@ -178,6 +178,11 @@ export function defaultPlaywrightExecutablePath({ platform = process.platform, e
   return null
 }
 
+export function isHeadlessShellExecutable(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return false
+  return /(?:^|[/\\])(?:chromium_headless_shell-\d+[/\\]|chrome-headless-shell(?:\.exe)?$|headless_shell(?:\.exe)?$)/i.test(filePath)
+}
+
 export function resolveBrowserLaunchCandidates({
   executablePath,
   headless = true,
@@ -190,14 +195,20 @@ export function resolveBrowserLaunchCandidates({
 } = {}) {
   if (typeof executablePath === 'string' && executablePath.trim() !== '') {
     if (exists(executablePath)) {
-      return { ok: true, candidates: [{ executablePath, headless, source: 'config' }] }
+      const effectiveHeadless = isHeadlessShellExecutable(executablePath) ? true : headless
+      return { ok: true, candidates: [{ executablePath, headless: effectiveHeadless, source: 'config' }] }
     }
     return { ok: false, reason: `Configured browserExecutablePath does not exist: ${executablePath}` }
   }
 
   const hasExplicitPw = typeof playwrightExecutablePath === 'string' && playwrightExecutablePath !== ''
-  const hasFullPlaywright = hasExplicitPw && exists(playwrightExecutablePath)
-  const explicitShellPath = hasExplicitPw ? playwrightHeadlessShellPath(playwrightExecutablePath, { platform, exists }) : null
+  const explicitPwIsShell = hasExplicitPw && isHeadlessShellExecutable(playwrightExecutablePath)
+  const hasFullPlaywright = hasExplicitPw && !explicitPwIsShell && exists(playwrightExecutablePath)
+  const explicitShellPath = hasExplicitPw
+    ? (explicitPwIsShell
+        ? (exists(playwrightExecutablePath) ? playwrightExecutablePath : null)
+        : playwrightHeadlessShellPath(playwrightExecutablePath, { platform, exists }))
+    : null
   const scanned = hasExplicitPw || playwrightExecutablePath === null
     ? { full: [], shells: [] }
     : scanCachedChromium({ platform, env, home, exists })
@@ -228,13 +239,17 @@ export function resolveBrowserLaunchCandidates({
   }
   const addCachedShell = () => {
     if (explicitShellPath) {
-      // Preserve Playwright's `executablePath: undefined` contract when callers explicitly
-      // pass `playwrightExecutablePath` (e.g. app/test/helpers/test-browser.mjs), while keeping
-      // the discovered path as optional metadata.
-      addCandidate({ executablePath: undefined, resolvedPath: explicitShellPath, headless: true, source: 'playwright' })
+      if (explicitPwIsShell) {
+        addCandidate({ executablePath: explicitShellPath, headless: true, source: 'playwright-headless-shell' })
+      } else {
+        // Preserve Playwright's `executablePath: undefined` contract when callers explicitly
+        // pass a `chromium-<rev>` placeholder path (e.g. app/test/helpers/test-browser.mjs),
+        // while keeping the discovered shell binary as optional metadata.
+        addCandidate({ executablePath: undefined, resolvedPath: explicitShellPath, headless: true, source: 'playwright' })
+      }
     }
     for (const bin of scanned.shells) {
-      addCandidate({ executablePath: bin, headless: true, source: 'playwright' })
+      addCandidate({ executablePath: bin, headless: true, source: 'playwright-headless-shell' })
     }
   }
 

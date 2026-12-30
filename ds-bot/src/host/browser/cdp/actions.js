@@ -393,7 +393,7 @@ export class ActionDispatcher {
   }
 
   async navigate(targetId, url, { timeoutMs = 30_000, waitUntil = 'domcontentloaded' } = {}) {
-    const record = this.#gateway.getPageRecord(targetId) ?? await this.#gateway.attachPage(targetId)
+    if (!this.#gateway.getPageRecord(targetId)) await this.#gateway.attachPage(targetId)
     const targetEvent = waitUntil === 'load' ? 'Page.loadEventFired' : 'Page.domContentEventFired'
     const startedAt = Date.now()
     const totalTimeoutMs = Math.max(500, timeoutMs)
@@ -407,11 +407,14 @@ export class ActionDispatcher {
     })
     // Prevent unhandledRejection if the target closes/disconnects while Page.navigate itself rejects.
     loadedPromise.catch(() => {})
+    const currentSessionId = () => this.#gateway.getPageRecord(targetId)?.sessionId
     const onLoaded = evt => {
-      if (evt.targetId === targetId && evt.sessionId === record.sessionId) settleResolve('loaded')
+      const sid = currentSessionId()
+      if (evt.targetId === targetId && sid && evt.sessionId === sid) settleResolve('loaded')
     }
     const onWithinDoc = evt => {
-      if (evt.targetId === targetId && evt.sessionId === record.sessionId) settleResolve('same-document')
+      const sid = currentSessionId()
+      if (evt.targetId === targetId && sid && evt.sessionId === sid) settleResolve('same-document')
     }
     const onNavigated = evt => {
       if (evt.targetId === targetId && evt.isMain) {
@@ -426,7 +429,8 @@ export class ActionDispatcher {
       if (dlTarget === targetId) settleResolve('download')
     }
     const onResponse = evt => {
-      if (evt.targetId !== targetId || evt.sessionId !== record.sessionId) return
+      const sid = currentSessionId()
+      if (evt.targetId !== targetId || !sid || evt.sessionId !== sid) return
       if (evt.type !== 'Document') return
       const status = evt.response?.status
       if (status === 204 || status === 205) settleResolve('no-content')

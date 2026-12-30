@@ -19,7 +19,7 @@ const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => t
 const browserExecDef = rawBrowserExecDef
   ? {
       ...rawBrowserExecDef,
-      description: 'Run a JavaScript or TypeScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), waitFor(targetOrText, opts?), tabs("list"|"select"|"close", index?), page(label?), newPage(url?), pages(), dialog("status"|"accept"|"dismiss", promptText?), finish({keep}?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      description: 'Run an async JS/TS script in this Bot\'s browser using the built-in browser helpers. Batch steps and return/done(value); call browser_handoff for login/payment/captcha.',
       execute: (args, ctx) => rawBrowserExecDef.execute(args, {
         ...ctx,
         origin: {
@@ -409,9 +409,14 @@ export function install(rt) {
   // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
   const botBrowserDefs = botBrowserToolDefs
   function checkBotBrowserAvailable() {
-    if (controlsAppPane && !useSystemBrowserDriver()) return { ok: true }
+    const external = useSystemBrowserDriver()
+    if (controlsAppPane && !external) return { ok: true }
     if (playwrightUrl) return { ok: true }
-    return checkLocalBrowserAvailable({ executablePath, headless })
+    return checkLocalBrowserAvailable({
+      executablePath,
+      headless: external ? false : headless,
+      preferSystemBrowser: external,
+    })
   }
   rt.plugins?.registerBuiltin?.({
     id: DEFAULT_BROWSER_PLUGIN_ID,

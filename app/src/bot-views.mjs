@@ -304,9 +304,12 @@ export class BotViews {
     const contents = view.webContents
     contents.setAudioMuted?.(true)
     contents.setZoomMode?.('isolated')
+    const initialInfo = this.#targetInfo(entry)
+    entry.lastPublishedTargetUrl = initialInfo.url
+    entry.lastPublishedTargetTitle = initialInfo.title
     const clients = this.#clients.get(botId) ?? []
     for (const client of clients) {
-      if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: this.#targetInfo(entry) } })
+      if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: initialInfo } })
       if (client.autoAttach) client.attach(entry)
     }
     contents.on('did-navigate', () => {
@@ -314,6 +317,7 @@ export class BotViews {
       if (navigated) {
         entry.lastNavigatedUrl = navigated
         entry.fallbackTitle = ''
+        entry.initialLoading = false
       }
       if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
       if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
@@ -322,7 +326,10 @@ export class BotViews {
     })
     contents.on('did-navigate-in-page', () => {
       const navigated = contents.getURL()
-      if (navigated) entry.lastNavigatedUrl = navigated
+      if (navigated) {
+        entry.lastNavigatedUrl = navigated
+        entry.initialLoading = false
+      }
       this.#publish(entry)
     })
     contents.on('page-title-updated', () => { this.#publish(entry); this.#checkBlankContent(entry) })
@@ -2281,9 +2288,16 @@ export class BotViews {
 
   #targetInfo(entry) {
     const contents = this.#liveContents(entry)
+    const liveUrl = contents?.getURL() || ''
+    // Keep uncommitted opener-linked popups reporting empty url (matching Chromium CDP)
+    // so CdpContext holds them in pendingPopups until navigation actually commits, while
+    // exposing the requested URL separately via pendingUrl.
+    const uncommittedPopup = Boolean(entry.cdpOpenerId && entry.initialLoading && !liveUrl)
     return {
       targetId: entry.tabId, type: 'page', title: contents?.getTitle() || entry.fallbackTitle || '',
-      url: contents?.getURL() || entry.fallbackUrl || 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
+      url: uncommittedPopup ? '' : (liveUrl || entry.fallbackUrl || 'about:blank'),
+      ...(uncommittedPopup && entry.fallbackUrl ? { pendingUrl: entry.fallbackUrl } : {}),
+      attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
       dsbCreatedByBot: Boolean(entry.createdByBot),
       browserContextId: `bot:${entry.botId}`, ...(entry.cdpOpenerId ? { openerId: entry.cdpOpenerId } : {}),
     }

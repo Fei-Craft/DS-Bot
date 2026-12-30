@@ -320,7 +320,17 @@ export function compactSemanticTree(node) {
   return node
 }
 
-function buildAxTreeFromFlat(axNodes, geometryByBackendId, { sessionId, frameId, documentId, provenance, childTreesByOwnerBackendId, stitchedOwners, viewport, clipViewport }) {
+function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
+  sessionId,
+  frameId,
+  documentId,
+  provenance,
+  resolveChildTree,
+  stitchedOwners,
+  clippedOwners,
+  viewport,
+  clipViewport,
+}) {
   if (!Array.isArray(axNodes) || axNodes.length === 0) return null
   const byId = new Map()
   for (const n of axNodes) byId.set(n.nodeId, n)
@@ -386,12 +396,20 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, { sessionId, frameId,
     }
 
     // Stitch attached cross-origin OOPIF or same-origin iframe subtree under its host iframe node
-    // via DOM.getFrameOwner's exact backendNodeId (axNode.frameId is the parent frame in CDP).
-    if (role === 'iframe' && Number.isInteger(backendNodeId) && childTreesByOwnerBackendId?.has(backendNodeId) && children.length === 0) {
-      const stitched = childTreesByOwnerBackendId.get(backendNodeId)
-      if (stitched) {
-        stitchedOwners?.add(backendNodeId)
-        children.push(stitched)
+    // via DOM.getFrameOwner's session-qualified backendNodeId (supports arbitrary nesting depth).
+    const ownerKey = role === 'iframe' && Number.isInteger(backendNodeId) ? `${sessionId}:${backendNodeId}` : null
+    const hasInlineDocument = children.some(c => c.role === 'document')
+    if (ownerKey && resolveChildTree) {
+      if (clipViewport && !ownInViewport) {
+        clippedOwners?.add(ownerKey)
+      } else if (hasInlineDocument) {
+        stitchedOwners?.add(ownerKey)
+      } else {
+        const stitched = resolveChildTree(ownerKey)
+        if (stitched) {
+          stitchedOwners?.add(ownerKey)
+          children.push(stitched)
+        }
       }
     }
 
@@ -601,6 +619,27 @@ export class SnapshotEngine {
       f.frameId !== record.mainFrameId && !oopifFrameIds.has(f.frameId),
     )
 
+    const resolveFrameOwner = async (cid, preferredSessionId) => {
+      const probeSessions = []
+      if (preferredSessionId) probeSessions.push(preferredSessionId)
+      if (!probeSessions.includes(record.sessionId)) probeSessions.push(record.sessionId)
+      for (const entry of oopifEntries) {
+        if ((entry.frameId || entry.targetId) === cid) continue
+        if (!probeSessions.includes(entry.sessionId)) probeSessions.push(entry.sessionId)
+      }
+      for (const ownerSessionId of probeSessions) {
+        const owner = await this.#gateway.send(
+          'DOM.getFrameOwner',
+          { frameId: cid },
+          { targetId, sessionId: ownerSessionId, ...(timeoutMs ? { timeoutMs } : {}) },
+        ).catch(() => null)
+        if (Number.isInteger(owner?.backendNodeId)) {
+          return { ownerSessionId, ownerBackendNodeId: owner.backendNodeId }
+        }
+      }
+      return { ownerSessionId: null, ownerBackendNodeId: null }
+    }
+
     const [metrics, mainCapture, ...childCaptures] = await Promise.all([
       metricsPromise,
       captureFrameSession(record.sessionId, record.mainFrameId ?? targetId, 'main'),
@@ -608,14 +647,14 @@ export class SnapshotEngine {
         const cid = child.frameId || child.targetId
         const [cap, owner] = await Promise.all([
           captureFrameSession(child.sessionId, cid, 'oopif'),
-          this.#gateway.send('DOM.getFrameOwner', { frameId: cid }, { targetId, sessionId: record.sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => null),
+          resolveFrameOwner(cid, child.parentSessionId || record.sessionId),
         ])
-        return { ...cap, ownerBackendNodeId: owner?.backendNodeId ?? null }
+        return { ...cap, ...owner }
       }),
       ...sameOriginFrames.map(async child => {
         const [axRes, owner] = await Promise.all([
           this.#gateway.send('Accessibility.getFullAXTree', { depth: -1, frameId: child.frameId }, { targetId, sessionId: record.sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ nodes: [] })),
-          this.#gateway.send('DOM.getFrameOwner', { frameId: child.frameId }, { targetId, sessionId: record.sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => null),
+          resolveFrameOwner(child.frameId, record.sessionId),
         ])
         const documentId = `${child.frameId}:${child.loaderId || 'doc'}`
         return {
@@ -625,7 +664,7 @@ export class SnapshotEngine {
           provenance: 'same-origin',
           axNodes: axRes?.nodes ?? [],
           geometry: null, // populated from main DOMSnapshot below
-          ownerBackendNodeId: owner?.backendNodeId ?? null,
+          ...owner,
         }
       }),
     ])
@@ -639,64 +678,93 @@ export class SnapshotEngine {
     }
 
     const liveDocumentIds = new Set([mainCapture.documentId])
-    const childTreesByOwnerBackendId = new Map()
-    const unownedChildTrees = []
+    const childCapturesByOwnerKey = new Map()
+    const unownedChildCaptures = []
     for (const oc of childCaptures) {
       liveDocumentIds.add(oc.documentId)
-      const subtree = buildAxTreeFromFlat(oc.axNodes, oc.geometry ?? mainCapture.geometry, {
-        sessionId: oc.sessionId,
-        frameId: oc.frameId,
-        documentId: oc.documentId,
-        provenance: oc.provenance,
-        childTreesByOwnerBackendId: null,
-        stitchedOwners: null,
-        viewport,
-        clipViewport: false,
-      })
-      if (subtree) {
-        if (Number.isInteger(oc.ownerBackendNodeId)) {
-          childTreesByOwnerBackendId.set(oc.ownerBackendNodeId, subtree)
-        } else {
-          unownedChildTrees.push(subtree)
-        }
+      if (oc.ownerSessionId && Number.isInteger(oc.ownerBackendNodeId)) {
+        childCapturesByOwnerKey.set(`${oc.ownerSessionId}:${oc.ownerBackendNodeId}`, oc)
+      } else {
+        unownedChildCaptures.push(oc)
       }
     }
 
     // Reconcile document generations in PageRefRegistry before allocating refs.
     this.#refRegistry.invalidateChangedDocuments(targetId, liveDocumentIds)
 
-    const clipViewport = scope === 'only_within_viewport'
-    const stitchedOwners = new Set()
-    let tree = buildAxTreeFromFlat(mainCapture.axNodes, mainCapture.geometry, {
-      sessionId: mainCapture.sessionId,
-      frameId: mainCapture.frameId,
-      documentId: mainCapture.documentId,
-      provenance: 'main',
-      childTreesByOwnerBackendId,
-      stitchedOwners,
-      viewport,
-      clipViewport,
-    })
-
-    // If viewport clipping yields an empty tree on a tiny/unlaid-out page, retry unclipped cleanly.
-    if (clipViewport && (!tree || (tree.children?.length ?? 0) === 0)) {
-      stitchedOwners.clear()
-      tree = buildAxTreeFromFlat(mainCapture.axNodes, mainCapture.geometry, {
+    const buildCompleteTree = (clip) => {
+      const stitchedOwners = new Set()
+      const clippedOwners = new Set()
+      const visitedFrames = new Set([mainCapture.frameId])
+      const buildChildCapture = (oc) => {
+        if (!oc || visitedFrames.has(oc.frameId)) return null
+        visitedFrames.add(oc.frameId)
+        return buildAxTreeFromFlat(oc.axNodes, oc.geometry ?? mainCapture.geometry, {
+          sessionId: oc.sessionId,
+          frameId: oc.frameId,
+          documentId: oc.documentId,
+          provenance: oc.provenance,
+          resolveChildTree,
+          stitchedOwners,
+          clippedOwners,
+          viewport,
+          clipViewport: false,
+        })
+      }
+      const resolveChildTree = (ownerKey) => {
+        const oc = childCapturesByOwnerKey.get(ownerKey)
+        return oc ? buildChildCapture(oc) : null
+      }
+      const rootTree = buildAxTreeFromFlat(mainCapture.axNodes, mainCapture.geometry, {
         sessionId: mainCapture.sessionId,
         frameId: mainCapture.frameId,
         documentId: mainCapture.documentId,
         provenance: 'main',
-        childTreesByOwnerBackendId,
+        resolveChildTree,
         stitchedOwners,
+        clippedOwners,
         viewport,
-        clipViewport: false,
+        clipViewport: clip,
       })
+      if (rootTree && scope !== 'subtree') {
+        const appendOrphan = (oc) => {
+          const orphan = buildChildCapture(oc)
+          if (!orphan) return
+          rootTree.children.push({
+            role: 'iframe',
+            name: '',
+            value: '',
+            url: '',
+            states: [],
+            interactive: false,
+            backendNodeId: null,
+            frameId: orphan.frameId,
+            sessionId: orphan.sessionId,
+            documentId: orphan.documentId,
+            provenance: orphan.provenance,
+            rect: null,
+            ref: null,
+            loc: null,
+            children: [orphan],
+          })
+        }
+        // Preserve any owned iframe trees that were not stitched into the host AX tree
+        // (unless intentionally clipped below the fold under only_within_viewport).
+        for (const [ownerKey, oc] of childCapturesByOwnerKey) {
+          if (stitchedOwners.has(ownerKey) || clippedOwners.has(ownerKey)) continue
+          appendOrphan(oc)
+        }
+        for (const oc of unownedChildCaptures) appendOrphan(oc)
+      }
+      return rootTree
     }
 
-    if (tree && unownedChildTrees.length > 0 && scope !== 'subtree') {
-      for (const orphan of unownedChildTrees) {
-        tree.children.push({ role: 'iframe', name: '', value: '', url: '', states: [], interactive: false, backendNodeId: null, frameId: orphan.frameId, sessionId: orphan.sessionId, documentId: orphan.documentId, provenance: orphan.provenance, rect: null, ref: null, loc: null, children: [orphan] })
-      }
+    const clipViewport = scope === 'only_within_viewport'
+    let tree = buildCompleteTree(clipViewport)
+
+    // If viewport clipping yields an empty tree on a tiny/unlaid-out page, retry unclipped cleanly.
+    if (clipViewport && (!tree || (tree.children?.length ?? 0) === 0)) {
+      tree = buildCompleteTree(false)
     }
 
     if (scope === 'subtree' && tree) {

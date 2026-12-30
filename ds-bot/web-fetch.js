@@ -9,7 +9,7 @@
 // (`DS_BOT_APP=1`), or a sandboxed local headless Chromium via native CDP elsewhere.
 // Never touches user or Bot cookies/profiles, and never attempts to solve or bypass CAPTCHAs.
 // Independent of the Bot team code in index.js.
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
@@ -22,7 +22,7 @@ import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js
 import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './src/host/browser/proxy.js'
 import { CdpTransport } from './src/host/browser/cdp/transport.js'
 import { CdpGateway } from './src/host/browser/cdp/gateway.js'
-import { createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
+import { computeWsGuardToken, createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -1302,8 +1302,13 @@ export function createNativeCdpBrowserFetch({
       }
 
       let browserFetchEnabled = false
+      const wsGuardNonce = pacOnly ? randomBytes(16).toString('hex') : ''
       const wsGuardScript = pacOnly
-        ? createWsGuardInitScript({ allowLoopback: Boolean(policy.initialPrivateLiteral), hasGuardProxy: false })
+        ? createWsGuardInitScript({
+            allowLoopback: Boolean(policy.initialPrivateLiteral),
+            hasGuardProxy: false,
+            guardNonce: wsGuardNonce,
+          })
         : null
 
       gateway.on('Fetch.requestPaused', async (evt) => {
@@ -1318,7 +1323,10 @@ export function createNativeCdpBrowserFetch({
           let verdict = 'block'
           try {
             const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
-            if (await validateRequestUrl(targetWsUrl, false, { allowWebSocket: true })) verdict = 'allow'
+            const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
+            if (await validateRequestUrl(targetWsUrl, false, { allowWebSocket: true })) {
+              verdict = computeWsGuardToken(wsGuardNonce, targetWsUrl, reqId)
+            }
           } catch {
             verdict = 'block'
           }
@@ -1358,10 +1366,7 @@ export function createNativeCdpBrowserFetch({
           if (ok) return
           const worker = evt.sessionId ? gateway.getWorkerSession(evt.sessionId) : null
           if (worker) {
-            await Promise.all([
-              transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {}),
-              transport.send('Target.closeTarget', { targetId: worker.targetId }).catch(() => {}),
-            ])
+            await transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {})
             return
           }
           if (evt.sessionId) {

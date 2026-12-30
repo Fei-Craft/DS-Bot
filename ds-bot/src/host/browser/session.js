@@ -1002,9 +1002,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   }
 
   const onPage = target => {
-    // Only user-opened top-level tabs (no script opener) refresh standalone headed activity;
-    // site-driven popups and background frame refreshes must never defeat idle eviction.
-    if (onActivity && typeof target.opener === 'function') {
+    // Only user-opened top-level tabs (no script opener and not created via context.newPage)
+    // refresh standalone headed activity; site-driven popups and agent tabs must not defeat idle eviction.
+    if (onActivity && !target.isAgentCreated && typeof target.opener === 'function') {
       void Promise.resolve(target.opener()).then(opener => { if (!opener) onActivity() }, () => {})
     }
     trackPage(target, true)

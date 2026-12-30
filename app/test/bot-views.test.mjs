@@ -2461,7 +2461,7 @@ test('BotViews executes Runtime.runIfWaitingForDebugger and child Target.detachF
   assert.equal(navRes.result.loaderId, 'l1')
 })
 
-test('BotViews targetInfo never reports empty URL on uncommitted popups and broadcasts Target.targetInfoChanged on navigation', async t => {
+test('BotViews keeps uncommitted popups pending with empty url + pendingUrl and broadcasts Target.targetInfoChanged on commit', async t => {
   const { manager, views } = fixture()
   t.after(() => manager.dispose())
   const entry = manager.create('a', { tabId: 'T-POP-SRC', url: 'https://src.example/' })
@@ -2474,7 +2474,9 @@ test('BotViews targetInfo never reports empty URL on uncommitted popups and broa
   })
   await request(socket, 1, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
 
-  // Simulate an uncommitted precreated popup whose webContents.getURL() initially returns ''.
+  // 1. Stalled uncommitted popup whose webContents.getURL() initially returns '':
+  // targetInfo.url MUST stay '' (matching Chromium CDP) so CdpContext holds it in pendingPopups,
+  // while exposing the requested destination via pendingUrl.
   const popup = entry.view.webContents.windowOpenHandler({ url: 'https://popup.example/landing', postBody: undefined })
   assert.equal(popup.action, 'allow')
   const precreated = new views[0].webContents.constructor()
@@ -2483,14 +2485,27 @@ test('BotViews targetInfo never reports empty URL on uncommitted popups and broa
   await new Promise(resolve => setTimeout(resolve, 25))
   const attachedEvt = events.find(e => e.method === 'Target.attachedToTarget' && e.params?.targetInfo?.targetId !== entry.tabId)
   assert.ok(attachedEvt, 'popup should emit Target.attachedToTarget')
-  assert.equal(attachedEvt.params.targetInfo.url, 'https://popup.example/landing', 'targetInfo.url must fall back to target URL when getURL() is empty')
+  assert.equal(attachedEvt.params.targetInfo.url, '', 'uncommitted opener-linked popup must keep url empty so CdpContext holds it pending')
+  assert.equal(attachedEvt.params.targetInfo.pendingUrl, 'https://popup.example/landing', 'pendingUrl should expose requested popup URL separately')
 
-  // Updating popup URL/title must broadcast Target.targetInfoChanged to subscribed CDP clients.
+  // 2. Once navigation commits, BotViews must broadcast Target.targetInfoChanged with the real committed URL.
   popupContents.url = 'https://popup.example/final'
   popupContents.emit('did-navigate')
   await new Promise(resolve => setTimeout(resolve, 25))
-  assert.ok(
-    events.some(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://popup.example/final'),
-    'BotViews must emit Target.targetInfoChanged when tab URL/title changes',
-  )
+  const commitEvt = events.find(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://popup.example/final')
+  assert.ok(commitEvt, 'BotViews must emit Target.targetInfoChanged when popup commits')
+  assert.equal(commitEvt.params.targetInfo.pendingUrl, undefined, 'committed popup must clear pendingUrl')
+
+  // 3. Synchronous about:blank popup commits immediately with non-empty 'about:blank' url.
+  const blankPopup = entry.view.webContents.windowOpenHandler({ url: 'about:blank', postBody: undefined })
+  assert.equal(blankPopup.action, 'allow')
+  const blankPre = new views[0].webContents.constructor()
+  blankPre.url = ''
+  blankPopup.createWindow({ webContents: blankPre })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const blankEvt = events.find(e => e.method === 'Target.attachedToTarget'
+    && e.params?.targetInfo?.targetId !== entry.tabId
+    && e.params?.targetInfo?.targetId !== attachedEvt.params.targetInfo.targetId)
+  assert.ok(blankEvt)
+  assert.equal(blankEvt.params.targetInfo.url, 'about:blank')
 })
