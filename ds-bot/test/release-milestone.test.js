@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -10,6 +10,7 @@ import * as milestoneGuard from '../../scripts/check-release-milestone.mjs'
 import {
   RT_CONTRACT_BASELINE_FILE,
   STYLE_DEBT_FILE,
+  UI_ARCH_DEBT_FILE,
   UI_GUARD_ENFORCEMENT_FILES,
   compareSemver,
   evaluatePrMergeGuard,
@@ -1875,6 +1876,34 @@ describe('Windows test shard runner', () => {
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout='], {}), /timeout/i)
   })
 
+  it('matches a failure reported from the real directory of an aliased shard cwd', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsb-shard-alias-'))
+    try {
+      const actual = join(root, 'actual')
+      const alias = join(root, 'alias')
+      mkdirSync(actual)
+      symlinkSync(actual, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      writeFileSync(join(actual, 'retry.test.js'), [
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        "test('transient failure', () => {",
+        "  if (!existsSync('attempt')) { writeFileSync('attempt', '1'); throw new Error('retry me') }",
+        '})',
+      ].join('\n'))
+      const { NODE_TEST_CONTEXT: _ignored, ...env } = process.env
+      const logs = []
+      const result = runShardFiles({
+        files: ['retry.test.js'], cwd: alias, retries: 1, env, importModule: null,
+        log: line => logs.push(line),
+      })
+      assert.equal(result.status, 0, logs.join('\n'))
+      assert.deepEqual(result.flaked, ['retry.test.js'])
+      assert.deepEqual(result.failed, [])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-retry-'))
     try {
@@ -2341,6 +2370,79 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
       }),
     })
     assert.equal(coEditOk.ok, true)
+  })
+
+  it('tolerates older pull_request_target callers omitting newer baseline fields while keeping modern callers fail-closed', () => {
+    const baseDebt = { totals: { 'styles.js': { raw: 5 } } }
+    const lowerDebt = { totals: { 'styles.js': { raw: 4 } } }
+    const higherDebt = { totals: { 'styles.js': { raw: 6 } } }
+
+    // Legacy workflow on `main` inspects ui-architecture-debt.json but omits styleDebt* and rtContractBaseline*.
+    const legacyCallerOk = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [UI_ARCH_DEBT_FILE, STYLE_DEBT_FILE, RT_CONTRACT_BASELINE_FILE],
+        debtTouched: true,
+        baseDebt,
+        headDebt: lowerDebt,
+      },
+    })
+    assert.equal(legacyCallerOk.ok, true)
+
+    // Legacy caller still blocks when ui-architecture-debt.json increases.
+    const legacyCallerStillBlocksDebt = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [UI_ARCH_DEBT_FILE, STYLE_DEBT_FILE],
+        debtTouched: true,
+        baseDebt,
+        headDebt: higherDebt,
+      },
+    })
+    assert.equal(legacyCallerStillBlocksDebt.ok, false)
+    assert.equal(legacyCallerStillBlocksDebt.reasons[0].code, 'ui-debt-increase')
+
+    // Modern caller passing styleDebtTouched: false still fails closed if STYLE_DEBT_FILE is touched with missing head JSON.
+    const modernStyleFailClosed = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [STYLE_DEBT_FILE],
+        styleDebtTouched: false,
+        headStyleDebt: null,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(modernStyleFailClosed.ok, false)
+    assert.equal(modernStyleFailClosed.reasons[0].code, 'style-debt-increase')
+
+    // Modern caller passing rtContractBaselineTouched: false still fails closed if RT_CONTRACT_BASELINE_FILE is touched with missing head JSON.
+    const modernRtFailClosed = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: false,
+        headRtContractBaseline: null,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(modernRtFailClosed.ok, false)
+    assert.equal(modernRtFailClosed.reasons[0].code, 'rt-contract-baseline-expansion')
   })
 
   it('keeps .github/workflows/pr-merge-guard.yml in parity with every exported baseline constant and failure code', () => {

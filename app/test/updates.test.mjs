@@ -2,7 +2,26 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { isEligibleUpdate, isNewer, relaunchOptionsForApp, watchReleases, watchUpdates } from '../src/updates.mjs'
+import {
+  classifyUpdateError,
+  compareVersionDesc,
+  fetchGitHubReleasesPages,
+  isEligibleUpdate,
+  isMinimumSystemVersionSatisfied,
+  isNewer,
+  isRollbackEligible,
+  isSameVersion,
+  LATEST_RELEASE_API_URL,
+  relaunchOptionsForApp,
+  RELEASES_URL,
+  watchReleases,
+  watchUpdates,
+} from '../src/updates.mjs'
+import {
+  GITHUB_LATEST_RELEASE_WEB_URL,
+  GITHUB_RELEASES_ATOM_URL,
+  makeHttpStatusError,
+} from '../src/update-feed-helpers.mjs'
 
 // electron-updater's AppUpdater, as far as the app uses it. `found` makes the answer of a
 // check that finds a version, with the download that autoDownload starts.
@@ -339,16 +358,22 @@ describe('watchReleases', () => {
 
   test('a failed check reports failed: HTTP error, bad JSON, non-array, thrown', async (t) => {
     const cases = [
-      async () => releaseResponse({}, 503),
-      async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad JSON') } }),
-      async () => releaseResponse({ releases: [] }),
-      async () => { throw new Error('offline') },
+      [async () => releaseResponse({}, 503), 'http'],
+      [async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad JSON') } }), undefined],
+      [async () => releaseResponse({ releases: [] }), undefined],
+      [async () => { throw new Error('offline') }, 'network'],
     ]
-    for (const fetch of cases) {
+    for (const [fetch, errorKind] of cases) {
       const updates = watchReleases({ current: '0.1.7', arch: 'arm64', fetch, log: quietLog() })
       t.after(updates.stop)
       assert.equal(await updates.latest(), null)
-      assert.deepEqual(updates.state(), { phase: 'failed', autoUpdate: true, channel: 'stable' })
+      assert.deepEqual(updates.state(), {
+        phase: 'failed',
+        failedStage: 'check',
+        ...(errorKind ? { errorKind } : {}),
+        autoUpdate: true,
+        channel: 'stable',
+      })
     }
   })
 
@@ -624,10 +649,10 @@ describe('watchUpdates', () => {
     const updates = watchUpdates({ updater, beforeInstall: async () => {}, log: quietLog() })
     t.after(updates.stop)
     updater.emit('error', new Error('offline'))
-    assert.deepEqual(updates.state(), { phase: 'failed', autoUpdate: true, channel: 'stable' })
+    assert.deepEqual(updates.state(), { phase: 'failed', failedStage: 'check', errorKind: 'network', autoUpdate: true, channel: 'stable' })
     updater.emit('update-available', { version: '0.1.9' })
     updater.emit('error', new Error('sha512 checksum mismatch'))
-    assert.deepEqual(updates.state(), { phase: 'failed', autoUpdate: true, channel: 'stable' })
+    assert.deepEqual(updates.state(), { phase: 'failed', failedStage: 'download', errorKind: 'verify', autoUpdate: true, channel: 'stable' })
     updater.emit('update-downloaded', { version: '0.1.9' })
     updater.emit('error', new Error('offline'))
     assert.deepEqual(updates.state(), { phase: 'downloaded', version: '0.1.9', autoInstall: true, autoUpdate: true, channel: 'stable' })
@@ -850,7 +875,7 @@ describe('watchUpdates', () => {
 
     rejectManual(new Error('network reset'))
     await sleep(10)
-    assert.deepEqual(updates.state(), { phase: 'failed', autoUpdate: false, channel: 'stable' })
+    assert.deepEqual(updates.state(), { phase: 'failed', failedStage: 'download', errorKind: 'network', autoUpdate: false, channel: 'stable' })
   })
 
   test('enabling autoUpdate from idle or failed runs check even when checkForUpdates settles without events', async (t) => {
@@ -2592,12 +2617,36 @@ describe('update channels and anti-rollback', () => {
       relaunchOptionsForApp({
         platform: 'linux',
         env: { APPIMAGE: '/home/user/Applications/DS-Bot.AppImage' },
-        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar'],
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar', '--', 'extra'],
       }),
-      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar'] },
+      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar', '--', 'extra'] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot'],
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: null,
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
     )
     assert.equal(
       relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '   ' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: {}, argv: ['/usr/bin/ds-bot'] }),
       undefined,
     )
     assert.equal(
@@ -2605,8 +2654,1150 @@ describe('update channels and anti-rollback', () => {
       undefined,
     )
     assert.equal(
-      relaunchOptionsForApp({ platform: 'win32', env: {}, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
+      relaunchOptionsForApp({ platform: 'win32', env: { APPIMAGE: '/ignored' }, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
       undefined,
     )
+  })
+
+  test('disarmQuitInstall and shouldInstallOnQuit suppress autoInstallOnAppQuit across late events while preserving normal quit', () => {
+    const updater = new FakeUpdater()
+    let asked = 0
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      ask: async () => { asked += 1; return false },
+      log: quietLog(),
+    })
+
+    updater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(updater.autoInstallOnAppQuit, true, 'normal download arms quit-install')
+    assert.equal(updates.state().autoInstall, true)
+    assert.equal(asked, 1)
+
+    // Disarming for internal relaunch immediately clears autoInstallOnAppQuit and state.autoInstall.
+    updates.disarmQuitInstall()
+    assert.equal(updater.autoInstallOnAppQuit, false, 'disarmQuitInstall must clear autoInstallOnAppQuit immediately')
+    assert.equal(updates.state().autoInstall, false)
+
+    // A late update-downloaded event or autoUpdate toggle must never re-arm quit-install or prompt.
+    updater.emit('update-downloaded', { version: '0.4.14' })
+    assert.equal(updater.autoInstallOnAppQuit, false, 'late update-downloaded must not re-arm after disarmQuitInstall')
+    assert.equal(updates.state().autoInstall, false)
+    assert.equal(asked, 1, 'late update-downloaded after disarmQuitInstall must not pop restart prompt')
+
+    updates.setAutoUpdate(false)
+    updates.setAutoUpdate(true)
+    assert.equal(updater.autoInstallOnAppQuit, false, 'setAutoUpdate(true) must not re-arm after disarmQuitInstall')
+    updates.stop()
+
+    // Normal user quit (stop() without disarmQuitInstall) must keep autoInstallOnAppQuit armed.
+    const normalUpdater = new FakeUpdater()
+    const normalUpdates = watchUpdates({
+      updater: normalUpdater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      shouldInstallOnQuit: () => true,
+      log: quietLog(),
+    })
+    normalUpdater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(normalUpdater.autoInstallOnAppQuit, true)
+    normalUpdates.stop()
+    assert.equal(normalUpdater.autoInstallOnAppQuit, true, 'normal stop() must preserve autoInstallOnAppQuit for user quit')
+
+    // shouldInstallOnQuit returning false prevents arming even before disarmQuitInstall() is called.
+    const gatedUpdater = new FakeUpdater()
+    let allowQuitInstall = false
+    const gatedUpdates = watchUpdates({
+      updater: gatedUpdater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      shouldInstallOnQuit: () => allowQuitInstall,
+      log: quietLog(),
+    })
+    assert.equal(gatedUpdater.autoInstallOnAppQuit, false)
+    gatedUpdater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(gatedUpdater.autoInstallOnAppQuit, false, 'shouldInstallOnQuit=false must block arming on download')
+    assert.equal(gatedUpdates.state().autoInstall, false)
+    allowQuitInstall = true
+    gatedUpdates.stop()
+  })
+})
+
+describe('version rollback', () => {
+  test('isRollbackEligible allows strictly older SemVer versions and rejects same/newer/invalid', () => {
+    assert.equal(isRollbackEligible('0.4.14', '0.4.15'), true)
+    assert.equal(isRollbackEligible('0.4.15', '0.4.16-alpha.3'), true)
+    assert.equal(isRollbackEligible('0.4.16-alpha.2', '0.4.16-alpha.3'), true)
+    assert.equal(isRollbackEligible('0.4.15-alpha.1', '0.4.15'), true)
+    assert.equal(isRollbackEligible('0.4.15', '0.4.15'), false)
+    assert.equal(isRollbackEligible('0.4.16', '0.4.15'), false)
+    assert.equal(isRollbackEligible('0.4.16', '0.4.16-alpha.3'), false)
+    assert.equal(isRollbackEligible('not-a-version', '0.4.15'), false)
+    assert.equal(isSameVersion('v0.4.15', '0.4.15'), true)
+    assert.equal(compareVersionDesc('0.4.15', '0.4.14'), -1)
+    assert.equal(compareVersionDesc('0.4.14', '0.4.15'), 1)
+  })
+
+  test('watchReleases lists eligible older versions with pagination fallback and opens verified release pages', async () => {
+    const opened = []
+    const fetchedUrls = []
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      tag_name: `v0.4.16-alpha.${105 - i}`,
+      draft: false,
+      prerelease: true,
+      published_at: '2026-12-25T00:00:00Z',
+      html_url: `https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.${105 - i}`,
+      assets: [{ name: `DS-Bot-0.4.16-alpha.${105 - i}-mac-arm64.zip` }],
+    }))
+    const latestStable = {
+      tag_name: 'v0.4.15',
+      draft: false,
+      prerelease: false,
+      published_at: '2026-12-20T00:00:00Z',
+      html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.15',
+      body: '## Highlights\n- Fixed startup timing.',
+      assets: [{ name: 'DS-Bot-0.4.15-mac-arm64.zip' }],
+    }
+    const page2 = [
+      {
+        tag_name: 'v0.4.14',
+        draft: false,
+        prerelease: false,
+        published_at: '2026-12-19T00:00:00Z',
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.14',
+        assets: [{ name: 'DS-Bot-0.4.14-mac-arm64.zip' }],
+      },
+      {
+        tag_name: 'v0.4.13',
+        draft: true,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.13',
+        assets: [{ name: 'DS-Bot-0.4.13-mac-arm64.zip' }],
+      },
+      {
+        tag_name: 'v0.4.12',
+        draft: false,
+        prerelease: false,
+        html_url: 'http://insecure.example/v0.4.12',
+        assets: [{ name: 'DS-Bot-0.4.12-mac-arm64.zip' }],
+      },
+    ]
+    const fakeFetch = async (url) => {
+      fetchedUrls.push(url)
+      if (url === RELEASES_URL) return { ok: true, status: 200, json: async () => page1 }
+      if (url === LATEST_RELEASE_API_URL) return { ok: true, status: 200, json: async () => latestStable }
+      if (url === `${RELEASES_URL}&page=2`) return { ok: true, status: 200, json: async () => page2 }
+      return { ok: false, status: 404, json: async () => ({}) }
+    }
+    const watcher = watchReleases({
+      current: '0.4.16-alpha.102',
+      arch: 'arm64',
+      fetch: fakeFetch,
+      open: url => opened.push(url),
+      autoUpdate: false,
+      log: quietLog(),
+    })
+    const res = await watcher.listVersions()
+    assert.equal(res.supported, true)
+    assert.equal(res.canInstall, false)
+    assert.ok(fetchedUrls.includes(LATEST_RELEASE_API_URL), 'must query /releases/latest on full alpha page')
+    assert.ok(fetchedUrls.includes(`${RELEASES_URL}&page=2`), 'must query page=2 when page 1 lacks stable older releases')
+    assert.equal(res.versions[0].version, '0.4.16-alpha.101')
+    assert.ok(res.versions.some(v => v.version === '0.4.15' && v.prerelease === false))
+    assert.ok(res.versions.some(v => v.version === '0.4.14' && v.prerelease === false))
+    assert.equal(res.versions.some(v => v.version === '0.4.16-alpha.102'), false)
+    assert.equal(res.versions.some(v => v.version === '0.4.16-alpha.105'), false)
+    assert.equal(res.versions.some(v => v.version === '0.4.13'), false, 'drafts excluded')
+    assert.equal(res.versions.some(v => v.version === '0.4.12'), false, 'non-HTTPS html_url excluded')
+
+    await watcher.openVersion('0.4.15')
+    assert.deepEqual(opened, ['https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.15'])
+    await assert.rejects(() => watcher.openVersion('0.4.16-alpha.102'), /older/u)
+    await assert.rejects(() => watcher.openVersion('0.4.16-alpha.105'), /older/u)
+    watcher.stop()
+  })
+
+  test('watchUpdates rollback downloads without arming quit-install, persists prefs on install, restores on abort, and supports cancel', async () => {
+    const updater = new FakeUpdater()
+    let discarded = 0
+    let stagedRollback = null
+    updater.getStagedRollbackVersion = () => stagedRollback
+    updater.discardRollback = () => { discarded += 1; stagedRollback = null }
+    updater.listVersions = async () => ({
+      supported: true,
+      canInstall: true,
+      versions: [{ version: '0.4.14', tag: 'v0.4.14', prerelease: false, canInstall: true }],
+    })
+    let resolveDownload
+    updater.downloadRollback = async (version, token) => {
+      updater.emit('download-progress', { percent: 45.7, transferred: 45 * 1024 * 1024, total: 100 * 1024 * 1024 })
+      await new Promise((resolve, reject) => {
+        resolveDownload = resolve
+        token?.onCancel?.(() => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })))
+      })
+      if (token?.cancelled) return []
+      stagedRollback = version
+      updater.emit('update-downloaded', { version, isRollback: true })
+      return ['/tmp/staged']
+    }
+
+    let asked = 0
+    const prefsEvents = []
+    let failBeforeInstall = false
+    let failQuitAndInstall = false
+    let quitInstalled = 0
+    updater.quitAndInstall = () => {
+      if (failQuitAndInstall) throw new Error('quitAndInstall failed')
+      quitInstalled += 1
+    }
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.15',
+      autoUpdate: true,
+      beforeInstall: async () => {
+        if (failBeforeInstall) throw new Error('stop host failed')
+      },
+      onBeforeRollbackInstall: (version) => {
+        prefsEvents.push(['commit', version])
+        return () => { prefsEvents.push(['undo', version]) }
+      },
+      ask: async () => { asked += 1; return true },
+      log: quietLog(),
+    })
+
+    // Rejects same or newer targets.
+    assert.throws(() => updates.rollback('0.4.15'), /older/u)
+    assert.throws(() => updates.rollback('0.4.16'), /older/u)
+
+    // Start rollback -> streams progress, never arms autoInstallOnAppQuit.
+    updates.rollback('0.4.14')
+    for (let i = 0; i < 20 && updates.state().percent === 0; i += 1) await sleep(5)
+    assert.equal(updates.state().phase, 'downloading')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.14')
+    assert.equal(updates.state().percent, 45)
+    assert.equal(updater.autoInstallOnAppQuit, false)
+
+    // Toggling autoUpdate during rollback must not cancel rollback or arm quit-install.
+    updates.setAutoUpdate(false)
+    assert.equal(updates.state().phase, 'downloading')
+    assert.equal(updates.state().action, 'rollback')
+    updates.setAutoUpdate(true)
+    assert.equal(updater.autoInstallOnAppQuit, false)
+
+    // Finish rollback download -> ready, autoInstall=false, never triggers ask().
+    resolveDownload()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.14')
+    assert.equal(updates.state().autoInstall, false)
+    assert.equal(updater.autoInstallOnAppQuit, false)
+    assert.equal(asked, 0)
+
+    // A stray update-cancelled after rollback finished downloading must not clear the ready rollback.
+    updater.emit('update-cancelled', { version: '0.4.14' })
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.14')
+
+    // If beforeInstall fails, onBeforeRollbackInstall is never called so prefs are never mutated.
+    failBeforeInstall = true
+    await assert.rejects(() => updates.install(), /stop host failed/u)
+    assert.deepEqual(prefsEvents, [])
+    assert.equal(quitInstalled, 0)
+
+    // If quitAndInstall fails after onBeforeRollbackInstall commits, its undo restores prefs.
+    failBeforeInstall = false
+    failQuitAndInstall = true
+    await assert.rejects(() => updates.install(), /quitAndInstall failed/u)
+    assert.deepEqual(prefsEvents, [['commit', '0.4.14'], ['undo', '0.4.14']])
+    assert.equal(quitInstalled, 0)
+    failQuitAndInstall = false
+
+    // Cancelling staged rollback discards it cleanly and restores idle.
+    updates.cancelRollback()
+    assert.equal(discarded, 2)
+    assert.equal(updates.state().phase, 'idle')
+    assert.equal(await updates.install(), false)
+
+    // Re-download and succeed on install.
+    updates.rollback('0.4.14')
+    await Promise.resolve()
+    resolveDownload()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(await updates.install(), true)
+    assert.deepEqual(prefsEvents, [['commit', '0.4.14'], ['undo', '0.4.14'], ['commit', '0.4.14']])
+    assert.equal(quitInstalled, 1)
+    assert.equal(updater.allowDowngrade, false, 'allowDowngrade must remain false')
+    updates.stop()
+  })
+
+  test('isMinimumSystemVersionSatisfied compares numeric OS core tuples across Linux distro and dirty kernel suffixes', () => {
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '999.0.0' }, '6.6.105+'), false)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '1.0.0' }, '6.6.105+'), true)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '6.6.105' }, '6.6.105+'), true)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '6.8.0' }, '6.8.0-45-generic'), true)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '6.8.1' }, '6.8.0-45-generic'), false)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '6.6.105' }, '6.6.105-microsoft-standard-WSL2'), true)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '999.0.0' }, '25.3.0'), false)
+    assert.equal(isMinimumSystemVersionSatisfied({ minimumSystemVersion: '10.15' }, '25.3.0'), true)
+    assert.equal(isMinimumSystemVersionSatisfied({}, '6.6.105+'), true)
+  })
+
+  test('watchUpdates.rollback refuses a reused timed-out forward check promise and keeps late forward events suppressed', async () => {
+    const updater = new FakeUpdater()
+    let memoized = null
+    let resolveForward
+    let checkCalls = 0
+    let forwardEventsHandled = 0
+    updater.checkForUpdates = () => {
+      checkCalls += 1
+      if (memoized !== null) return memoized
+      memoized = new Promise((resolve) => {
+        resolveForward = () => {
+          memoized = null
+          const info = { version: '0.4.16' }
+          updater.emit('update-available', info)
+          resolve({ isUpdateAvailable: true, updateInfo: info })
+        }
+      })
+      return memoized
+    }
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.15',
+      autoUpdate: false,
+      inFlightWaitMs: 20,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+    updates.subscribe((state) => {
+      if (state.phase === 'available' && state.version === '0.4.16') forwardEventsHandled += 1
+    })
+
+    // Start a stuck forward check, then request rollback -> wait times out, updater returns same memoized promise.
+    updates.check()
+    await sleep(5)
+    updates.rollback('0.4.14')
+    for (let i = 0; i < 40 && updates.state().phase === 'downloading'; i += 1) {
+      await sleep(10)
+    }
+
+    assert.equal(checkCalls, 2)
+    assert.equal(updates.state().phase, 'failed')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.14')
+    assert.equal(updater.allowDowngrade, false)
+
+    // Late resolution of the timed-out forward check must stay suppressed and never clobber state.
+    resolveForward()
+    await sleep(15)
+    assert.equal(forwardEventsHandled, 0, 'late events from timed-out forward check must stay suppressed')
+    updates.stop()
+  })
+
+  test('isRollbackEligible enforces compatibility floor (>= 0.4.5) and rejects schema-3 / pre-update-prefs releases', () => {
+    assert.equal(isRollbackEligible('0.4.5', '0.4.15'), true)
+    assert.equal(isRollbackEligible('0.4.14', '0.4.15'), true)
+    assert.equal(isRollbackEligible('0.4.3', '0.4.15'), false)
+    assert.equal(isRollbackEligible('0.3.10', '0.4.15'), false)
+    assert.equal(isRollbackEligible('0.4.5-alpha.1', '0.4.15'), false)
+  })
+
+  test('macOS staged forward update survives cancelled or failed rollback and is restored instead of falsely reporting current', async () => {
+    const updater = new FakeUpdater()
+    let stagedForward = null
+    let stagedRollback = null
+    let rejectRollback = null
+    updater.getStagedVersion = () => stagedForward
+    updater.getStagedRollbackVersion = () => stagedRollback
+    updater.discardRollback = () => { stagedRollback = null }
+    updater.isUpdateAvailable = async (info) => {
+      if (stagedForward && !isNewer(info?.version, stagedForward)) return false
+      return true
+    }
+    updater.checkForUpdates = async () => {
+      if (stagedForward === '0.5.1') {
+        updater.emit('update-not-available', { version: '0.5.1' })
+        return { isUpdateAvailable: false, updateInfo: { version: '0.5.1' } }
+      }
+      stagedForward = '0.5.1'
+      updater.emit('update-available', { version: '0.5.1' })
+      updater.emit('update-downloaded', { version: '0.5.1' })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.5.1' } }
+    }
+    updater.downloadRollback = async (_version, token) => {
+      await new Promise((_resolve, reject) => {
+        rejectRollback = reject
+        token?.onCancel?.(() => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })))
+      })
+    }
+
+    const updates = watchUpdates({
+      updater,
+      current: '0.5.0',
+      autoUpdate: true,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+    await updates.latest()
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.5.1')
+
+    // 1. Start rollback, then cancel while downloading -> staged forward 0.5.1 is restored immediately.
+    updates.rollback('0.4.15')
+    await Promise.resolve()
+    assert.equal(updates.state().phase, 'downloading')
+    assert.equal(updates.state().action, 'rollback')
+    updates.cancelRollback()
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.5.1')
+    assert.equal(updates.state().action, undefined)
+    assert.equal(updater.autoInstallOnAppQuit, true)
+
+    // 2. Start rollback, emit 'error' before rejecting (as mac-updater does) -> shows rollback failed,
+    //    clears readyDownload.upgrading immediately, and next check restores 0.5.1 (never 'current').
+    rejectRollback = null
+    updates.rollback('0.4.15')
+    for (let i = 0; i < 20 && rejectRollback === null; i += 1) await sleep(5)
+    assert.ok(rejectRollback !== null)
+    const err = new Error('network reset')
+    updater.emit('error', err)
+    rejectRollback(err)
+    await sleep(15)
+    assert.equal(updates.state().phase, 'failed')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.15')
+    assert.equal(updater.autoInstallOnAppQuit, false, 'must keep quit-install disarmed while UI shows failed rollback instead of silently installing hidden 0.5.1 on quit')
+    assert.equal(await updates.install(), false, 'must not install hidden staged forward update while UI shows failed rollback')
+
+    updates.check()
+    await updates.latest()
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.5.1')
+    assert.equal(updates.state().action, undefined)
+    assert.equal(updater.autoInstallOnAppQuit, true, 'must re-arm quit-install once UI restores downloaded 0.5.1')
+    updates.stop()
+  })
+
+  test('racing forward update-downloaded event during active rollback is ignored without corrupting cancel token or UI', async () => {
+    const updater = new FakeUpdater()
+    let rollbackCancelled = false
+    let resolveRollback
+    updater.downloadRollback = async (version, token) => {
+      await new Promise((resolve, reject) => {
+        resolveRollback = () => {
+          updater.emit('update-downloaded', { version, isRollback: true })
+          resolve(['/tmp/rb'])
+        }
+        token?.onCancel?.(() => {
+          rollbackCancelled = true
+          reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }))
+        })
+      })
+    }
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.12',
+      autoUpdate: false,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+
+    // Start rollback to 0.4.8; while downloading, a racing forward 0.4.13 update-downloaded arrives.
+    updates.rollback('0.4.8')
+    await Promise.resolve()
+    updater.emit('update-downloaded', { version: '0.4.13' })
+
+    // Rollback UI and cancel token must remain intact, and quit-install must stay false.
+    assert.equal(updates.state().phase, 'downloading')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.8')
+    assert.equal(updater.autoInstallOnAppQuit, false)
+
+    // Cancelling must still reach the rollback's cancellation token.
+    updates.cancelRollback()
+    assert.equal(rollbackCancelled, true)
+    assert.equal(updates.state().phase, 'idle')
+
+    // Even once rollback is downloaded, a stray forward update-downloaded must not overwrite rollback UI.
+    rollbackCancelled = false
+    updates.rollback('0.4.8')
+    await Promise.resolve()
+    resolveRollback()
+    await sleep(10)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.8')
+
+    updater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updates.state().version, '0.4.8')
+    assert.equal(updater.autoInstallOnAppQuit, false)
+    updates.stop()
+  })
+
+  test('watchReleases.listVersions({ fresh: true }) bypasses in-flight request and ignores stale overlapping locale writes', async () => {
+    const deferred = []
+    const fetchStub = async () => new Promise((resolve) => {
+      deferred.push((releases) => resolve({ ok: true, status: 200, json: async () => releases }))
+    })
+    const release = (version, body) => ({
+      tag_name: `v${version}`,
+      draft: false,
+      prerelease: false,
+      published_at: '2026-04-01T00:00:00Z',
+      html_url: `https://github.com/Fei-Craft/DS-Bot/releases/tag/v${version}`,
+      body,
+      assets: [{ name: `DS-Bot-${version}-mac-arm64.zip` }],
+    })
+    const watcher = watchReleases({
+      current: '0.5.0',
+      arch: 'arm64',
+      autoUpdate: false,
+      fetch: fetchStub,
+      locale: 'en',
+      log: quietLog(),
+    })
+
+    // 1. Start an initial fetch, then explicitly request { fresh: true } while it is still in flight.
+    const first = watcher.listVersions({ fresh: false, locale: 'en' })
+    const second = watcher.listVersions({ fresh: true, locale: 'en' })
+    assert.equal(deferred.length, 2, 'fresh: true must not coalesce onto an already in-flight fetch')
+
+    // 2. Newer request (gen 2) finishes first with fresh data; slower older request (gen 1) finishes second.
+    deferred[1]([release('0.4.15', '- Fresh release notes')])
+    const freshRes = await second
+    assert.equal(freshRes.versions[0].version, '0.4.15')
+    assert.equal(freshRes.versions[0].summary, '• Fresh release notes')
+
+    deferred[0]([release('0.4.14', '- Stale older notes')])
+    await first
+
+    // Cached entry must stay on gen 2 (0.4.15), not be overwritten by the slower gen 1 response.
+    const cached = await watcher.listVersions({ fresh: false, locale: 'en' })
+    assert.equal(deferred.length, 2, 'cached fresh result must be reused without extra fetch')
+    assert.equal(cached.versions[0].version, '0.4.15')
+    assert.equal(cached.versions[0].summary, '• Fresh release notes')
+    watcher.stop()
+  })
+
+  test('late update-cancelled after cancelRollback leaves idle state instead of flipping to failed', async () => {
+    const updater = new FakeUpdater()
+    let rejectDownload
+    updater.downloadRollback = async (_version, token) => {
+      await new Promise((_resolve, reject) => {
+        rejectDownload = reject
+        token?.onCancel?.(() => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })))
+      })
+    }
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.15',
+      autoUpdate: false,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+
+    updates.rollback('0.4.14')
+    await Promise.resolve()
+    assert.equal(updates.state().phase, 'downloading')
+    assert.equal(updates.state().action, 'rollback')
+
+    // User cancels rollback -> download settles and cancelling clears back to null; phase is 'idle'.
+    updates.cancelRollback()
+    assert.equal(updates.state().phase, 'idle')
+    await sleep(10)
+
+    // Underlying updater emits a late async 'update-cancelled' after promise teardown.
+    updater.emit('update-cancelled', { version: '0.4.14' })
+    assert.equal(updates.state().phase, 'idle', 'late update-cancelled must not flip idle to failed')
+    assert.ok(typeof rejectDownload === 'function')
+    updates.stop()
+  })
+
+  test('setChannel and setAutoUpdate during rollback install handoff do not abort rollback or restore prefs', async () => {
+    const updater = new FakeUpdater()
+    updater.downloadRollback = async (version) => {
+      updater.emit('update-downloaded', { version, isRollback: true })
+      return ['/tmp/rb']
+    }
+    let releaseBeforeInstall
+    const beforeInstallEntered = new Promise((resolve) => {
+      updater._enterBeforeInstall = resolve
+    })
+    const beforeInstallGate = new Promise((resolve) => { releaseBeforeInstall = resolve })
+    const prefsEvents = []
+    let quitInstalled = 0
+    updater.quitAndInstall = () => { quitInstalled += 1 }
+
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.16-alpha.2',
+      channel: 'alpha',
+      autoUpdate: true,
+      beforeInstall: async () => {
+        updater._enterBeforeInstall()
+        await beforeInstallGate
+      },
+      onBeforeRollbackInstall: async (version) => {
+        prefsEvents.push(['commit', version])
+        return async () => { prefsEvents.push(['undo', version]) }
+      },
+      log: quietLog(),
+    })
+
+    updates.rollback('0.4.15')
+    await sleep(10)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+
+    const installPromise = updates.install()
+    await beforeInstallEntered
+    assert.equal(updates.isInstallingRollback(), true)
+
+    // Channel/autoUpdate calls during rollback handoff must be ignored so rollback completes cleanly.
+    updates.setChannel('stable')
+    updates.setAutoUpdate(false)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().action, 'rollback')
+
+    releaseBeforeInstall()
+    assert.equal(await installPromise, true)
+    assert.deepEqual(prefsEvents, [['commit', '0.4.15']])
+    assert.equal(quitInstalled, 1)
+
+    // After quitAndInstall commits (async Electron shutdown in progress), installing stays locked:
+    // late cancelRollback / setChannel / setAutoUpdate / rollback / duplicate install are all ignored.
+    assert.equal(updates.isInstallingRollback(), true)
+    let discarded = 0
+    updater.discardRollback = () => { discarded += 1 }
+    updates.cancelRollback()
+    updates.setChannel('stable')
+    updates.setAutoUpdate(false)
+    assert.equal(await updates.install(), false)
+    assert.equal(discarded, 0, 'cancelRollback during async shutdown must not discard staged rollback')
+    assert.equal(quitInstalled, 1, 'duplicate install during async shutdown must not re-enter quitAndInstall')
+    updates.stop()
+  })
+
+  test('aborted fetchGitHubReleasesPages during page-2 lookup rejects instead of returning truncated page 1', async () => {
+    const controller = new AbortController()
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      tag_name: `v0.4.16-alpha.${105 - i}`,
+      draft: false,
+      prerelease: true,
+      html_url: `https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.${105 - i}`,
+      assets: [{ name: `DS-Bot-0.4.16-alpha.${105 - i}-mac-arm64.zip` }],
+    }))
+    let page2Hit
+    const page2Started = new Promise(resolve => { page2Hit = resolve })
+    const fakeFetch = async (url, init) => {
+      if (url === RELEASES_URL) return { ok: true, status: 200, json: async () => page1 }
+      page2Hit()
+      return await new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })))
+      })
+    }
+    const pending = fetchGitHubReleasesPages({ current: '0.4.16-alpha.102', fetch: fakeFetch, signal: controller.signal })
+    await page2Started
+    controller.abort()
+    await assert.rejects(() => pending, { name: 'AbortError' })
+  })
+
+  test('failing onBeforeRollbackInstall after beforeInstall stopped Host invokes onInstallAborted to recover app', async () => {
+    const updater = new FakeUpdater()
+    updater.downloadRollback = async (version) => {
+      updater.emit('update-downloaded', { version, isRollback: true })
+      return ['/tmp/rb']
+    }
+    let aborted = 0
+    let quitInstalled = 0
+    updater.quitAndInstall = () => { quitInstalled += 1 }
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.15',
+      autoUpdate: false,
+      beforeInstall: async () => {},
+      onBeforeRollbackInstall: async () => { throw new Error('ENOSPC') },
+      onInstallAborted: () => { aborted += 1 },
+      log: quietLog(),
+    })
+    updates.rollback('0.4.14')
+    await sleep(10)
+    assert.equal(updates.state().phase, 'downloaded')
+
+    await assert.rejects(() => updates.install(), /ENOSPC/u)
+    assert.equal(quitInstalled, 0)
+    assert.equal(aborted, 1, 'must invoke onInstallAborted after Host was stopped so desktop shell relaunches cleanly')
+    updates.stop()
+  })
+
+  test('watchReleases.listVersions rejects non-HTTPS non-loopback custom feed URLs and untrusted redirects', async () => {
+    const badFeed = watchReleases({
+      current: '0.5.0',
+      arch: 'arm64',
+      feed: 'http://evil.example/releases.json',
+      autoUpdate: false,
+      fetch: async () => { throw new Error('should not fetch untrusted feed') },
+      log: quietLog(),
+    })
+    await assert.rejects(() => badFeed.listVersions({ fresh: true }), /HTTPS/u)
+    badFeed.stop()
+
+    const badRedirect = watchReleases({
+      current: '0.5.0',
+      arch: 'arm64',
+      feed: 'https://updates.example/releases.json',
+      autoUpdate: false,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        url: 'http://evil.example/hijacked.json',
+        json: async () => [],
+      }),
+      log: quietLog(),
+    })
+    await assert.rejects(() => badRedirect.listVersions({ fresh: true }), /untrusted URL/u)
+    badRedirect.stop()
+  })
+})
+
+describe('GitHub web/Atom fallback, ETag caching, and error classification', () => {
+  test('classifyUpdateError classifies rate-limit, proxy, timeout, network (including wrapped cause), verify, http, and unknown', () => {
+    assert.equal(classifyUpdateError(null), null)
+    assert.equal(classifyUpdateError(new Error('bad JSON')), null)
+    assert.equal(classifyUpdateError(Object.assign(new Error('HTTP 403'), { status: 403, code: 'ERR_UPDATE_RATE_LIMIT' })), 'rate-limit')
+    assert.equal(classifyUpdateError(Object.assign(new Error('HTTP 429'), { status: 429 })), 'rate-limit')
+    assert.equal(classifyUpdateError(Object.assign(new Error('HttpError: 403 Forbidden\nHeaders: {"x-ratelimit-remaining":"0"}'), { statusCode: 403 })), 'rate-limit')
+    assert.equal(classifyUpdateError(Object.assign(new Error('HttpError: 403 Forbidden\nmethod: GET url: https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100'), { statusCode: 403 })), 'http')
+    assert.equal(classifyUpdateError(new Error('net::ERR_PROXY_CONNECTION_FAILED')), 'proxy')
+    assert.equal(classifyUpdateError(Object.assign(new Error('HTTP 407'), { status: 407 })), 'proxy')
+    assert.equal(classifyUpdateError(new Error('SOCKS5 CONNECT failed with code 5')), 'proxy')
+    assert.equal(classifyUpdateError(new Error('Request headers timed out')), 'timeout')
+    assert.equal(classifyUpdateError(Object.assign(new Error('connect timeout'), { code: 'ETIMEDOUT' })), 'timeout')
+    assert.equal(classifyUpdateError(new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7890'), { code: 'ECONNREFUSED' }) })), 'network')
+    assert.equal(classifyUpdateError(new TypeError('fetch failed', { cause: new Error('Bad response: 502') })), 'network')
+    assert.equal(classifyUpdateError(new Error('net::ERR_TUNNEL_CONNECTION_FAILED')), 'network')
+    assert.equal(classifyUpdateError(new Error('net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH')), 'network')
+    assert.equal(classifyUpdateError(new Error('SHA-256 checksum mismatch for DS-Bot-0.5.0-mac-arm64.zip')), 'verify')
+    assert.equal(classifyUpdateError(new Error('codesign failed: invalid signature')), 'verify')
+    assert.equal(classifyUpdateError(new Error('Expected exactly one .app bundle in archive, found 0')), 'verify')
+    assert.equal(classifyUpdateError(new Error('/usr/bin/plutil failed: invalid plist')), 'verify')
+    assert.equal(classifyUpdateError(new Error('Extracted executable is missing or not executable: DS Bot')), 'verify')
+    assert.equal(classifyUpdateError(Object.assign(new Error('HTTP 503'), { status: 503 })), 'http')
+  })
+
+  test('watchReleases caches ETag and reuses 304 responses across manual re-checks and channel switches', async (t) => {
+    const headersSeen = []
+    const payload = [
+      release('0.4.15'),
+      release('0.5.0-alpha.3', { prerelease: true }),
+    ]
+    const updates = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      autoUpdate: false,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        headersSeen.push(init?.headers ?? {})
+        if (init?.headers?.['if-none-match'] === 'W/"etag-1"') {
+          return { ok: false, status: 304, headers: new Headers({ etag: 'W/"etag-1"' }), json: async () => { throw new Error('must not parse 304') } }
+        }
+        return { ok: true, status: 200, url, headers: new Headers({ etag: 'W/"etag-1"' }), json: async () => payload }
+      },
+    })
+    t.after(updates.stop)
+
+    updates.check()
+    assert.equal(await updates.latest(), null)
+    assert.equal(updates.state().phase, 'current')
+    assert.equal(headersSeen[0]['if-none-match'], undefined)
+
+    // Switching to alpha sends If-None-Match, gets 304, and resolves 0.5.0-alpha.3 from cached payload.
+    updates.setChannel('alpha')
+    const found = await updates.latest()
+    assert.equal(found?.version, '0.5.0-alpha.3')
+    assert.equal(headersSeen[1]['if-none-match'], 'W/"etag-1"')
+
+    // A subsequent 200 OK without an ETag header must clear stale ETag cache.
+    let call = 0
+    const headersSeenNoEtag = []
+    const clearUpdates = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      autoUpdate: false,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        call += 1
+        headersSeenNoEtag.push(init?.headers ?? {})
+        if (call === 1) {
+          return { ok: true, status: 200, url, headers: new Headers({ etag: 'W/"e1"' }), json: async () => [release('0.4.15')] }
+        }
+        return { ok: true, status: 200, url, headers: new Headers(), json: async () => [release('0.4.15')] }
+      },
+    })
+    t.after(clearUpdates.stop)
+    clearUpdates.check()
+    await clearUpdates.latest()
+    clearUpdates.check()
+    await clearUpdates.latest()
+    clearUpdates.check()
+    await clearUpdates.latest()
+    assert.equal(headersSeenNoEtag[0]['if-none-match'], undefined)
+    assert.equal(headersSeenNoEtag[1]['if-none-match'], 'W/"e1"')
+    assert.equal(headersSeenNoEtag[2]['if-none-match'], undefined, '200 OK without ETag must clear cached validator')
+  })
+
+  test('makeHttpStatusError caps streaming 403 body reads at 2 KiB and preserves optional prefix', async () => {
+    let reads = 0
+    let cancelled = false
+    const chunk = new Uint8Array(1500).fill(0x78) // 'x'
+    const streamResponse = {
+      status: 403,
+      headers: new Headers(),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              reads += 1
+              if (reads === 1) return { done: false, value: new TextEncoder().encode('API rate limit exceeded ' + 'a'.repeat(1200)) }
+              return { done: false, value: chunk }
+            },
+            async cancel() { cancelled = true },
+          }
+        },
+      },
+    }
+    const err = await makeHttpStatusError(streamResponse, 'Failed to download SHA256SUMS.txt')
+    assert.equal(err.message, 'Failed to download SHA256SUMS.txt: HTTP 403')
+    assert.equal(err.status, 403)
+    assert.equal(err.code, 'ERR_UPDATE_RATE_LIMIT')
+    assert.equal(cancelled, true, 'streaming 403 body reader must be cancelled once 2 KiB cap is reached')
+    assert.equal(reads, 2)
+
+    const wafErr = await makeHttpStatusError({ status: 403, headers: new Headers(), text: async () => 'Blocked by corporate abuse policy' })
+    assert.equal(wafErr.code, undefined, 'corporate WAF wording mentioning abuse policy must not be tagged as rate limit')
+    const ghAbuseErr = await makeHttpStatusError({ status: 403, headers: new Headers(), text: async () => 'You have triggered an abuse detection mechanism.' })
+    assert.equal(ghAbuseErr.code, 'ERR_UPDATE_RATE_LIMIT')
+  })
+
+  test('watchReleases falls back to releases.atom + /releases/latest + SHA256SUMS.txt on API 403 rate limit', async (t) => {
+    const hash = 'a'.repeat(64)
+    const atomXml = [
+      '<feed xmlns="http://www.w3.org/2005/Atom">',
+      '<entry><title>v0.5.0-alpha.3</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.3"/><content type="html">&lt;ul&gt;&lt;li&gt;Faster checks&lt;/li&gt;&lt;/ul&gt;</content></entry>',
+      '<entry><title>v0.5.0-alpha.2</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.2"/><content type="html">&lt;p&gt;Older alpha&lt;/p&gt;</content></entry>',
+      '</feed>',
+    ].join('')
+
+    // Alpha: top alpha.3 lacks linux deb (404), skips to alpha.2 which lists the deb in SHA256SUMS.txt.
+    const debUpdates = watchReleases({
+      current: '0.4.15',
+      arch: 'x64',
+      channel: 'alpha',
+      asset: v => `DS-Bot-${v}-linux-amd64.deb`,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) {
+          return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }), text: async () => '{"message":"API rate limit exceeded"}' }
+        }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => atomXml }
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url, json: async () => ({ tag_name: 'v0.4.15' }) }
+        if (url.endsWith('/v0.5.0-alpha.3/SHA256SUMS.txt')) return { ok: false, status: 404, url, text: async () => '' }
+        if (url.endsWith('/v0.5.0-alpha.2/SHA256SUMS.txt')) return { ok: true, status: 200, url, text: async () => `${hash}  DS-Bot-0.5.0-alpha.2-linux-amd64.deb\n` }
+        return { ok: false, status: 404, url }
+      },
+    })
+    t.after(debUpdates.stop)
+    const found = await debUpdates.latest()
+    assert.deepEqual(found, {
+      version: '0.5.0-alpha.2',
+      page: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.2',
+      notes: '• Older alpha',
+    })
+    assert.equal(debUpdates.state().phase, 'available')
+
+    // Stable: API 403 + /releases/latest returns v0.4.15 (same as current) -> reports current without hitting SHA256SUMS.
+    let sumsFetched = 0
+    const stableUpToDate = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => atomXml }
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url, json: async () => ({ tag_name: 'v0.4.15' }) }
+        if (url.endsWith('SHA256SUMS.txt')) { sumsFetched += 1 }
+        return { ok: false, status: 404, url }
+      },
+    })
+    t.after(stableUpToDate.stop)
+    assert.equal(await stableUpToDate.latest(), null)
+    assert.equal(stableUpToDate.state().phase, 'current')
+    assert.equal(sumsFetched, 0)
+
+    // Stable: API 403 + /releases/latest returns v0.4.15 (same as current), while Atom lists a higher stable v0.4.16 -> probes & selects 0.4.16.
+    const higherAtomXml = [
+      '<feed xmlns="http://www.w3.org/2005/Atom">',
+      '<entry><title>v0.4.16</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16"/><content type="html">&lt;p&gt;Higher stable&lt;/p&gt;</content></entry>',
+      '<entry><title>v0.4.15</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.15"/><content type="html">&lt;p&gt;Current&lt;/p&gt;</content></entry>',
+      '</feed>',
+    ].join('')
+    const probedWhenLatestCurrent = []
+    const stableHigherThanInstalledLatest = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => higherAtomXml }
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url, json: async () => ({ tag_name: 'v0.4.15' }) }
+        if (url.endsWith('SHA256SUMS.txt')) {
+          probedWhenLatestCurrent.push(url)
+          return { ok: true, status: 200, url, text: async () => `${hash}  DS-Bot-0.4.16-mac-arm64.zip\n` }
+        }
+        return { ok: false, status: 404, url }
+      },
+    })
+    t.after(stableHigherThanInstalledLatest.stop)
+    const foundHigherFromCurrent = await stableHigherThanInstalledLatest.latest()
+    assert.equal(foundHigherFromCurrent?.version, '0.4.16')
+    assert.deepEqual(probedWhenLatestCurrent, ['https://github.com/Fei-Craft/DS-Bot/releases/download/v0.4.16/SHA256SUMS.txt'])
+
+    // Stable: API 403 + /releases/latest returns eligible v0.4.15 while Atom lists higher v0.4.16 -> probes v0.4.16 before v0.4.15.
+    const probedOrder = []
+    const stableHigherThanOlderLatest = watchReleases({
+      current: '0.4.14',
+      arch: 'arm64',
+      channel: 'stable',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => higherAtomXml }
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url, json: async () => ({ tag_name: 'v0.4.15' }) }
+        if (url.endsWith('SHA256SUMS.txt')) {
+          probedOrder.push(url)
+          return { ok: true, status: 200, url, text: async () => `${hash}  DS-Bot-0.4.16-mac-arm64.zip\n${hash}  DS-Bot-0.4.15-mac-arm64.zip\n` }
+        }
+        return { ok: false, status: 404, url }
+      },
+    })
+    t.after(stableHigherThanOlderLatest.stop)
+    const foundHigherSorted = await stableHigherThanOlderLatest.latest()
+    assert.equal(foundHigherSorted?.version, '0.4.16')
+    assert.deepEqual(probedOrder, ['https://github.com/Fei-Craft/DS-Bot/releases/download/v0.4.16/SHA256SUMS.txt'])
+
+    // Both API 403 (rate limit) and web endpoints fail -> surfaces failedStage:'check' & errorKind:'rate-limit'.
+    const bothFailed = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        return { ok: false, status: 503, url }
+      },
+    })
+    t.after(bothFailed.stop)
+    assert.equal(await bothFailed.latest(), null)
+    assert.deepEqual(bothFailed.state(), {
+      phase: 'failed',
+      failedStage: 'check',
+      errorKind: 'rate-limit',
+      autoUpdate: true,
+      channel: 'alpha',
+    })
+
+    // Stable fails closed when /releases/latest fails and releases.atom only contains alphas.
+    const stableBlind = watchReleases({
+      current: '0.4.14',
+      arch: 'arm64',
+      channel: 'stable',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => atomXml }
+        return { ok: false, status: 503, url }
+      },
+    })
+    t.after(stableBlind.stop)
+    assert.equal(await stableBlind.latest(), null)
+    assert.equal(stableBlind.state().phase, 'failed')
+    assert.equal(stableBlind.state().errorKind, 'rate-limit')
+
+    // Alpha fails closed when Atom returns empty <feed> and /releases/latest fails.
+    const alphaEmptyAtom = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => '<feed xmlns="http://www.w3.org/2005/Atom"></feed>' }
+        return { ok: false, status: 503, url }
+      },
+    })
+    t.after(alphaEmptyAtom.stop)
+    assert.equal(await alphaEmptyAtom.latest(), null)
+    assert.equal(alphaEmptyAtom.state().phase, 'failed')
+    assert.equal(alphaEmptyAtom.state().errorKind, 'rate-limit')
+
+    // Web fallback rejects redirects to non-GitHub HTTPS hosts on Atom/latest/SHA256SUMS.
+    const untrustedWebHost = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url: 'https://evil.example/releases.atom', text: async () => atomXml }
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url: 'https://evil.example/releases/latest', json: async () => ({ tag_name: 'v0.5.0-alpha.3' }) }
+        return { ok: false, status: 404, url }
+      },
+    })
+    t.after(untrustedWebHost.stop)
+    assert.equal(await untrustedWebHost.latest(), null)
+    assert.equal(untrustedWebHost.state().phase, 'failed')
+    assert.equal(untrustedWebHost.state().errorKind, 'rate-limit')
+
+    // Untrusted non-HTTPS redirect on RELEASES_URL fails closed without consulting web fallback.
+    const redirectUrls = []
+    const untrustedRedirect = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      log: quietLog(),
+      fetch: async (url) => {
+        redirectUrls.push(url)
+        return { ok: true, status: 200, url: 'http://mitm.example/releases', json: async () => [] }
+      },
+    })
+    t.after(untrustedRedirect.stop)
+    assert.equal(await untrustedRedirect.latest(), null)
+    assert.equal(untrustedRedirect.state().phase, 'failed')
+    assert.deepEqual(redirectUrls, [RELEASES_URL])
+
+    // Custom non-GitHub feed never falls back to GitHub web endpoints and rejects untrusted redirects.
+    const customUrls = []
+    const customFeed = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      feed: 'https://mirror.example/releases.json',
+      log: quietLog(),
+      fetch: async (url) => {
+        customUrls.push(url)
+        return { ok: false, status: 503, url }
+      },
+    })
+    t.after(customFeed.stop)
+    assert.equal(await customFeed.latest(), null)
+    assert.equal(customFeed.state().phase, 'failed')
+    assert.equal(customFeed.state().errorKind, 'http')
+    assert.deepEqual(customUrls, ['https://mirror.example/releases.json'])
+
+    const customBadRedirect = watchReleases({
+      current: '0.4.15',
+      arch: 'arm64',
+      feed: 'https://mirror.example/releases.json',
+      log: quietLog(),
+      fetch: async () => ({ ok: true, status: 200, url: 'http://mitm.example/releases.json', json: async () => [] }),
+    })
+    t.after(customBadRedirect.stop)
+    assert.equal(await customBadRedirect.latest(), null)
+    assert.equal(customBadRedirect.state().phase, 'failed')
+  })
+
+  test('watchReleases 304 ETag hit on full 100-alpha page falls back to web when secondary /releases/latest API is rate-limited, and fails closed if web also fails', async (t) => {
+    const hash = 'b'.repeat(64)
+    const hundredAlphas = Array.from({ length: 100 }, (_, i) => release(`0.5.0-alpha.${String(100 - i)}`, { prerelease: true }))
+    let phase = 1
+    const updates = watchReleases({
+      current: '0.4.14',
+      arch: 'arm64',
+      channel: 'stable',
+      autoUpdate: false,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url === RELEASES_URL) {
+          if (init?.headers?.['if-none-match'] === 'W/"p1-etag"') {
+            return { ok: false, status: 304, url, headers: new Headers({ etag: 'W/"p1-etag"' }) }
+          }
+          return { ok: true, status: 200, url, headers: new Headers({ etag: 'W/"p1-etag"' }), json: async () => hundredAlphas }
+        }
+        if (url === LATEST_RELEASE_API_URL) {
+          if (phase === 1) return { ok: true, status: 200, url, headers: new Headers(), json: async () => release('0.4.14') }
+          return { ok: false, status: 403, url, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }
+        }
+        if (phase === 2) {
+          if (url === GITHUB_RELEASES_ATOM_URL) return { ok: true, status: 200, url, text: async () => '<feed xmlns="http://www.w3.org/2005/Atom"></feed>' }
+          if (url === GITHUB_LATEST_RELEASE_WEB_URL) return { ok: true, status: 200, url, json: async () => ({ tag_name: 'v0.4.15' }) }
+          if (url.endsWith('/v0.4.15/SHA256SUMS.txt')) return { ok: true, status: 200, url, text: async () => `${hash}  DS-Bot-0.4.15-mac-arm64.zip\n` }
+        }
+        return { ok: false, status: 503, url }
+      },
+    })
+    t.after(updates.stop)
+
+    // Phase 1: warm RELEASES_URL ETag; /releases/latest returns 0.4.14 (no ETag) -> current.
+    updates.check()
+    assert.equal(await updates.latest(), null)
+    assert.equal(updates.state().phase, 'current')
+
+    // Phase 2: RELEASES_URL hits 304, secondary /releases/latest hits 403 rate limit -> web fallback discovers 0.4.15.
+    phase = 2
+    updates.check()
+    const found = await updates.latest()
+    assert.equal(found?.version, '0.4.15')
+    assert.equal(updates.state().phase, 'available')
+
+    // Phase 3: RELEASES_URL hits 304, secondary /releases/latest hits 403 AND web endpoints fail -> fails closed (rate-limit), never current.
+    phase = 3
+    updates.check()
+    assert.equal(await updates.latest(), null)
+    assert.equal(updates.state().phase, 'failed')
+    assert.equal(updates.state().errorKind, 'rate-limit')
+  })
+
+  test('fetchGitHubReleasesPages preserves ERR_UPDATE_RATE_LIMIT on HTTP 403 rate limit', async () => {
+    await assert.rejects(
+      () => fetchGitHubReleasesPages({
+        current: '0.5.0',
+        fetch: async () => ({ ok: false, status: 403, headers: new Headers({ 'x-ratelimit-remaining': '0' }) }),
+      }),
+      (err) => err?.status === 403 && err?.code === 'ERR_UPDATE_RATE_LIMIT' && classifyUpdateError(err) === 'rate-limit',
+    )
+  })
+
+  test('watchUpdates surfaces rollback errorKind on failure', async (t) => {
+    const updater = new FakeUpdater()
+    updater.downloadRollback = async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }) })
+    }
+    const updates = watchUpdates({
+      updater,
+      current: '0.5.0',
+      autoUpdate: false,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+    t.after(updates.stop)
+    updates.rollback('0.4.15')
+    await sleep(10)
+    assert.deepEqual(updates.state(), {
+      phase: 'failed',
+      action: 'rollback',
+      version: '0.4.15',
+      errorKind: 'timeout',
+      autoUpdate: false,
+      channel: 'stable',
+    })
   })
 })

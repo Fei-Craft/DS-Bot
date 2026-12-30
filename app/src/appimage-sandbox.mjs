@@ -7,8 +7,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { composeEntries, loadOptionalPatches } from '@deepseek-ai/dsh-app-boot'
 import { homePatchPath } from '@deepseek-ai/dsh/profile-boot'
-import { dump } from 'js-yaml'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 
 const runner = fileURLToPath(new URL('./appimage-bwrap.sh', import.meta.url))
 
@@ -80,6 +79,6 @@ export function appImageSandboxPatch(
   }
 
   const config = { ...local.config, runnerCommand, runnerFailureSignatures: ['bwrap: '] }
-  writeFileSync(file, dump([{ id: local.id, name: local.name, config }], { schema: entryListSchema }))
+  writeFileSync(file, stringifyEntryYaml([{ id: local.id, name: local.name, config }]), 'utf8')
   return [file]
 }

@@ -62,6 +62,7 @@ function waitWithApprovalPause(run, waitMs, signal, yieldSignal) {
         timer = null
       }
       run.pauseListeners.delete(onPauseState)
+      run.controller.signal.removeEventListener('abort', onStop)
       if (signal) signal.removeEventListener('abort', onAbort)
       if (yieldSignal) yieldSignal.removeEventListener('abort', onYield)
       resolveWait(outcome)
@@ -101,6 +102,9 @@ function waitWithApprovalPause(run, waitMs, signal, yieldSignal) {
     }
 
     const onAbort = () => finish('aborted')
+    const onStop = () => {
+      if (run.disposed) finish('stopped')
+    }
     const onYield = () => {
       if (run.pauseDepth > 0) {
         yieldPending = true
@@ -110,6 +114,7 @@ function waitWithApprovalPause(run, waitMs, signal, yieldSignal) {
     }
 
     run.pauseListeners.add(onPauseState)
+    run.controller.signal.addEventListener('abort', onStop)
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
     if (yieldSignal && !yieldPending) yieldSignal.addEventListener('abort', onYield, { once: true })
     void run.donePromise.then(() => finish('done'))
@@ -132,6 +137,7 @@ export class ScriptRunManager {
     this.onBackgroundComplete = onBackgroundComplete
     this.onNotify = onNotify
     this.runs = new Map()
+    this.disposed = false
   }
 
   runKey(sessionId, toolCallId) {
@@ -205,7 +211,7 @@ export class ScriptRunManager {
   }
 
   snapshotRunning(run, { yieldedBy } = {}) {
-    const blocks = run.ledger ? run.ledger.drainBufferedBlocks() : []
+    const blocks = run.ledger ? run.ledger.drainBufferedBlocks({ running: true }) : []
     const logPath = run.ledger?.hasLog ? run.ledger.logPath : null
     return {
       status: 'running',
@@ -261,6 +267,7 @@ export class ScriptRunManager {
     getProgressStats,
   }) {
     if (typeof executeFn !== 'function') throw new TypeError('startRun requires an executeFn function')
+    if (this.disposed) throw new Error('Script run manager is disposed')
     const key = this.runKey(sessionId, toolCallId)
 
     let resolveDone
@@ -324,7 +331,8 @@ export class ScriptRunManager {
       }
       if (run.activeWaiters === 0 && !run.disposed) {
         try {
-          this.onNotify?.({ sessionId, toolCallId, message })
+          // The text the ledger took: secrets are masked in it, and an object is JSON.
+          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message })
         } catch {
           // Isolate notification callback errors from script execution.
         }
@@ -417,11 +425,8 @@ export class ScriptRunManager {
     let outcome
     try {
       outcome = await waitWithApprovalPause(run, this.foregroundWaitMs, signal, yieldSignal)
-      if (outcome === 'aborted' && run.status === 'running') {
-        await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
-        if (run.status === 'running') {
-          this.finalizeRun(run, { status: 'cancelled' })
-        }
+      if (outcome === 'aborted' || run.disposed) {
+        await this.#awaitCancelled(run)
       } else if (outcome === 'yielded') {
         await startedPromise
       }
@@ -468,6 +473,7 @@ export class ScriptRunManager {
         run.activeWaiters += 1
         try {
           outcome = await waitWithApprovalPause(run, waitMs, signal, yieldSignal)
+          if (run.disposed) await this.#awaitCancelled(run)
         } finally {
           run.activeWaiters = Math.max(0, run.activeWaiters - 1)
         }
@@ -487,10 +493,7 @@ export class ScriptRunManager {
         run.activeWaiters += 1
         try {
           run.controller.abort(new Error('Script cancelled by kill'))
-          await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
-          if (run.status === 'running') {
-            this.finalizeRun(run, { status: 'cancelled' })
-          }
+          await this.#awaitCancelled(run)
         } finally {
           run.activeWaiters = Math.max(0, run.activeWaiters - 1)
         }
@@ -502,6 +505,12 @@ export class ScriptRunManager {
     }
 
     throw new Error(`Unsupported wait_for_script action "${action}"`)
+  }
+
+  // For a run that was told to end: it does not go on in the background, so it is never reported as running.
+  async #awaitCancelled(run) {
+    if (run.status === 'running') await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
+    if (run.status === 'running') this.finalizeRun(run, { status: 'cancelled' })
   }
 
   hasRunning(sessionId) {
@@ -544,6 +553,7 @@ export class ScriptRunManager {
   }
 
   disposeAll() {
+    this.disposed = true
     for (const run of this.runs.values()) {
       run.disposed = true
       run.notifiedBackgroundComplete = true

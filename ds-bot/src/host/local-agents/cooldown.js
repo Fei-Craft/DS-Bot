@@ -1,0 +1,363 @@
+// Per-route, per-model local-agent quota cooldown tracking and recovery.
+//
+// Each Bot stays strictly bound to its configured local-agent account route
+// (e.g. `local-antigravity` or `local-antigravity@work`). When a route hits
+// `LOCAL_AGENT_QUOTA`, this tracker records a per-route/per-model cooldown
+// deadline parsed from CLI error text or quota meters so subsequent requests
+// fail fast with the recovery window instead of repeatedly spawning a
+// rate-limited CLI, and clears cleanly once the cooldown expires or fresh
+// quota/credentials prove the route healthy. It never switches a session to
+// another account.
+import { ENGINES, splitProfileRoute } from './engines.js'
+
+export const DEFAULT_COOLDOWN_MS = 5 * 60_000
+const ESCALATED_COOLDOWN_MS = [5 * 60_000, 15 * 60_000, 30 * 60_000]
+export const MIN_COOLDOWN_MS = 15_000
+export const MAX_COOLDOWN_MS = 7 * 24 * 60 * 60_000
+
+const clampCooldown = ms => Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, Math.round(ms)))
+const MODEL_KEY_SEP = '\u0000'
+const normalizeModel = model => (typeof model === 'string' && model.trim() !== '' ? model.trim() : null)
+const cooldownKey = (route, model) => {
+  const norm = normalizeModel(model)
+  return norm === null ? route : `${route}${MODEL_KEY_SEP}${norm}`
+}
+const routeOfKey = (key) => {
+  const sep = key.indexOf(MODEL_KEY_SEP)
+  return sep === -1 ? key : key.slice(0, sep)
+}
+
+export function baseRouteOf(route) {
+  if (typeof route !== 'string' || route === '') return null
+  const split = splitProfileRoute(route)
+  if (split !== null) return split.baseRoute
+  return Object.hasOwn(ENGINES, route) ? route : null
+}
+
+function parseCompoundDurationMs(text) {
+  // Matches compound reset strings like "Resets in 71h49m38s", "resets in 1d 2h",
+  // "try again in 15 minutes", "retry after 90s", "available in 2h 15m".
+  const trigger = /\b(?:resets?|retry|try again|available|wait|cooldown|limit resets?)\s*(?:in|after)?\s*[:=]?\s*((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])[\s,]*){1,4})/i.exec(text)
+  if (trigger === null) return null
+  const body = trigger[1]
+  const unitRe = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])/gi
+  let totalMs = 0
+  let matched = false
+  for (let m = unitRe.exec(body); m !== null; m = unitRe.exec(body)) {
+    const value = Number(m[1])
+    if (!Number.isFinite(value) || value < 0) continue
+    const unit = m[2].toLowerCase()
+    matched = true
+    if (unit.startsWith('d')) totalMs += value * 24 * 3_600_000
+    else if (unit.startsWith('h')) totalMs += value * 3_600_000
+    else if (unit.startsWith('m')) totalMs += value * 60_000
+    else if (unit.startsWith('s')) totalMs += value * 1_000
+  }
+  return matched && totalMs > 0 ? totalMs : null
+}
+
+function parseIsoResetMs(text, nowMs) {
+  const match = /\b(?:resets?|until|after|at)\s+(?:at\s+)?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))\b/i.exec(text)
+  if (match === null) return null
+  const target = Date.parse(match[1])
+  if (!Number.isFinite(target) || target <= nowMs) return null
+  return target - nowMs
+}
+
+function activeNumericWindows(quotaView) {
+  if (quotaView?.status !== 'ok' || !Array.isArray(quotaView.groups)) return []
+  const windows = []
+  for (const group of quotaView.groups) {
+    for (const win of group?.windows ?? []) {
+      if (win?.disabled === true) continue
+      if (typeof win?.remainingFraction === 'number' && Number.isFinite(win.remainingFraction)) {
+        windows.push(win)
+      }
+    }
+  }
+  return windows
+}
+
+// Extracts the earliest blocking reset time from an already-fetched quota snapshot.
+function quotaResetAfterExhaustionMs(quotaView, nowMs) {
+  const windows = activeNumericWindows(quotaView)
+  let earliest = null
+  for (const win of windows) {
+    if (win.remainingFraction <= 0 && typeof win.resetAt === 'number' && win.resetAt > nowMs) {
+      if (earliest === null || win.resetAt < earliest) earliest = win.resetAt
+    }
+  }
+  return earliest === null ? null : earliest - nowMs
+}
+
+// A route is passively treated as exhausted from cached quota only when every
+// active numeric window is depleted and carries a future reset timestamp, so a
+// single depleted model family on a multi-group account does not falsely block
+// healthy sibling models before an actual quota error occurs.
+function passiveQuotaCooldown(quotaView, nowMs) {
+  if (quotaView?.stale === true) return null
+  const windows = activeNumericWindows(quotaView)
+  if (windows.length === 0) return null
+  let earliestReset = null
+  for (const win of windows) {
+    if (win.remainingFraction > 0) return null
+    if (typeof win.resetAt === 'number' && win.resetAt > nowMs) {
+      if (earliestReset === null || win.resetAt < earliestReset) earliestReset = win.resetAt
+    }
+  }
+  if (earliestReset === null) return null
+  return {
+    exhaustedAt: quotaView.fetchedAt ?? nowMs,
+    cooldownUntil: earliestReset,
+    remainingMs: earliestReset - nowMs,
+    resetsAtKnown: true,
+    reason: 'quota-meter-exhausted',
+    source: 'quota-probe',
+  }
+}
+
+export function quotaViewProvesHealthy(quotaView, sinceMs = 0) {
+  if (quotaView?.status !== 'ok' || quotaView.stale === true) return false
+  if (typeof quotaView.fetchedAt === 'number' && quotaView.fetchedAt <= sinceMs) return false
+  const windows = activeNumericWindows(quotaView)
+  if (windows.length === 0) return false
+  return windows.every(win => win.remainingFraction > 0)
+}
+
+export function parseQuotaCooldownMs(error, { now = Date.now(), quotaView = null, consecutiveExhaustions = 1 } = {}) {
+  const providerAfter = error?.providerRetryAfterMs ?? error?.retryAfterMs
+  if (typeof providerAfter === 'number' && Number.isFinite(providerAfter) && providerAfter > 0) {
+    const cooldownMs = clampCooldown(providerAfter)
+    return { cooldownMs, cooldownUntil: now + cooldownMs, resetsAtKnown: true }
+  }
+  const message = typeof error === 'string' ? error : String(error?.message ?? '')
+  if (message !== '') {
+    const fromDuration = parseCompoundDurationMs(message)
+    if (fromDuration !== null) {
+      const cooldownMs = clampCooldown(fromDuration)
+      return { cooldownMs, cooldownUntil: now + cooldownMs, resetsAtKnown: true }
+    }
+    const fromIso = parseIsoResetMs(message, now)
+    if (fromIso !== null) {
+      const cooldownMs = clampCooldown(fromIso)
+      return { cooldownMs, cooldownUntil: now + cooldownMs, resetsAtKnown: true }
+    }
+  }
+  const fromQuota = quotaResetAfterExhaustionMs(quotaView, now)
+  if (fromQuota !== null) {
+    const cooldownMs = clampCooldown(fromQuota)
+    return { cooldownMs, cooldownUntil: now + cooldownMs, resetsAtKnown: true }
+  }
+  const idx = Math.min(Math.max(0, (Number.isInteger(consecutiveExhaustions) ? consecutiveExhaustions : 1) - 1), ESCALATED_COOLDOWN_MS.length - 1)
+  const cooldownMs = ESCALATED_COOLDOWN_MS[idx]
+  return { cooldownMs, cooldownUntil: now + cooldownMs, resetsAtKnown: false }
+}
+
+export function formatCooldownRemaining(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'now'
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1_000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const totalMinutes = Math.ceil(totalSeconds / 60)
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours < 24) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  const days = Math.floor(hours / 24)
+  const remHours = hours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
+
+export class QuotaCooldownTracker {
+  constructor({ now = Date.now } = {}) {
+    this.now = now
+    this.cooldowns = new Map()            // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
+    this.generations = new Map()          // route or route\0model -> monotonically increasing cooldown generation
+    this.routeAnyGenerations = new Map()  // route -> monotonically increasing counter bumped on any route or model exhaustion
+    this.history = new Map()              // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
+  }
+
+  markExhausted(route, { model, error, quotaView = null, reason } = {}) {
+    if (typeof route !== 'string' || route === '') return null
+    const nowMs = this.now()
+    const normModel = normalizeModel(model)
+    const key = cooldownKey(route, normModel)
+    const prev = this.history.get(key)
+    const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
+    const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
+      now: nowMs,
+      quotaView,
+      consecutiveExhaustions,
+    })
+    const entry = {
+      route,
+      ...(normModel === null ? {} : { model: normModel }),
+      baseRoute: baseRouteOf(route),
+      exhaustedAt: nowMs,
+      cooldownUntil,
+      remainingMs: cooldownMs,
+      resetsAtKnown,
+      consecutiveExhaustions,
+      reason: typeof reason === 'string' && reason.trim() !== ''
+        ? reason.trim()
+        : (typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim().slice(0, 240) : 'quota-exhausted'),
+      source: 'runtime',
+    }
+    this.cooldowns.set(key, entry)
+    this.history.set(key, { lastExhaustedAt: nowMs, consecutiveExhaustions })
+    // Every fresh exhaustion bumps both the specific key's generation and the per-route
+    // aggregate counter so an in-flight request that STARTED before this evidence landed
+    // (modeled or un-modeled) can never erase it.
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
+    this.routeAnyGenerations.set(route, (this.routeAnyGenerations.get(route) ?? 0) + 1)
+    return { ...entry }
+  }
+
+  // The current cooldown generation of a route (or route+model pair). A request that
+  // notes this value when it starts can later tell whether fresher exhaustion evidence
+  // arrived meanwhile: a newer generation means its own success says nothing about the
+  // current cooldown.
+  generationOf(route, { model } = {}) {
+    if (typeof route !== 'string' || route === '') return 0
+    const normModel = normalizeModel(model)
+    if (normModel === null) return this.routeAnyGenerations.get(route) ?? 0
+    const routeGen = this.generations.get(route) ?? 0
+    const modelGen = this.generations.get(cooldownKey(route, normModel)) ?? 0
+    return `${routeGen}:${modelGen}`
+  }
+
+  markHealthy(route, { model, generation } = {}) {
+    if (typeof route !== 'string' || route === '') return
+    const normModel = normalizeModel(model)
+    // Generation-guarded clear: a concurrent request pair on one route/model can finish
+    // out of order — A starts healthy, B hits quota and writes a cooldown, A's long-running
+    // turn ends successfully afterwards. A's success only proves the account served
+    // requests started BEFORE B's evidence landed; it must not wipe B's cooldown.
+    // Reports that pass no generation (live telemetry via observeQuota, admin resets)
+    // always clear — they speak about the present, not about an earlier point in time.
+    if (generation !== undefined && this.generationOf(route, { model: normModel }) !== generation) return
+    if (normModel !== null) {
+      const key = cooldownKey(route, normModel)
+      this.cooldowns.delete(key)
+      this.history.delete(key)
+      // Also clear any un-modeled route-level cooldown proven stale by this healthy
+      // completion (its routeGen was already checked above), while preserving other
+      // sibling models' isolated cooldowns.
+      this.cooldowns.delete(route)
+      this.history.delete(route)
+      return
+    }
+    if (generation !== undefined) {
+      // An un-modeled turn completion only clears the un-modeled route-level entry; it
+      // must never sweep model-scoped cooldowns on sibling models of the same route.
+      this.cooldowns.delete(route)
+      this.history.delete(route)
+      return
+    }
+    for (const key of this.cooldowns.keys()) {
+      if (routeOfKey(key) === route) this.cooldowns.delete(key)
+    }
+    for (const key of this.history.keys()) {
+      if (routeOfKey(key) === route) this.history.delete(key)
+    }
+  }
+
+  // Called when fresh quota telemetry arrives from a live stream or probe.
+  observeQuota(route, quotaView) {
+    if (typeof route !== 'string' || route === '') return false
+    let cleared = false
+    for (const [key, existing] of this.cooldowns.entries()) {
+      if (routeOfKey(key) !== route) continue
+      if (quotaViewProvesHealthy(quotaView, existing.exhaustedAt)) {
+        this.cooldowns.delete(key)
+        this.history.delete(key)
+        cleared = true
+      }
+    }
+    return cleared
+  }
+
+  clear(route) {
+    if (typeof route !== 'string' || route === '') return
+    for (const key of this.cooldowns.keys()) {
+      if (routeOfKey(key) === route) this.cooldowns.delete(key)
+    }
+    for (const key of this.history.keys()) {
+      if (routeOfKey(key) === route) this.history.delete(key)
+    }
+  }
+
+  clearAll() {
+    this.cooldowns.clear()
+    this.history.clear()
+  }
+
+  readActiveCooldown(key, nowMs, prune = true) {
+    const entry = this.cooldowns.get(key)
+    if (entry === undefined) return null
+    if (nowMs >= entry.cooldownUntil) {
+      if (prune) this.cooldowns.delete(key)
+      return null
+    }
+    return {
+      ...entry,
+      remainingMs: Math.max(0, entry.cooldownUntil - nowMs),
+    }
+  }
+
+  cooldownOf(route, { model, quotaView = null, prune = true, includeModelScoped = true } = {}) {
+    if (typeof route !== 'string' || route === '') return null
+    const nowMs = this.now()
+    const routeEntry = this.readActiveCooldown(route, nowMs, prune)
+    const normModel = normalizeModel(model)
+    if (normModel !== null) {
+      const modelEntry = this.readActiveCooldown(cooldownKey(route, normModel), nowMs, prune)
+      if (routeEntry !== null && modelEntry !== null) {
+        return modelEntry.cooldownUntil >= routeEntry.cooldownUntil ? modelEntry : routeEntry
+      }
+      if (routeEntry !== null) return routeEntry
+      if (modelEntry !== null) return modelEntry
+    } else {
+      if (routeEntry !== null) return routeEntry
+      if (includeModelScoped) {
+        let earliest = null
+        for (const key of this.cooldowns.keys()) {
+          if (routeOfKey(key) !== route) continue
+          const active = this.readActiveCooldown(key, nowMs, prune)
+          if (active === null) continue
+          if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
+        }
+        if (earliest !== null) return earliest
+      }
+    }
+    const passive = passiveQuotaCooldown(quotaView, nowMs)
+    return passive === null ? null : { route, baseRoute: baseRouteOf(route), ...passive }
+  }
+
+  isCoolingDown(route, options) {
+    return this.cooldownOf(route, options) !== null
+  }
+
+  statusOf(route, { model, quotaView = null, prune = true, includeModelScoped = true } = {}) {
+    const active = this.cooldownOf(route, { model, quotaView, prune, includeModelScoped })
+    if (active === null) return null
+    return {
+      coolingDown: true,
+      exhaustedAt: active.exhaustedAt,
+      cooldownUntil: active.cooldownUntil,
+      remainingMs: active.remainingMs,
+      remainingLabel: formatCooldownRemaining(active.remainingMs),
+      resetsAtKnown: active.resetsAtKnown === true,
+      source: active.source ?? 'runtime',
+    }
+  }
+
+  formatExhaustedMessage({ accountName, resetAt = null, lastMessage = '' } = {}) {
+    const nowMs = this.now()
+    const name = typeof accountName === 'string' && accountName.trim() !== '' ? accountName.trim() : 'The local agent'
+    const resetPart = typeof resetAt === 'number' && resetAt > nowMs
+      ? `; cooldown ends in ${formatCooldownRemaining(resetAt - nowMs)}`
+      : ''
+    const detail = typeof lastMessage === 'string' && lastMessage.trim() !== '' ? ` (${lastMessage.trim()})` : ''
+    return `${name} is out of quota${resetPart}.${detail}`
+  }
+}
