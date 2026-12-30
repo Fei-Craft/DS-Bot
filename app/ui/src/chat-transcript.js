@@ -11,8 +11,9 @@ import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
+import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
-import { hasUserInputTurn, hasVisibleAssistantReply, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, hasVisibleAssistantReply, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { useTailEase } from './use-tail-ease.js'
@@ -277,12 +278,6 @@ function isAnchorVisibleInViewport(node, anchor, checkSavedOffset = false) {
   return true
 }
 
-const EMPTY_OBJ = {}
-const EMPTY_WORK = { bots: {}, approvals: [] }
-const EMPTY_SESSIONS = { ids: [], byId: {} }
-const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
-const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
-const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const MemoChatRows = memo(ChatRows)
 
 function watchMessageCenter(node, row, onStop) {
@@ -757,9 +752,11 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         const initial = !hasLoaded.current
         hasLoaded.current = true
         const freshUsers = []
-        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox] : pageItems) {
+        // Inbox rows are not in the conversation yet: a sent message keeps its row until it is.
+        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox.map(row => ({ ...row, fromQueue: true }))] : pageItems) {
           if (item.kind !== 'user') continue
-          const key = userItemKey(item)
+          // Seen in the inbox is not seen in the conversation.
+          const key = `${item.fromQueue ? 'inbox:' : ''}${userItemKey(item)}`
           const alreadySeen = knownUserIds.current.has(key)
           const newlyDurable = item.durable === true && !knownDurableUserIds.current.has(key)
           if (alreadySeen && !newlyDurable) continue
@@ -903,21 +900,6 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   return { view, load, refreshing }
 }
 
-const PendingUserRows = memo(function PendingUserRows({ items, sessionId, classic = false, reconnecting = false }) {
-  if (!items || items.length === 0) return null
-  const meta = h('div', { className: 'dsb-pending-meta', 'data-reconnecting': reconnecting || undefined },
-    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
-    h('span', null, reconnecting ? t('Waiting to confirm…') : t('Sending…')))
-  const rowCls = classic ? 'dsb-dsh-user' : 'bt-umsg'
-  const stackCls = classic ? 'dsb-dsh-user-stack' : 'bt-ustack'
-  const bodyCls = classic ? 'dsb-dsh-user-bubble' : 'bt-ubody'
-  return h('div', { className: 'dsb-pending' }, items.map((entry, index) => h('div', { key: `${entry.time}:${index}`, className: rowCls },
-    h('div', { className: stackCls },
-      entry.attachments?.length ? h(UserAttachments, { attachments: entry.attachments, sessionId }) : null,
-      entry.text !== '' ? h('div', { className: bodyCls }, h(UserMessageText, { text: entry.text, interactive: false })) : null,
-      meta))))
-})
-
 const NON_RETRYABLE_CLASSIC_CODES = new Set([
   'INPUT_CONTENT_BLOCKED',
   'CONTENT_POLICY',
@@ -977,7 +959,7 @@ export const Transcript = memo(function Transcript({
   name,
   readOnly,
   pending,
-  transcriptPending,
+  transcriptPending = EMPTY_PENDING_INBOX,
   tail = null,
   scrollerRef,
   transcriptRef,
@@ -1525,21 +1507,23 @@ export const Transcript = memo(function Transcript({
   }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
   const restorePositionRef = useRef(restorePosition)
   restorePositionRef.current = restorePosition
+  // Only a message newly sent from this window moves the view; the rest of `pending` changes quietly.
+  const lastSent = pending?.findLast(entry => !entry.adopted)?.time ?? 0
   useLayoutEffect(() => {
     const prev = tailActivityRef.current
-    const sessionOrSendChanged = prev !== null && (
+    const newlySent = prev !== null && lastSent > prev.lastSent
+    const sessionOrSendChanged = newlySent || (prev !== null && (
       prev.activeSessionId !== activeSessionId
       || prev.viewedSessionId !== viewedSessionId
-      || (prev.pending !== pending && (pending?.length ?? 0) > 0)
-    )
-    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) clearPendingRestore({ syncViewport: false })
+    ))
+    if (newlySent) clearPendingRestore({ syncViewport: false })
     const disclosureActive = Date.now() < localDisclosureUntilRef.current
     const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
       prev.contentRevision !== contentRevision
       || (!prev.running && running)
       || (prev.question !== question && Boolean(question))
     ))
-    tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, pending, running, question }
+    tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, lastSent, running, question }
     if (tailActivityChanged) {
       localInteractUntilRef.current = 0
       compactRevealRef.current = null
@@ -1925,89 +1909,54 @@ export const Transcript = memo(function Transcript({
       dmAssistantMetaCacheRef.current = null
       return { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
     }
+    const step = (acc, ev, eventIndex) => {
+      if (typeof ev?.seq === 'number' && ev.seq > acc.maxEventSeq) acc.maxEventSeq = ev.seq
+      if (ev?.type !== 'assistant/message') return
+      if (typeof ev.seq === 'number' && ev.seq > acc.allMaxSeq) acc.allMaxSeq = ev.seq
+      if (hasVisibleAssistantReply(ev, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex })) {
+        acc.count += 1
+        if (typeof ev.seq === 'number' && ev.seq > acc.maxSeq) acc.maxSeq = ev.seq
+      }
+    }
     const prev = dmAssistantMetaCacheRef.current
-    if (
-      prev
+    const canAppend = prev
       && prev.sessionId === dmDisplaySessionId
       && prev.rosterScope === dmRosterScope
       && prev.classic === classic
       && events.length === prev.events.length + 1
       && (prev.events.length === 0 || (events[0] === prev.events[0] && events[prev.events.length - 1] === prev.events[prev.events.length - 1]))
-    ) {
-      const lastIndex = events.length - 1
-      const lastEv = events[lastIndex]
-      if (lastEv?.type !== 'user/message') {
-        let count = prev.count
-        let maxSeq = prev.maxSeq
-        let allMaxSeq = prev.allMaxSeq
-        let maxEventSeq = prev.maxEventSeq
-        if (typeof lastEv?.seq === 'number' && lastEv.seq > maxEventSeq) maxEventSeq = lastEv.seq
-        if (lastEv?.type === 'assistant/message') {
-          if (typeof lastEv.seq === 'number' && lastEv.seq > allMaxSeq) allMaxSeq = lastEv.seq
-          if (hasVisibleAssistantReply(lastEv, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex: lastIndex })) {
-            count += 1
-            if (typeof lastEv.seq === 'number' && lastEv.seq > maxSeq) maxSeq = lastEv.seq
-          }
-        }
-        dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq, maxEventSeq }
-        return { count, maxSeq, allMaxSeq, maxEventSeq }
-      }
-    }
-    let count = 0
-    let maxSeq = -1
-    let allMaxSeq = -1
-    let maxEventSeq = -1
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i]
-      if (typeof ev?.seq === 'number' && ev.seq > maxEventSeq) maxEventSeq = ev.seq
-      if (ev?.type !== 'assistant/message') continue
-      if (typeof ev.seq === 'number' && ev.seq > allMaxSeq) allMaxSeq = ev.seq
-      if (hasVisibleAssistantReply(ev, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex: i })) {
-        count += 1
-        if (typeof ev.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq
-      }
-    }
-    dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq, maxEventSeq }
-    return { count, maxSeq, allMaxSeq, maxEventSeq }
+      && events[events.length - 1]?.type !== 'user/message'
+    const acc = canAppend
+      ? { count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq, maxEventSeq: prev.maxEventSeq }
+      : { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
+    if (canAppend) step(acc, events[events.length - 1], events.length - 1)
+    else for (let i = 0; i < events.length; i += 1) step(acc, events[i], i)
+    dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, ...acc }
+    return acc
   }, [isRoom, dmChat.log?.events, dmRosterScope, dmDisplaySessionId, isClassic])
-  const dmReplyRef = useRef({
-    sessionId: viewedSessionId,
-    synced: dmMatches && !dmChat.loading,
-    paging: dmMatches ? Boolean(dmChat.paging) : false,
-    writing: dmMatches ? dmWriting : false,
-    turn: dmMatches ? dmWritingTurn : null,
-    step: dmMatches ? dmWritingStep : null,
-    startedAfterSeq: dmMatches ? dmWritingStartedAfterSeq : null,
-    count: dmMatches ? dmAssistantMeta.count : 0,
-    maxSeq: dmMatches ? dmAssistantMeta.maxSeq : -1,
-    allMaxSeq: dmMatches ? dmAssistantMeta.allMaxSeq : -1,
-    maxEventSeq: dmMatches ? dmAssistantMeta.maxEventSeq : -1,
-    pending: null,
+  const makeDmReply = (sid = null, extra = null) => ({
+    sessionId: sid, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null,
+    count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null, ...extra,
   })
+  const dmReplyRef = useRef(makeDmReply(viewedSessionId, dmMatches ? {
+    synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting,
+    turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
+  } : null))
   useEffect(() => {
-    if (isRoom) {
-      dmReplyRef.current = { sessionId: null, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
-      return
-    }
+    if (isRoom) { dmReplyRef.current = makeDmReply(); return }
     const prev = dmReplyRef.current
     const { count, maxSeq, allMaxSeq, maxEventSeq } = dmAssistantMeta
+    const liveSnap = {
+      synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting,
+      turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq,
+    }
     if (prev.sessionId !== viewedSessionId) {
       setReplyAnnouncement('')
-      if (!dmMatches) {
-        dmReplyRef.current = { sessionId: viewedSessionId, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
-        return
-      }
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
+      dmReplyRef.current = makeDmReply(viewedSessionId, dmMatches ? liveSnap : null)
       return
     }
-    if (!dmMatches) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
-      return
-    }
-    if (!prev.synced) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
-      return
-    }
+    if (!dmMatches) { dmReplyRef.current = makeDmReply(viewedSessionId); return }
+    if (!prev.synced) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
     let pending = dmChat.terminalError ? null : prev.pending
     let baseCount = prev.count
     let baseSeq = prev.maxSeq
@@ -2018,17 +1967,12 @@ export const Transcript = memo(function Transcript({
     // historical replies finishing a loadEarlier transition must seed the baseline without
     // firing a false "New reply" announcement.
     const exitingEmptyBaselinePaging = prev.paging && !dmChat.paging && prevBaselineSeq < 0
-    const hasUnannouncedNonStreaming = !exitingEmptyBaselinePaging
-      && maxSeq >= 0
-      && maxSeq > prevBaselineSeq
+    const hasUnannouncedNonStreaming = !exitingEmptyBaselinePaging && maxSeq >= 0 && maxSeq > prevBaselineSeq
     if (dmWriting) {
       if (!prev.writing) {
         setReplyAnnouncement('')
         if (!dmChat.loading && !dmChat.paging && !hasUnannouncedNonStreaming) {
-          baseCount = count
-          baseSeq = maxSeq
-          baseAllSeq = allMaxSeq
-          baseEventSeq = maxEventSeq
+          baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq
         }
         pending = null
       }
@@ -2044,9 +1988,7 @@ export const Transcript = memo(function Transcript({
             if (ev.data?.turn !== pending.turn) return false
             if (typeof ev.data?.step === 'number') return ev.data.step >= pending.step
           }
-          if (typeof pending.startedAfterSeq === 'number' && typeof ev.seq === 'number') {
-            return ev.seq > pending.startedAfterSeq
-          }
+          if (typeof pending.startedAfterSeq === 'number' && typeof ev.seq === 'number') return ev.seq > pending.startedAfterSeq
           if (typeof ev.seq === 'number') {
             const floorSeq = pending.allMaxSeq >= 0 ? pending.allMaxSeq : pending.maxSeq
             if (floorSeq >= 0) return ev.seq > floorSeq
@@ -2064,71 +2006,37 @@ export const Transcript = memo(function Transcript({
           if (isVisibleDmReply(ev, i)) { hasVisibleMatch = true; break }
         }
         const hasReply = hasVisibleMatch
-          || (pending.turn === null && pending.step === null && maxSeq > pending.maxSeq)
-          || (pending.turn === null && pending.step === null && maxSeq < 0 && !dmChat.paging && count > pending.count)
+          || (pending.turn === null && pending.step === null && (maxSeq > pending.maxSeq || (maxSeq < 0 && !dmChat.paging && count > pending.count)))
         if (hasReply) {
           announceReply(bot?.name)
           pending = null
           announced = true
-        } else if (matchedCount > 0) {
-          // Settle pending once this step's assistant/message has landed even when hidden
-          // (tool-call, [PASS], or Bot-triggered silent filler), so later same-turn context
-          // changes (such as a human interjection clearing botTurns) cannot retroactively
-          // announce the already-settled silent step.
-          pending = null
-        } else if (pending.turn !== null && events.some(ev =>
+        } else if (matchedCount > 0 || (pending.turn !== null && events.some(ev =>
           ((ev?.type === 'turn/end' || ev?.type === 'turn/error') && ev.data?.turn === pending.turn)
           || (typeof ev?.data?.turn === 'number' && ev.data.turn > pending.turn)
-        )) {
-          // Settle pending when the streaming turn ends/errors without committing an
-          // assistant/message or a newer turn has already arrived, so subsequent
-          // non-streaming replies are not permanently silenced.
+        ))) {
           pending = null
         }
       }
-      if (
-        !announced
-        && !pending
-        && !dmChat.loading
-        && !dmChat.paging
-        && !dmChat.terminalError
-        && hasUnannouncedNonStreaming
-      ) {
+      if (!announced && !pending && !dmChat.loading && !dmChat.paging && !dmChat.terminalError && hasUnannouncedNonStreaming) {
         announceReply(bot?.name)
       }
       if (!pending && (announced || (!dmChat.loading && !dmChat.paging))) {
-        baseCount = count
-        baseSeq = maxSeq
-        baseAllSeq = allMaxSeq
-        baseEventSeq = maxEventSeq
+        baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq
       }
     }
-    dmReplyRef.current = {
-      sessionId: viewedSessionId,
-      synced: true,
-      paging: Boolean(dmChat.paging),
-      writing: dmWriting,
+    dmReplyRef.current = makeDmReply(viewedSessionId, {
+      synced: true, paging: Boolean(dmChat.paging), writing: dmWriting,
       turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
       step: dmWriting ? (dmWritingStep ?? prev.step) : null,
       startedAfterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.startedAfterSeq) : null,
-      count: baseCount,
-      maxSeq: baseSeq,
-      allMaxSeq: baseAllSeq,
-      maxEventSeq: baseEventSeq,
-      pending,
-    }
+      count: baseCount, maxSeq: baseSeq, allMaxSeq: baseAllSeq, maxEventSeq: baseEventSeq, pending,
+    })
   }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
 
-  const ROOM_SEEN_LIMIT = 400
   const freshRoomReplyState = (roomId = null) => ({
-    roomId,
-    seeded: false,
-    seen: new Set(),
-    seenSessions: new Set(),
-    maxPartIndex: -1,
-    maxTime: -Infinity,
-    maxSeqBySession: new Map(),
-    earlierEpoch: 0,
+    roomId, seeded: false, seen: new Set(), seenSessions: new Set(),
+    maxPartIndex: -1, maxTime: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0,
   })
   const roomReplyRef = useRef(freshRoomReplyState())
   useEffect(() => {
@@ -2143,33 +2051,26 @@ export const Transcript = memo(function Transcript({
     const keyOf = item => `${item.kind ?? ''}:${item.sessionId ?? ''}:${item.id ?? item.seq ?? ''}:${item.time ?? ''}`
     const timeOf = (item) => {
       if (typeof item?.time === 'number' && Number.isFinite(item.time)) return item.time
-      if (typeof item?.time === 'string' && item.time) {
-        const parsed = Date.parse(item.time)
-        if (Number.isFinite(parsed)) return parsed
-      }
-      return null
+      const parsed = typeof item?.time === 'string' && item.time ? Date.parse(item.time) : NaN
+      return Number.isFinite(parsed) ? parsed : null
     }
     const seqOf = (item) => {
       if (typeof item?.seq === 'number' && Number.isFinite(item.seq)) return item.seq
-      if (typeof item?.id === 'string' && /^\d+$/.test(item.id)) {
-        const parsed = Number.parseInt(item.id, 10)
-        if (Number.isSafeInteger(parsed)) return parsed
-      }
-      return null
+      const parsed = typeof item?.id === 'string' && /^\d+$/.test(item.id) ? Number.parseInt(item.id, 10) : NaN
+      return Number.isSafeInteger(parsed) ? parsed : null
     }
     const ownParts = Array.isArray(room?.ownParts) ? room.ownParts : []
     const currentRoomSessionId = room?.sessionId ?? null
     const partIndexOf = (sid) => {
       if (!sid) return -1
       const idx = ownParts.indexOf(sid)
-      if (idx >= 0) return idx
-      if (currentRoomSessionId && sid === currentRoomSessionId) return ownParts.length
-      return -1
+      return idx >= 0 ? idx : (currentRoomSessionId && sid === currentRoomSessionId ? ownParts.length : -1)
     }
-    const recordSeen = (state, item) => {
+    const state = roomReplyRef.current
+    const recordSeen = (item) => {
       if (!item) return
       const key = keyOf(item)
-      if (state.seen.has(key)) state.seen.delete(key)
+      state.seen.delete(key)
       state.seen.add(key)
       const ts = timeOf(item)
       if (ts !== null && ts > state.maxTime) state.maxTime = ts
@@ -2180,25 +2081,19 @@ export const Transcript = memo(function Transcript({
         if (partIdx > state.maxPartIndex) state.maxPartIndex = partIdx
       }
       const seq = seqOf(item)
-      if (seq !== null) {
-        const prevSeq = state.maxSeqBySession.get(sid) ?? -Infinity
-        if (seq > prevSeq) state.maxSeqBySession.set(sid, seq)
-      }
+      if (seq !== null && seq > (state.maxSeqBySession.get(sid) ?? -Infinity)) state.maxSeqBySession.set(sid, seq)
     }
-    const pruneSeen = (state, windowSize) => {
-      const limit = Math.max(ROOM_SEEN_LIMIT, windowSize * 2)
-      if (state.seen.size <= limit) return
-      let excess = state.seen.size - limit
+    const pruneSeen = () => {
+      let excess = state.seen.size - Math.max(400, items.length * 2)
       for (const oldKey of state.seen) {
+        if (excess-- <= 0) break
         state.seen.delete(oldKey)
-        if (--excess <= 0) break
       }
     }
-    const state = roomReplyRef.current
     const currentEarlierEpoch = roomChat.view.earlierEpoch ?? 0
     if (!state.seeded) {
-      for (const item of items) recordSeen(state, item)
-      pruneSeen(state, items.length)
+      for (const item of items) recordSeen(item)
+      pruneSeen()
       state.earlierEpoch = currentEarlierEpoch
       state.seeded = true
       return
@@ -2211,13 +2106,11 @@ export const Transcript = memo(function Transcript({
       const prevSeq = state.maxSeqBySession.get(sid)
       if (seq !== null && prevSeq !== undefined) return seq > prevSeq
       const ts = timeOf(item)
-      if (ts !== null && state.maxTime > -Infinity) {
-        if (ts > state.maxTime) return true
-        if (ts === state.maxTime && !hadEarlierLoad && sid && !state.seenSessions.has(sid)) {
-          const partIdx = partIndexOf(sid)
-          return partIdx < 0 || state.maxPartIndex < 0 || partIdx > state.maxPartIndex
-        }
-        return false
+      if (ts === null || state.maxTime === -Infinity) return false
+      if (ts > state.maxTime) return true
+      if (ts === state.maxTime && !hadEarlierLoad && sid && !state.seenSessions.has(sid)) {
+        const partIdx = partIndexOf(sid)
+        return partIdx < 0 || state.maxPartIndex < 0 || partIdx > state.maxPartIndex
       }
       return false
     }
@@ -2232,19 +2125,11 @@ export const Transcript = memo(function Transcript({
         : items.filter(item => item && isStrictlyNewer(item))
     const appended = candidateItems.filter(item => item?.kind === 'post')
     if (appended.length > 0) {
-      const senders = []
-      const seenSenders = new Set()
-      for (const post of appended) {
-        const sender = post.name || roster?.byId?.[post.botId]?.name || name || t('a Bot')
-        if (!seenSenders.has(sender)) {
-          seenSenders.add(sender)
-          senders.push(sender)
-        }
-      }
+      const senders = [...new Set(appended.map(post => post.name || roster?.byId?.[post.botId]?.name || name || t('a Bot')))]
       announceReply(senders.join(', '))
     }
-    for (const item of items) recordSeen(state, item)
-    pruneSeen(state, items.length)
+    for (const item of items) recordSeen(item)
+    pruneSeen()
   }, [isRoom, room?.id, room?.ownParts, room?.sessionId, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roomChat.view.earlierEpoch, roster, name])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
@@ -2736,7 +2621,7 @@ export const Transcript = memo(function Transcript({
       ...(Array.isArray(row.fileRefs) ? row.fileRefs.map(ref => ({ type: 'file', attachment: ref })) : []),
     ]
     if (blocks.length === 0) return null
-    return h(UserAttachments, { attachments: blocks, sessionId: row.sessionId ?? activeSessionId })
+    return h(UserAttachments, { attachments: blocks, sessionId: row.sessionId ?? activeSessionId, sending: row.text === '' ? row.sending : undefined, sentKey: row.requestId })
   }, [activeSessionId])
 
   const scopeRoomTarget = (target, extra) => (typeof target === 'string'
@@ -2835,8 +2720,9 @@ export const Transcript = memo(function Transcript({
   }, [isRoom, deferRoomHead, roomHydrated, rawRoomMounted, room?.id, roomMounted, roomTotal])
   const visibleRoomItems = useMemo(() => {
     const base = deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items
-    const pendingInbox = roomChat.view.pendingInbox
-    if (!Array.isArray(pendingInbox) || pendingInbox.length === 0) return base
+    const pendingInbox = roomChat.view.pendingInbox ?? []
+    const sends = isRoom ? transcriptPending : []
+    if (pendingInbox.length === 0 && sends.length === 0) return base
     const committedRids = new Set()
     for (const item of roomChat.view.items) {
       if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
@@ -2848,8 +2734,26 @@ export const Transcript = memo(function Transcript({
       && item.requestId.trim() !== ''
       && committedRids.has(item.requestId.trim())
     ))
+    for (const item of tail) if (item?.requestId) committedRids.add(item.requestId)
+    // Sent messages the room does not have yet take the same row they will keep.
+    for (const entry of sends) {
+      const requestId = sendIdOf(entry)
+      if (committedRids.has(requestId)) continue
+      const refs = type => (entry.attachments ?? []).filter(block => block.type === type).map(block => block.attachment)
+      tail.push({
+        id: `send:${requestId}`,
+        kind: 'user',
+        sessionId,
+        text: entry.text,
+        time: entry.time,
+        requestId,
+        imageRefs: refs('image'),
+        fileRefs: refs('file'),
+        ...(entry.settled || entry.seen ? {} : { sending: feedDisconnected ? 'waiting' : 'sending' }),
+      })
+    }
     return tail.length > 0 ? [...base, ...tail] : base
-  }, [deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted])
+  }, [isRoom, deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted, transcriptPending, feedDisconnected, sessionId])
 
   return h(Fragment, null,
     viewingSubagent ? h(SubagentLineageBar, {
@@ -2933,8 +2837,9 @@ export const Transcript = memo(function Transcript({
               earlierRestoreRef: earlierCtrlRef,
               onEarlierState,
               registry,
+              pendingSends: subagentReadOnly ? undefined : transcriptPending,
+              reconnecting: feedDisconnected,
             }),
-          !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null),
