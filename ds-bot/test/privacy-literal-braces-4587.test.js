@@ -149,7 +149,7 @@ test('MF1: nested brace ranges stay glob-matched while benign ranges outside hom
   await assert.doesNotReject(run('bash', 'echo {1..3}', outside))
 })
 
-test('P0: quoted closing brace inside comma expansion cat ../{\'\',s}ecrets.json is blocked', async (t) => {
+test("P0: quoted closing brace inside comma expansion cat ../{'}',s}ecrets.json is blocked", async (t) => {
   const { H, run } = makeGuard(t)
   const team = join(H, 'team')
   mkdirSync(team, { recursive: true })
@@ -185,4 +185,10 @@ test('P0: quoted brace comma expansion targeting secret-refs subpath is blocked'
 test('P0: quoted brace comma expansion hiding mcp.json stem is blocked', async (t) => {
   const { H, run } = makeGuard(t)
   await assert.rejects(run('bash', "cat mc{'}',p}.json", H), REFUSED_RE)
+})
+
+test('large non-matching brace-comma token stays literal and allowed', async (t) => {
+  const { outside, run } = makeGuard(t)
+  const s = '}' + '{,'.repeat(2047)
+  await assert.doesNotReject(run('bash', 'echo ' + s, outside))
 })
