@@ -43,6 +43,7 @@ interface RenderRuntime {
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
   cloudSession: { issuer?: string; token?: string; user?: { id: string } | null } | null
   cloudAuthListeners: Set<() => void>
+  dshAuthListeners: Set<() => void>
   storage: Map<string, string>
   useRef: (initial: unknown) => { current: unknown }
   useMemo: (fn: () => unknown, deps?: unknown[]) => unknown
@@ -80,6 +81,7 @@ function createRuntime(useTeamLinkImpl: RenderRuntime['useTeamLink']): RenderRun
     pendingEffects: [],
     cloudSession: { token: 'ok' },
     cloudAuthListeners: new Set(),
+    dshAuthListeners: new Set(),
     storage: new Map(),
     useRef(initial) {
       const idx = runtime.index++
@@ -177,6 +179,7 @@ before(async () => {
         '../storage',
         './link.ts',
         './cloud-auth.ts',
+        './dsh-auth.ts',
         './notice-cursor-store.ts',
         './notification-bridge.ts',
         './notifications.ts',
@@ -261,6 +264,18 @@ before(async () => {
             export const onCloudAuthChange = (fn) => {
               globalThis.__teamCtxTest.cloudAuthListeners.add(fn)
               return () => { globalThis.__teamCtxTest.cloudAuthListeners.delete(fn) }
+            }
+          `,
+        }
+      }
+      if (url === 'mock:./dsh-auth.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const onDshAuthChange = (fn) => {
+              globalThis.__teamCtxTest.dshAuthListeners.add(fn)
+              return () => { globalThis.__teamCtxTest.dshAuthListeners.delete(fn) }
             }
           `,
         }
@@ -1223,5 +1238,93 @@ test('TeamProvider passive cloud-auth expiry gates self-hosted wss:// aborts on 
   clearPendingHostAborts()
   clearAllChatDrafts()
   clearAllDraftText()
+})
+
+test('TeamProvider DSH auth changes do not mark cloud account unknown or wipe drafts on first cloud sign-in', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const dshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: '00000000-0000-8000-8000-000000000001',
+    hostKey: 'k-dsh',
+    name: 'DSH Mac',
+  }
+  const chatLan = 'host-lan:bot:chief'
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = null
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: dshHost, identity, children: null })
+  commitEffects(runtime)
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  // Verify subscribeCloudAuth distinguishes cloud vs DSH notifications.
+  const sources: Array<string | undefined> = []
+  const unsubAuth = latestHooks?.subscribeCloudAuth?.((source) => {
+    sources.push(source)
+  })
+  for (const fn of runtime.dshAuthListeners) fn()
+  for (const fn of runtime.cloudAuthListeners) fn()
+  unsubAuth?.()
+  assert.deepEqual(sources, ['dsh', 'cloud'])
+
+  // Seed unrelated LAN drafts + a queued pending abort on the DSH host.
+  draftsForChat(chatLan).set('question:s1:q1/custom', 'lan card draft')
+  keepDraftText(chatLan, 'lan text draft')
+  await abortHostStagedAttachment(dshHost.hostDeviceId, { id: 'queued-dsh-pending' })
+  assert.equal(pendingHostAbortCount(dshHost.hostDeviceId), 1)
+
+  let clearOutbox = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutbox += 1 })
+  try {
+    // DSH sign-in/sign-out fires while no cloud session exists: must flush pending aborts
+    // when rawCall is present, but must NOT persist '__unknown__' or poison cloud account state.
+    const abortCalls: Array<{ id?: string }> = []
+    await latestHooks?.onBeforeClose?.(dshHost.hostDeviceId, async (endpoint, payload) => {
+      if (endpoint === 'stage-upload-abort') abortCalls.push(payload as { id?: string })
+      return {}
+    }, 'cloud-auth', { usesCloudAuth: false, authSource: 'dsh' })
+    assert.deepEqual(abortCalls.map(c => c.id), ['queued-dsh-pending'])
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
+
+    // Subsequent first-ever cloud account sign-in must NOT wipe drafts or outbox.
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'first-cloud-user' } }
+    await latestHooks?.onBeforeClose?.(dshHost.hostDeviceId, undefined, 'cloud-auth', { authSource: 'cloud' })
+    assert.equal(clearOutbox, 0, 'first cloud sign-in after DSH auth change must preserve outbox')
+    assert.equal(draftTextOf(chatLan), 'lan text draft', 'first cloud sign-in after DSH auth change must preserve LAN text drafts')
+    assert.equal(hasChatDrafts(chatLan), true, 'first cloud sign-in after DSH auth change must preserve LAN card drafts')
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|first-cloud-user')
+  } finally {
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
 })
 

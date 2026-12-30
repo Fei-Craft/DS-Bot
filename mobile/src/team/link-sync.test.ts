@@ -2731,3 +2731,53 @@ test('useTeamLink forwards linkUsesCloudAuth status to onBeforeClose on cloud-au
     { hostId: 'host-self', hasRawCall: true, reason: 'cloud-auth', usesCloudAuth: true },
   ])
 })
+
+test('useTeamLink forwards authSource to onBeforeClose and upgrades dsh to cloud when both fire while connecting', async (t) => {
+  const host = { server: 'https://dsh.r2049.cn', hostDeviceId: 'host-dsh', hostKey: 'kd', name: 'DSH Host' }
+  let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+  let resolveFirstOpen: (() => void) | undefined
+  const received: Array<{ reason: string; authSource?: string }> = []
+  let openCount = 0
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      openCount += 1
+      if (openCount === 1) {
+        await new Promise<void>(resolve => { resolveFirstOpen = resolve })
+      }
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+        authListener = listener
+        return () => { authListener = undefined }
+      },
+      onBeforeClose(_hostId: string, _rawCall: unknown, reason: string, info?: { usesCloudAuth?: boolean; authSource?: string }) {
+        received.push({ reason, authSource: info?.authSource })
+      },
+    },
+  })
+  t.after(() => h.cleanup())
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(authListener, 'auth listener should be registered')
+
+  // While connecting (first openLink in flight), DSH fires first and cloud fires second:
+  // reconnectAfterConnect must preserve 'cloud' rather than downgrading to 'dsh'.
+  authListener('dsh')
+  authListener('cloud')
+  resolveFirstOpen?.()
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // Once connected, a standalone 'dsh' event must forward authSource: 'dsh'.
+  authListener('dsh')
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.deepEqual(received, [
+    { reason: 'cloud-auth', authSource: 'cloud' },
+    { reason: 'cloud-auth', authSource: 'dsh' },
+  ])
+})

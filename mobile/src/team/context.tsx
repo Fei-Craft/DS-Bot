@@ -129,8 +129,8 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
   const hooks = useMemo<TeamLinkHooks>(() => ({
     keepAliveInBackground: () => Platform.OS === 'web' || keepAliveBg.current,
     subscribeCloudAuth: (listener) => {
-      const offCloud = onCloudAuthChange(listener)
-      const offDsh = onDshAuthChange(listener)
+      const offCloud = onCloudAuthChange(() => listener('cloud'))
+      const offDsh = onDshAuthChange(() => listener('dsh'))
       return () => { offCloud(); offDsh() }
     },
     onDialState: (dialing) => {
@@ -152,6 +152,10 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setHostAbortCall(hostId, undefined)
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
+        if (info?.authSource === 'dsh') {
+          if (rawCall !== undefined) return flushPendingHostAborts(hostId, rawCall)
+          return
+        }
         return hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
           if (session === null) {
             // Passive cloud-auth expiry: record that expiry occurred while keeping any

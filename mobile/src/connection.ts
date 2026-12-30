@@ -278,12 +278,16 @@ function isLocalRelayHost(hostname: string): boolean {
 }
 
 const clientCloudAuth = new WeakMap<RpcClient, boolean>()
-const hostCloudAuth = new Map<string, { server: string; usesCloudAuth: boolean }>()
+const hostCloudAuth = new Map<string, boolean>()
+
+function hostCloudAuthKey(hostDeviceId: string, server: string): string {
+  return `${hostDeviceId}\0${server}`
+}
 
 /**
- * Reports whether an opened RpcClient (or the last resolved connection for a
- * `(hostDeviceId, server)` pair) actually used a cloud account token via
- * `resolveRelayTokenIssuer`. Returns `undefined` if no resolution has occurred yet.
+ * Reports whether an opened RpcClient (or the last successfully connected link
+ * for a `(hostDeviceId, server)` pair) actually used a cloud account token via
+ * `resolveRelayTokenIssuer`. Returns `undefined` if no connection has succeeded yet.
  */
 export function linkUsesCloudAuth(
   client: RpcClient | undefined,
@@ -294,9 +298,7 @@ export function linkUsesCloudAuth(
     const recorded = clientCloudAuth.get(client)
     if (recorded !== undefined) return recorded
   }
-  const cached = hostCloudAuth.get(hostDeviceId)
-  if (cached !== undefined && cached.server === server) return cached.usesCloudAuth
-  return undefined
+  return hostCloudAuth.get(hostCloudAuthKey(hostDeviceId, server))
 }
 
 /** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
@@ -393,6 +395,8 @@ export async function openLink(
         await client.close().catch(() => {})
         throwIfAborted()
       }
+      clientCloudAuth.set(client, false)
+      hostCloudAuth.set(hostCloudAuthKey(computer.hostDeviceId, computer.server), false)
       return client
     } catch (failure) {
       if ((failure as { code?: unknown })?.code === 'ACCOUNT_AUTH_INVALID') {
@@ -420,9 +424,6 @@ export async function openLink(
   }
   const socketUrl = androidCleartext ? parsed.href : computer.server
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
-  if (!allowCloudToken) {
-    hostCloudAuth.set(computer.hostDeviceId, { server: computer.server, usesCloudAuth: false })
-  }
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
     throwIfAborted()
     const session = allowCloudToken ? await loadCloudSession() : null
@@ -432,9 +433,6 @@ export async function openLink(
       : null
     throwIfAborted()
     const usesCloudAuth = expectedIssuer !== null
-    if (session !== null) {
-      hostCloudAuth.set(computer.hostDeviceId, { server: computer.server, usesCloudAuth })
-    }
     const relay = new RelayTransport(socketUrl, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
@@ -453,7 +451,6 @@ export async function openLink(
       ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
     const client = new RpcClient(secure)
-    clientCloudAuth.set(client, usesCloudAuth)
     const onAbort = () => { void client.close().catch(() => {}) }
     if (signal !== undefined) {
       if (signal.aborted) {
@@ -468,7 +465,8 @@ export async function openLink(
         await client.close().catch(() => {})
         throwIfAborted()
       }
-      hostCloudAuth.set(computer.hostDeviceId, { server: computer.server, usesCloudAuth })
+      clientCloudAuth.set(client, usesCloudAuth)
+      hostCloudAuth.set(hostCloudAuthKey(computer.hostDeviceId, computer.server), usesCloudAuth)
       return client
     } finally {
       signal?.removeEventListener('abort', onAbort)

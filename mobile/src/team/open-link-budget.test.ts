@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
 import { PROTOCOL_VERSION, createControlFrame } from '../../../link/src/frames.ts'
+import { deviceIdFor, fromBase64Url, generateKeyPair, toBase64Url } from '../../../link/src/keys.ts'
+import { NoiseIkSession, createNoisePrologue } from '../../../link/src/noise.ts'
+import { encodeHandshakeHello } from '../../../link/src/pairing.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
 
 // A Relay that accepts the socket and then stops answering stands in for the first dial after
@@ -194,41 +197,107 @@ test('openLink bounds the encrypted handshake too', async () => {
   assert.ok(relays.at(-1)?.sent.some(frame => JSON.parse(frame).type === 'secure.handshake'))
 })
 
-test('openLink records linkUsesCloudAuth from resolveRelayTokenIssuer for self-hosted wss:// relays', async () => {
-  withSilentRelay()
+test('openLink records linkUsesCloudAuth only after connect succeeds and never clobbers confirmed state on failed dials', async () => {
+  const hostKeys = generateKeyPair()
+  const phoneKeys = generateKeyPair()
+  const phoneIdentity: PhoneIdentity = {
+    deviceId: deviceIdFor(phoneKeys.publicKey),
+    publicKey: phoneKeys.publicKey,
+    privateKey: phoneKeys.privateKey,
+    accessToken: 'd'.repeat(43),
+  }
   const selfNoAuth: SavedComputer = {
     server: 'wss://selfhosted-off.example.com/v1/link',
-    hostDeviceId: 'host-self-off',
-    hostKey: 'a'.repeat(43),
+    hostDeviceId: deviceIdFor(hostKeys.publicKey),
+    hostKey: hostKeys.publicKey,
     name: 'Self Off',
   }
   const selfWithAuth: SavedComputer = {
     server: 'wss://selfhosted-auth.example.com/v1/link',
-    hostDeviceId: 'host-self-auth',
-    hostKey: 'a'.repeat(43),
+    hostDeviceId: selfNoAuth.hostDeviceId,
+    hostKey: hostKeys.publicKey,
     name: 'Self Auth',
   }
+
+  const withHandshakeRelay = (hostDeviceId: string) => {
+    withSilentRelay((frame, relay) => {
+      const parsed = frame as { type: string; payload?: Record<string, unknown> }
+      if (parsed.type === 'hello') {
+        relay.reply('hello.ack', {
+          protocol: PROTOCOL_VERSION,
+          serverVersion: 'test-server',
+          connectionSessionId: 'session-1',
+          heartbeatIntervalMs: 25_000,
+          maxControlFrameBytes: 512 * 1024,
+          maxRelayFrameBytes: 1024 * 1024,
+          capabilities: ['transport.relay'],
+        })
+      } else if (parsed.type === 'connect.request') {
+        relay.reply('connect.accepted', { connectionId: 'connection-1' })
+      } else if (parsed.type === 'secure.handshake' && parsed.payload?.step === 1) {
+        const connectionId = String(parsed.payload.connectionId ?? 'connection-1')
+        const responder = new NoiseIkSession({
+          role: 'responder',
+          localPrivateKey: hostKeys.privateKey,
+          localPublicKey: hostKeys.publicKey,
+          remotePublicKey: phoneIdentity.publicKey,
+          prologue: createNoisePrologue(connectionId, hostDeviceId, phoneIdentity.deviceId),
+        })
+        responder.readHandshake(fromBase64Url(String(parsed.payload.data)))
+        const reply = responder.writeHandshake(encodeHandshakeHello({ name: 'Host' }))
+        relay.reply('secure.handshake', { connectionId, targetDeviceId: phoneIdentity.deviceId, step: 2, data: toBase64Url(reply) })
+        responder.destroy()
+      }
+    })
+  }
+
   const prev = { ...authMock }
   try {
     authMock.canSendCloudTokenToRelay = (url) => url.startsWith('wss://')
     authMock.loadCloudSession = async () => ({ issuer: 'https://auth.example.com' })
 
-    // 1. Self-hosted wss:// where resolveRelayTokenIssuer returns null (authMode: 'off', 404, or untrusted issuer).
-    authMock.resolveRelayTokenIssuer = async () => null
-    await assert.rejects(openLinkFn(selfNoAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
-    assert.equal(linkUsesCloudAuthFn(undefined, selfNoAuth.hostDeviceId, selfNoAuth.server), false)
-
-    // 2. Self-hosted wss:// where resolveRelayTokenIssuer returns a trusted issuer.
+    // 1. Failed dial before any successful connection must NOT write hostCloudAuth.
+    withSilentRelay()
     authMock.resolveRelayTokenIssuer = async () => 'https://auth.example.com'
-    await assert.rejects(openLinkFn(selfWithAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    await assert.rejects(openLinkFn(selfWithAuth, phoneIdentity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), undefined)
+
+    // 2. Successful connection on self-hosted wss:// where resolveRelayTokenIssuer returns null records false.
+    withHandshakeRelay(selfNoAuth.hostDeviceId)
+    authMock.resolveRelayTokenIssuer = async () => null
+    const clientNoAuth = await openLinkFn(selfNoAuth, phoneIdentity, undefined, { handshakeTimeoutMs: 500 })
+    try {
+      assert.equal(linkUsesCloudAuthFn(clientNoAuth, selfNoAuth.hostDeviceId, selfNoAuth.server), false)
+      assert.equal(linkUsesCloudAuthFn(undefined, selfNoAuth.hostDeviceId, selfNoAuth.server), false)
+    } finally {
+      await clientNoAuth.close().catch(() => {})
+    }
+
+    // 3. Successful connection on self-hosted wss:// with a trusted issuer records true without clobbering the other server URL.
+    withHandshakeRelay(selfWithAuth.hostDeviceId)
+    authMock.resolveRelayTokenIssuer = async () => 'https://auth.example.com'
+    const clientWithAuth = await openLinkFn(selfWithAuth, phoneIdentity, undefined, { handshakeTimeoutMs: 500 })
+    try {
+      assert.equal(linkUsesCloudAuthFn(clientWithAuth, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
+      assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
+      assert.equal(linkUsesCloudAuthFn(undefined, selfNoAuth.hostDeviceId, selfNoAuth.server), false)
+    } finally {
+      await clientWithAuth.close().catch(() => {})
+    }
+
+    // 4. Subsequent failed dial with session !== null and transient probe failure (resolveRelayTokenIssuer -> null)
+    //    must NOT clobber the confirmed `true` for selfWithAuth.
+    withSilentRelay()
+    authMock.resolveRelayTokenIssuer = async () => null
+    await assert.rejects(openLinkFn(selfWithAuth, phoneIdentity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
     assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
 
-    // 3. Subsequent failed dial after session becomes null must not clobber the cached `true`.
+    // 5. Subsequent failed dial after session becomes null must NOT clobber the confirmed `true`.
     authMock.loadCloudSession = async () => null
-    await assert.rejects(openLinkFn(selfWithAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    await assert.rejects(openLinkFn(selfWithAuth, phoneIdentity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
     assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
 
-    // 4. Different server URL for the same hostDeviceId does not reuse stale cached state.
+    // 6. Unknown server URL for the same hostDeviceId remains undefined.
     assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, 'wss://other.example.com/v1/link'), undefined)
   } finally {
     Object.assign(authMock, prev)
