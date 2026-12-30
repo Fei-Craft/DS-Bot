@@ -3952,11 +3952,23 @@ export function install(rt) {
   // durably recorded and the redelivery is a genuine no-op; 'unconfirmed'
   // throws retryably so the adapter holds its cursor; 'absent' means the
   // action truly never reached anything and the card is just stale.
+  const absentOrReconciled = async (requestId) => {
+    const reconciled = await rt.reconcileAbsentImCardClaim?.(requestId)
+    if (reconciled?.status === 'unconfirmed' || reconciled?.status === 'restored') {
+      return { status: 'unconfirmed' }
+    }
+    return { status: 'absent' }
+  }
+
   const confirmStaleActionReceipt = async (conn, chat, actionId, accountPin) => {
     if (typeof actionId !== 'string' || actionId.trim() === '' || typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     const known = requests.get(requestId)
-    if (known?.sessionId !== undefined) return confirmActionAdmission(known.sessionId, requestId)
+    if (known?.sessionId !== undefined) {
+      const knownVerdict = await confirmActionAdmission(known.sessionId, requestId)
+      if (knownVerdict.status !== 'absent') return knownVerdict
+      return absentOrReconciled(requestId)
+    }
     // The route record is the in-memory fast path; it is consulted BEFORE
     // anything touches the chat record, so a redelivery whose chat has since
     // been removed is still confirmed through it. Beyond that point a missing
@@ -3964,7 +3976,7 @@ export function install(rt) {
     // a TypeError — the scan simply works with what survives: a direct chat
     // still falls back to the connection's default Bot, a group without its
     // record has no target at all and reads 'absent'.
-    if (chat === undefined || chat === null) return { status: 'absent' }
+    if (chat === undefined || chat === null) return absentOrReconciled(requestId)
     const stored = conn.chats?.[chat.key]
     const target = resolveTarget(conn, stored ?? (chat.kind === 'direct' ? { kind: 'direct' } : undefined))
     const targetRef = target?.botId ?? target?.roomId
@@ -3990,7 +4002,7 @@ export function install(rt) {
       // throw into — and poison — the group's receipt verdict.
       ...((stored?.kind ?? chat.kind) === 'direct' && Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []),
     ].filter(ref => ref !== undefined)
-    if (refs.length === 0) return { status: 'absent' }
+    if (refs.length === 0) return absentOrReconciled(requestId)
     const admitted = await rt.findAdmittedForSend({
       ref: targetRef,
       refs,
@@ -3999,7 +4011,7 @@ export function install(rt) {
       targetOnly: true,
       includeMemberSegments: true,
     })
-    if (admitted?.admitted !== true) return { status: 'absent' }
+    if (admitted?.admitted !== true) return absentOrReconciled(requestId)
     let userMessage = admitted.userMessage === true
     let confirmed = admitted.durable === true
       && isDurableImProofValid(admitted.sessionId, requestId, userMessage)

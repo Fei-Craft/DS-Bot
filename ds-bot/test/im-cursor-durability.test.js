@@ -6657,3 +6657,257 @@ test('host PR4910 R12 P1: post-restart checkPriorImAdmission and cardKey-less co
   assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldq')), true)
   assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldv')), true)
 })
+
+test('host PR4910 R13 P1-1: IM button, !card, and numeric answers on held coordDirectContinuation hold cursor without stale/fallback and settle once pumped', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r13-p1' })
+  s.imTurn('a')
+  const dmOrigin = { connId: conn.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  const promptsBefore = s.prompts.length
+
+  const makePausedWork = (targetId) => {
+    const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'task', sessionId: 'a', priority: 'interactive' })
+    s.rt.coordDb.parkWaiting(work.workId)
+    s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId, required: true })
+    s.rt.coordDb.pauseWork(work.workId, { reason: 'paused-r13' })
+    return work
+  }
+  const openWaitCount = workId => s.rt.coordDb.listWaits({ workId, status: 'open' }).length
+
+  // --- 1) Button press on paused coordDirectContinuation question ---
+  const qBtn = { id: 'q-r13-btn', callId: 'call-r13-btn', question: 'R13 btn question?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  const wBtn = makePausedWork(`question:${qBtn.id}`)
+  s.rt.state.questions.a = qBtn
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R13 btn question?'))))
+
+  const btnAction = {
+    id: 'act-r13-btn',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: `q:${qBtn.id}:0`,
+  }
+  const staleBeforeBtn = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'held coordDirectContinuation button press must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, qBtn.id,
+    'held IM button answer must preserve question in state.json')
+  assert.equal(openWaitCount(wBtn.workId), 1, 'wait must remain open while continuation is held')
+
+  // Redelivery while still paused must keep rejecting durable: false and NEVER emit stale.
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'redelivery while continuation still held must reject durable: false instead of stale')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeBtn)
+  assert.equal(openWaitCount(wBtn.workId), 1)
+
+  // Resume work & pump continuation into DSH -> deferred imClaim settles, redelivery settles IM card.
+  const editsBeforeBtn = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wBtn.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wBtn.workId) === 0, 100),
+    'pumping held continuation into DSH must settle deferred imClaim and resolve wait')
+  await s.fake.handlers.onAction(btnAction)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeBtn, 'button IM card must settle after durable pump')
+
+  // Complete wBtn's turn so session `a` claim clears for the next work.
+  const btnMsg = s.agentOf('a').followups.at(-1)
+  s.emitEvent('a', 'turn/start', { turn: 10 })
+  s.emitEvent('a', 'user/message', { content: btnMsg.content, source: btnMsg.source })
+  s.emitEvent('a', 'turn/end', { turn: 10, reason: { kind: 'completed' } })
+  await Promise.resolve()
+
+  // --- 2) Bare numeric `"1"` on paused coordDirectContinuation question ---
+  const qNum = { id: 'q-r13-num', callId: 'call-r13-num', question: 'R13 num question?', options: [{ label: 'Alpha' }, { label: 'Beta' }], imOrigin: dmOrigin }
+  const wNum = makePausedWork(`question:${qNum.id}`)
+  s.rt.state.questions.a = qNum
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R13 num question?'))))
+
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-num' }), error => error?.durable === false,
+    'held numeric card answer must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, qNum.id)
+  assert.equal(openWaitCount(wNum.workId), 1)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-num')), false)
+
+  // Redelivery while still paused must NOT fall through to rt.sendUser("1")!
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-num' }), error => error?.durable === false)
+  assert.equal(s.prompts.length, promptsBefore, 'held numeric redelivery must NEVER fall through to ordinary sendUser("1")')
+  assert.equal(openWaitCount(wNum.workId), 1)
+
+  const editsBeforeNum = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wNum.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wNum.workId) === 0, 100))
+  await dm(s, 'u1', '1', { messageId: 'msg-r13-num' })
+  assert.equal(s.prompts.length, promptsBefore, 'confirmed numeric redelivery must never enqueue ordinary prompt')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeNum)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-num')), true)
+
+  const numMsg = s.agentOf('a').followups.at(-1)
+  s.emitEvent('a', 'turn/start', { turn: 11 })
+  s.emitEvent('a', 'user/message', { content: numMsg.content, source: numMsg.source })
+  s.emitEvent('a', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  await Promise.resolve()
+
+  // --- 3) `!card V...` form reply on paused coordDirectContinuation view ---
+  const vForm = {
+    id: 'v-r13-form',
+    callId: 'call-r13-form',
+    title: 'R13 form view',
+    imOrigin: dmOrigin,
+    view: {
+      type: 'form',
+      id: 'r13-form',
+      fields: [{ id: 'note', label: 'Note', value: 'Default' }],
+    },
+  }
+  const wForm = makePausedWork(`view:${vForm.id}`)
+  s.rt.state.views.a = vForm
+  await s.rt.save()
+  const formSent = await until(() => s.fake.sent.find(entry => entry.text?.includes('R13 form view') && /!card\s+(V\d+)/i.test(entry.text)))
+  assert.ok(formSent, 'form view card with !card code must be sent to IM')
+  const viewCode = /!card\s+(V\d+)/i.exec(formSent.text)[1]
+
+  const staleBeforeForm = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' }), error => error?.durable === false,
+    'held !card form reply must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a?.id, vForm.id)
+  assert.equal(openWaitCount(wForm.workId), 1)
+
+  // Redelivery while still paused must keep rejecting durable: false and NEVER reply stale.
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' }), error => error?.durable === false)
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-form')), false)
+
+  const editsBeforeForm = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wForm.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wForm.workId) === 0, 100))
+  await dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' })
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-form')), true)
+  assert.equal(s.prompts.length, promptsBefore)
+})
+
+test('host PR4910 R13 P1-2: unloaded session after flush() === false restores deferred IM card on redelivery (button, !card, numeric) instead of stale or sendUser', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r13-p2' })
+  s.imTurn('a')
+  const promptsBefore = s.prompts.length
+
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'foreground', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  const openWaitFor = targetId => s.rt.coordDb
+    .listWaits({ workId: work.workId, status: 'open' })
+    .find(item => item.targetId === targetId)
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = false
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  // --- 1) Button press: flush === false -> unload live session (DSH loses unflushed enqueue) -> restore -> answer cleanly ---
+  s.rt.state.questions.a = { id: 'q-r13-unload-btn', callId: 'call-r13-ub', question: 'Unload btn?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r13-unload-btn', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Unload btn?'))))
+
+  const btnAction = {
+    id: 'act-r13-ub',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r13-unload-btn:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'in-memory card is claimed while deferred')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r13-unload-btn')
+
+  // Unload/dispose live session before flush succeeded -> DSH loses the unflushed enqueue.
+  s.agents.delete('a')
+  const staleBeforeBtn = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'redelivery after session unload must restore card and hold cursor instead of emitting stale')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeBtn)
+  assert.equal(s.rt.state.questions.a?.id, 'q-r13-unload-btn', 'card must be restored into live memory')
+  assert.ok(openWaitFor('question:q-r13-unload-btn') !== undefined)
+
+  // Next redelivery with healthy flush answers the restored card cleanly.
+  failFlush = false
+  const editsBeforeBtn = s.fake.edits.length
+  await s.fake.handlers.onAction(btnAction)
+  assert.equal(s.rt.state.questions.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(openWaitFor('question:q-r13-unload-btn'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeBtn)
+
+  // --- 2) Bare numeric `"1"`: flush === false -> unload live session -> restore (NO sendUser("1")) -> answer cleanly ---
+  s.rt.state.questions.a = { id: 'q-r13-unload-num', callId: 'call-r13-un', question: 'Unload num?', options: [{ label: 'One' }, { label: 'Two' }] }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r13-unload-num', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Unload num?'))))
+
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-un' }), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined)
+  s.agents.delete('a')
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-un' }), error => error?.durable === false,
+    'numeric redelivery after session unload must restore card instead of falling through to sendUser("1")')
+  assert.equal(s.prompts.length, promptsBefore, 'must NEVER fall through to ordinary sendUser("1")')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r13-unload-num')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-un')), false)
+
+  failFlush = false
+  const editsBeforeNum = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r13-un' })
+  assert.equal(s.prompts.length, promptsBefore)
+  assert.equal(s.rt.state.questions.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(openWaitFor('question:q-r13-unload-num'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeNum)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-un')), true)
+
+  // --- 3) `!card V...` form view reply: flush === false -> unload live session -> restore (NO stale) -> answer cleanly ---
+  s.rt.state.views.a = {
+    id: 'v-r13-unload-form',
+    callId: 'call-r13-uf',
+    title: 'Unload form view',
+    view: {
+      type: 'form',
+      id: 'r13-uf',
+      fields: [{ id: 'note', label: 'Note', value: 'Default' }],
+    },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r13-unload-form', required: true })
+  const formSent = await until(() => s.fake.sent.find(entry => entry.text?.includes('Unload form view') && /!card\s+(V\d+)/i.test(entry.text)))
+  assert.ok(formSent)
+  const viewCode = /!card\s+(V\d+)/i.exec(formSent.text)[1]
+
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' }), error => error?.durable === false)
+  assert.equal(s.rt.state.views.a, undefined)
+  s.agents.delete('a')
+  const staleBeforeForm = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' }), error => error?.durable === false)
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeForm)
+  assert.equal(s.rt.state.views.a?.id, 'v-r13-unload-form')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-uf')), false)
+
+  failFlush = false
+  const editsBeforeForm = s.fake.edits.length
+  await dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' })
+  assert.equal(s.rt.state.views.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined)
+  assert.equal(openWaitFor('view:v-r13-unload-form'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-uf')), true)
+  assert.equal(s.prompts.length, promptsBefore)
+})

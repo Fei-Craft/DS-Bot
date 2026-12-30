@@ -850,6 +850,8 @@ export interface HostRuntime {
   hasLocalFeedClient: any
   /** @owner src/host/approvals.js */
   hasPendingApproval: any
+  /** @owner src/host/dsh-adapter.js */
+  hasPendingDirectContinuation: any
   /** @owner src/host/turns.js */
   hasPendingHandback: any
   /** @owner src/host/parts.js */
@@ -1552,6 +1554,8 @@ export interface HostRuntime {
   reasoningOf: any
   /** @owner src/host/chat-index.js */
   recallToolOutput: any
+  /** @owner src/host/channel.js */
+  reconcileAbsentImCardClaim: any
   /** @owner src/host/api/runs.js */
   reconcileApiRuns: any
   /** @owner src/host/capabilities.js */

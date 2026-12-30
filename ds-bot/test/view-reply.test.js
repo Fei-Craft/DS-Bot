@@ -1374,3 +1374,43 @@ test('R10 P1: answerView + sendDirectContinuation preserves deterministic coord-
   assert.equal(sent[0].options?.idempotencyKey, expectedKey)
   assert.equal(sent[0].message?.source?.idempotencyKey, expectedKey)
 })
+
+test('R13 P1-1: answerView rejects terminal/missing sendDirectContinuation and defers held deterministic IM view', async (t) => {
+  const { home, show, team, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'R13 view tmh', view: CHOICES }, 'call-r13-v-tmh')
+  const pending = (await team()).views['writer-now']
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer-now', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `view:${pending.id}`, required: true })
+
+  const origSendDirect = rt.sendDirectContinuation
+  t.after(() => { rt.sendDirectContinuation = origSendDirect })
+
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, terminal: true, discarded: false })
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'bot/stale' && error?.terminal === true,
+  )
+  assert.equal(rt.state.views['writer-now']?.id, pending.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, missing: true })
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'bot/unavailable' && error?.missing === true,
+  )
+  assert.equal(rt.state.views['writer-now']?.id, pending.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  const imReqId = `im:telegram:c1:action:bot1:act-r13-vheld-${pending.id}`
+  rt.sendDirectContinuation = async () => ({ sent: false, held: true, status: 'paused' })
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false && error?.held === true,
+  )
+  assert.equal(rt.state.views['writer-now'], undefined)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', pending.id), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+})

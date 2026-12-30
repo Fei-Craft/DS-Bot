@@ -15,6 +15,7 @@ import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
+import { hasPersistedDeliveryInEvents } from './persisted-delivery.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
@@ -2663,7 +2664,8 @@ export function install(rt) {
     )
   }
 
-  const throwContinuationFailure = (sessionId, contRes) => {
+  const throwContinuationFailure = (sessionId, contRes, { requireImmediateAdmission = false, allowTerminalDiscard = false } = {}) => {
+    if (contRes?.sent === true) return
     if (contRes?.stopped === true) {
       const base = contRes.error instanceof Error && contRes.error.code === 'ELOCKLOST'
         ? contRes.error
@@ -2680,12 +2682,28 @@ export function install(rt) {
     if (contRes?.durable === false) {
       throw flushFailedError(sessionId, contRes.error)
     }
-    if (contRes?.unavailable === true) {
+    if (contRes?.held === true) {
+      if (requireImmediateAdmission) {
+        throw Object.assign(
+          new Error(`Direct continuation for ${sessionId} is held pending admission`, contRes.error !== undefined ? { cause: contRes.error } : undefined),
+          { code: 'session/flush-failed', delivered: false, durable: false, held: true, sessionId },
+        )
+      }
+      return
+    }
+    if (contRes?.terminal === true) {
+      if (allowTerminalDiscard && !requireImmediateAdmission) return
       throw contRes.error ?? Object.assign(
-        new Error(`Direct continuation for ${sessionId} is unavailable`),
-        { code: 'bot/unavailable' },
+        new Error(`Direct continuation for ${sessionId} is no longer active`),
+        { code: 'bot/stale', terminal: true },
       )
     }
+    throw contRes?.error ?? Object.assign(
+      new Error(contRes?.missing === true
+        ? `Direct continuation for ${sessionId} was dropped before admission`
+        : `Direct continuation for ${sessionId} is unavailable`),
+      { code: 'bot/unavailable', ...(contRes?.missing === true ? { missing: true } : {}) },
+    )
   }
 
   const flushReplySession = async (sessionId, agent) => {
@@ -2732,7 +2750,7 @@ export function install(rt) {
     // or observed claims awaiting flush recovery are never prematurely dropped.
     for (const [key, entry] of pendingImCardClaims) {
       if (pendingImCardClaims.size <= IM_CARD_PENDING_MAX) break
-      if (entry.deferred !== true || entry.observed === true || entry.flushed === true || pendingImCardFlushes.has(key)) continue
+      if (entry.deferred !== true || entry.observed === true || entry.flushed === true || entry.coordHeld === true || pendingImCardFlushes.has(key)) continue
       pendingImCardClaims.delete(key)
     }
     if (pendingImCardClaims.size <= IM_CARD_PENDING_HARD_MAX) return
@@ -2753,6 +2771,9 @@ export function install(rt) {
       roomId: claim.roomId ?? rt.roomOf?.(claim.sessionId)?.id ?? groupOwner?.roomId,
       groupRoomId: claim.groupRoomId ?? groupOwner?.roomId,
       deferred: false,
+      coordHeld: false,
+      coordWorkId: undefined,
+      coordIdempotencyKey: undefined,
       flushed: false,
       observed: false,
       observedSession: undefined,
@@ -2769,6 +2790,11 @@ export function install(rt) {
     prunePendingImCardClaims()
     return entry
   }
+  const isImCardOwnerAlive = (claim) => (
+    (claim.botId === undefined || rt.botOf?.(claim.botId) !== undefined)
+    && (claim.roomId === undefined || rt.roomOf?.(claim.roomId) !== undefined)
+    && (claim.groupRoomId === undefined || rt.groupOwners?.get?.(claim.sessionId)?.roomId === claim.groupRoomId)
+  )
   // While an IM card answer is in flight or deferred awaiting flush
   // confirmation, keep the card removed in memory (to refuse double clicks)
   // while preserving it in serialized `state.json` snapshots so concurrent
@@ -2780,10 +2806,7 @@ export function install(rt) {
     let views
     for (const claim of pendingImCardClaims.values()) {
       if (claim.settled === true || claim.flushed === true || claim.card === undefined) continue
-      const ownerAlive = (claim.botId === undefined || rt.botOf?.(claim.botId) !== undefined)
-        && (claim.roomId === undefined || rt.roomOf?.(claim.roomId) !== undefined)
-        && (claim.groupRoomId === undefined || rt.groupOwners?.get?.(claim.sessionId)?.roomId === claim.groupRoomId)
-      if (!ownerAlive) continue
+      if (!isImCardOwnerAlive(claim)) continue
       if (claim.kind === 'question') {
         questions ??= {}
         questions[claim.sessionId] ??= claim.card
@@ -2795,11 +2818,16 @@ export function install(rt) {
     if (questions === undefined && views === undefined) return undefined
     return { ...(questions !== undefined ? { questions } : {}), ...(views !== undefined ? { views } : {}) }
   }
-  const markImCardClaimDeferred = (requestId, session) => {
+  const markImCardClaimDeferred = (requestId, session, { coordHeld = false, coordWorkId, coordIdempotencyKey } = {}) => {
     if (typeof requestId !== 'string') return
     const claim = pendingImCardClaims.get(requestId)
     if (claim === undefined) return
     claim.deferred = true
+    if (coordHeld === true) {
+      claim.coordHeld = true
+      if (typeof coordWorkId === 'string' && coordWorkId !== '') claim.coordWorkId = coordWorkId
+      if (typeof coordIdempotencyKey === 'string' && coordIdempotencyKey !== '') claim.coordIdempotencyKey = coordIdempotencyKey
+    }
     if (session !== null && typeof session === 'object' && claim.session === undefined) {
       claim.session = session
     }
@@ -2898,44 +2926,79 @@ export function install(rt) {
     const claim = pendingImCardClaims.get(rpcId)
     return claim !== undefined && claim.kind === kind && claim.cardId === cardId
   }
-  const hasPersistedDeliveryInEvents = (events, matchesUserMessage, matchesInboxMessage) => {
-    if (!Array.isArray(events)) return false
-    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
-    let inboxCorrupt = false
-    for (const ev of events) {
-      if (ev?.type === 'user/message' && matchesUserMessage(ev)) return true
-      if (ev?.type !== 'agent/inbox/spliced' || inboxCorrupt) continue
-      if (ev.data === null || typeof ev.data !== 'object') {
-        inboxCorrupt = true
-        continue
-      }
-      if (ev.data.target === 'note') continue
-      const inbox = pending[ev.data.target]
-      if (inbox === undefined) {
-        inboxCorrupt = true
-        continue
-      }
-      const start = ev.data.start
-      const removedCount = ev.data.removedCount ?? 0
-      if (ev.data.inserted !== undefined && !Array.isArray(ev.data.inserted)) {
-        inboxCorrupt = true
-        continue
-      }
-      const inserted = ev.data.inserted ?? []
-      if (!Number.isSafeInteger(start) || start < 0 || start > inbox.length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > inbox.length) {
-        inboxCorrupt = true
-        continue
-      }
-      inbox.splice(start, removedCount, ...inserted)
+  // When IM redelivery finds DSH reporting `'absent'` for a deterministic
+  // action that still has a deferred in-memory claim:
+  // 1) If the reply is actively held in `coordDb` pending direct continuation
+  //    (paused / switching / busy), report `'unconfirmed'` so IM holds its
+  //    cursor until DSH admits & flushes it (never `'stale'` or ordinary send).
+  // 2) If the live session unloaded/disposed before the unflushed enqueue
+  //    reached disk (so DSH genuinely lost it), restore `claim.card` back into
+  //    live `state.questions` / `state.views`, drop the dead claim, and report
+  //    `'restored'` so IM retries cleanly against the restored open card.
+  const reconcileAbsentImCardClaim = async (rpcId) => {
+    if (typeof rpcId !== 'string' || rpcId === '') return { status: 'absent' }
+    const claim = pendingImCardClaims.get(rpcId)
+    if (claim === undefined || claim.settled === true) return { status: 'absent' }
+    if (pendingImCardFlushes.has(rpcId) || claim.deferred !== true || claim.flushed === true) {
+      return { status: 'unconfirmed' }
     }
-    if (inboxCorrupt) return false
-    return pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)
+    if (claim.coordHeld === true) {
+      if (rt.hasPendingDirectContinuation?.(claim.coordWorkId, claim.coordIdempotencyKey) === true) {
+        return { status: 'unconfirmed' }
+      }
+      const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      const work = coordDb && !coordDb.isClosed?.() && typeof claim.coordWorkId === 'string' && claim.coordWorkId !== ''
+        ? coordDb.getWork?.(claim.coordWorkId)
+        : undefined
+      if (work !== undefined && (work.status === 'done' || work.status === 'failed' || work.status === 'stopped')) {
+        claim.flushed = true
+        try {
+          await rt.save()
+        } catch {
+          claim.flushed = false
+          return { status: 'unconfirmed' }
+        }
+        forgetImCardClaim(rpcId)
+        return { status: 'absent' }
+      }
+    }
+    const targetIds = []
+    if (typeof claim.observedSessionId === 'string' && claim.observedSessionId !== '') targetIds.push(claim.observedSessionId)
+    if (typeof claim.sessionId === 'string' && claim.sessionId !== '' && !targetIds.includes(claim.sessionId)) targetIds.push(claim.sessionId)
+    if (targetIds.length > 0 && typeof rt.findAdmittedForSend === 'function') {
+      try {
+        const admitted = await rt.findAdmittedForSend({
+          ref: targetIds[0],
+          refs: targetIds,
+          requestId: rpcId,
+          callerSupplied: true,
+          targetOnly: true,
+          includeMemberSegments: true,
+        })
+        if (admitted?.admitted === true) return { status: 'unconfirmed' }
+      } catch {
+        return { status: 'unconfirmed' }
+      }
+    }
+    if (pendingImCardClaims.get(rpcId) !== claim || claim.settled === true) return { status: 'absent' }
+    if (pendingImCardFlushes.has(rpcId) || claim.flushed === true) return { status: 'unconfirmed' }
+    if (claim.coordHeld === true && rt.hasPendingDirectContinuation?.(claim.coordWorkId, claim.coordIdempotencyKey) === true) {
+      return { status: 'unconfirmed' }
+    }
+    if (!isImCardOwnerAlive(claim) || claim.card === undefined) {
+      forgetImCardClaim(rpcId)
+      return { status: 'absent' }
+    }
+    const bag = claim.kind === 'view' ? state.views : state.questions
+    bag[claim.sessionId] ??= claim.card
+    forgetImCardClaim(rpcId)
+    return { status: 'restored', sessionId: claim.sessionId, kind: claim.kind, cardId: claim.cardId }
   }
 
-  const confirmImCardClaim = async (rpcId, { session, sessionId, throwOnSaveError = false, alreadyDurable = false, yieldBeforeFlush = false } = {}) => {
+  const confirmImCardClaim = async (rpcId, { session, sessionId, throwOnSaveError = false, alreadyDurable = false, yieldBeforeFlush = false, onlyIfDeferred = false } = {}) => {
     if (typeof rpcId !== 'string' || rpcId === '') return undefined
     const claim = pendingImCardClaims.get(rpcId)
+    if (onlyIfDeferred === true && (claim === undefined || claim.deferred !== true)) return undefined
     const existing = pendingImCardFlushes.get(rpcId)
     const unwrapOutcome = async (promise) => {
       const outcome = await promise
@@ -3136,7 +3199,10 @@ export function install(rt) {
           content,
           source,
         })
-        throwContinuationFailure(sessionId, contRes)
+        throwContinuationFailure(sessionId, contRes, {
+          requireImmediateAdmission: imClaim !== undefined,
+          allowTerminalDiscard: coordinationSource.coordDiscardContinuation === true,
+        })
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         agent = await rt.resolveAgent(sessionId)
@@ -3150,7 +3216,11 @@ export function install(rt) {
     } catch (error) {
       if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
         // Keep the in-memory claim; confirmation settles once flush recovers.
-        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(sessionId)?.session)
+        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(sessionId)?.session, {
+          coordHeld: error?.held === true,
+          coordWorkId: coordinationSource.coordWorkId,
+          coordIdempotencyKey: coordinationSource.idempotencyKey,
+        })
       } else {
         forgetImCardClaim(requestId)
         state.questions[sessionId] ??= question
@@ -3227,7 +3297,10 @@ export function install(rt) {
           content,
           source,
         })
-        throwContinuationFailure(sessionId, contRes)
+        throwContinuationFailure(sessionId, contRes, {
+          requireImmediateAdmission: imClaim !== undefined,
+          allowTerminalDiscard: coordinationSource.coordDiscardContinuation === true,
+        })
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }), { idempotencyKey })
@@ -3238,7 +3311,11 @@ export function install(rt) {
         if (error?.code === 'session/flush-failed') settleViewWait()
       } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
         // Keep the in-memory claim; confirmation settles once flush recovers.
-        markImCardClaimDeferred(requestId, agent?.session)
+        markImCardClaimDeferred(requestId, agent?.session, {
+          coordHeld: error?.held === true,
+          coordWorkId: coordinationSource.coordWorkId,
+          coordIdempotencyKey: coordinationSource.idempotencyKey,
+        })
       } else {
         forgetImCardClaim(requestId)
         state.views[sessionId] ??= pending
@@ -3279,7 +3356,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim, matchesPendingImCardClaim })
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim, matchesPendingImCardClaim, reconcileAbsentImCardClaim })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {

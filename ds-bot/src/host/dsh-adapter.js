@@ -16,6 +16,7 @@ import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirt
 import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES, turnFailure } from './turns.js'
+import { hasPersistedDeliveryInEvents } from './persisted-delivery.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const isWakingPreStepMessage = (msg) => {
@@ -6366,39 +6367,25 @@ export function install(rt) {
     if (next <= 0) pendingContinuationRebinds.delete(id)
     else pendingContinuationRebinds.set(id, next)
   }
-  const hasPersistedDeliveryInEvents = (events, matchesUserMessage, matchesInboxMessage) => {
-    if (!Array.isArray(events)) return false
-    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
-    let inboxCorrupt = false
-    for (const ev of events) {
-      if (ev?.type === 'user/message' && matchesUserMessage(ev)) return true
-      if (ev?.type !== 'agent/inbox/spliced' || inboxCorrupt) continue
-      if (ev.data === null || typeof ev.data !== 'object') {
-        inboxCorrupt = true
-        continue
-      }
-      if (ev.data.target === 'note') continue
-      const inbox = pending[ev.data.target]
-      if (inbox === undefined) {
-        inboxCorrupt = true
-        continue
-      }
-      const start = ev.data.start
-      const removedCount = ev.data.removedCount ?? 0
-      if (ev.data.inserted !== undefined && !Array.isArray(ev.data.inserted)) {
-        inboxCorrupt = true
-        continue
-      }
-      const inserted = ev.data.inserted ?? []
-      if (!Number.isSafeInteger(start) || start < 0 || start > inbox.length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > inbox.length) {
-        inboxCorrupt = true
-        continue
-      }
-      inbox.splice(start, removedCount, ...inserted)
-    }
-    if (inboxCorrupt) return false
-    return pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)
+  const notifyDeferredImCardConfirmed = (entry, sid) => {
+    const rpcId = entry?.source?.rpcId
+    if (typeof rpcId !== 'string' || rpcId === '') return
+    void rt.confirmImCardClaim?.(rpcId, {
+      sessionId: sid,
+      alreadyDurable: true,
+      onlyIfDeferred: true,
+    })?.catch?.(() => {})
+  }
+
+  const hasPendingDirectContinuation = (workId, idempotencyKey) => {
+    if (typeof workId !== 'string' || workId === '' || typeof idempotencyKey !== 'string' || idempotencyKey === '') return false
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb)) return false
+    const work = coordDb.getWork(workId)
+    if (continuationTerminal(work)) return false
+    return pendingContinuationsOf(work).some(
+      entry => entry.idempotencyKey === idempotencyKey && entry.source?.coordDiscardContinuation !== true,
+    )
   }
 
   async function pumpDirectContinuation(workId, wantedKey) {
@@ -6457,6 +6444,7 @@ export function install(rt) {
             )
             if (flushed !== false) {
               pendingContinuationRetryDelayMs = 0
+              notifyDeferredImCardConfirmed(item, sid)
               return { sent: true, held: false, alreadyEnqueued: true }
             }
             flushError = Object.assign(
@@ -6487,6 +6475,7 @@ export function install(rt) {
               )
             if (persistedMatch) {
               pendingContinuationRetryDelayMs = 0
+              notifyDeferredImCardConfirmed(item, sid)
               return { sent: true, held: false, alreadyEnqueued: true }
             }
           } catch {
@@ -7039,6 +7028,7 @@ export function install(rt) {
         if (!isWriteLeaseLossError(markError)) throw markError
       }
       pendingContinuationRetryDelayMs = 0
+      notifyDeferredImCardConfirmed(item, targetSessionId)
       return { sent: true, held: false }
     })().finally(() => {
       if (continuationPumps.get(pumpKey) === run) continuationPumps.delete(pumpKey)
@@ -13230,6 +13220,7 @@ export function install(rt) {
     releaseAdoptedDispatchedContinuation,
     rotateCoordRetryDelivery,
     sendDirectContinuation,
+    hasPendingDirectContinuation,
     scanPendingDirectContinuations,
     adoptQueuedDelivery: (work, sessionId) => adoptActiveDelivery(work, sessionId, { status: 'queued' }),
     onWorkSettled,

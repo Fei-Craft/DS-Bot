@@ -1791,3 +1791,48 @@ test('R12 P2: offCardClosed with outcome=replied propagates rt.save() failures t
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
   assert.equal(resolvedWaits.length, 1)
 })
+
+test('R13 P1-1: terminal and missing sendDirectContinuation outcomes reject instead of silently succeeding, and held IM question defers claim', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R13 terminal/missing/held'), source: { kind: 'user' } })
+  await ask('writer', 'call-r13-tmh')
+  const asked = rt.state.questions.writer
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  const origSendDirect = rt.sendDirectContinuation
+  t.after(() => { rt.sendDirectContinuation = origSendDirect })
+
+  // 1) terminal: true must throw bot/stale (not silently delete card or resolve wait).
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, terminal: true, discarded: false })
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'bot/stale' && error?.terminal === true,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 2) missing: true must throw bot/unavailable (not silently delete card or resolve wait).
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, missing: true })
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'bot/unavailable' && error?.missing === true,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 3) held: true on deterministic IM action must defer claim (preserving state.json) and reject durable: false.
+  const imReqId = `im:telegram:c1:action:bot1:act-r13-held-${asked.id}`
+  rt.sendDirectContinuation = async () => ({ sent: false, held: true, status: 'paused' })
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false && error?.held === true,
+  )
+  assert.equal(rt.state.questions.writer, undefined, 'IM claim keeps question removed in memory')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+})
