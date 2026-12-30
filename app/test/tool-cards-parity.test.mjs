@@ -924,6 +924,48 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.equal(unmonitoredOutDot?.props?.['data-state'], 'muted', 'unmonitored job_output snapshot without sessionId/jobId must be muted')
     unmonitoredOutInst.unmount()
 
+    // 6b-2. Collapsed job_output (and job_list) with sessionId/jobId but without live `feed`
+    //     must fall back to static 'muted' rather than spinning indefinitely as 'working',
+    //     and job_output switches to 'working' once expanded so BackgroundJobPanel is mounted.
+    h.sandbox.__testCall = async (endpoint) => {
+      if (endpoint === 'job-list') return { jobs: [{ id: 'job-nofeed-1', kind: 'bash', status: 'running', label: 'build' }] }
+      if (endpoint === 'job-read') return { job: { id: 'job-nofeed-1', status: 'running', label: 'build' }, output: 'Running...', offset: 10, truncated: false }
+      return {}
+    }
+    const noFeedOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-nofeed-1' }, {
+        content: [{ type: 'text', text: 'Running...\n[status: running]' }],
+      }),
+    })
+    noFeedOutInst.render()
+    await tick()
+    const noFeedCollapsedTree = noFeedOutInst.render()
+    const [noFeedCollapsedDot] = h.all(noFeedCollapsedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedCollapsedDot?.props?.['data-state'], 'muted', 'collapsed job_output without feed must be muted')
+    const [noFeedHeadBtn] = h.all(noFeedCollapsedTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    noFeedHeadBtn.props.onClick()
+    const noFeedExpandedTree = noFeedOutInst.render()
+    const [noFeedExpandedDot] = h.all(noFeedExpandedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedExpandedDot?.props?.['data-state'], 'working', 'expanded job_output with BackgroundJobPanel must be working')
+    noFeedOutInst.unmount()
+
+    const noFeedListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'job-nofeed-1 [bash] running — build' }],
+      }),
+    })
+    noFeedListInst.render()
+    await tick()
+    const [noFeedListDot] = h.all(noFeedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedListDot?.props?.['data-state'], 'muted', 'job_list without feed must be muted')
+    noFeedListInst.unmount()
+
     // 6c. Concurrent job_list mounts for the same session share a single in-flight job-list RPC,
     //     and unmounting before resolution ignores late results safely.
     let dedupCalls = 0
@@ -1075,12 +1117,14 @@ test('Subagent card opens child session in viewer, and background job card strea
     killedListInst.unmount()
 
     // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.
+    const stoppingFeed = { on: () => () => {} }
     h.sandbox.__testCall = async () => ({
       jobs: [{ id: 'j-stop', kind: 'bash', status: 'stopping', label: 'build' }],
     })
     const stoppingListInst = h.mount(ToolCallCard, {
       registry,
       sessionId: 'parent-stop',
+      feed: stoppingFeed,
       readOnly: false,
       block: h.makeBlock('job_list', {}, {
         content: [{ type: 'text', text: 'j-stop [bash] stopping — build' }],
@@ -1089,6 +1133,7 @@ test('Subagent card opens child session in viewer, and background job card strea
     const stoppingOutInst = h.mount(ToolCallCard, {
       registry,
       sessionId: 'parent-stop',
+      feed: stoppingFeed,
       readOnly: false,
       block: h.makeBlock('job_output', { job_id: 'j-stop' }, {
         content: [{ type: 'text', text: 'Cancelling...\n[status: stopping]' }],

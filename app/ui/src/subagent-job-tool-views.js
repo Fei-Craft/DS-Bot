@@ -537,14 +537,15 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
 
   const rowTone = toolName === 'job_list'
     ? (phase === 'result'
-      ? (activeCount > 0 ? (watchJobList ? 'working' : 'muted')
+      ? (activeCount > 0 ? (watchJobList && Boolean(feed) ? 'working' : 'muted')
         : hasFailed ? 'danger'
           : hasKilled ? 'warn'
             : undefined)
       : undefined)
     : toolName === 'job_output'
       ? (effectiveOutputStatus === 'failed' ? 'danger'
-        : effectiveOutputStatus === 'running' || effectiveOutputStatus === 'stopping' ? (showLivePanel ? 'working' : 'muted')
+        : effectiveOutputStatus === 'running' || effectiveOutputStatus === 'stopping'
+          ? (showLivePanel && (disclosure.expanded || Boolean(feed)) ? 'working' : 'muted')
           : effectiveOutputStatus === 'killed' || parsedOutput?.truncated ? 'warn'
             : undefined)
       : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'

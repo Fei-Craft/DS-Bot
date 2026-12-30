@@ -570,6 +570,16 @@ test('shortcuts-display and isMacPlatform agree across empty, iOS, unrecognized,
       assert.equal(formatBindingAria(binding), 'Control+K')
     })
 
+    withNavigator({
+      userAgentData: { platform: 'Chrome OS' },
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }, () => {
+      assert.equal(isMacPlatform(), false, 'Chrome OS userAgentData.platform must return false without falling back')
+      assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
+      assert.equal(formatBindingAria(binding), 'Control+K')
+    })
+
     for (const nonAppleUa of [
       'Mozilla/5.0 (X11; Linux x86_64) Kiosk/1.0',
       'Axios/1.7.0',

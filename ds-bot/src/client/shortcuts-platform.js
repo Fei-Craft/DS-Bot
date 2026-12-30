@@ -8,7 +8,7 @@ export function isMacPlatform() {
   const uaPlatform = navigator.userAgentData?.platform
   if (uaPlatform) {
     if (APPLE_PLATFORM_RE.test(uaPlatform)) return true
-    if (/win|linux|android|cros/i.test(uaPlatform)) return false
+    if (/win|linux|android|chrome\s*os|cros/i.test(uaPlatform)) return false
   }
   return APPLE_PLATFORM_RE.test(navigator.platform || navigator.userAgent || '')
 }
