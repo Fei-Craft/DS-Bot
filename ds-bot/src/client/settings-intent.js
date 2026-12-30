@@ -596,7 +596,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     ).finally(() => {
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
-      if (rejected) setSaveFailed(true)
+      if (rejected || commitFailed) setSaveFailed(true)
       else if (inFlightRef.current === 0) setSaveFailed(false)
       const hasFeedback = rejected || commitFailed
         || Object.keys(latest.current.failures ?? {}).length > 0

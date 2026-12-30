@@ -2387,3 +2387,58 @@ test('SettingsIntent reports settingsSaveFeedback on failed trackSave and clears
   assert.equal(feedbackState, false, 'unmount clears settingsSaveFeedback')
 })
 
+test('trackSave keeps settingsSaveFeedback=true across re-renders when resolving with { failed: [...] }', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const roster = { bots: [], groups: [], prefs: {}, features: {} }
+  let savingState = false
+  let feedbackState = false
+  let capturedTrackSave = null
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSettingsSaving(saving, feedback) {
+      savingState = Boolean(saving)
+      if (feedback !== undefined) feedbackState = Boolean(feedback)
+    },
+    isSettingsSaving() { return savingState },
+    folders: async () => ({ team: '/work' }),
+  }
+  const frameRef = { current: null }
+  const pagesRef = { current: null }
+  const context = { roster, actions, dsh: undefined, extra: [], pageAvailable: () => true, hasSurface: true }
+
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    leaving: false,
+    onOpen() {},
+    onClose() {},
+    frameRef,
+    pagesRef,
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return React.createElement('div', { className: 'bt-test-pages' })
+    },
+  })))
+
+  assert.equal(typeof capturedTrackSave, 'function')
+
+  // 1. Resolving { failed: [...] } without writing SettingsIntent's failures state must keep feedback=true after re-render.
+  await act(async () => {
+    await capturedTrackSave(Promise.resolve({ failed: [{ id: 'x', message: 'Partial failure' }] }))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'commitFailed keeps settingsSaveFeedback=true after setInFlight re-render')
+
+  // 2. Subsequent clean save clears settingsSaveFeedback back to false.
+  await act(async () => {
+    await capturedTrackSave(Promise.resolve({ ok: true }))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean save clears settingsSaveFeedback')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+

@@ -120759,7 +120759,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     ).finally(() => {
       if (!mounted2.current) return;
       inFlightRef.current = Math.max(0, inFlightRef.current - 1);
-      if (rejected) setSaveFailed(true);
+      if (rejected || commitFailed) setSaveFailed(true);
       else if (inFlightRef.current === 0) setSaveFailed(false);
       const hasFeedback = rejected || commitFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
       if (inFlightRef.current === 0 && latest.current.phase !== "saving") {
