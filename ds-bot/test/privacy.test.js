@@ -9959,3 +9959,56 @@ test('PR #4632 R24: P2-2 comma splitter and brace cut treat bare brace inside ${
   const benign = privacyExports.analyzeShellFlow('cat {a,"${x:-b}",./notes.txt}', '/work/bot-a', {}, r24PosixOpts)
   assert.ok(benign.candidates.some(c => c.raw === './notes.txt'), 'normal parameter branch keeps ./notes.txt alternative split')
 })
+
+test('PR #4632 R24b: MF1 assignment RHS path and dot-source command heads enter Command mode while decimal .5 stays expr', () => {
+  const attackTail = 'foo<#; Set-Location ../private-bot; Get-Content secret.txt #>'
+  const rhsHeads = [
+    `$x = /bin/echo ${attackTail}`,
+    `$x = .\\tool.exe ${attackTail}`,
+    `$x = ./tool.exe ${attackTail}`,
+    `$x = . 'Write-Output' ${attackTail}`,
+    `$x = . "Write-Output" ${attackTail}`,
+    `$x = . $cmd ${attackTail}`,
+    `$x = & 'Write-Output' ${attackTail}`,
+  ]
+  for (const command of rhsHeads) {
+    const lists = r23PsCmdLists(command)
+    const verbs = r23Verbs(lists)
+    assert.ok(verbs.includes('set-location') && verbs.includes('get-content'), 'assignment RHS path/dot-source command head must expose chained commands: ' + command + ' -> ' + JSON.stringify(verbs))
+  }
+  const inParen = r23Verbs(r23PsCmdLists(`if ($x = /bin/echo ${attackTail}) { Write-Output ok }`))
+  assert.ok(inParen.includes('set-location') && inParen.includes('get-content'), 'parenthesized assignment RHS path command head must also expose chained commands: ' + JSON.stringify(inParen))
+
+  const benignControls = [
+    `$a = <# Write-Output hiddenInComment #> 1`,
+    `$x = .5 <# Write-Output hiddenInComment #> 1`,
+    `$x = 'abc' <# Write-Output hiddenInComment #>`,
+    `$x = "abc" <# Write-Output hiddenInComment #>`,
+    `$x = $y <# Write-Output hiddenInComment #>`,
+  ]
+  for (const src of benignControls) {
+    const lists = r23PsCmdLists(src)
+    assert.ok(!JSON.stringify(lists).includes('hiddenInComment'), 'real expression block comment must remain skipped: ' + src + ' -> ' + JSON.stringify(lists))
+    assert.ok(!r23Verbs(lists).includes('set-location') && !r23Verbs(lists).includes('get-content'), 'no comment-interior commands must leak: ' + src)
+  }
+})
+
+test('PR #4632 R24b: MF2 nested unquoted ${...} brace groups inside outer brace group keep balanced candidates and P2-2', () => {
+  const cases = [
+    ['cat {a,${u:-{../private-bot/secret.txt,x}},ok}', '{../private-bot/secret.txt,x}'],
+    ['cat {a,${u:-{/Users/me/.ds-bot/ap,x}}i-token.json,ok}', '{/Users/me/.ds-bot/ap,x}i-token.json'],
+  ]
+  for (const [src, braceBranch] of cases) {
+    const tok = privacyExports.parseShellFlow(src, r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+    assert.ok(Array.isArray(tok.braceSpans) && tok.braceSpans.length > 0, 'outer brace group must carry braceSpans: ' + src)
+    const fl = privacyExports.analyzeShellFlow(src, '/work/bot-a', {}, r24PosixOpts)
+    assert.ok(fl.candidates.some(c => c.raw === braceBranch && c.isGlob), 'standalone balanced brace-glob candidate ' + braceBranch + ' (checked by glob guards) must be produced, got ' + JSON.stringify(fl.candidates.map(c => c.raw)))
+    assert.ok(fl.candidates.some(c => c.raw === 'ok'), 'trailing outer alternative ok must stay intact, got ' + JSON.stringify(fl.candidates.map(c => c.raw)))
+    assert.ok(fl.candidates.every(c => (c.raw.split('{').length - 1) === (c.raw.split('}').length - 1)), 'all brace-derived candidates must have balanced braces (no early } cut): ' + JSON.stringify(fl.candidates.map(c => c.raw)))
+  }
+
+  const p22 = privacyExports.analyzeShellFlow('cat {a,"${x:-{b}",./sym_to_private}', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(p22.candidates.some(c => c.raw === './sym_to_private'), 'P2-2 literal brace inside double-quoted ${...} must still split ./sym_to_private: ' + JSON.stringify(p22.candidates.map(c => c.raw)))
+  const dqTok = privacyExports.parseShellFlow('cat {a,"${x:-{b}",./sym_to_private}', r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.ok(dqTok.braceLiterals && dqTok.braceLiterals.size > 0, 'double-quoted bare { inside ${...} must be marked literal in braceLiterals')
+})

@@ -3702,10 +3702,11 @@ function computePowerShellBlockComments(text) {
     if (top.mode === 'expr') {
       // Path command heads (/bin/x, ./x, .\x, \path) at statement start enter Command mode;
       // a lone dot followed by whitespace is PowerShell's dot-source operator and expects a command head next.
-      if ((top.afterCallOp || (top.atStmtStart && (top.kind !== 'paren' || ch === '.'))) && !top.afterAssignRhs && (ch === '/' || ch === '\\' || ch === '.')) {
+      if ((top.afterCallOp || (top.atStmtStart && (top.kind !== 'paren' || ch === '.' || top.afterAssignRhs))) && (ch === '/' || ch === '\\' || ch === '.') && !(ch === '.' && next !== undefined && /[0-9]/.test(next))) {
         if (ch === '.' && (next === undefined || /\s/.test(next))) {
           top.expectOperand = true
           top.atStmtStart = true
+          top.afterAssignRhs = false
           top.afterCallOp = true
           i += 1
           continue
@@ -4341,6 +4342,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       } else if (paramFrame !== null && ch === '{') {
         // Bare `{` is literal in bash ${...}; nested ${...} already pushed its own frame.
         startToken(i)
+        markBraceLiteral('{')
         buf += ch
       } else if (paramFrame !== null && ch === '}') {
         paramFrame.depth -= 1
@@ -7903,7 +7905,10 @@ function splitAtTopLevelCommas(text, { keepEmpty = false, literals = null } = {}
       k += 1
       continue
     }
-    if (!isLit && pDepth > 0 && ch === '{') continue
+    if (!isLit && pDepth > 0 && ch === '{') {
+      pDepth += 1
+      continue
+    }
     if (!isLit && pDepth > 0 && ch === '}') {
       pDepth -= 1
       continue
@@ -7940,7 +7945,8 @@ function findBraceExpansionCut(text, spans, literals = null) {
         continue
       }
       if (pDepth > 0) {
-        if (!isLit && ch === '}') pDepth -= 1
+        if (!isLit && ch === '{') pDepth += 1
+        else if (!isLit && ch === '}') pDepth -= 1
         continue
       }
       if (isLit) continue
