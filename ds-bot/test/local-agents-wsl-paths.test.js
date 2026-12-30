@@ -350,3 +350,106 @@ test('extra-folders sectionFor maps custom automount.root and forward-slash Wind
   assert.match(text, /- \/mnt\/d\/fallback\/path\b/)
   assert.match(text, /- \/home\/user\/docs\b/)
 })
+
+test('normalizeWslDirInput rejects /, /mnt, and winMounts ancestor directories while withinCanonicalPath blocks cross-boundary WSL/drive escapes', async () => {
+  const mkExec = (realGuest, rawWin) => async () => ({
+    ok: true,
+    stdout: Buffer.from(`${realGuest}\0${rawWin}\0`),
+    stderr: Buffer.alloc(0),
+  })
+  const baseOpts = {
+    distribution: 'Ubuntu',
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    isDistroRunning: async () => true,
+  }
+
+  // Distribution root `/` and `/mnt` must never be accepted as working folders.
+  await assert.rejects(
+    () => normalizeWslDirInput('/', { ...baseOpts, execWsl: mkExec('/', '\\\\wsl.localhost\\Ubuntu') }),
+    Error,
+  )
+  await assert.rejects(
+    () => normalizeWslDirInput('/mnt', { ...baseOpts, execWsl: mkExec('/mnt', '\\\\wsl.localhost\\Ubuntu\\mnt') }),
+    Error,
+  )
+  // Any ancestor of a custom Windows mount (`winMounts`) must also be rejected.
+  await assert.rejects(
+    () => normalizeWslDirInput('/custom', {
+      ...baseOpts,
+      winMounts: ['/custom/c'],
+      execWsl: mkExec('/custom', '\\\\wsl.localhost\\Ubuntu\\custom'),
+    }),
+    Error,
+  )
+
+  // Cross-boundary containment checks between WSL UNC and Windows drive paths (platform: 'win32').
+  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\mnt', 'win32'), true)
+  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu', 'win32'), true)
+  assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh', 'C:\\Users\\Public\\.dsh', 'win32'), true)
+  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\mnt\\c', 'win32'), true)
+  assert.equal(withinCanonicalPath('D:\\project', '\\\\wsl.localhost\\Ubuntu\\mnt\\c', 'win32'), false)
+  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\home\\user', 'win32'), false)
+})
+
+test('workspace-panel preserves WSL UNC Linux subpath case sensitivity and rejects case-mismatched subpath escapes', async (t) => {
+  // Pure containment check across platforms (explicit win32): `app` must never match `App`.
+  assert.equal(
+    withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\home\\user\\App\\file.txt', '\\\\wsl$\\ubuntu\\home\\user\\App', 'win32'),
+    true,
+  )
+  assert.equal(
+    withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\home\\user\\app\\file.txt', '\\\\wsl.localhost\\Ubuntu\\home\\user\\App', 'win32'),
+    false,
+  )
+
+  const tmp = mkdtempSync(join(tmpdir(), 'dsb-wsl-wpcase-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const dshHome = join(tmp, 'dsh-data')
+  const teamDir = join(tmp, 'workspace')
+  const workspaceRegistry = { get: () => ({ path: teamDir }), list: () => [] }
+  const ctx = fakeContext({ services: { workspaceRegistry } })
+  ctx.workspaceRegistry = workspaceRegistry
+  ctx.sessions = {
+    get: id => (id === 'b1' ? { id: 'b1', header: { cwd: '\\\\wsl.localhost\\Ubuntu\\home\\user\\app' } } : undefined),
+  }
+  const rt = {
+    ctx,
+    config: { workspace: teamDir },
+    dshHome,
+    home: join(dshHome, 'bot'),
+    state: {
+      workspaceId: 'ws-1',
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'CaseBot',
+          workDir: '\\\\wsl.localhost\\Ubuntu\\home\\user\\App',
+          extraDirs: [],
+        },
+      },
+      rooms: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: id => (id === 'b1' ? 'b1' : undefined),
+    extraDirsOf: () => [],
+    load: async () => {},
+    save: async () => {},
+    isWslDistroRunning: async d => d.toLowerCase() === 'ubuntu',
+    isFolder: async () => false,
+    real: async p => p,
+  }
+  installFolders(rt)
+  installWorkspacePanel(rt)
+
+  // Requesting a case-mismatched root (`app` vs configured `App`) must never match authorized root.
+  await assert.rejects(
+    () => rt.workspaceEndpoint('list', {
+      sessionId: 'b1',
+      root: '\\\\wsl.localhost\\Ubuntu\\home\\user\\app',
+      path: '',
+    }),
+    Error,
+  )
+})

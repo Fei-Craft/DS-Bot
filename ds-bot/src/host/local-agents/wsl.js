@@ -3,7 +3,7 @@
 // Strict no-op on non-Windows platforms.
 import { isValidWslDistroName, encodeWslRoute, formatWslEngineName } from '../../shared/wsl-route.js'
 import { ENGINES, signedInFor, signInFor } from './engines.js'
-import { classifySignIn, PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
+import { classifySignIn, codexConfigTextSkipsOpenAiAuth, PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import {
   WSL_LIST_TIMEOUT_MS,
   WSL_LIST_MAX_BYTES,
@@ -519,8 +519,9 @@ async function runBounded(items, concurrency, worker) {
 }
 
 // Read-only Linux file/sqlite sign-in probe executed inside WSL2. Never returns
-// secrets; prints ONLY "true", "false", or "null".
-const WSL_FILE_SIGNIN_SCRIPT = `
+// secrets; prints ONLY "true", "false", or "null" (or bounded config.toml text
+// for `codex_config` so the host parses TOML with the shared Codex parser).
+export const WSL_FILE_SIGNIN_SCRIPT = `
 set -u
 HOME_DIR=\${HOME:-}
 kind=$1
@@ -574,22 +575,29 @@ case "$kind" in
   opencode)
     data_dir="\${XDG_DATA_HOME:-$HOME_DIR/.local/share}/opencode"
     auth_json="$data_dir/auth.json"
-    if command -v sqlite3 >/dev/null 2>&1; then
-      found_db=0
-      found_cred_table=0
+    found_db=0
+    for db in "$data_dir"/opencode.db "$data_dir"/opencode-*.db; do
+      [ -f "$db" ] || continue
+      found_db=1
+      break
+    done
+    if [ "$found_db" -eq 1 ]; then
+      if ! command -v sqlite3 >/dev/null 2>&1; then
+        printf 'null'
+        exit 0
+      fi
       for db in "$data_dir"/opencode.db "$data_dir"/opencode-*.db; do
         [ -f "$db" ] || continue
-        found_db=1
         tbl=$(sqlite3 -readonly "$db" "SELECT name FROM sqlite_master WHERE type='table' AND name='credential';" 2>/dev/null || printf 'ERR')
         if [ "$tbl" = "ERR" ]; then printf 'null'; exit 0; fi
         if [ "$tbl" = "credential" ]; then
-          found_cred_table=1
           cnt=$(sqlite3 -readonly "$db" "SELECT COUNT(*) FROM credential;" 2>/dev/null || printf 'ERR')
           if [ "$cnt" = "ERR" ]; then printf 'null'; exit 0; fi
           if [ "$cnt" -gt 0 ] 2>/dev/null; then printf 'true'; exit 0; fi
         fi
       done
-      if [ "$found_cred_table" -eq 1 ]; then printf 'null'; exit 0; fi
+      printf 'null'
+      exit 0
     fi
     if [ -f "$auth_json" ] && [ -s "$auth_json" ] && grep -Eq '"[^"]+"[[:space:]]*:[[:space:]]*\\{' "$auth_json" 2>/dev/null; then
       printf 'true'
@@ -610,10 +618,70 @@ case "$kind" in
     ;;
   grok)
     f="$HOME_DIR/.grok/auth.json"
-    if [ -f "$f" ] && grep -Eq '"auth_mode"[[:space:]]*:[[:space:]]*"oidc"' "$f" 2>/dev/null; then
-      printf 'true'
+    if [ ! -f "$f" ] || [ ! -s "$f" ]; then printf 'null'; exit 0; fi
+    if command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        try {
+          const store = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\\uFEFF/, ""));
+          if (!store || typeof store !== "object" || Array.isArray(store)) { process.stdout.write("null"); process.exit(0); }
+          const ne = v => typeof v === "string" && v.trim() !== "";
+          const ok = Object.values(store).some(s => {
+            if (!s || typeof s !== "object" || s.auth_mode !== "oidc" || !ne(s.key)) return false;
+            if (ne(s.refresh_token) && ne(s.oidc_issuer) && ne(s.oidc_client_id)) return true;
+            const exp = s.expires_at == null ? Date.parse(s.create_time) + 30 * 24 * 60 * 60 * 1000 : Date.parse(s.expires_at);
+            return exp > Date.now();
+          });
+          process.stdout.write(ok ? "true" : "null");
+        } catch { process.stdout.write("null"); }
+      ' "$f" 2>/dev/null || printf 'null'
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import json, sys, datetime
+def ne(v): return isinstance(v, str) and v.strip() != ""
+def parse_ts(v):
+  if not isinstance(v, str) or not v.strip(): return None
+  s = v.strip()
+  if s.endswith("Z"): s = s[:-1] + "+00:00"
+  try:
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None: dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+  except Exception:
+    return None
+try:
+  with open(sys.argv[1], "r", encoding="utf-8-sig") as fp:
+    store = json.load(fp)
+  if not isinstance(store, dict):
+    sys.stdout.write("null"); sys.exit(0)
+  now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+  ok = False
+  for s in store.values():
+    if not isinstance(s, dict) or s.get("auth_mode") != "oidc" or not ne(s.get("key")):
+      continue
+    if ne(s.get("refresh_token")) and ne(s.get("oidc_issuer")) and ne(s.get("oidc_client_id")):
+      ok = True; break
+    t_exp = parse_ts(s.get("expires_at")) if s.get("expires_at") is not None else None
+    if s.get("expires_at") is None:
+      t_cr = parse_ts(s.get("create_time"))
+      t_exp = t_cr + 30 * 86400 if t_cr is not None else None
+    if t_exp is not None and t_exp > now:
+      ok = True; break
+  sys.stdout.write("true" if ok else "null")
+except Exception:
+  sys.stdout.write("null")
+' "$f" 2>/dev/null || printf 'null'
     else
       printf 'null'
+    fi
+    ;;
+  codex_config)
+    f="$HOME_DIR/.codex/config.toml"
+    if [ -f "$f" ] && [ -r "$f" ]; then
+      sz=$(wc -c < "$f" 2>/dev/null || printf '9999999')
+      if [ "$sz" -le 262144 ] 2>/dev/null; then
+        cat "$f" 2>/dev/null || true
+      fi
     fi
     ;;
   *)
@@ -699,14 +767,18 @@ export class WslInventory {
     return { controller, release }
   }
 
-  dispose() {
-    this.disposed = true
+  abortPending() {
     this.generation += 1
     for (const controller of this.activeControllers) {
-      try { controller.abort(new Error('WSL inventory disposed')) } catch {}
+      try { controller.abort(new Error('WSL inventory shutting down')) } catch {}
     }
     this.activeControllers.clear()
     this.inflight = undefined
+  }
+
+  dispose() {
+    this.disposed = true
+    this.abortPending()
   }
 
   snapshot() {
@@ -933,7 +1005,10 @@ export class WslInventory {
       wslExe: exe,
       execWsl: this.execWsl,
       ...(this.spawnCommand !== undefined ? { spawnCommand: this.spawnCommand } : {}),
-      isDistroRunning: d => this.isDistributionRunningFresh(d, { signal }),
+      // Do not forward the probe's own abort signal to isDistroRunning: when the
+      // probe is aborted or times out, terminateWslChild still needs a fresh
+      // running check to signal and clean up the Linux process group.
+      isDistroRunning: d => this.isDistributionRunningFresh(d),
     }
     if (typeof this.runProbe === 'function') return this.runProbe(probeOpts)
     return runWslProbe(probeOpts)
@@ -1028,7 +1103,16 @@ export class WslInventory {
         signal,
       })
       if (res.timedOut || res.aborted || res.overflowed) return null
-      return classifySignIn(res.ok ? null : res.error, String(res.stdout ?? ''), String(res.stderr ?? ''), check)
+      const classified = classifySignIn(res.ok ? null : res.error, String(res.stdout ?? ''), String(res.stderr ?? ''), check)
+      if (classified === false && check.codexCustomProvider === true) {
+        const cfgRes = await this.execWsl(
+          exe,
+          ['-d', entry.distribution, '--exec', '/bin/sh', '-c', `export PATH="$1"; shift; ${WSL_FILE_SIGNIN_SCRIPT}`, '--', safePath, 'codex_config'],
+          { timeoutMs, maxBytes: 256 * 1024, env: wslHostEnv(this.env), cwd: safeWindowsCwd(this.env), signal },
+        ).catch(() => ({ ok: false, stdout: Buffer.alloc(0) }))
+        if (cfgRes?.ok && codexConfigTextSkipsOpenAiAuth(cfgRes.stdout.toString('utf8'))) return null
+      }
+      return classified
     }
     return null
   }

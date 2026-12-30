@@ -159,7 +159,21 @@ else
   printf 'ds-bot-wsl: setsid --wait (or python3) is required for process-group isolation\\n' >&2
   rc=127
 fi
-rm -rf -- "$run_dir" 2>/dev/null || true
+clean_run_dir=1
+if [ -f "$meta" ] && [ ! -L "$meta" ]; then
+  IFS= read -r w_pgid < "$meta" 2>/dev/null || w_pgid=""
+  case "$w_pgid" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$w_pgid" -gt 1 ] 2>/dev/null && kill -0 "-$w_pgid" 2>/dev/null; then
+        clean_run_dir=0
+      fi
+      ;;
+  esac
+fi
+if [ "$clean_run_dir" -eq 1 ]; then
+  rm -rf -- "$run_dir" 2>/dev/null || true
+fi
 exit "$rc"
 `.trim()
 

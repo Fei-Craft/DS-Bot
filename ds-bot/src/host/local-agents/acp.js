@@ -1395,8 +1395,14 @@ export class AcpEngine {
     let lastError
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i]
+      // Build WSL stdio bridge descriptor outside the transport-fallback try/catch
+      // so host-side bridge failures (LOCAL_AGENT_ERROR) never silently degrade to
+      // 'none' and permanently cache `caps.mcpMode = 'none'`.
+      const prebuiltWslMcp = this.engine.wsl !== undefined
+        ? await this.mcpServersFor(mcp, mode, mcpServerName)
+        : undefined
       try {
-        const mcpServers = await this.mcpServersFor(mcp, mode, mcpServerName)
+        const mcpServers = prebuiltWslMcp ?? await this.mcpServersFor(mcp, mode, mcpServerName)
         const reply = await peer.request('session/new', { cwd: rpcCwd, mcpServers }, { timeout: 60_000 })
         if (mcp !== undefined) this.caps.mcpMode = mode
         this.recordDefaultEffort(reply, '')
@@ -1420,8 +1426,11 @@ export class AcpEngine {
     while (index < modes.length) {
       const mode = modes[index]
       checkPinned?.()
+      const prebuiltWslMcp = this.engine.wsl !== undefined
+        ? await this.mcpServersFor(mcp, mode, mcpServerName)
+        : undefined
       try {
-        const mcpServers = await this.mcpServersFor(mcp, mode, mcpServerName)
+        const mcpServers = prebuiltWslMcp ?? await this.mcpServersFor(mcp, mode, mcpServerName)
         const reply = await peer.request('session/load', { cwd: rpcCwd, mcpServers, sessionId: resumeId }, { timeout: 30_000 })
         if (mcp !== undefined) this.caps.mcpMode = mode
         return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }

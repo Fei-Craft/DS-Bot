@@ -853,7 +853,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // folder it was started in, so this is only asked when one is about to open.
   async openCwdFor(live, sessionId, signal) {
     signal?.throwIfAborted()
-    const pending = Promise.resolve().then(() => this.deps.cwdFor(sessionId))
+    const pending = Promise.resolve()
+      .then(() => this.deps.cwdFor(sessionId))
+      .catch((error) => {
+        if (error?.wslCwdError === true) throw error
+        return undefined
+      })
     const resolved = await awaitPromiseOrAbort(pending, signal)
     signal?.throwIfAborted()
     return resolved ?? live.cwd

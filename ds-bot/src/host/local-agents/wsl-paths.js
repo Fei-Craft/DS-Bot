@@ -104,19 +104,70 @@ export function formatCanonicalWslUnc(distribution, guestPath) {
     : `\\\\wsl.localhost\\${distribution}\\${trimmed.replace(/\//g, '\\')}`
 }
 
+const WSL_MNT_DRIVE_RE = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/u
+
+function wslGuestToWinDrivePath(guestPath) {
+  const match = WSL_MNT_DRIVE_RE.exec(guestPath)
+  if (match === null) return null
+  const drive = match[1].toUpperCase()
+  const rest = match[2] ?? ''
+  return rest === '' ? `${drive}:\\` : `${drive}:\\${rest.replace(/\//g, '\\')}`
+}
+
+function withinWin32DrivePath(inner, outer) {
+  const norm = (value) => {
+    const cleaned = win32.normalize(value).toLowerCase()
+    return cleaned.length > 3 ? cleaned.replace(/\\+$/u, '') : cleaned
+  }
+  const a = norm(inner)
+  const b = norm(outer)
+  return a === b || a.startsWith(b.endsWith('\\') ? b : `${b}\\`)
+}
+
+function isDisallowedWslRootOrMountParent(guestPath, winMounts = []) {
+  const normalized = normalizePosixLexical(guestPath)
+  if (normalized === '/' || normalized === '/mnt') return true
+  if (Array.isArray(winMounts)) {
+    for (const rawMount of winMounts) {
+      if (typeof rawMount !== 'string' || !rawMount.startsWith('/')) continue
+      const mount = normalizePosixLexical(rawMount)
+      if (mount !== normalized && mount.startsWith(`${normalized}/`)) return true
+    }
+  }
+  return false
+}
+
 // Case-sensitive containment for WSL UNC Linux subpaths (distro prefix case-insensitive,
-// Linux subpath strictly case-sensitive); standard platform containment for everything else.
+// Linux subpath strictly case-sensitive); cross-checks WSL UNC `/`, `/mnt`, and
+// `/mnt/<drive>/...` against Windows drive paths so `guarded()` / `isProtectedData()`
+// fail closed across the host/WSL mount boundary.
 export function withinCanonicalPath(inner, outer, platform = process.platform) {
   if (typeof inner !== 'string' || typeof outer !== 'string' || inner === '' || outer === '') return false
-  if (looksLikeWslUncPath(inner) || looksLikeWslUncPath(outer)) {
-    const innerWsl = parseWslUncPath(inner)
-    const outerWsl = parseWslUncPath(outer)
-    if (innerWsl === null || outerWsl === null) return false
-    if (innerWsl.distribution.toLowerCase() !== outerWsl.distribution.toLowerCase()) return false
-    const a = innerWsl.guestPath
-    const b = outerWsl.guestPath
-    if (b === '/') return true
-    return a === b || a.startsWith(`${b}/`)
+  const innerLooksWsl = looksLikeWslUncPath(inner)
+  const outerLooksWsl = looksLikeWslUncPath(outer)
+  if (innerLooksWsl || outerLooksWsl) {
+    const innerWsl = innerLooksWsl ? parseWslUncPath(inner) : null
+    const outerWsl = outerLooksWsl ? parseWslUncPath(outer) : null
+    if ((innerLooksWsl && innerWsl === null) || (outerLooksWsl && outerWsl === null)) return false
+    if (innerWsl !== null && outerWsl !== null) {
+      if (innerWsl.distribution.toLowerCase() !== outerWsl.distribution.toLowerCase()) return false
+      const a = innerWsl.guestPath
+      const b = outerWsl.guestPath
+      if (b === '/') return true
+      return a === b || a.startsWith(`${b}/`)
+    }
+    if (platform === 'win32') {
+      if (outerWsl !== null && WIN_DRIVE_ABS_RE.test(inner)) {
+        if (outerWsl.guestPath === '/' || outerWsl.guestPath === '/mnt') return true
+        const outerDrive = wslGuestToWinDrivePath(outerWsl.guestPath)
+        if (outerDrive !== null) return withinWin32DrivePath(inner, outerDrive)
+      }
+      if (innerWsl !== null && WIN_DRIVE_ABS_RE.test(outer)) {
+        const innerDrive = wslGuestToWinDrivePath(innerWsl.guestPath)
+        if (innerDrive !== null) return withinWin32DrivePath(innerDrive, outer)
+      }
+    }
+    return false
   }
   const sep = platform === 'win32' ? '\\' : '/'
   const fold = value => (platform === 'win32' ? value.toLowerCase() : value)
@@ -292,6 +343,7 @@ export async function normalizeWslDirInput(rawInput, {
   wslExe,
   execWsl = execWslBuffer,
   isDistroRunning,
+  winMounts,
   hostRealpath = fsRealpath,
   hostStat = fsStat,
   signal,
@@ -308,7 +360,7 @@ export async function normalizeWslDirInput(rawInput, {
     }
     const targetDistro = distribution ?? unc.distribution
     return await resolveLinuxDirInDistro(unc.guestPath, targetDistro, trimmed, {
-      platform, env, wslExe, execWsl, isDistroRunning, hostRealpath, hostStat, signal,
+      platform, env, wslExe, execWsl, isDistroRunning, winMounts, hostRealpath, hostStat, signal,
     })
   }
 
@@ -317,7 +369,7 @@ export async function normalizeWslDirInput(rawInput, {
       throw new Error(`Give a full Windows folder path, not ${trimmed}`)
     }
     return await resolveLinuxDirInDistro(trimmed, distribution, trimmed, {
-      platform, env, wslExe, execWsl, isDistroRunning, hostRealpath, hostStat, signal,
+      platform, env, wslExe, execWsl, isDistroRunning, winMounts, hostRealpath, hostStat, signal,
     })
   }
 
@@ -346,6 +398,7 @@ async function resolveLinuxDirInDistro(guestInput, distribution, displayInput, {
   wslExe,
   execWsl,
   isDistroRunning,
+  winMounts,
   hostRealpath,
   hostStat,
   signal,
@@ -370,6 +423,9 @@ async function resolveLinuxDirInDistro(guestInput, distribution, displayInput, {
   }
   if (isPseudoLinuxPath(realGuest)) {
     throw new Error(`Pseudo-filesystem folder is not allowed: ${realGuest}`)
+  }
+  if (isDisallowedWslRootOrMountParent(realGuest, winMounts)) {
+    throw new Error(`WSL root or mount container folder is not allowed: ${realGuest}`)
   }
   const cleanWin = rawWin.trim()
   if (!cleanWin || hasControlChars(cleanWin) || WIN_DEVICE_RE.test(cleanWin)) {

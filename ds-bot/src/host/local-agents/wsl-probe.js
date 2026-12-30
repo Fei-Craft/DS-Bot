@@ -119,10 +119,16 @@ export function decodeWslOutput(buffer) {
   let text
   if (buffer.length >= 2 && buffer[0] === 0xFF && buffer[1] === 0xFE) {
     text = buffer.subarray(2).toString('utf16le')
+  } else if (buffer.length >= 2 && buffer[0] === 0xFE && buffer[1] === 0xFF) {
+    const swapped = Buffer.from(buffer.subarray(2))
+    swapped.swap16()
+    text = swapped.toString('utf16le')
   } else if (buffer.length >= 3 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
     text = buffer.subarray(3).toString('utf8')
   } else {
-    // Detect un-BOM'd UTF-16LE: even length with NULs mostly on odd bytes.
+    // Detect un-BOM'd UTF-16LE/BE: valid UTF-8 text from wsl.exe never contains
+    // NUL bytes, whereas UTF-16LE carries NUL high bytes on ASCII characters
+    // (including short pure non-ASCII outputs ending in `\r\n`).
     const sampleLen = Math.min(buffer.length, 256)
     let oddNuls = 0
     let evenNuls = 0
@@ -132,8 +138,16 @@ export function decodeWslOutput(buffer) {
         else evenNuls += 1
       }
     }
-    const looksUtf16Le = sampleLen >= 4 && oddNuls >= Math.max(2, Math.floor(sampleLen / 8)) && oddNuls > evenNuls * 2
-    text = looksUtf16Le ? buffer.toString('utf16le') : buffer.toString('utf8')
+    const evenLength = buffer.length >= 2 && buffer.length % 2 === 0
+    const looksUtf16Be = evenLength && evenNuls > 0 && evenNuls > oddNuls * 2
+    const looksUtf16Le = !looksUtf16Be && evenLength && oddNuls > 0 && oddNuls >= evenNuls
+    if (looksUtf16Be) {
+      const swapped = Buffer.from(buffer)
+      swapped.swap16()
+      text = swapped.toString('utf16le')
+    } else {
+      text = looksUtf16Le ? buffer.toString('utf16le') : buffer.toString('utf8')
+    }
   }
   return text.replace(/^\uFEFF/u, '').replaceAll('\0', '').replace(/\r\n?/g, '\n')
 }

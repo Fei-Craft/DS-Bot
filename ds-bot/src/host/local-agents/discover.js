@@ -1893,6 +1893,14 @@ export function inspectCodexProviderConfig(home, platform, fileEnv, isolated, { 
 // Sign-in check (#4080) asks whether Codex skips OpenAI auth (`requires_openai_auth`),
 // not whether it bypasses ChatGPT subscription quota (#4081): redirecting `OPENAI_BASE_URL`
 // (via env or `$CODEX_HOME/.env`) keeps OpenAI auth required unless the provider opts out.
+export function codexConfigTextSkipsOpenAiAuth(text) {
+  if (typeof text !== 'string' || text === '') return false
+  const clean = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text
+  const entries = parseTomlDocument(clean)
+  if (entries === undefined) return false
+  return summarizeCodexConfig(entries).skipsOpenAiAuth === true
+}
+
 function codexConfigSkipsOpenAiAuth(home, platform, fileEnv, isolated) {
   return inspectCodexProviderConfig(home, platform, fileEnv, isolated).skipsOpenAiAuth === true
 }

@@ -140300,6 +140300,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           (0, import_react158.createElement)(WorkingFolders, {
             workDir: bot.workDir,
             extraDirs: bot.extraDirs ?? [],
+            distribution: wslDistributionOf(botEngineOf(bot)),
             multiple: bot.private !== true,
             compact: true,
             wide: true,

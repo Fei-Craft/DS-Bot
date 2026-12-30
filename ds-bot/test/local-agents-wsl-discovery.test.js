@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { codexConfigTextSkipsOpenAiAuth } from '../src/host/local-agents/discover.js'
 import { ENGINES, engineOf } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import {
   WSL_BATCH_DISCOVERY_SCRIPT,
+  WSL_FILE_SIGNIN_SCRIPT,
   WslInventory,
   allBuiltinEngineCommands,
   decodeWslOutput,
@@ -27,6 +29,7 @@ import {
   SAMPLE_VERBOSE_EN,
   SAMPLE_VERBOSE_ZH,
   UBUNTU_CLAUDE_ROUTE,
+  UBUNTU_CODEX_ROUTE,
   UBUNTU_OPENCODE_ROUTE,
   encodeUtf16Le,
   encodeUtf8,
@@ -456,6 +459,9 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
   const inv = new WslInventory({
     platform: 'win32',
     wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    execWsl: async () => {
+      throw new Error('unexpected real wsl.exe call in unit test')
+    },
     listDistros: async () => {
       if (scanPhase === 0) await initGate.promise
       return { ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }
@@ -471,7 +477,15 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
         entries: [entry],
       }
     },
-    runProbe: async () => ({ ok: true, stdout: Buffer.from('2.1.10 (Claude Code)\n'), stderr: Buffer.alloc(0) }),
+    runProbe: async (opts) => {
+      if (opts?.args?.includes('--version')) {
+        return { ok: true, stdout: Buffer.from('2.1.10 (Claude Code)\n'), stderr: Buffer.alloc(0) }
+      }
+      if (opts?.args?.[0] === 'auth' && opts?.args?.[1] === 'status') {
+        return { ok: true, stdout: Buffer.from('{"loggedIn":true}\n'), stderr: Buffer.alloc(0) }
+      }
+      return { ok: true, stdout: Buffer.from('ok\n'), stderr: Buffer.alloc(0) }
+    },
   })
 
   let saveCount = 0
@@ -559,4 +573,195 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
   // Non-WSL cwdFor stays tolerant when rt.isFolder is absent and falls back to team folder without throwing.
   const resolvedNonWslCwd = await adapter.deps.cwdFor('s-native', { id: 's-native', header: { cwd: home } })
   assert.equal(resolvedNonWslCwd, home)
+})
+
+test('stopLocalAgents runs adapter.dispose() before wslInventory.dispose() so live WSL teardown can still check running distros', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-wsl-stop-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    execWsl: async () => { throw new Error('unexpected real wsl.exe call') },
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    scanDistro: async () => ({ ok: true, distribution: 'Ubuntu', home: '/home/user', uid: '1000', safePath: '/usr/bin:/bin', entries: [] }),
+  })
+
+  let stopFn
+  let registeredAdapter
+  const ctx = fakeContext({
+    services: {
+      llm: {
+        listProviders: () => [],
+        registerAdapter: (_routes, adapter) => {
+          registeredAdapter = adapter
+          return { replace() {}, dispose() {} }
+        },
+        listModels: () => [],
+      },
+    },
+  })
+  ctx.effect = (fn) => {
+    const cleanup = fn()
+    if (typeof cleanup === 'function') stopFn = cleanup
+    return cleanup
+  }
+  const rt = {
+    ctx,
+    home,
+    config: {},
+    state: {
+      bots: { b1: { id: 'b1', name: 'WSL', model: `${UBUNTU_OPENCODE_ROUTE}/default` } },
+      rooms: {},
+      localAgents: { custom: [], profiles: [], sessions: {}, windows: {} },
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: () => 'b1',
+    teamFolder: () => home,
+    workDirOf: () => undefined,
+    save: async () => {},
+  }
+  installLocalAgents(rt, { platform: 'win32', wslInventory: inv, findExecutable: () => undefined })
+  assert.ok(stopFn && registeredAdapter, 'captures stopLocalAgents cleanup and registered adapter')
+
+  let disposedDuringAdapterDispose = null
+  let runningDuringAdapterDispose = null
+  const origDispose = registeredAdapter.dispose.bind(registeredAdapter)
+  registeredAdapter.dispose = async () => {
+    disposedDuringAdapterDispose = inv.disposed
+    runningDuringAdapterDispose = await rt.isWslDistroRunning('Ubuntu')
+    return origDispose()
+  }
+
+  await stopFn()
+  assert.equal(disposedDuringAdapterDispose, false, 'wslInventory stays alive during adapter.dispose()')
+  assert.equal(runningDuringAdapterDispose, true, 'running-distro check works during adapter teardown')
+  assert.equal(inv.disposed, true, 'wslInventory is disposed after adapter.dispose() finishes')
+})
+
+test('WslInventory._runCliProbe does not forward the probe abort signal into isDistroRunning', async () => {
+  const listSignals = []
+  let capturedIsDistroRunning
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async ({ signal } = {}) => {
+      listSignals.push(signal)
+      if (signal?.aborted) return { ok: false, aborted: true, available: true, distributions: [] }
+      return { ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }
+    },
+    runProbe: async (opts) => {
+      capturedIsDistroRunning = opts.isDistroRunning
+      return { ok: false, aborted: true, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+    },
+  })
+
+  const ac = new AbortController()
+  const entry = {
+    route: UBUNTU_CLAUDE_ROUTE,
+    distribution: 'Ubuntu',
+    engineId: 'claude-code',
+    path: '/home/user/.local/bin/claude',
+    safePath: '/usr/bin:/bin',
+  }
+  await inv.probeVersion(entry, engineOf(UBUNTU_CLAUDE_ROUTE), { signal: ac.signal })
+  assert.equal(typeof capturedIsDistroRunning, 'function')
+
+  // After the probe signal is aborted, teardown's isDistroRunning must still succeed with a non-aborted signal.
+  ac.abort(new Error('probe cancelled'))
+  const stillRunning = await capturedIsDistroRunning('Ubuntu')
+  assert.equal(stillRunning, true)
+  assert.equal(listSignals.at(-1)?.aborted, false)
+  inv.dispose()
+})
+
+test('decodeWslOutput decodes BOM-less short non-ASCII UTF-16LE buffers without corrupting UTF-8', () => {
+  assert.equal(decodeWslOutput(Buffer.from('开发\r\n', 'utf16le')), '开发\n')
+  assert.equal(decodeWslOutput(Buffer.from('开发机\r\n', 'utf16le')), '开发机\n')
+  assert.equal(decodeWslOutput(Buffer.from('Ubuntu\r\n', 'utf8')), 'Ubuntu\n')
+  assert.equal(decodeWslOutput(Buffer.from('开发机\r\n', 'utf8')), '开发机\n')
+})
+
+test('WSL sign-in probes align OpenCode 2.x no-sqlite3 fallback, Grok expiry/empty-key checks, and Codex custom-provider unknown status', async () => {
+  // OpenCode 2.x: when opencode.db / opencode-*.db exists and sqlite3 is missing, output null without falling back to auth.json.
+  const opencodeBlock = WSL_FILE_SIGNIN_SCRIPT.match(/opencode\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.ok(opencodeBlock.includes('found_db=1'), 'detects OpenCode 2.x SQLite database')
+  assert.match(opencodeBlock, /if \[ "\$found_db" -eq 1 \]; then[\s\S]*?! command -v sqlite3[\s\S]*?printf 'null'[\s\S]*?exit 0/u)
+
+  // Grok: validates auth_mode === "oidc", non-empty key, refresh triple or non-expired expires_at, never blindly greps auth_mode.
+  const grokBlock = WSL_FILE_SIGNIN_SCRIPT.match(/grok\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.ok(grokBlock.includes('s.auth_mode !== "oidc" || !ne(s.key)'), 'rejects empty Grok key')
+  assert.ok(grokBlock.includes('s.expires_at'), 'checks Grok token expiration')
+  assert.equal(/grep\b/.test(grokBlock), false, 'does not rely on naive grep for Grok auth')
+
+  // Codex custom provider: pure helper + WslInventory.probeSignIn returns null instead of false.
+  assert.equal(codexConfigTextSkipsOpenAiAuth('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://example.invalid/v1"\n'), true)
+  assert.equal(codexConfigTextSkipsOpenAiAuth('model = "gpt-5.4"\n'), false)
+
+  const inv = new WslInventory({
+    platform: 'win32',
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    listDistros: async () => ({ ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }),
+    runProbe: async () => ({
+      ok: false,
+      error: Object.assign(new Error('exit 1'), { code: 1 }),
+      stdout: Buffer.from('Not logged in\n'),
+      stderr: Buffer.alloc(0),
+    }),
+    execWsl: async (_exe, args) => {
+      assert.equal(args.at(-1), 'codex_config')
+      return {
+        ok: true,
+        stdout: Buffer.from('model_provider = "local_gw"\n[model_providers.local_gw]\nbase_url = "https://example.invalid/v1"\n'),
+        stderr: Buffer.alloc(0),
+      }
+    },
+  })
+  const codexEntry = {
+    route: UBUNTU_CODEX_ROUTE,
+    distribution: 'Ubuntu',
+    engineId: 'codex-cli',
+    path: '/home/user/.local/bin/codex',
+    safePath: '/usr/bin:/bin',
+  }
+  const signedIn = await inv.probeSignIn(codexEntry, engineOf(UBUNTU_CODEX_ROUTE))
+  assert.equal(signedIn, null, 'Codex custom provider config maps signed-out status to null (unknown)')
+  inv.dispose()
+})
+
+test('installLocalAgents skips automatic real WSL discovery under NODE_TEST_CONTEXT unless wslInventory or enableWsl is passed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-wsl-auto-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = fakeContext({
+    services: {
+      llm: {
+        listProviders: () => [],
+        registerAdapter: () => ({ replace() {}, dispose() {} }),
+        listModels: () => [],
+      },
+    },
+  })
+  let stopFn
+  ctx.effect = (fn) => {
+    const cleanup = fn()
+    if (typeof cleanup === 'function') stopFn = cleanup
+    return cleanup
+  }
+  const rt = {
+    ctx,
+    home,
+    config: {},
+    state: { bots: {}, rooms: {}, localAgents: { custom: [], profiles: [], sessions: {}, windows: {} } },
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    teamFolder: () => home,
+    workDirOf: () => undefined,
+    save: async () => {},
+  }
+  installLocalAgents(rt, { platform: 'win32' })
+  t.after(async () => { await stopFn?.() })
+  assert.ok(process.env.NODE_TEST_CONTEXT, 'running under node --test')
+  assert.equal(rt.wslInventory.snapshot().available, false)
+  assert.equal(rt.wslInventory.snapshot().byRoute.size, 0)
 })

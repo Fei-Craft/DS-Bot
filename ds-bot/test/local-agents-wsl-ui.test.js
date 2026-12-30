@@ -475,3 +475,73 @@ test('FolderMenu shows dual-path WSL placeholder/hint only when distribution is 
   assert.deepEqual(picked, ['/home/user/proj', '~/workspace'])
   harness.unmount()
 })
+
+test('DetailsDrawer passes WSL distribution to WorkingFolders for WSL Bots and undefined for native Bots', async () => {
+  const { outputFiles } = await build({
+    stdin: { contents: "export { DetailsDrawer } from './src/client/details-drawer.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect() {}, useLayoutEffect() {}, useMemo: make => make(), useCallback: fn => fn,
+    useRef: current => ({ current }), useId: () => 'id',
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    createContext: value => ({ Provider: ({ children }) => children, _value: value }),
+    useContext: ctx => ctx?._value,
+    memo: fn => fn,
+    forwardRef: fn => fn,
+    Fragment: Symbol('Fragment'),
+  }
+  react.default = react
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod, exports: mod.exports, setTimeout, clearTimeout, btoa, atob, TextEncoder, TextDecoder,
+    window: menuWindow(), document: menuDocument(),
+    require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { DetailsDrawer } = mod.exports
+  const walk = (node, found = []) => {
+    if (Array.isArray(node)) { for (const child of node) walk(child, found); return found }
+    if (node === null || node === undefined || typeof node !== 'object') return found
+    found.push(node)
+    walk(node.props?.children, found)
+    return found
+  }
+  const renderDrawer = (bot) => {
+    const roster = {
+      bots: [bot], byId: { [bot.id]: bot }, rooms: [], roomsById: {}, mainBotIds: [], mainBotId: null, models: [], memory: false,
+    }
+    const useEmpty = sel => sel({})
+    const useEmptyMap = sel => sel(new Map())
+    const useEmptySessions = sel => sel({ byId: {} })
+    return walk(DetailsDrawer({
+      sessionId: bot.id,
+      roster,
+      actions: {},
+      useSessions: useEmptySessions,
+      useSessionStatus: useEmptyMap,
+      useActivity: useEmpty,
+      useWork: useEmpty,
+      useBrowserTabs: useEmpty,
+      useBrowserPages: useEmpty,
+      useBrowserHolds: useEmpty,
+      useComputer: useEmpty,
+      run: p => p,
+      close() {},
+    }))
+  }
+
+  const wslBot = { id: 'b-wsl', name: 'WSL Bot', model: `${UBUNTU_OPENCODE_ROUTE}/default`, workDir: '', extraDirs: [] }
+  const wslNodes = renderDrawer(wslBot)
+  const wslFolders = wslNodes.find(n => typeof n.type === 'function' && n.type.name === 'WorkingFolders')
+  assert.ok(wslFolders, 'DetailsDrawer renders WorkingFolders for WSL Bot')
+  assert.equal(wslFolders.props.distribution, 'Ubuntu')
+
+  const nativeBot = { id: 'b-win', name: 'Win Bot', model: 'local-opencode/default', workDir: '', extraDirs: [] }
+  const nativeNodes = renderDrawer(nativeBot)
+  const nativeFolders = nativeNodes.find(n => typeof n.type === 'function' && n.type.name === 'WorkingFolders')
+  assert.ok(nativeFolders, 'DetailsDrawer renders WorkingFolders for native Bot')
+  assert.equal(nativeFolders.props.distribution, undefined)
+})

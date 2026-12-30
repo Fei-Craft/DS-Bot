@@ -8,13 +8,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { cleanEnv, isDroppedEnvKey } from '../src/host/local-agents/discover.js'
+import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { engineOf } from '../src/host/local-agents/engines.js'
 import { wslHostEnv } from '../src/host/local-agents/wsl.js'
 import {
   WSL_LAUNCH_WRAPPER,
-  WSL_MCP_WSLENV,
   WSL_TERMINATE_SCRIPT,
   buildWslMcpStdioDescriptor,
   removeWslPrivateDir,
@@ -24,7 +25,9 @@ import {
   waitForWslTeardown,
   writeWslPrivateFile,
 } from '../src/host/local-agents/wsl-process.js'
-import { UBUNTU_CLAUDE_ROUTE, UBUNTU_CODEX_ROUTE } from './fixtures/wsl-agents/samples.js'
+import { UBUNTU_CLAUDE_ROUTE, UBUNTU_CODEX_ROUTE, UBUNTU_OPENCODE_ROUTE } from './fixtures/wsl-agents/samples.js'
+
+const EXPECTED_WSLENV = 'DSBOT_MCP_URL/w:DSBOT_MCP_TOKEN/w:ELECTRON_RUN_AS_NODE/w:NO_PROXY/w:no_proxy/w'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURES = join(HERE, 'fixtures', 'wsl-agents')
@@ -122,8 +125,13 @@ test('writeWslPrivateFile and removeWslPrivateDir enforce safe filenames and pri
     bridgePath: 'H:\\app\\mcp-stdio.js',
     mapToGuest: async () => '/mnt/c/Program Files/nodejs/node.exe',
   })
-  assert.equal(desc.env.WSLENV, WSL_MCP_WSLENV)
+  assert.equal(desc.env.WSLENV, EXPECTED_WSLENV)
   assert.deepEqual(desc.args, ['H:\\app\\mcp-stdio.js'])
+  const wslEnvEntries = new Set(desc.env.WSLENV.split(':'))
+  for (const entry of desc.envArray) {
+    if (entry.name === 'WSLENV') continue
+    assert.equal(wslEnvEntries.has(`${entry.name}/w`), true, `WSLENV forwards ${entry.name}/w`)
+  }
 })
 
 test('Claude protocol fixture validates version, auth, --add-dir, --mcp-config, long system prompt file, and stream-json turn', async (t) => {
@@ -417,7 +425,7 @@ test('ClaudeSession.start aborts cleanly when killed during async WSL setup step
             entered.resolve()
             await gate.promise
           }
-          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js'], env: { WSLENV: WSL_MCP_WSLENV } }
+          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js'], env: { WSLENV: EXPECTED_WSLENV } }
         },
         toGuestPath: async () => {
           if (pauseStage === 'toGuestPath') {
@@ -528,7 +536,7 @@ test('CodexEngine.fork on WSL returns undefined with zero ensure/spawn calls and
             entered.resolve()
             await gate.promise
           }
-          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js', '--no-notification-stream'], env: { WSLENV: WSL_MCP_WSLENV } }
+          return { command: '/mnt/c/node.exe', args: ['C:\\mcp-stdio.js', '--no-notification-stream'], env: { WSLENV: EXPECTED_WSLENV } }
         },
       },
     })
@@ -558,4 +566,65 @@ test('CodexEngine.fork on WSL returns undefined with zero ensure/spawn calls and
   }
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(unhandled, [], 'zero unhandled rejections across fork abort scenarios')
+})
+
+test('WSL_LAUNCH_WRAPPER keeps run_dir/meta when grandchildren remain alive in the process group', () => {
+  assert.match(WSL_LAUNCH_WRAPPER, /kill -0 "-\$w_pgid"[\s\S]*?clean_run_dir=0/u, 'disables cleanup when PGID still has live members')
+  assert.match(WSL_LAUNCH_WRAPPER, /if \[ "\$clean_run_dir" -eq 1 \]; then[\s\S]*?rm -rf -- "\$run_dir"/u, 'removes run_dir only when clean_run_dir=1')
+})
+
+test('AcpEngine WSL newSession/loadSession propagate host-side buildMcp LOCAL_AGENT_ERROR without caching caps.mcpMode = none', async () => {
+  let peerRequests = 0
+  const peer = {
+    closeError: undefined,
+    request: async () => {
+      peerRequests += 1
+      return { sessionId: 'should-not-run' }
+    },
+  }
+  const mcp = { url: 'http://127.0.0.1:4321/mcp', token: 'c'.repeat(64) }
+  const engine = new AcpEngine(UBUNTU_OPENCODE_ROUTE, engineOf(UBUNTU_OPENCODE_ROUTE), {
+    wslRuntime: {
+      toGuestPath: async () => '/mnt/h/project',
+      buildMcpStdio: async () => {
+        throw Object.assign(new Error('WSL interop MCP bridge failed'), { code: 'LOCAL_AGENT_ERROR' })
+      },
+    },
+  })
+
+  await assert.rejects(
+    () => engine.newSession(peer, { cwd: 'H:\\project', mcp }),
+    err => err.code === 'LOCAL_AGENT_ERROR',
+  )
+  assert.notEqual(engine.caps.mcpMode, 'none', 'newSession must not cache mcpMode=none on host bridge failure')
+
+  await assert.rejects(
+    () => engine.loadSession(peer, { cwd: 'H:\\project', mcp, resumeId: 'prev-1' }),
+    err => err.code === 'LOCAL_AGENT_ERROR',
+  )
+  assert.notEqual(engine.caps.mcpMode, 'none', 'loadSession must not cache mcpMode=none on host bridge failure')
+  assert.equal(peerRequests, 0, 'peer.request is never called when host MCP bridge build fails')
+})
+
+test('LocalAgentAdapter.openCwdFor falls back to live.cwd for non-WSL errors while rethrowing WSL cwd errors', async () => {
+  const nonWslAdapter = new LocalAgentAdapter({
+    specOf: () => undefined,
+    cwdFor: async () => { throw new Error('Worker folder is unavailable') },
+  })
+  const fallback = await nonWslAdapter.openCwdFor({ cwd: 'H:\\fallback' }, 's1')
+  assert.equal(fallback, 'H:\\fallback')
+
+  const wslAdapter = new LocalAgentAdapter({
+    specOf: () => undefined,
+    cwdFor: async () => {
+      throw Object.assign(new Error('WSL distribution "Ubuntu" is not running'), {
+        code: 'LOCAL_AGENT_MISSING',
+        wslCwdError: true,
+      })
+    },
+  })
+  await assert.rejects(
+    () => wslAdapter.openCwdFor({ cwd: '\\\\wsl.localhost\\Ubuntu\\home\\user' }, 's2'),
+    err => err.wslCwdError === true && err.code === 'LOCAL_AGENT_MISSING',
+  )
 })

@@ -15,7 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relat
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
-import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
+import { looksLikeWslUncPath, parseWslUncPath, withinCanonicalPath } from './local-agents/wsl-paths.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { loadKoffiModule } from './koffi.js'
@@ -418,9 +418,17 @@ const invalid = message => Object.assign(new Error(message), { code: 'bot/invali
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
 
-const withinRoot = (inner, outer) => (process.platform === 'win32'
-  ? within(inner.toLowerCase(), outer.toLowerCase())
-  : within(inner, outer))
+const withinRoot = (inner, outer) => within(inner, outer)
+
+const canonicalRootKey = (value, platform = process.platform) => {
+  if (typeof value !== 'string') return ''
+  const unc = parseWslUncPath(value)
+  if (unc !== null) {
+    const sub = unc.guestPath === '/' ? '' : `\\${unc.guestPath.slice(1).replace(/\//g, '\\')}`
+    return `\\\\wsl.localhost\\${unc.distribution.toLowerCase()}${sub}`
+  }
+  return platform === 'win32' ? value.toLowerCase() : value
+}
 
 export const isWindowsDeviceNamespace = (value, platform = process.platform) => typeof value === 'string' && (
   /^[\\/]{2,}[?.](?:[\\/]|$)/.test(value)
@@ -451,6 +459,9 @@ export const LINUX_PSEUDO_FS_MAGICS = Object.freeze(new Set([
 const expandReadPath = (raw, hasExplicitRoot) => (!hasExplicitRoot && /^~[\\/]/.test(raw) ? expandHome(raw) : raw)
 
 const withinWin32 = (inner, outer) => {
+  if (looksLikeWslUncPath(inner) || looksLikeWslUncPath(outer)) {
+    return withinCanonicalPath(inner, outer, 'win32')
+  }
   const rel = win32Path.relative(outer.toLowerCase(), inner.toLowerCase())
   return rel === '' || (!rel.startsWith('..') && !win32Path.isAbsolute(rel))
 }
@@ -1763,7 +1774,7 @@ export function install(rt, hooks = {}) {
 
   const rootKeyOf = (root) => {
     const plat = typeof rt.watchPlatform === 'string' ? rt.watchPlatform : process.platform
-    return plat === 'win32' ? root.toLowerCase() : root
+    return canonicalRootKey(root, plat)
   }
 
   const closeRootWatch = (rootWatch) => {
@@ -1879,9 +1890,7 @@ export function install(rt, hooks = {}) {
   }
   const searcher = createWorkspaceSearcher({ withinRoot, isProtectedData })
 
-  const sameRootPath = (a, b) => (process.platform === 'win32'
-    ? String(a).toLowerCase() === String(b).toLowerCase()
-    : a === b)
+  const sameRootPath = (a, b) => canonicalRootKey(String(a), process.platform) === canonicalRootKey(String(b), process.platform)
 
   const isLoopbackHost = (raw) => {
     if (typeof raw !== 'string' || raw.trim() === '') return false

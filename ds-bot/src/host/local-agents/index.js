@@ -173,14 +173,23 @@ export function install(rt, {
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   wslInventory: providedWslInventory,
+  enableWsl,
   now = Date.now,
   platform = process.platform,
 } = {}) {
   const { ctx, state } = rt
-  // Tests isolate host discovery by injecting a custom `findExecutable`; skip real
-  // `wsl.exe` probing unless `wslInventory` is explicitly provided so existing tests
-  // never spawn host WSL2 processes or leak real distros into isolated runs.
-  const wslEnabled = platform === 'win32' && (providedWslInventory !== undefined || locateExecutable === findExecutable)
+  // Automatically enable real WSL2 discovery on Windows production/script runs,
+  // while keeping `node --test` suites isolated unless `wslInventory` or
+  // `enableWsl: true` is explicitly passed so existing tests never spawn wsl.exe.
+  const wslEnabled = platform === 'win32' && (
+    providedWslInventory !== undefined
+    || enableWsl === true
+    || (enableWsl !== false
+      && !process.env.NODE_TEST_CONTEXT
+      && locateExecutable === findExecutable
+      && checkVersion === probeVersion
+      && checkSignIn === probeSignIn)
+  )
   const wslInventory = providedWslInventory ?? new WslInventory({ platform: wslEnabled ? platform : 'disabled', now })
   const isWslDistroRunning = (distro, opts) => wslInventory.isDistributionRunningFresh(distro, opts)
   const wslRuntime = {
@@ -1054,27 +1063,34 @@ export function install(rt, {
         if (looksLikeWslUncPath(candidate)) {
           const unc = parseWslUncPath(candidate)
           if (unc === null) {
-            throw Object.assign(new Error(`${label} has an invalid WSL path: ${candidate}`), { code: 'LOCAL_AGENT_ERROR' })
+            throw Object.assign(new Error(`${label} has an invalid WSL path: ${candidate}`), { code: 'LOCAL_AGENT_ERROR', wslCwdError: true })
           }
           if (wslDistro !== undefined && unc.distribution.toLowerCase() !== wslDistro.toLowerCase()) {
             throw Object.assign(
               new Error(`${label} ${candidate} belongs to WSL distribution "${unc.distribution}", not "${wslDistro}"`),
-              { code: 'LOCAL_AGENT_ERROR' },
+              { code: 'LOCAL_AGENT_ERROR', wslCwdError: true },
             )
           }
           const running = await isWslDistroRunning(unc.distribution)
           if (!running) {
             throw Object.assign(
               new Error(`WSL distribution "${unc.distribution}" is not running. Start "${unc.distribution}" in WSL before using ${candidate}.`),
-              { code: 'LOCAL_AGENT_MISSING' },
+              { code: 'LOCAL_AGENT_MISSING', wslCwdError: true },
             )
           }
         }
         if (!await checkFolder(candidate)) {
-          throw Object.assign(new Error(`${label} is unavailable: ${candidate}`), { code: 'LOCAL_AGENT_ERROR' })
+          throw Object.assign(new Error(`${label} is unavailable: ${candidate}`), { code: 'LOCAL_AGENT_ERROR', wslCwdError: true })
         }
         if (wslDistro !== undefined) {
-          await wslRuntime.toGuestPath(candidate, wslDistro)
+          try {
+            await wslRuntime.toGuestPath(candidate, wslDistro)
+          } catch (error) {
+            throw Object.assign(
+              error instanceof Error ? error : new Error(String(error)),
+              { code: error?.code ?? 'LOCAL_AGENT_ERROR', wslCwdError: true },
+            )
+          }
         }
         return candidate
       }
@@ -1104,7 +1120,7 @@ export function install(rt, {
         if (!running) {
           throw Object.assign(
             new Error(`WSL distribution "${wslDistro}" is not running. Start "${wslDistro}" in WSL and try again.`),
-            { code: 'LOCAL_AGENT_MISSING' },
+            { code: 'LOCAL_AGENT_MISSING', wslCwdError: true },
           )
         }
         const team = rt.teamFolder?.()
@@ -1239,7 +1255,10 @@ export function install(rt, {
   const stopLocalAgents = () => {
     if (disposePromise !== undefined) return disposePromise
     disposed = true
-    wslInventory.dispose()
+    // Abort any in-flight WSL discovery scans without flipping `wslInventory.disposed`
+    // yet so `adapter.dispose()` can still run fresh running-distro checks to tear down
+    // live WSL process groups and remove private temporary directories.
+    wslInventory.abortPending?.()
     offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
@@ -1263,18 +1282,22 @@ export function install(rt, {
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
     disposePromise = (async () => {
-      const [scanResult, wslScanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, initialWslScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
-      for (const result of [scanResult, wslScanResult, quotaResult, adapterResult, registrationResult]) {
-        if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
-      }
-      if (managerResult.status === 'rejected') {
-        rt.warn?.('ds-bot: account manager teardown failed: %s', managerResult.reason)
-        throw managerResult.reason
-      }
-      if (managerResult.value?.settled === false) {
-        const count = managerResult.value.remaining
-        rt.warn?.('ds-bot: %d login child process(es) or cleanup(s) could not be proven finished during shutdown', count)
-        throw new Error(`ds-bot: local agents shutdown incomplete: ${count} login child process(es) or cleanup(s) unproven`)
+      try {
+        const [scanResult, wslScanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, initialWslScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
+        for (const result of [scanResult, wslScanResult, quotaResult, adapterResult, registrationResult]) {
+          if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
+        }
+        if (managerResult.status === 'rejected') {
+          rt.warn?.('ds-bot: account manager teardown failed: %s', managerResult.reason)
+          throw managerResult.reason
+        }
+        if (managerResult.value?.settled === false) {
+          const count = managerResult.value.remaining
+          rt.warn?.('ds-bot: %d login child process(es) or cleanup(s) could not be proven finished during shutdown', count)
+          throw new Error(`ds-bot: local agents shutdown incomplete: ${count} login child process(es) or cleanup(s) unproven`)
+        }
+      } finally {
+        wslInventory.dispose()
       }
     })()
     return disposePromise
@@ -2337,13 +2360,18 @@ export function install(rt, {
       const spec = adapter.specOf(route)
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined
     },
-    normalizeWslDirInput: (input, opts) => normalizeWslDirInput(input, {
-      platform,
-      isDistroRunning: isWslDistroRunning,
-      wslExe: wslInventory.resolveExe(),
-      execWsl: wslInventory.execWsl,
-      ...opts,
-    }),
+    normalizeWslDirInput: (input, opts) => {
+      const distro = opts?.distribution ?? parseWslUncPath(String(input ?? '').trim())?.distribution
+      const winMounts = opts?.winMounts ?? (distro ? wslInventory.getDistroInfo(distro)?.winMounts : undefined)
+      return normalizeWslDirInput(input, {
+        platform,
+        isDistroRunning: isWslDistroRunning,
+        wslExe: wslInventory.resolveExe(),
+        execWsl: wslInventory.execWsl,
+        ...(winMounts !== undefined ? { winMounts } : {}),
+        ...opts,
+      })
+    },
     isWslDistroRunning,
     listRunningWslDistros: opts => wslInventory.listRunningFresh(opts),
     toWslGuestPath: (hostPath, distro, opts) => wslRuntime.toGuestPath(hostPath, distro, opts),

@@ -5,7 +5,8 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { stdioBridgePath, wslStdioMcpServerSpec } from '../src/host/local-agents/mcp-bridge.js'
-import { WSL_MCP_WSLENV } from '../src/host/local-agents/wsl-process.js'
+
+const EXPECTED_WSLENV = 'DSBOT_MCP_URL/w:DSBOT_MCP_TOKEN/w:ELECTRON_RUN_AS_NODE/w:NO_PROXY/w:no_proxy/w'
 
 function httpPost(mcp, { headers = {}, body = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} } } = {}) {
   return new Promise((resolve, reject) => {
@@ -82,7 +83,7 @@ test('wslStdioMcpServerSpec builds minimal WSLENV interop descriptor without cre
   assert.equal(spec.args.length, 2)
   assert.equal(spec.args[1], '--no-notification-stream')
   assert.equal(spec.args.some(arg => arg.includes(mcp.token) || arg.includes(mcp.url)), false)
-  assert.equal(spec.env.WSLENV, WSL_MCP_WSLENV)
+  assert.equal(spec.env.WSLENV, EXPECTED_WSLENV)
   assert.equal(spec.env.ELECTRON_RUN_AS_NODE, '1')
   assert.equal(spec.env.DSBOT_MCP_URL, mcp.url)
   assert.equal(spec.env.DSBOT_MCP_TOKEN, mcp.token)
@@ -90,6 +91,11 @@ test('wslStdioMcpServerSpec builds minimal WSLENV interop descriptor without cre
     spec.envArray.map(e => e.name).sort(),
     ['DSBOT_MCP_TOKEN', 'DSBOT_MCP_URL', 'ELECTRON_RUN_AS_NODE', 'NO_PROXY', 'WSLENV', 'no_proxy'],
   )
+  const wslEnvEntries = new Set(spec.env.WSLENV.split(':'))
+  for (const entry of spec.envArray) {
+    if (entry.name === 'WSLENV') continue
+    assert.equal(wslEnvEntries.has(`${entry.name}/w`), true, `WSLENV forwards ${entry.name}/w`)
+  }
 
   await assert.rejects(
     () => wslStdioMcpServerSpec('Ubuntu', mcp, {
