@@ -12,18 +12,11 @@ const loadMod = createChunkLoader(
   'member-status',
 )
 
-const LazyApprovalIslandPod = createRetryableLazy(loadMod, m => m.ApprovalIslandPod)
-const LazyMemberWorkIslandPod = createRetryableLazy(loadMod, m => m.MemberWorkIslandPod)
-const LazyPartSwitchPauseIslandPod = createRetryableLazy(loadMod, m => m.PartSwitchPauseIslandPod)
-
-export function ApprovalIslandPod(props) {
-  return h(Suspense, { fallback: null }, h(LazyApprovalIslandPod, props))
+function lazyPod(select) {
+  const Pod = createRetryableLazy(loadMod, select)
+  return props => h(Suspense, { fallback: null }, h(Pod, props))
 }
 
-export function MemberWorkIslandPod(props) {
-  return h(Suspense, { fallback: null }, h(LazyMemberWorkIslandPod, props))
-}
-
-export function PartSwitchPauseIslandPod(props) {
-  return h(Suspense, { fallback: null }, h(LazyPartSwitchPauseIslandPod, props))
-}
+export const ApprovalIslandPod = lazyPod(m => m.ApprovalIslandPod)
+export const MemberWorkIslandPod = lazyPod(m => m.MemberWorkIslandPod)
+export const PartSwitchPauseIslandPod = lazyPod(m => m.PartSwitchPauseIslandPod)
