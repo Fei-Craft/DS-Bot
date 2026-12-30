@@ -1,7 +1,7 @@
 // Lightweight global error toast for actions that fail away from any form
 // (menus, the command palette). Kept separate from `feedback.js` so the desktop
 // entry never lazy-loads or suspends error notifications while FeedbackPage stays lazy.
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
 import { CloseIcon } from './icons.js'
 
@@ -11,6 +11,26 @@ const TOAST_MS = 6000
 // without an `actions` prop (such as ImageLightbox) still route into the sole
 // `team-core` `ui.toast` store even if multiple ErrorToast roots unmount out of order.
 const mountedToastSinks = []
+let defaultCtaSuppressCount = 0
+const defaultCtaListeners = new Set()
+
+const subscribeDefaultCtaSuppressed = (listener) => {
+  defaultCtaListeners.add(listener)
+  return () => { defaultCtaListeners.delete(listener) }
+}
+const isDefaultCtaSuppressed = () => defaultCtaSuppressCount > 0
+
+export function suppressDefaultToastAction() {
+  defaultCtaSuppressCount += 1
+  for (const listener of defaultCtaListeners) listener()
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    defaultCtaSuppressCount = Math.max(0, defaultCtaSuppressCount - 1)
+    for (const listener of defaultCtaListeners) listener()
+  }
+}
 
 export function reportGlobalToastError(error, where = 'action', options) {
   const active = mountedToastSinks[mountedToastSinks.length - 1]?.actions
@@ -57,12 +77,13 @@ export function ErrorToast({ useUi, actions }) {
     )
     return () => clearTimeout(timer)
   }, [toast?.token, persistent, paused, leaving, actions])
+  const defaultCtaSuppressed = useSyncExternalStore(subscribeDefaultCtaSuppressed, isDefaultCtaSuppressed, () => false)
   if (!toast) return null
   const pause = () => setPaused(true)
   const resume = () => setPaused(false)
   const cta = typeof toast.action?.run === 'function'
     ? [toast.action.label, toast.action.run]
-    : toast.action !== false && isError && typeof actions?.openSettings === 'function'
+    : toast.action !== false && !defaultCtaSuppressed && isError && typeof actions?.openSettings === 'function'
       ? [t('Details'), () => actions.openSettings('feedback')]
       : null
   return h('div', {

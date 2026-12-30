@@ -34611,6 +34611,17 @@ var init_dialog = __esm({
 });
 
 // src/client/error-toast.js
+function suppressDefaultToastAction() {
+  defaultCtaSuppressCount += 1;
+  for (const listener of defaultCtaListeners) listener();
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    defaultCtaSuppressCount = Math.max(0, defaultCtaSuppressCount - 1);
+    for (const listener of defaultCtaListeners) listener();
+  };
+}
 function reportGlobalToastError(error, where = "action", options) {
   const active = mountedToastSinks[mountedToastSinks.length - 1]?.actions;
   if (typeof active?.reportError === "function") {
@@ -34647,10 +34658,11 @@ function ErrorToast({ useUi, actions }) {
     );
     return () => clearTimeout(timer3);
   }, [toast?.token, persistent, paused, leaving, actions]);
+  const defaultCtaSuppressed = (0, import_react22.useSyncExternalStore)(subscribeDefaultCtaSuppressed, isDefaultCtaSuppressed, () => false);
   if (!toast) return null;
   const pause = () => setPaused(true);
   const resume = () => setPaused(false);
-  const cta = typeof toast.action?.run === "function" ? [toast.action.label, toast.action.run] : toast.action !== false && isError && typeof actions?.openSettings === "function" ? [t("Details"), () => actions.openSettings("feedback")] : null;
+  const cta = typeof toast.action?.run === "function" ? [toast.action.label, toast.action.run] : toast.action !== false && !defaultCtaSuppressed && isError && typeof actions?.openSettings === "function" ? [t("Details"), () => actions.openSettings("feedback")] : null;
   return (0, import_react22.createElement)(
     "div",
     {
@@ -34673,7 +34685,7 @@ function ErrorToast({ useUi, actions }) {
     (0, import_react22.createElement)("button", { type: "button", className: "bt-icon-btn bt-toast-close", "aria-label": t("Dismiss"), onClick: () => setLeaving(true) }, (0, import_react22.createElement)(CloseIcon))
   );
 }
-var import_react22, TOAST_MS, mountedToastSinks;
+var import_react22, TOAST_MS, mountedToastSinks, defaultCtaSuppressCount, defaultCtaListeners, subscribeDefaultCtaSuppressed, isDefaultCtaSuppressed;
 var init_error_toast = __esm({
   "src/client/error-toast.js"() {
     import_react22 = require("react");
@@ -34681,6 +34693,15 @@ var init_error_toast = __esm({
     init_icons();
     TOAST_MS = 6e3;
     mountedToastSinks = [];
+    defaultCtaSuppressCount = 0;
+    defaultCtaListeners = /* @__PURE__ */ new Set();
+    subscribeDefaultCtaSuppressed = (listener) => {
+      defaultCtaListeners.add(listener);
+      return () => {
+        defaultCtaListeners.delete(listener);
+      };
+    };
+    isDefaultCtaSuppressed = () => defaultCtaSuppressCount > 0;
   }
 });
 
@@ -34692,7 +34713,8 @@ function normalizeDesktopError(failure, fallback = "") {
 }
 function reportDesktopActionError(failure, { actions, where = "action", fallback, action = null, persistent = false, silentToast = false, note = true } = {}) {
   const text = normalizeDesktopError(failure, fallback);
-  if (note !== false) noteClientError(where, failure ?? text);
+  const logged = typeof failure === "string" ? failure.trim() || text : failure ?? text;
+  if (note !== false) noteClientError(where, logged);
   if (!silentToast) {
     const opts = {
       ...persistent ? { persistent: true } : {},
@@ -34769,20 +34791,37 @@ function UpdateButton({ useUpdate, actions }) {
   if (!update?.available && !dshRow && phase === "idle" && dshPhase === "idle") return null;
   const cloudPhase = phase === "installing" || dshPhase === "installing" ? "installing" : phase !== "idle" ? phase : dshPhase;
   const toggle = () => setOpen((value) => !value);
-  const errText = (failure) => hostText(failure?.message ?? String(failure));
   const start = () => {
     setError("");
-    void actions.installUpdate().catch((failure) => setError(errText(failure)));
+    void runDesktopAction(() => actions.installUpdate(), {
+      actions,
+      where: "update-install",
+      falseAsError: false,
+      silentToast: true,
+      onError: setError
+    });
   };
   const startRollback = () => {
     if (!update?.targetVersion || typeof actions.rollbackUpdate !== "function") return;
     setError("");
-    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(errText(failure)));
+    void runDesktopAction(() => actions.rollbackUpdate(update.targetVersion), {
+      actions,
+      where: "update-rollback",
+      falseAsError: false,
+      silentToast: true,
+      onError: setError
+    });
   };
   const failDsh = (reason) => t("The update did not finish: {reason}", { reason });
   const startDsh = () => {
     setDshError("");
-    void actions.installDshUpdate().catch((failure) => setDshError(failDsh(errText(failure))));
+    void runDesktopAction(() => actions.installDshUpdate(), {
+      actions,
+      where: "dsh-update-install",
+      falseAsError: false,
+      silentToast: true,
+      onError: (reason) => setDshError(failDsh(reason))
+    });
   };
   const openUpdates = () => {
     if (openingUpdates) return;
@@ -93513,7 +93552,6 @@ init_motion();
 init_i18n();
 init_diagnostics();
 init_dsh_offer();
-init_diagnostics();
 init_overlay_hooks();
 init_dialog();
 var MAX_COLLAPSE_RETRIES = 3;
@@ -95245,7 +95283,8 @@ function UpdateButton2({ useUpdate, actions }) {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl;
       if (!live2) return;
       setLoadFailed(true);
-      const token = actions?.reportError?.(err, "update-button", {
+      noteClientError("update-button", err);
+      const token = actions?.reportError?.(markNoted(new Error(t("Could not open updates"))), "update-button", {
         action: { label: t("Try again"), run: retryLoad }
       });
       myToken = token ?? null;
@@ -137980,11 +138019,16 @@ init_i18n();
 init_icons();
 function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = (0, import_react147.useState)(false);
+  const cancellingRef = (0, import_react147.useRef)(false);
   const [cancelError, setCancelError] = (0, import_react147.useState)("");
+  (0, import_react147.useEffect)(() => {
+    setCancelError("");
+  }, [chatId, entry.id]);
   const question = typeof entry.question === "string" ? entry.question : "";
   const answer = typeof entry.answer === "string" ? entry.answer : "";
   const cancel = async () => {
-    if (cancelling || typeof actions?.cancelSide !== "function") return;
+    if (cancellingRef.current || typeof actions?.cancelSide !== "function") return;
+    cancellingRef.current = true;
     setCancelling(true);
     setCancelError("");
     try {
@@ -137999,6 +138043,7 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
         }
       );
     } finally {
+      cancellingRef.current = false;
       setCancelling(false);
     }
   };
@@ -138098,7 +138143,7 @@ function SideChatView({ subject, chat, roster, actions }) {
     (0, import_react147.createElement)(
       "div",
       { className: "bt-side-scroll", ref: scroll },
-      entries3.map((entry) => (0, import_react147.createElement)(SideEntry, { key: entry.id, chatId: chat.id, sessionId: subject, entry, actions }))
+      entries3.map((entry) => (0, import_react147.createElement)(SideEntry, { key: `${chat.id}:${entry.id}`, chatId: chat.id, sessionId: subject, entry, actions }))
     ),
     (0, import_react147.createElement)(
       "div",

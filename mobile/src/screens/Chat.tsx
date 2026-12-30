@@ -1215,7 +1215,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         onClose={() => setMenuText(null)}
         onSelect={() => { const text = menuText; setMenuText(null); afterSheets(() => { setReaderTitle(null); setReaderText(text) }) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
-        <Sheet>
+        <Sheet toastActive={false}>
           <TopBar title={readerTitle ?? t('Select text')} leave="close" onBack={() => setReaderText(null)} />
           <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: insets.bottom + 24 }}>
             <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>

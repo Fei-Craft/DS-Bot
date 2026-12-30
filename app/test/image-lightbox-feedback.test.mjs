@@ -14,6 +14,7 @@ const { outputFiles } = await build({
       "export { ImageLightbox, ImageContextMenu } from './app/ui/src/image-lightbox.js'",
       "export { downloadPreviewFile } from './app/ui/src/file-preview.js'",
       "export { ErrorToast } from './ds-bot/src/client/error-toast.js'",
+      "export { reportDesktopActionError } from './ds-bot/src/client/action-feedback.js'",
       "export { clientErrors, clearClientErrors, noteClientError } from './ds-bot/src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: repoDir,
@@ -37,7 +38,7 @@ fn((id) => {
   throw new Error(`unexpected require: ${id}`)
 }, mod, mod.exports)
 
-const { ImageLightbox, ImageContextMenu, downloadPreviewFile, ErrorToast, clientErrors, clearClientErrors, noteClientError } = mod.exports
+const { ImageLightbox, ImageContextMenu, downloadPreviewFile, ErrorToast, reportDesktopActionError, clientErrors, clearClientErrors, noteClientError } = mod.exports
 
 const clickEl = (el) => {
   el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
@@ -782,6 +783,68 @@ test('copyImageSourceInternal captures browser clipboard error into diagnostics 
     if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard)
     else delete navigator.clipboard
     globalThis.ClipboardItem = prevClipboardItem
+    clearClientErrors()
+  }
+})
+
+test('opening ImageLightbox reactively hides default Details CTA on an already-visible ErrorToast and restores it on close', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Mount ToastHarness with ImageLightbox closed and emit an error toast -> Details CTA is shown.
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: false,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+    await React.act(async () => {
+      reportDesktopActionError(new Error('Copy failed'), { where: 'image-copy', fallback: 'Copy failed' })
+    })
+    const toastBefore = container.querySelector('[role="alert"]')
+    assert.ok(toastBefore, 'toast should be visible before lightbox opens')
+    assert.ok(toastBefore.querySelector('.bt-toast-link'), 'Details CTA should render when lightbox is closed')
+
+    // 2. Open ImageLightbox while toast is still visible -> Details CTA must disappear immediately.
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+    const toastDuring = container.querySelector('[role="alert"]')
+    assert.ok(toastDuring, 'toast should remain visible above lightbox')
+    assert.equal(toastDuring.querySelector('.bt-toast-link'), null, 'Details CTA must hide reactively when ImageLightbox opens')
+
+    // 3. Close ImageLightbox while toast is still visible -> Details CTA is restored.
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: false,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+    const toastAfter = container.querySelector('[role="alert"]')
+    assert.ok(toastAfter?.querySelector('.bt-toast-link'), 'Details CTA should reappear after ImageLightbox closes')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
     clearClientErrors()
   }
 })

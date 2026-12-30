@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
-import { reportDesktopActionError, runDesktopAction } from '../../../ds-bot/src/client/action-feedback.js'
+import { reportDesktopActionError, runDesktopAction, suppressDefaultToastAction } from '../../../ds-bot/src/client/action-feedback.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -395,7 +395,11 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   useEffect(() => {
     if (!visible) return undefined
     openLightboxCount += 1
-    return () => { openLightboxCount = Math.max(0, openLightboxCount - 1) }
+    const releaseToastCta = suppressDefaultToastAction()
+    return () => {
+      openLightboxCount = Math.max(0, openLightboxCount - 1)
+      releaseToastCta()
+    }
   }, [visible])
 
   useEffect(() => {

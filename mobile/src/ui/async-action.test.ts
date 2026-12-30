@@ -284,6 +284,15 @@ function loadMobileUiHarness(
 
   const feedbackMod = loadMod('./action-feedback.tsx', {})
   const asyncActionMod = loadMod('./async-action.ts', { './action-feedback.tsx': feedbackMod })
+  const sheetMod = loadMod('../nav/sheet.tsx', {
+    'react-native-safe-area-context': {
+      SafeAreaProvider: (p: any) => React.createElement('div', { 'data-ui': 'Sheet' }, p.children),
+      useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+    },
+    '../ui/action-feedback.tsx': feedbackMod,
+    './in-sheet.ts': { InSheet: React.createContext(false), useInSheet: () => true },
+    './confirm-danger': { confirmDanger: (_t: string, _b: string, fn: () => void) => fn() },
+  })
   const manageMod = loadMod('../screens/manage.tsx', {
     '../ui/action-feedback.tsx': feedbackMod,
     '../ui/async-action.ts': asyncActionMod,
@@ -295,7 +304,7 @@ function loadMobileUiHarness(
     '../ui/action-feedback.tsx': feedbackMod,
     '../ui/async-action.ts': asyncActionMod,
   })
-  return { ...feedbackMod, ...asyncActionMod, ...manageMod, ...settingsPagesMod, announcements, alerts } as Record<string, any>
+  return { ...feedbackMod, ...asyncActionMod, ...manageMod, ...settingsPagesMod, RealSheet: sheetMod.Sheet, announcements, alerts } as Record<string, any>
 }
 
 const clickBtn = (el: any) => {
@@ -2737,6 +2746,205 @@ test('ActionFeedbackProvider avoids double TalkBack announcement on Android whil
 
   const iosRes = await runCase('ios')
   assert.deepEqual(iosRes.announcements, ['Network down'], 'iOS uses AccessibilityInfo.announceForAccessibility')
+})
+
+test('Sheet mounts an inModal ActionFeedbackToast host so iOS pageSheet errors render inside the sheet and yield to nested modals', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, RealSheet, useActionFeedback } = loadMobileUiHarness(
+    async () => ({ ok: true }),
+    undefined,
+    { platform: 'ios' },
+  )
+  let api: ReturnType<typeof useActionFeedback> = null
+  function Capture() {
+    api = useActionFeedback()
+    return null
+  }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Sheet open -> root toast yields, Sheet's toast renders the alert inside [data-ui="Sheet"].
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Capture),
+        React.createElement('div', { 'data-host': 'sheet-wrap' },
+          React.createElement(RealSheet, null, React.createElement('div', null, 'Updates')),
+        ),
+        React.createElement('div', { 'data-host': 'root-wrap' },
+          React.createElement(ActionFeedbackToast, { inModal: false }),
+        ),
+      ))
+    })
+    await React.act(async () => {
+      api?.showError('Update check failed')
+    })
+    const sheetWrap = () => container.querySelector('[data-host="sheet-wrap"]')
+    const rootWrap = () => container.querySelector('[data-host="root-wrap"]')
+    const nestedWrap = () => container.querySelector('[data-host="nested-modal"]')
+    assert.ok(sheetWrap()?.querySelector('[role="alert"]'), 'error toast must render inside Sheet on iOS pageSheet')
+    assert.equal(rootWrap()?.querySelector('[role="alert"]'), null, 'root toast must yield while Sheet is mounted')
+
+    // 2. Nested RN Modal opens over Sheet -> Sheet yields to the nested Modal host.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Capture),
+        React.createElement('div', { 'data-host': 'sheet-wrap' },
+          React.createElement(RealSheet, null, React.createElement('div', null, 'Updates')),
+        ),
+        React.createElement('div', { 'data-host': 'nested-modal' },
+          React.createElement(ActionFeedbackToast, { inModal: true, active: true }),
+        ),
+        React.createElement('div', { 'data-host': 'root-wrap' },
+          React.createElement(ActionFeedbackToast, { inModal: false }),
+        ),
+      ))
+    })
+    assert.ok(nestedWrap()?.querySelector('[role="alert"]'), 'nested modal host should take precedence over Sheet')
+    assert.equal(sheetWrap()?.querySelector('[role="alert"]'), null, 'Sheet toast should yield to nested modal')
+
+    // 3. Sheet unmounted (or toastActive={false}) -> root toast renders again.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Capture),
+        React.createElement('div', { 'data-host': 'sheet-wrap' },
+          React.createElement(RealSheet, { toastActive: false }, React.createElement('div', null, 'Hidden modal sheet')),
+        ),
+        React.createElement('div', { 'data-host': 'root-wrap' },
+          React.createElement(ActionFeedbackToast, { inModal: false }),
+        ),
+      ))
+    })
+    assert.ok(rootWrap()?.querySelector('[role="alert"]'), 'root toast must resume when Sheet has toastActive={false}')
+    assert.equal(sheetWrap()?.querySelector('[role="alert"]'), null)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Updates clearDiag resets in-flight logAction so stale pre-clear diagnostics log cannot repopulate UI', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveLog!: (v: string) => void
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'update-check') return { update: { current: '1.0.0', latest: '1.0.0' }, dsh: null }
+    if (name === 'diagnostics') return { total: 1, entries: [{ text: 'old-err' }] }
+    if (name === 'diagnostics-log') return await new Promise<string>((resolve) => { resolveLog = resolve })
+    if (name === 'diagnostics-clear') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Start slow diagnostics-log request.
+    const logBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Diagnostics log'))
+    assert.ok(logBtn, 'Diagnostics log button should render')
+    await React.act(async () => {
+      clickBtn(logBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Clear diagnostics while diagnostics-log is still in flight.
+    const clearBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Clear diagnostics'))
+    assert.ok(clearBtn, 'Clear diagnostics button should render')
+    await React.act(async () => {
+      clickBtn(clearBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Now the stale pre-clear diagnostics-log resolves -> must be ignored.
+    await React.act(async () => {
+      resolveLog('STALE_LOG_LINE_1\nSTALE_LOG_LINE_2')
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.textContent?.includes('STALE_LOG_LINE_1'), false, 'stale pre-clear log must not repopulate after clearDiag')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Secrets cross-clears save and delete errors so delete failures are not masked and subsequent successes clear stale errors', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let failSave = true
+  let failDelete = true
+  const { ActionFeedbackProvider, Secrets } = loadMobileUiHarness(
+    async (name) => {
+      if (name === 'secret-set' && failSave) throw new Error('Invalid name')
+      if (name === 'secret-delete' && failDelete) throw new Error('Host is read-only')
+      return { ok: true }
+    },
+    { bots: [], rooms: [], secrets: [{ name: 'EXISTING_KEY', scope: 'all' }] },
+  )
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Secrets, { navigation: { goBack() {} } }),
+      ))
+    })
+
+    const nameInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'GITHUB_TOKEN')
+    const valueInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Paste or type the key')
+    assert.ok(nameInput && valueInput)
+
+    // 1. Save fails -> shows 'Invalid name'.
+    await React.act(async () => {
+      setInputValue(nameInput, 'BAD KEY')
+      setInputValue(valueInput, 'secret-val')
+    })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent?.includes('Invalid name'), 'save error should render')
+
+    // 2. Delete fails without editing inputs -> must replace stale save error with delete error.
+    const deleteBtn = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Delete EXISTING_KEY?')
+    assert.ok(deleteBtn)
+    await React.act(async () => {
+      clickBtn(deleteBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent?.includes('Host is read-only'), 'delete error must not be masked by prior save error')
+    assert.equal(container.textContent?.includes('Invalid name'), false, 'stale save error should be cleared when delete runs')
+
+    // 3. Subsequent save succeeds -> must clear prior delete error.
+    failSave = false
+    await React.act(async () => {
+      setInputValue(nameInput, 'GOOD_KEY')
+      setInputValue(valueInput, 'secret-val-2')
+    })
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.textContent?.includes('Host is read-only'), false, 'successful save must leave no stale delete error')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
 })
 
 

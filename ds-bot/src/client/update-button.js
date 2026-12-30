@@ -43,20 +43,37 @@ export function UpdateButton({ useUpdate, actions }) {
   if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
   const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
   const toggle = () => setOpen(value => !value)
-  const errText = failure => hostText(failure?.message ?? String(failure))
   const start = () => {
     setError('')
-    void actions.installUpdate().catch(failure => setError(errText(failure)))
+    void runDesktopAction(() => actions.installUpdate(), {
+      actions,
+      where: 'update-install',
+      falseAsError: false,
+      silentToast: true,
+      onError: setError,
+    })
   }
   const startRollback = () => {
     if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
     setError('')
-    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(errText(failure)))
+    void runDesktopAction(() => actions.rollbackUpdate(update.targetVersion), {
+      actions,
+      where: 'update-rollback',
+      falseAsError: false,
+      silentToast: true,
+      onError: setError,
+    })
   }
   const failDsh = reason => t('The update did not finish: {reason}', { reason })
   const startDsh = () => {
     setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(failDsh(errText(failure))))
+    void runDesktopAction(() => actions.installDshUpdate(), {
+      actions,
+      where: 'dsh-update-install',
+      falseAsError: false,
+      silentToast: true,
+      onError: reason => setDshError(failDsh(reason)),
+    })
   }
   const openUpdates = () => {
     if (openingUpdates) return

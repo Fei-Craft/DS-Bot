@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ActionFeedbackToast } from '../ui/action-feedback.tsx'
 import { Press } from '../ui/press.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -11,20 +12,26 @@ export { useInSheet } from './in-sheet.ts'
 // A page that slides up over the chat (Settings, Needs you, Create new Bot, Create
 // group chat). Its own safe-area provider measures the sheet: on iOS a page sheet
 // starts below the status bar, on Android it covers the screen.
-export function Sheet({ children }: { children: ReactNode }) {
-  return <SafeAreaProvider><InSheet.Provider value={true}><SheetBody>{children}</SheetBody></InSheet.Provider></SafeAreaProvider>
+export function Sheet({ children, toastActive = true }: { children: ReactNode; toastActive?: boolean }) {
+  return <SafeAreaProvider><InSheet.Provider value={true}><SheetBody toastActive={toastActive}>{children}</SheetBody></InSheet.Provider></SafeAreaProvider>
 }
-function SheetBody({ children }: { children: ReactNode }) {
+function SheetBody({ children, toastActive = true }: { children: ReactNode; toastActive?: boolean }) {
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const style = { flex: 1, backgroundColor: dark ? p.main : p.sidebar, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }
   return Platform.OS === 'android'
-    ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
+    ? (
+        <KeyboardAvoidingView behavior="padding" style={style}>
+          {children}
+          <ActionFeedbackToast inModal active={toastActive} />
+        </KeyboardAvoidingView>
+      )
     : (
         <View style={style}>
           {/* The sheet's own, so it stays put while pages slide inside it. */}
           {Platform.OS === 'ios' ? <View style={[styles.grab, { backgroundColor: p.line2 }]} /> : null}
           {children}
+          <ActionFeedbackToast inModal active={toastActive} />
         </View>
       )
 }

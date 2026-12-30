@@ -16,9 +16,8 @@ import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
 import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
-import { clientErrors } from './diagnostics.js'
+import { clientErrors, markNoted, noteClientError, quietly } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
-import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -1807,7 +1806,8 @@ function UpdateButton({ useUpdate, actions }) {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl
       if (!live) return
       setLoadFailed(true)
-      const token = actions?.reportError?.(err, 'update-button', {
+      noteClientError('update-button', err)
+      const token = actions?.reportError?.(markNoted(new Error(t('Could not open updates'))), 'update-button', {
         action: { label: t('Try again'), run: retryLoad },
       })
       myToken = token ?? null

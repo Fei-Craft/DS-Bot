@@ -4,8 +4,10 @@
 // single `team-core` `ui.toast` channel (or skips global toasts via `silentToast`
 // when the caller renders an inline error).
 import { markNoted, noteClientError } from './diagnostics.js'
-import { reportGlobalToastError } from './error-toast.js'
+import { reportGlobalToastError, suppressDefaultToastAction } from './error-toast.js'
 import { hostText, t } from './i18n.js'
+
+export { suppressDefaultToastAction }
 
 export function normalizeDesktopError(failure, fallback = '') {
   const raw = (typeof failure === 'string'
@@ -21,7 +23,8 @@ export function normalizeDesktopError(failure, fallback = '') {
 
 export function reportDesktopActionError(failure, { actions, where = 'action', fallback, action = null, persistent = false, silentToast = false, note = true } = {}) {
   const text = normalizeDesktopError(failure, fallback)
-  if (note !== false) noteClientError(where, failure ?? text)
+  const logged = typeof failure === 'string' ? (failure.trim() || text) : (failure ?? text)
+  if (note !== false) noteClientError(where, logged)
   if (!silentToast) {
     const opts = {
       ...(persistent ? { persistent: true } : {}),

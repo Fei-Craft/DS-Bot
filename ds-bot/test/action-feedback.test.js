@@ -1005,5 +1005,132 @@ test('reportDesktopActionError with note: false does not mark caller Error insta
   clearClientErrors()
 })
 
+test('reportDesktopActionError logs normalized fallback to diagnostics when failure is an empty or whitespace string', () => {
+  clearClientErrors()
+  const reported = []
+  const actions = {
+    reportError(err, where) {
+      reported.push({ err, where })
+      noteClientError(where, err)
+    },
+  }
+
+  const msg = reportDesktopActionError('', { actions, where: 'image-save', fallback: 'Could not save this file' })
+  assert.equal(msg, 'Could not save this file')
+  assert.equal(clientErrors().length, 1, 'empty string failure should log once')
+  assert.match(clientErrors()[0].text, /image-save: Could not save this file/, 'diagnostics should record normalized fallback instead of blank message')
+
+  clearClientErrors()
+  reportDesktopActionError('   ', { actions, where: 'image-copy', fallback: 'Copy failed' })
+  assert.equal(clientErrors().length, 1)
+  assert.match(clientErrors()[0].text, /image-copy: Copy failed/)
+  clearClientErrors()
+})
+
+test('SideEntry cancel guards rapid double-click synchronously with a ref and clears cancelError on chatId switch', async () => {
+  resetRender()
+  clearClientErrors()
+  const deferreds = []
+  const actions = {
+    cancelSide: (chatId, entryId) => new Promise((resolve, reject) => {
+      deferreds.push({ chatId, entryId, resolve, reject })
+    }),
+    reportError() {},
+  }
+  const makeProps = (chatId) => ({
+    subject: 'bot-1',
+    chat: { id: chatId, entries: [{ id: 'e1', question: 'Q?', status: 'answering' }] },
+    roster: { byId: {}, prefs: {} },
+    actions,
+  })
+
+  let tree = expand(react.createElement(SideChatView, makeProps('chat-a')))
+  flushEffects()
+  const cancelBtn = walk(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+  assert.ok(cancelBtn)
+
+  // Rapid double-click in same tick before React re-renders -> must invoke cancelSide only once.
+  cancelBtn.props.onClick()
+  cancelBtn.props.onClick()
+  await tick()
+  assert.equal(deferreds.length, 1, 'synchronous double-click must not invoke cancelSide twice')
+
+  // Reject cancel -> inline error appears.
+  deferreds.shift().reject(new Error('Cancel failed'))
+  await tick()
+  tree = expand(react.createElement(SideChatView, makeProps('chat-a')))
+  assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Cancel failed/.test(textOf(n))))
+
+  // Switch to chat-b with same entry id 'e1' -> SideEntry keyed by chat.id:entry.id resets cancelError.
+  tree = expand(react.createElement(SideChatView, makeProps('chat-b')))
+  flushEffects()
+  tree = expand(react.createElement(SideChatView, makeProps('chat-b')))
+  assert.equal(walk(tree, n => n.props?.role === 'alert').length, 0, 'switching chatId with reused entry.id must clear stale cancelError')
+  unmountRender()
+  clearClientErrors()
+})
+
+test('UpdateButton records installUpdate, rollbackUpdate, and installDshUpdate rejections into client diagnostics', async () => {
+  resetRender()
+  clearClientErrors()
+  let currentUpdate = {
+    available: true,
+    phase: 'idle',
+    current: '1.0.0',
+    latest: '1.1.0',
+    app: false,
+    dsh: { kind: 'npm', available: true, phase: 'idle', current: '2.0.0', verified: '2.1.0' },
+  }
+  const useUpdate = sel => sel(currentUpdate)
+  const actions = {
+    installUpdate: async () => { throw new Error('Install boom') },
+    rollbackUpdate: async () => { throw new Error('Rollback boom') },
+    installDshUpdate: async () => { throw new Error('DSH boom') },
+    reportError() {},
+  }
+
+  const closedTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  flushEffects()
+  walk(closedTree, n => n.type === 'button' && n.props?.className?.includes('bt-update'))[0].props.onClick()
+  const openTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  walk(openTree, n => n.type === 'button' && n.props?.ref)[0].props.ref.current = {
+    getBoundingClientRect: () => ({ left: 20, bottom: 40 }),
+    contains: () => false,
+    focus() {},
+  }
+  flushEffects()
+
+  let popoverTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  flushEffects()
+  const updateBtns = walk(popoverTree, n => n.type === 'button' && textOf(n) === 'Update')
+  assert.equal(updateBtns.length, 2, 'bot Update and DSH Update buttons should render')
+
+  // 1. Bot installUpdate rejects -> inline alert + diagnostics entry.
+  updateBtns[0].props.onClick()
+  await tick()
+  popoverTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  assert.ok(walk(popoverTree, n => n.props?.role === 'alert').some(n => /Install boom/.test(textOf(n))))
+  assert.ok(clientErrors().some(e => e.text.includes('update-install: Install boom')), 'installUpdate rejection must be recorded in diagnostics')
+
+  // 2. DSH installDshUpdate rejects -> wrapped inline alert + diagnostics entry.
+  updateBtns[1].props.onClick()
+  await tick()
+  popoverTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  assert.ok(walk(popoverTree, n => n.props?.role === 'alert').some(n => /The update did not finish: DSH boom/.test(textOf(n))))
+  assert.ok(clientErrors().some(e => e.text.includes('dsh-update-install: DSH boom')), 'installDshUpdate rejection must be recorded in diagnostics')
+
+  // 3. Rollback rejects -> inline alert + diagnostics entry.
+  currentUpdate = { ...currentUpdate, phase: 'failed', action: 'rollback', targetVersion: '0.9.0' }
+  popoverTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  const retryRollbackBtn = walk(popoverTree, n => n.type === 'button' && textOf(n) === 'Try again')[0]
+  assert.ok(retryRollbackBtn, 'rollback Try again button should render')
+  retryRollbackBtn.props.onClick()
+  await tick()
+  assert.ok(clientErrors().some(e => e.text.includes('update-rollback: Rollback boom')), 'rollbackUpdate rejection must be recorded in diagnostics')
+
+  unmountRender()
+  clearClientErrors()
+})
+
 
 

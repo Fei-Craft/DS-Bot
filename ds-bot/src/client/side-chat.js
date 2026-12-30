@@ -17,11 +17,16 @@ import {
 
 function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = useState(false)
+  const cancellingRef = useRef(false)
   const [cancelError, setCancelError] = useState('')
+  useEffect(() => {
+    setCancelError('')
+  }, [chatId, entry.id])
   const question = typeof entry.question === 'string' ? entry.question : ''
   const answer = typeof entry.answer === 'string' ? entry.answer : ''
   const cancel = async () => {
-    if (cancelling || typeof actions?.cancelSide !== 'function') return
+    if (cancellingRef.current || typeof actions?.cancelSide !== 'function') return
+    cancellingRef.current = true
     setCancelling(true)
     setCancelError('')
     try {
@@ -36,6 +41,7 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
         },
       )
     } finally {
+      cancellingRef.current = false
       setCancelling(false)
     }
   }
@@ -121,7 +127,7 @@ export function SideChatView({ subject, chat, roster, actions }) {
   return h('div', { className: 'bt-sidechat', 'data-bt-bot-tint': bot ? '' : undefined, style: bot ? botTintStyle(bot.color) : undefined },
     h('p', { className: 'bt-side-note' }, t('Answered from progress so far; nothing was run')),
     h('div', { className: 'bt-side-scroll', ref: scroll },
-      entries.map(entry => h(SideEntry, { key: entry.id, chatId: chat.id, sessionId: subject, entry, actions }))),
+      entries.map(entry => h(SideEntry, { key: `${chat.id}:${entry.id}`, chatId: chat.id, sessionId: subject, entry, actions }))),
     h('div', { className: 'bt-side-form' },
       h('textarea', {
         ref: inputRef,

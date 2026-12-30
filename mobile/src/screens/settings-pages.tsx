@@ -641,6 +641,7 @@ export function Updates({ navigation }: any) {
     void clearAction.once('diagnostics-clear', undefined, () => {
       appliedDiagGenRef.current = diagGenRef.current
       diagAction.clearError()
+      logAction.reset()
       setLog(null)
       loadDiagnostics()
     })
