@@ -1493,6 +1493,13 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       execute: async () => 'real-web-ok',
     }))
     dshRoot.tools.register(defineTool({
+      name: 'external_denied_tool',
+      description: 'Denied by independent per-Agent tools.restrict()',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'external-denied-nope',
+    }))
+    dshRoot.tools.register(defineTool({
       name: 'mcp__blocked__query',
       description: 'Disabled plugin tool',
       parameters: {},
@@ -1514,6 +1521,8 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       execute: async () => 'wait-nope',
     }))
     const realAgent = await createTestAgent(dshRoot, SessionId('m1'), { provider: 'router-script-test', model: 'test' })
+    // Simulate an external host plugin calling agent.ctx.tools.restrict() independently of DS Bot.
+    realAgent.ctx.tools.restrict({ deny: ['external_denied_tool'] })
     realAgent.ctx.tools.register(defineTool({
       name: 'mcp__github__list_issues',
       description: 'Per-agent MCP capability',
@@ -1603,7 +1612,7 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
     const realRun = await realSchedTool.execute({ action: 'run', id: realCreated.id, dry_run: true }, { agent: realAgent })
     assert.equal(realRun.outcome, 'triggered', `withSetHosts=${withSetHosts}: ${realRun.error}`)
     assert.equal(realRun.prompt, 'real-web-ok+real-mcp-ok+real-mail-ok')
-    for (const forbidden of ['mcp__blocked__query', 'cua_run_code', 'wait_for_script', 'open_browser', 'mail_update', 'mail_draft']) {
+    for (const forbidden of ['mcp__blocked__query', 'external_denied_tool', 'cua_run_code', 'wait_for_script', 'open_browser', 'mail_update', 'mail_draft']) {
       assert.equal(String(realRun.summary).split(',').includes(forbidden), false, `withSetHosts=${withSetHosts}: ${forbidden} must stay blocked on Router check`)
     }
     // Outside scheduled check again: still hidden on live Router turns.

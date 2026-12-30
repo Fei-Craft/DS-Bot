@@ -726,4 +726,71 @@ test('retireWorkers and recoverWorkers migrate legacy Worker schedules before ar
     rt.deletingBots.delete('m1')
     rt.workerOwners.delete('ws-deleting-1')
   }
+
+  // 6. Schedule plugin disabled or attaching after initial grace window (schedulesPending() === false
+  //    with pluginManager reporting @deepseek-ai/dsh-schedule): retireWorkers defers archive until
+  //    the schedule service actually attaches so legacy Worker schedules are never permanently orphaned.
+  const disabledOps = []
+  const disabledHome = mkdtempSync(join(tmpdir(), 'dsb-schedules-disabled-'))
+  writeFileSync(join(disabledHome, 'state.json'), JSON.stringify(TEAM))
+  let attachDisabledSchedule
+  const disabledCtx = fakeContext({
+    services: {
+      pluginManager: {
+        listPlugins: () => [{ id: 'sched', moduleName: '@deepseek-ai/dsh-schedule', enabled: false }],
+      },
+    },
+  })
+  disabledCtx.inject = (deps, cb) => {
+    if (Array.isArray(deps) && deps.includes('schedule')) attachDisabledSchedule = cb
+  }
+  disabledCtx.workspaceRegistry = {
+    async archiveSession(sid) {
+      disabledOps.push(`archive:${sid}`)
+    },
+  }
+  const disabledSchedule = hostSchedule()
+  disabledSchedule.edit = async (request) => {
+    disabledSchedule.edits.push(request)
+    const entry = disabledSchedule.tasks.get(request.id)
+    if (entry === undefined) return { id: request.id, code: 'schedule_not_found' }
+    if (request.patch?.target !== undefined) {
+      entry.target = request.patch.target
+      disabledOps.push(`rehome:${request.id}->${request.patch.target.sessionId}`)
+    }
+    return { ...entry.record, target: entry.target, status: entry.status, updatedAt: entry.updatedAt }
+  }
+  disabledSchedule.tasks.set('t-late-attach', {
+    record: { id: 't-late-attach', kind: 'at', title: 'Late attach legacy task', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-late-1' },
+    status: 'active',
+  })
+  const disabledRt = createRuntime(disabledCtx, { home: disabledHome, browserPlugin: false, scheduleAttachWaitMs: 1 })
+  t.after(async () => {
+    await disabledCtx.dispose()
+    rmSync(disabledHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await disabledRt.load()
+  assert.equal(disabledRt.schedulesPending(), false, 'past initial attach grace window')
+
+  const disabledJournal = disabledRt.coordDb.workers
+  const wLate = disabledJournal.accept({ botId: 'm1', title: 'Late worker', model: 'm', workDir: disabledHome, input: ['x'], attachments: [] }, 'w-late').worker
+  const wLateLive = disabledJournal.change(wLate, ['queued'], { status: 'completed', sessionId: 'ws-late-1' })
+  disabledRt.workerOwners.set('ws-late-1', wLateLive)
+
+  await disabledRt.retireWorkers('m1')
+  assert.equal(disabledOps.includes('archive:ws-late-1'), false, 'must defer archive when installed schedule plugin is disabled/unattached')
+  assert.equal(disabledRt.workerOwners.has('ws-late-1'), true)
+  assert.equal(disabledJournal.get(wLate.id)?.status, 'retired')
+
+  attachDisabledSchedule({ schedule: disabledSchedule, effect: () => {} })
+  const lateDeadline = Date.now() + 3000
+  while (Date.now() < lateDeadline && disabledJournal.get(wLate.id) !== undefined) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual(disabledSchedule.tasks.get('t-late-attach').target, { kind: 'session', sessionId: 'm1' })
+  assert.equal(disabledJournal.get(wLate.id), undefined)
+  assert.equal(disabledRt.workerOwners.has('ws-late-1'), false)
+  assert.ok(disabledOps.indexOf('archive:ws-late-1') > disabledOps.indexOf('rehome:t-late-attach->m1'))
 })

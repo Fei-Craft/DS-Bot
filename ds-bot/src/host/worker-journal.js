@@ -10,7 +10,7 @@ const pending = `status IN ('queued', 'starting', 'running', 'stopping', 'needs_
 const pageSize = 25
 // One Bot can fill half of the team slots. A single synthesis can therefore
 // cover four waves without producing an unbounded prompt or process burst.
-export const WORKER_LIMITS = Object.freeze({ perBot: 4, team: 8, batch: 16 })
+export const WORKER_LIMITS = Object.freeze({ perBot: 4, team: 8, batch: 16, retainedOutputsPerBot: 64 })
 
 export function checkBatchSize(tasks) {
   if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > WORKER_LIMITS.batch) {
@@ -250,6 +250,15 @@ export function workerJournal(db, transaction) {
           db.prepare(`INSERT INTO worker_outputs (worker_id, run_id, text) VALUES (?,?,?)
             ON CONFLICT(worker_id) DO UPDATE SET run_id=excluded.run_id, text=excluded.text`)
             .run(w.id, w.runId, fullOutput)
+          // Bound retained SQLite full outputs per Bot; older Workers fall back to
+          // readSessionEvidence() in worker_inspect.
+          db.prepare(`DELETE FROM worker_outputs WHERE worker_id IN (
+            SELECT o.worker_id FROM worker_outputs o
+            JOIN worker_sessions s ON s.id = o.worker_id
+            WHERE s.bot_id = ? AND o.worker_id != ?
+            ORDER BY json_extract(s.body, '$.finishedAt') DESC, s.rowid DESC
+            LIMIT -1 OFFSET ?
+          )`).run(w.botId, w.id, WORKER_LIMITS.retainedOutputsPerBot - 1)
         } else {
           db.prepare('DELETE FROM worker_outputs WHERE worker_id=?').run(w.id)
         }

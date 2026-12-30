@@ -1316,7 +1316,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
 
     const preNarrationTurn = [
       { type: 'user/message', data: { source: { idempotencyKey: 'pre-narr' } } },
-      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Now reporting results.' }] } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'I will submit the summary of the files I checked to the router.' }] } } },
       { type: 'tool/call', data: { callId: 'rep-pre', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Tests passed: 12/12.' }) } },
       { type: 'tool/result', data: { message: { toolCallId: 'rep-pre', isError: false } } },
       { type: 'turn/end', data: { reason: { kind: 'completed' } } },
@@ -1325,6 +1325,11 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       workerReceipt(preNarrationTurn, { status: 'completed', summary: 'Tests passed: 12/12.' }, redact).truncated,
       undefined,
       'short single-line same-step pre-report narration must not false-positive as truncated',
+    )
+    assert.equal(
+      workerFullOutput(preNarrationTurn, { status: 'completed', summary: 'Tests passed: 12/12.' }, redact),
+      'Tests passed: 12/12.',
+      'short pre-report narration must not be appended to formal workerFullOutput',
     )
 
     const containingAckTurn = [
@@ -1416,7 +1421,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     const emojiText = `${'a'.repeat(19)}🚀${'b'.repeat(10)}`
     const emojiAccepted = db.workers.accept({ ...brief, delivery: 'direct' }, 'emoji-page').worker
     const emojiLive = db.workers.change(emojiAccepted, ['queued'], { sessionId: 'ws-emoji', status: 'running' })
-    db.workers.settle(emojiLive, { status: 'reported', summary: emojiText, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, { fullOutput: emojiText })
+    db.workers.settle(emojiLive, { status: 'reported', summary: emojiText, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, undefined, emojiText)
     const ep1 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: 0, limit: 20 }, { agent: { id: 'dm' }, callId: 'emoji-1' }))
     assert.equal(ep1.output, 'a'.repeat(19), 'boundary must step back before high surrogate')
     assert.equal(ep1.next_offset, 19)
@@ -1427,6 +1432,23 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     assert.equal(ep3.output, 'b'.repeat(10))
     assert.equal(ep3.has_more, false)
     assert.equal(`${ep1.output}${ep2.output}${ep3.output}`, emojiText)
+
+    // 3e4. worker_outputs bounds retained SQLite outputs per Bot to WORKER_LIMITS.retainedOutputsPerBot.
+    const retentionBrief = { ...brief, botId: 'bot-retain', delivery: 'direct' }
+    const totalSettled = WORKER_LIMITS.retainedOutputsPerBot + 3
+    const retainedIds = []
+    for (let idx = 0; idx < totalSettled; idx++) {
+      const acc = db.workers.accept(retentionBrief, `ret-${idx}`).worker
+      const liveW = db.workers.change(acc, ['queued'], { sessionId: `ws-ret-${idx}`, status: 'running' })
+      const settledW = db.workers.settle(liveW, { status: 'reported', summary: `S-${idx}`, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, undefined, `FULL-${idx}`)
+      retainedIds.push({ id: settledW.id, runId: settledW.runId })
+    }
+    let storedCount = 0
+    for (const row of retainedIds) {
+      if (db.workers.readOutput(row.id, row.runId) !== undefined) storedCount += 1
+    }
+    assert.equal(storedCount, WORKER_LIMITS.retainedOutputsPerBot, 'SQLite worker_outputs must stay bounded per Bot')
+    assert.equal(db.workers.readOutput(retainedIds.at(-1).id, retainedIds.at(-1).runId), `FULL-${totalSettled - 1}`, 'newest output stays persisted')
 
     // 3f. A group Worker settling while the vault is locked must NOT persist the lock notice into
     //     worker_outputs; after unlock, worker_inspect reads the real session transcript cleanly.

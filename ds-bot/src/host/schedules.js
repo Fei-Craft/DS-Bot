@@ -944,6 +944,15 @@ export function install(rt) {
     if (disposed || rt.readOnly?.() !== undefined || typeof workerSid !== 'string' || workerSid === '') return
     const targetId = liveSessionForWorker(worker)
     if (targetId === undefined || targetId === workerSid) return
+    if (service === null && !schedulesPending()) {
+      // If DSH's schedule plugin/bundle is installed (disabled or attaching after the initial
+      // grace window), keep the retired Worker tombstone intact until `attach()` runs
+      // `rehomeWorkerSchedules()` so legacy Worker schedules are never permanently orphaned.
+      if (await findScheduleTarget(pluginManagerOf()) !== null) {
+        throw Object.assign(new Error('schedule service is currently unavailable'), { code: 'schedule/pending' })
+      }
+      return
+    }
     return moveSchedules(workerSid, targetId, {
       stopActivity: true,
       resolveTarget: () => liveSessionForWorker(rt.workerOwners?.get(workerSid) ?? worker),

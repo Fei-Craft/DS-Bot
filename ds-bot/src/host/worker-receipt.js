@@ -229,7 +229,14 @@ function extractFullOutputParts(turn, candidate, redact = value => value, { fall
       const e = turn[i]
       if (replaced(e)) continue
       if (e.type === 'assistant/message') {
-        stepAnswer = answerOf(e)
+        const candidateStep = answerOf(e)
+        const trimmedStep = candidateStep.trim()
+        // Brief single-line text emitted immediately before a succeeding worker_report in
+        // the same step is routine tool-call narration ("I will submit the summary...");
+        // retain only multi-line or long substantive deliverables from the pre-report text.
+        if (trimmedStep.includes('\n') || trimmedStep.length > 160) {
+          stepAnswer = candidateStep
+        }
         break
       }
       if (['tool/result', 'tool/ptc-dispatch', 'user/message'].includes(e.type)) break
