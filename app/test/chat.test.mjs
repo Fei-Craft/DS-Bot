@@ -2017,6 +2017,12 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
   }
 })
 
+test('adaptRoomItem keeps which Worker a group line opens', () => {
+  const { adaptRoomItem } = module.exports
+  const { kind, reply } = adaptRoomItem({ id: 'e', kind: 'event', event: 'worker', botId: 'b', name: 'Chief', text: 'Draft', workerId: 'w', time: 1 })
+  assert.deepEqual([kind, reply.kind, reply.workerId, reply.text], ['relay', 'worker', 'w', 'Draft'])
+})
+
 test('adaptRoomItem preserves presented files on group Bot messages for ChatRows', () => {
   const { adaptRoomItem } = module.exports
   const file = { name: 'report.pdf', path: '/work/report.pdf', description: 'Final', sessionId: 'm1', seq: 5, index: 0 }
