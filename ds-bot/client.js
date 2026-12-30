@@ -42100,8 +42100,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   let settingsSession = 0;
   const openSettings = (page = "overview", id = null, options) => {
     ui.set((state) => {
-      if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1;
-      const session = options?.reopen ? settingsSession : state.settings?.session ?? 0;
+      const reopen = Boolean(options?.reopen) && !state.settingsSaving;
+      if (reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1;
+      const session = reopen ? settingsSession : state.settings?.session ?? 0;
       const settings = session ? { page, id, session } : { page, id };
       return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null };
     });
@@ -42333,9 +42334,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeMemory: () => {
       ui.set((state) => state.memory ? { ...state, memory: null } : state);
     },
-    openConnectors: () => {
-      ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
-    },
+    openConnectors: () => openSettings("connectors"),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -124787,7 +124786,7 @@ function SettingsShell(props) {
   const deferOnboarding = seen.current === void 0 && step !== void 0 && Boolean(settings);
   (0, import_react130.useEffect)(() => {
     const appeared = seen.current === void 0 && step !== void 0;
-    if (appeared && settings && (settingsSaving || settingsSaveFeedback)) return;
+    if (appeared && settings && (settingsSaving || settingsSaveFeedback || actions?.isSettingsSaving?.())) return;
     seen.current = step;
     if (appeared && settings) actions?.closeSettings?.();
   }, [step, settings, settingsSaving, settingsSaveFeedback]);

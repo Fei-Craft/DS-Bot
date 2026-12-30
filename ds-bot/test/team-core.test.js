@@ -2047,6 +2047,40 @@ test('closeSettings and setSurface are blocked while settingsSaving is active an
   assert.deepEqual(surfaceCalls, ['agent'])
 })
 
+test('openSettings({ reopen: true }) and openConnectors() preserve settings.session while settingsSaving is true', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const actions = assembleTeamActions({
+    call: async () => ({}),
+    after: p => p,
+    store,
+    foldWrites: sectionFoldWrites(),
+    panelFolded: () => false,
+    nav: { bumpNavSeq() {} },
+    updateCtrl: {},
+    browserCtrl: { cancelPendingOpen() {} },
+    host: {},
+  })
+
+  // Establish a non-zero session via reopen while idle.
+  actions.openSettings('appearance', null, { reopen: true })
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'appearance', id: null, session: 1 })
+
+  // While a save is in flight, neither reopen nor openConnectors may change settings.session
+  // (which would unmount/remount SettingsDialog and clear settingsSaving).
+  actions.setSettingsSaving(true)
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'overview', id: null, session: 1 })
+  actions.openConnectors()
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'connectors', id: null, session: 1 })
+
+  // Once saving clears, reopen resumes bumping session and openConnectors preserves the bumped session.
+  actions.setSettingsSaving(false)
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'overview', id: null, session: 2 })
+  actions.openConnectors()
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'connectors', id: null, session: 2 })
+})
+
 test('startComputerBridge syncIdle arms 2s idleTimer only while enabled and needsIdleSample is true', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })

@@ -254,7 +254,7 @@ export function SettingsShell(props) {
   const deferOnboarding = seen.current === undefined && step !== undefined && Boolean(settings)
   useEffect(() => {
     const appeared = seen.current === undefined && step !== undefined
-    if (appeared && settings && (settingsSaving || settingsSaveFeedback)) return
+    if (appeared && settings && (settingsSaving || settingsSaveFeedback || actions?.isSettingsSaving?.())) return
     seen.current = step
     if (appeared && settings) actions?.closeSettings?.()
   }, [step, settings, settingsSaving, settingsSaveFeedback])

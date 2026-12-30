@@ -56,8 +56,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     ui.set(state => {
       // A preview opened over About must start in the selected layout, even when
       // the existing Settings window has already expanded or is still exiting.
-      if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
-      const session = options?.reopen ? settingsSession : (state.settings?.session ?? 0)
+      // Never bump the session (which remounts SettingsDialog) while a save is in flight.
+      const reopen = Boolean(options?.reopen) && !state.settingsSaving
+      if (reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
+      const session = reopen ? settingsSession : (state.settings?.session ?? 0)
       const settings = session ? { page, id, session } : { page, id }
       return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null }
     })
@@ -255,7 +257,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
-    openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: () => openSettings('connectors'),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
