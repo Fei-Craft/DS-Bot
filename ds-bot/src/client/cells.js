@@ -42,7 +42,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { EarlierUserAttachments, PresentedFiles, SendState, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -927,13 +927,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
     : ''
   const showBubble = Boolean(body || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
-  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
+  const bubble = showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
+    control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
+    control,
+    !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
+    fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null
+  return h('div', { className: 'bt-urow', 'data-sending': row.sending, title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
-      control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-      control,
-      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
-      fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+    bubble && h('div', { className: 'bt-uline' }, row.sending ? h(SendState, { state: row.sending }) : null, bubble),
     row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 
@@ -1272,6 +1273,9 @@ function stableChatRowBaseKey(row) {
   const segId = safeKeyPart(row.sessionId)
   const seg = segId !== '' ? `${segId}:` : ''
   const kind = safeKeyPart(row.kind) || 'row'
+  // A sent message keeps its row from the moment it is drawn until the group has it.
+  const requestId = row.kind === 'user' ? safeKeyPart(row.requestId) : ''
+  if (requestId !== '') return `${seg}user:rpc:${requestId}`
   const id = safeKeyPart(row.id)
   if (id !== '') return `${seg}${kind}:id:${id}`
   switch (row.kind) {
@@ -1514,7 +1518,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale })
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
@@ -2376,6 +2380,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
+    case 'worker_start':
+    case 'worker_batch':
+      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
