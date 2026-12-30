@@ -67,6 +67,11 @@ test('the memory review writes entries in the language of the user\'s lines', ()
   assert.equal(writtenIn(['Use pnpm, not npm'], 'x'), 'English')
   assert.equal(writtenIn(['Rename it to 订单 service please, the old one is wrong'], 'x'), 'x')
   assert.equal(writtenIn(['👍'], 'x'), 'x')
+  // Japanese writes kanji with kana: kana mark it Japanese, not Chinese.
+  assert.equal(writtenIn(['毎朝コーヒーを飲みながら、TypeScript の関数を書いてください。'], 'x'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['こんにちは'], 'x'), 'Japanese (日本語)')
+  // Hangul marks Korean.
+  assert.equal(writtenIn(['안녕하세요, 함수를 작성해 주세요.'], 'x'), 'Korean (한국어)')
 })
 
 test('the memory panel reads JSON from the model, in a fence or not', () => {

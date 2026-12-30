@@ -134,13 +134,18 @@ export const reviewSystem = ({ teamWrites = false, group = false, routes = false
   ...(teamWrites ? [] : [group ? 'Team entries are read only here: keep what this group needs as an entry of the group.' : 'Team entries are read only for you: keep what the whole team needs as an entry of this Bot.']),
 ].join('\n')
 
-// The language the user writes in: Chinese when Han characters outnumber Latin
+// The language the user writes in: Japanese when kana appear, Korean when
+// Hangul appears; otherwise Chinese when Han characters outnumber Latin
 // letters in the user's lines, by a share that allows for code and names in them.
 export function writtenIn(texts, fallback) {
   const text = texts.join('\n')
   const han = (text.match(/\p{Script=Han}/gu) ?? []).length
+  const kana = (text.match(/\p{Script=Hiragana}|\p{Script=Katakana}/gu) ?? []).length
+  const hangul = (text.match(/\p{Script=Hangul}/gu) ?? []).length
   const latin = (text.match(/[A-Za-z]/g) ?? []).length
-  if (han + latin === 0) return fallback
+  if (han + kana + hangul + latin === 0) return fallback
+  if (kana > 0) return 'Japanese (日本語)'
+  if (hangul > 0) return 'Korean (한국어)'
   return han * 3 >= latin ? 'Chinese (简体中文)' : han === 0 ? 'English' : fallback
 }
 
