@@ -440,6 +440,8 @@ export interface HostRuntime {
   config: any
   /** @owner src/host/turns.js */
   configureDispatchedSessions: any
+  /** @owner src/host/channel.js */
+  confirmImCardClaim: any
   /** @owner src/host/bot-tasks.js */
   confirmSessionFlushed: any
   /** @owner src/host/connectors/index.js */
@@ -2138,6 +2140,8 @@ export interface HostRuntime {
   unblockBots: any
   /** @owner src/host/tasks.js */
   unblockTasks: any
+  /** @owner src/host/channel.js */
+  unconfirmedCardSnapshots: any
   /** @owner src/host/delivery.js */
   undeliveredReplyOf: any
   /** @owner src/host/resume.js */

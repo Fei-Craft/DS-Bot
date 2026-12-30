@@ -1934,6 +1934,32 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       // writes, stage -> snapshot -> revert happens synchronously before any I/O
       // so concurrent readers and queued saves never observe uncommitted edits.
       const epoch = lockEpoch
+      const serializeState = () => {
+        const overlay = rt.unconfirmedCardSnapshots?.()
+        if (overlay === undefined) return JSON.stringify(state)
+        let questions = state.questions
+        let views = state.views
+        if (overlay.questions !== undefined) {
+          let nextQuestions
+          for (const [sid, card] of Object.entries(overlay.questions)) {
+            if (own(state.questions, sid) !== undefined) continue
+            nextQuestions ??= { ...state.questions }
+            nextQuestions[sid] = card
+          }
+          if (nextQuestions !== undefined) questions = nextQuestions
+        }
+        if (overlay.views !== undefined) {
+          let nextViews
+          for (const [sid, card] of Object.entries(overlay.views)) {
+            if (own(state.views, sid) !== undefined) continue
+            nextViews ??= { ...state.views }
+            nextViews[sid] = card
+          }
+          if (nextViews !== undefined) views = nextViews
+        }
+        if (questions === state.questions && views === state.views) return JSON.stringify(state)
+        return JSON.stringify({ ...state, questions, views })
+      }
       let snapshot
       if (typeof stage === 'function') {
         const prevRevision = state.revision
@@ -1942,7 +1968,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         try {
           state.revision = prevRevision + 1
           if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-          snapshot = JSON.stringify(state)
+          snapshot = serializeState()
         } finally {
           state.revision = prevRevision
           state.exchanges = prevExchanges
@@ -1951,7 +1977,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       } else {
         state.revision += 1
         if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-        snapshot = JSON.stringify(state)
+        snapshot = serializeState()
       }
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {

@@ -2664,68 +2664,218 @@ export function install(rt) {
 
   // IM card answers carry deterministic receipts and are redelivered by the IM
   // adapter until their flush confirms. Keep the in-memory claim on a failed
-  // flush without persisting or settling until the answer is observed as a
-  // user/message, so a crash keeps the card open instead of losing the answer.
+  // flush without persisting or settling until the answer is durably confirmed,
+  // so a crash keeps the card open instead of losing the answer.
   const isImCardAction = requestId => typeof requestId === 'string' && requestId.startsWith('im:')
   const IM_CARD_PENDING_MAX = 100
+  const IM_CARD_PENDING_HARD_MAX = IM_CARD_PENDING_MAX * 10
   const pendingImCardClaims = new Map()
-  const pendingImCardFlushes = new Set()
+  const pendingImCardFlushes = new Map()
   const botIdOfSession = sessionId => rt.selfOf?.(sessionId) ?? rt.chatOwners?.get?.(sessionId) ?? rt.pastOwners?.get?.(sessionId)?.botId
+  const prunePendingImCardClaims = () => {
+    if (pendingImCardClaims.size <= IM_CARD_PENDING_MAX) return
+    // Evict oldest unobserved, non-flushing claims first so observed claims
+    // awaiting flush recovery are never prematurely dropped.
+    for (const [key, entry] of pendingImCardClaims) {
+      if (pendingImCardClaims.size <= IM_CARD_PENDING_MAX) break
+      if (entry.observed === true || pendingImCardFlushes.has(key)) continue
+      pendingImCardClaims.delete(key)
+    }
+    if (pendingImCardClaims.size <= IM_CARD_PENDING_HARD_MAX) return
+    for (const [key, entry] of pendingImCardClaims) {
+      if (pendingImCardClaims.size <= IM_CARD_PENDING_HARD_MAX) break
+      if (pendingImCardFlushes.has(key)) continue
+      pendingImCardClaims.delete(key)
+      rt.warn?.('ds-bot: evicted pending IM card claim (%s) after exceeding %d pending claims', entry.cardId ?? key, IM_CARD_PENDING_HARD_MAX)
+    }
+  }
   const rememberImCardClaim = (requestId, claim) => {
     pendingImCardClaims.delete(requestId)
-    pendingImCardClaims.set(requestId, { ...claim, botId: claim.botId ?? botIdOfSession(claim.sessionId) })
-    while (pendingImCardClaims.size > IM_CARD_PENDING_MAX) {
-      pendingImCardClaims.delete(pendingImCardClaims.keys().next().value)
+    const entry = {
+      ...claim,
+      botId: claim.botId ?? botIdOfSession(claim.sessionId),
+      roomId: claim.roomId ?? rt.roomOf?.(claim.sessionId)?.id ?? rt.groupOwners?.get?.(claim.sessionId)?.roomId,
+      deferred: false,
+      observed: false,
+      observedSession: undefined,
+      observedSessionId: undefined,
+      recheckFlush: false,
+      recheckSession: undefined,
+      recheckSessionId: undefined,
+      settled: false,
+      settledPromise: undefined,
+    }
+    pendingImCardClaims.set(requestId, entry)
+    prunePendingImCardClaims()
+    return entry
+  }
+  // While an IM card answer is deferred awaiting flush confirmation, keep the
+  // card removed in memory (to refuse double clicks) while preserving it in
+  // serialized `state.json` snapshots so unrelated `rt.save()` calls (e.g. on
+  // `turn/end`) cannot erase the open card on disk before durability is proven.
+  const unconfirmedCardSnapshots = () => {
+    if (pendingImCardClaims.size === 0) return undefined
+    let questions
+    let views
+    for (const claim of pendingImCardClaims.values()) {
+      if (claim.deferred !== true || claim.settled === true || claim.card === undefined) continue
+      const ownerAlive = claim.botId !== undefined
+        ? rt.botOf?.(claim.botId) !== undefined
+        : (claim.roomId !== undefined ? rt.roomOf?.(claim.roomId) !== undefined : true)
+      if (!ownerAlive) continue
+      if (claim.kind === 'question') {
+        questions ??= {}
+        questions[claim.sessionId] ??= claim.card
+      } else if (claim.kind === 'view') {
+        views ??= {}
+        views[claim.sessionId] ??= claim.card
+      }
+    }
+    if (questions === undefined && views === undefined) return undefined
+    return { ...(questions !== undefined ? { questions } : {}), ...(views !== undefined ? { views } : {}) }
+  }
+  const markImCardClaimDeferred = (requestId, session) => {
+    if (typeof requestId !== 'string') return
+    const claim = pendingImCardClaims.get(requestId)
+    if (claim === undefined) return
+    claim.deferred = true
+    if (session !== null && typeof session === 'object' && claim.session === undefined) {
+      claim.session = session
     }
   }
   const forgetImCardClaim = requestId => {
-    if (typeof requestId === 'string') pendingImCardClaims.delete(requestId)
+    if (typeof requestId !== 'string') return
+    const claim = pendingImCardClaims.get(requestId)
+    if (claim !== undefined) claim.settled = true
+    pendingImCardClaims.delete(requestId)
   }
-  const saveAfterImCardClaim = claim => {
-    void Promise.resolve().then(() => rt.save()).catch(error => {
-      rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
-    })
-  }
+  const saveAfterImCardClaim = claim => Promise.resolve().then(() => rt.save()).catch(error => {
+    rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
+  })
   const settleImCardClaim = claim => {
-    resolveUserQuestionWait({
-      sessionId: claim.sessionId,
-      kind: claim.kind,
-      cardId: claim.cardId,
-      callId: claim.callId,
-      status: 'resolved',
-      resolution: claim.resolution,
-    })
-    saveAfterImCardClaim(claim)
-  }
-  const confirmImCardClaim = async (rpcId, claim, evSession, evSessionId) => {
-    if (pendingImCardFlushes.has(rpcId)) return
-    pendingImCardFlushes.add(rpcId)
+    if (claim.settled === true) return claim.settledPromise ?? Promise.resolve()
+    claim.settled = true
     try {
-      // DSH flushes a live Session object, not its id; fall back to the id only for minimal stubs.
-      const flushSession = evSession !== null && typeof evSession === 'object'
-        ? evSession
-        : (ctx.sessions?.get?.(evSessionId) ?? evSessionId)
-      const flushed = await ctx.sessions?.flush?.(flushSession)
-      if (flushed === false) return
-      if (pendingImCardClaims.get(rpcId) !== claim) return
+      resolveUserQuestionWait({
+        sessionId: claim.sessionId,
+        kind: claim.kind,
+        cardId: claim.cardId,
+        callId: claim.callId,
+        status: 'resolved',
+        resolution: claim.resolution,
+      })
+    } catch (error) {
+      rt.warn?.('ds-bot: resolving user_question wait (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
+    }
+    claim.settledPromise = saveAfterImCardClaim(claim)
+    return claim.settledPromise
+  }
+  const sessionMatchesImCardClaim = (evSessionId, claim) => {
+    if (typeof evSessionId !== 'string' || evSessionId === '') return false
+    if (evSessionId === claim.sessionId || evSessionId === claim.observedSessionId) return true
+    return claim.botId !== undefined && botIdOfSession(evSessionId) === claim.botId
+  }
+  const resolveImCardFlushSession = (claim, session, sessionId) => {
+    // DSH flushes a live Session object, not its id; fall back to the id only for minimal stubs.
+    if (session !== null && typeof session === 'object') return session
+    const targetId = (typeof sessionId === 'string' && sessionId !== '')
+      ? sessionId
+      : (claim.observedSessionId ?? claim.sessionId)
+    if (typeof targetId === 'string' && targetId !== '') {
+      const live = ctx.get?.('agents')?.get?.(targetId)?.session ?? ctx.sessions?.get?.(targetId)
+      if (live !== undefined) return live
+    }
+    if (claim.observedSession !== null && typeof claim.observedSession === 'object') return claim.observedSession
+    if (claim.session !== null && typeof claim.session === 'object') return claim.session
+    return targetId
+  }
+  const confirmImCardClaim = async (rpcId, { session, sessionId } = {}) => {
+    if (typeof rpcId !== 'string' || rpcId === '') return undefined
+    const claim = pendingImCardClaims.get(rpcId)
+    const existing = pendingImCardFlushes.get(rpcId)
+    if (claim === undefined) return existing !== undefined ? existing : undefined
+    if (claim.settled === true) {
       pendingImCardClaims.delete(rpcId)
-      settleImCardClaim(claim)
-    } catch {
-      // Leave the claim pending so a later flush confirmation or redelivery can still settle it.
+      await claim.settledPromise
+      return true
+    }
+    if (existing !== undefined) {
+      // Request one bounded recheck if an earlier in-flight flush started before
+      // recovery and fails, using the freshest session reference available.
+      claim.recheckFlush = true
+      if (session !== null && typeof session === 'object') claim.recheckSession = session
+      if (typeof sessionId === 'string' && sessionId !== '') claim.recheckSessionId = sessionId
+      return existing
+    }
+    const run = (async () => {
+      let nextSession = session
+      let nextSessionId = sessionId
+      for (;;) {
+        claim.recheckFlush = false
+        claim.recheckSession = undefined
+        claim.recheckSessionId = undefined
+        if (disposed || claim.settled === true || pendingImCardClaims.get(rpcId) !== claim) {
+          if (claim.settled === true) await claim.settledPromise
+          return claim.settled === true ? true : undefined
+        }
+        try {
+          const flushSession = resolveImCardFlushSession(claim, nextSession, nextSessionId)
+          const flushed = await ctx.sessions?.flush?.(flushSession)
+          if (disposed) return false
+          if (flushed !== false) {
+            if (pendingImCardClaims.get(rpcId) !== claim) {
+              if (claim.settled === true) await claim.settledPromise
+              return claim.settled === true ? true : undefined
+            }
+            pendingImCardClaims.delete(rpcId)
+            await settleImCardClaim(claim)
+            return true
+          }
+        } catch {
+          // Leave the claim pending so a later flush confirmation or redelivery can still settle it.
+        }
+        if (disposed || claim.settled === true || pendingImCardClaims.get(rpcId) !== claim) {
+          if (claim.settled === true) await claim.settledPromise
+          return claim.settled === true ? true : false
+        }
+        if (claim.recheckFlush !== true) return false
+        nextSession = claim.recheckSession
+        nextSessionId = claim.recheckSessionId
+      }
+    })()
+    pendingImCardFlushes.set(rpcId, run)
+    try {
+      return await run
     } finally {
-      pendingImCardFlushes.delete(rpcId)
+      if (pendingImCardFlushes.get(rpcId) === run) pendingImCardFlushes.delete(rpcId)
     }
   }
   const offImCardConfirmed = typeof ctx.on === 'function'
     ? ctx.on('session/event', (session, event) => {
-      if (event?.type !== 'user/message') return
-      const rpcId = event.data?.source?.rpcId
-      if (typeof rpcId !== 'string' || rpcId === '') return
-      const claim = pendingImCardClaims.get(rpcId)
-      if (claim === undefined) return
-      const evSessionId = typeof session === 'string' ? session : (session?.id ?? event.sessionId)
-      if (evSessionId !== claim.sessionId && !(claim.botId !== undefined && botIdOfSession(evSessionId) === claim.botId)) return
-      void confirmImCardClaim(rpcId, claim, session, evSessionId).catch(() => {})
+      if (pendingImCardClaims.size === 0) return
+      const evSessionId = typeof session === 'string' ? session : (session?.id ?? event?.sessionId)
+      const matchedRpcId = event?.type === 'user/message' && typeof event.data?.source?.rpcId === 'string' && event.data.source.rpcId !== ''
+        ? event.data.source.rpcId
+        : undefined
+      if (matchedRpcId !== undefined) {
+        const claim = pendingImCardClaims.get(matchedRpcId)
+        if (claim !== undefined && sessionMatchesImCardClaim(evSessionId, claim)) {
+          claim.observed = true
+          if (session !== null && typeof session === 'object') claim.observedSession = session
+          if (typeof evSessionId === 'string' && evSessionId !== '') claim.observedSessionId = evSessionId
+          if (claim.deferred === true) {
+            void confirmImCardClaim(matchedRpcId, { session, sessionId: evSessionId }).catch(() => {})
+          }
+        }
+      }
+      // Retry flush confirmation for previously observed deferred claims when
+      // subsequent events (e.g. turn/end) arrive on the same session or Bot.
+      for (const [rpcId, claim] of pendingImCardClaims) {
+        if (claim.deferred !== true || claim.observed !== true) continue
+        if (rpcId === matchedRpcId) continue
+        if (!sessionMatchesImCardClaim(evSessionId, claim)) continue
+        void confirmImCardClaim(rpcId, { session, sessionId: evSessionId }).catch(() => {})
+      }
     })
     : undefined
 
@@ -2749,6 +2899,7 @@ export function install(rt) {
     // Claim the question before queueing so a second answer is refused.
     delete state.questions[sessionId]
     const idempotencyKey = requestId || `card:question:${sessionId}:${questionId}`
+    let agent
     try {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
@@ -2759,6 +2910,7 @@ export function install(rt) {
           cardId: questionId,
           callId: question.callId,
           resolution: { answer },
+          card: question,
         })
       }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
@@ -2772,22 +2924,24 @@ export function install(rt) {
         })
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
-        const agent = await rt.resolveAgent(sessionId)
+        agent = await rt.resolveAgent(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }), { idempotencyKey })
         await flushReplySession(sessionId, agent)
       }
     } catch (error) {
       if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
-        // Keep the in-memory claim; confirmation observes the user/message.
+        // Keep the in-memory claim; confirmation settles once flush recovers.
+        markImCardClaimDeferred(requestId, agent?.session)
       } else {
         forgetImCardClaim(requestId)
         state.questions[sessionId] ??= question
       }
       throw error
     }
+    const alreadySettled = typeof requestId === 'string' && pendingImCardClaims.get(requestId)?.settled === true
     forgetImCardClaim(requestId)
-    settleQuestionWait()
+    if (!alreadySettled) settleQuestionWait()
     await rt.save()
     return true
   }
@@ -2813,10 +2967,11 @@ export function install(rt) {
     delete state.views[sessionId]
     let consumed = false
     let issueReportResult
+    let agent
     const idempotencyKey = requestId || `card:view:${sessionId}:${viewId}`
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
-      const agent = await rt.resolveAgent(sessionId)
+      agent = await rt.resolveAgent(sessionId)
       if (pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true) {
         // Persist the claim before sending a write that cannot be safely retried.
         await rt.save({ required: true })
@@ -2833,6 +2988,8 @@ export function install(rt) {
           cardId: viewId,
           callId: pending.callId,
           resolution: { action, ...(values !== undefined ? { values } : {}) },
+          card: pending,
+          session: agent.session,
         })
       }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
@@ -2853,15 +3010,17 @@ export function install(rt) {
       if (consumed) {
         if (error?.code === 'session/flush-failed') settleViewWait()
       } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
-        // Keep the in-memory claim; confirmation observes the user/message.
+        // Keep the in-memory claim; confirmation settles once flush recovers.
+        markImCardClaimDeferred(requestId, agent?.session)
       } else {
         forgetImCardClaim(requestId)
         state.views[sessionId] ??= pending
       }
       throw error
     }
+    const alreadySettled = typeof requestId === 'string' && pendingImCardClaims.get(requestId)?.settled === true
     forgetImCardClaim(requestId)
-    settleViewWait()
+    if (!alreadySettled) settleViewWait()
     await rt.save()
     return issueReportResult === undefined ? true : { issueReportResult }
   }
@@ -2888,7 +3047,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait })
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim, unconfirmedCardSnapshots })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {
@@ -3085,8 +3244,9 @@ export function install(rt) {
     })
     for (const [rpcId, claim] of pendingImCardClaims) {
       if (claim.kind !== kind || claim.cardId !== card?.id) continue
+      claim.settled = true
       pendingImCardClaims.delete(rpcId)
-      if (outcome === 'replied') saveAfterImCardClaim(claim)
+      claim.settledPromise = outcome === 'replied' ? saveAfterImCardClaim(claim) : Promise.resolve()
     }
   })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.

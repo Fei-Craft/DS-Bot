@@ -3696,6 +3696,15 @@ export function install(rt) {
       throw undurableActionError()
     }
   }
+  const confirmDurableCardClaim = async (proof, conn, expectedEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+    assertDurableProof(proof)
+    if (proof === undefined) return
+    if (await rt.confirmImCardClaim?.(proof.requestId, { sessionId: proof.sessionId }) === false) {
+      throw undurableActionError()
+    }
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+  }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const admitted = await rt.findAdmittedForSend({
@@ -3802,6 +3811,7 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
+    await confirmDurableCardClaim(verdict.proof, conn, expectedEpoch, expectedRunner)
     if (cardKey !== undefined) {
       await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
@@ -3844,6 +3854,7 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
+        await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
         await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
@@ -3986,6 +3997,7 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
+        await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
         await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
@@ -4308,6 +4320,7 @@ export function install(rt) {
           )
         }
         if (verdict?.status === 'confirmed') {
+          await confirmDurableCardClaim(verdict.proof, conn, inboundEpoch, inboundRunner)
           assertDurableProof(verdict.proof)
           await persistInboundSeen()
           return true

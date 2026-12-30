@@ -81,6 +81,9 @@ function fakeQuestionWait(cardId, waitId, workId = 'fg-writer') {
       findUserQuestionWaitsByCard: ({ cardId: id }) => (id === cardId && wait.status === 'open' ? [wait] : []),
       getWork: id => (id === workId ? { workId, kind: 'foreground', status: 'waiting' } : undefined),
       getForegroundWork: () => undefined,
+      getWorkBySessionId: () => undefined,
+      listWorks: () => [],
+      peekReady: () => undefined,
       transaction: fn => fn(),
       resolveWait: ({ waitId: id, status, resolution }) => {
         resolvedWaits.push({ waitId: id, status, resolution })
@@ -380,5 +383,163 @@ test('IM card confirmation matches a successor part session of the same Bot', as
   await saved
   assert.equal(wait.status, 'resolved', 'the successor part session settles the pending claim')
   assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-part'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('IM card claim observed during flush-failed window settles once on subsequent turn/end without IM redelivery', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-turnend-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-turnend')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId),
+    error => error?.code === 'session/flush-failed',
+  )
+
+  const originalSave = rt.save
+  let saveCalls = 0
+  let resolveSaved
+  let settledSavePromise
+  const armSettledSave = () => {
+    settledSavePromise = new Promise(resolve => { resolveSaved = resolve })
+  }
+  rt.save = async (...args) => {
+    saveCalls += 1
+    const result = await originalSave.apply(rt, args)
+    if (wait.status === 'resolved' && resolveSaved !== undefined) {
+      const done = resolveSaved
+      resolveSaved = undefined
+      done(result)
+    }
+    return result
+  }
+  t.after(() => { rt.save = originalSave })
+
+  // user/message fires while flush() is still failing: must neither save nor settle.
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(saveCalls, 0, 'still-failing flush must not trigger rt.save on user/message')
+
+  // turn/end fires while flush() throws and while flush() returns false: even though
+  // unrelated turn/end handlers (e.g. initiative) invoke rt.save(), the unconfirmed card
+  // must stay preserved in state.json on disk and the wait must stay open.
+  const originalFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = async () => { throw new Error('transient flush I/O error') }
+  emit('writer', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  rt.ctx.sessions.flush = originalFlush
+  emit('writer', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await originalSave.call(rt)
+  assert.equal(wait.status, 'open', 'still-failing or throwing flush must not settle wait')
+  assert.equal(resolvedWaits.length, 0)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id,
+    'unrelated rt.save() while flush is still failing must preserve the unconfirmed card in state.json')
+
+  // Flush recovers; an unrelated Bot turn/end must not settle writer's claim.
+  setFlushResult(true)
+  emit('chief', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await originalSave.call(rt)
+  assert.equal(wait.status, 'open', 'an unrelated Bot session event must not settle writer claim')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+
+  // A subsequent turn/end on the observed session settles the claim without IM redelivery.
+  armSettledSave()
+  emit('writer', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await Promise.race([
+    settledSavePromise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for turn/end settlement save')), 5000)),
+  ])
+  await originalSave.call(rt)
+  assert.equal(wait.status, 'resolved', 'subsequent turn/end settles the observed pending claim')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-turnend'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined,
+    'once confirmed, state.json durably drops the answered question card')
+
+  // Further events and explicit confirmImCardClaim calls must be idempotent no-ops.
+  const savesBeforeRepeat = saveCalls
+  assert.equal(await rt.confirmImCardClaim?.(requestId, { sessionId: 'writer' }), undefined)
+  assert.equal(saveCalls, savesBeforeRepeat, 'explicit confirmImCardClaim after settlement must not call rt.save again')
+  emit('writer', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(resolvedWaits.length, 1, 'resolveUserQuestionWait must execute at most once')
+})
+
+test('IM observed pending claim survives 100+ newer unobserved claims and handles concurrent flush recheck', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const observedReqId = `im:telegram:c1:action:bot1:act-q-lru-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-lru')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, observedReqId),
+    error => error?.code === 'session/flush-failed',
+  )
+  // Observe user/message while flush() still returns false.
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: observedReqId } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(wait.status, 'open')
+
+  // Register 105 newer unobserved IM claims on another session so naive FIFO/LRU would evict the observed claim.
+  for (let i = 0; i < 105; i += 1) {
+    rt.state.questions.chief = {
+      id: `q-flood-${i}`,
+      callId: `call-flood-${i}`,
+      question: 'Flood?',
+      options: [{ label: 'Yes' }],
+      askedAt: i + 1,
+    }
+    await assert.rejects(
+      () => rt.answerQuestion('chief', `q-flood-${i}`, { selected: ['Yes'] }, `im:telegram:c1:action:bot1:flood-${i}`),
+      error => error?.code === 'session/flush-failed',
+    )
+  }
+
+  // Test concurrent flush recheck: first flush in flight resolves false AFTER flush recovers,
+  // while confirmImCardClaim arrives mid-flight and triggers the recheck pass.
+  let flushCalls = 0
+  let releaseFirstFlush
+  const firstFlushEntered = new Promise(resolve => { releaseFirstFlush = resolve })
+  let finishFirstFlush
+  const firstFlushGate = new Promise(resolve => { finishFirstFlush = resolve })
+  const originalFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = async () => {
+    flushCalls += 1
+    if (flushCalls === 1) {
+      releaseFirstFlush()
+      return firstFlushGate
+    }
+    return true
+  }
+  t.after(() => { rt.ctx.sessions.flush = originalFlush })
+
+  emit('writer', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await Promise.race([
+    firstFlushEntered,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for turn/end flush retry')), 5000)),
+  ])
+  const confirmPromise = rt.confirmImCardClaim(observedReqId, { sessionId: 'writer' })
+  finishFirstFlush(false)
+  const confirmed = await confirmPromise
+  assert.equal(confirmed, true, 'recheck pass must confirm and settle the surviving observed claim')
+  assert.equal(flushCalls, 2, 'initial stale flush returned false, then bounded recheck ran once and succeeded')
+  assert.equal(wait.status, 'resolved', 'observed claim must survive 105 unobserved claims and settle wait once')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-lru'])
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
 })

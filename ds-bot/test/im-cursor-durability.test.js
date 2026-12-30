@@ -5331,3 +5331,146 @@ test('host R9 P1: queued passive sync and cursor-reset failures obey recoveryAwa
   assert.equal(one.pendingCursorReset, undefined)
   assert.equal(one.pendingAccountSwap, undefined)
 })
+
+test('host PR4910 R2 P1: user/message during flush-failed window settles wait and persists state on IM redelivery (question, view, typed)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r2p1' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = false
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+
+  // 1) Question card button redelivery via consumedCardAction.
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r2p1', question: 'Deploy now?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  const qWait = installCoordWait('q-r2p1', 'wt-r2p1-q', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Deploy now?'))),
+    'question card must be sent to IM')
+  const qAction = {
+    id: 'cq-r2p1-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r2p1:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(qAction), error => error?.durable === false)
+  const qAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r2p1-q'))
+  assert.ok(qAnswer, 'question answer was enqueued before flush returned false')
+  // user/message and turn/end both fire while flush() still returns false.
+  s.emitEvent('a', 'user/message', { source: qAnswer.source, content: qAnswer.content })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(qWait.status, 'open', 'wait must stay open while flush() still returns false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1',
+    'state.json must keep the question card while flush() still returns false')
+  // IM redelivery while flush() is still false must keep rejecting and never settle.
+  await assert.rejects(s.fake.handlers.onAction({ ...qAction }), error => error?.durable === false)
+  assert.equal(qWait.status, 'open', 'still-failing redelivery must not settle wait')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1')
+  // Flush recovers; IM redelivers through consumedCardAction (no second user/message!).
+  failFlush = false
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(qWait.status, 'resolved', 'IM redelivery after flush recovery must resolve the pending user_question wait')
+  assert.deepEqual(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-q').map(item => item.waitId), ['wt-r2p1-q'])
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'IM redelivery after flush recovery must persist the question card deletion to state.json')
+  // Subsequent turn/end and extra redelivery must not double-settle.
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-q').length, 1)
+
+  // 2) View card button redelivery via consumedCardAction.
+  await dm(s, 'u1', 'next-view', { messageId: 'pre-r2p1-v' })
+  s.imTurn('a')
+  s.rt.state.views.a = { id: 'v-r2p1', title: 'Approve plan?', view: { type: 'confirm', id: 'approve' } }
+  await s.rt.save()
+  const vWait = installCoordWait('v-r2p1', 'wt-r2p1-v', 'view')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r2p1:'))), 100),
+    'view card must be sent to IM')
+  const vAction = {
+    id: 'cq-r2p1-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-r2p1:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(vAction), error => error?.durable === false)
+  const vAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r2p1-v'))
+  assert.ok(vAnswer, 'view answer was enqueued before flush returned false')
+  s.emitEvent('a', 'user/message', { source: vAnswer.source, content: vAnswer.content })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(vWait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a?.id, 'v-r2p1')
+  failFlush = false
+  await s.fake.handlers.onAction({ ...vAction })
+  assert.equal(vWait.status, 'resolved', 'IM view redelivery after flush recovery must resolve the pending user_question wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-v').length, 1)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'IM view redelivery after flush recovery must persist the view card deletion to state.json')
+
+  // 3) Typed number card reply redelivery via checkPriorImAdmission.
+  s.emitEvent('a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-typed', { messageId: 'pre-r2p1-t' })
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r2p1-typed', question: 'Pick flavor?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const tWait = installCoordWait('q-r2p1-typed', 'wt-r2p1-typed', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Pick flavor?'))),
+    'typed question card must be sent to IM')
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r2p1-typed' }), error => error?.durable === false)
+  const tAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes('msg-r2p1-typed'))
+  assert.ok(tAnswer, 'typed card answer was enqueued before flush returned false')
+  s.emitEvent('a', 'user/message', { source: tAnswer.source, content: tAnswer.content })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(tWait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1-typed')
+  failFlush = false
+  await dm(s, 'u1', '1', { messageId: 'msg-r2p1-typed' })
+  assert.equal(tWait.status, 'resolved', 'typed card reply redelivery via checkPriorImAdmission must resolve the pending wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-typed').length, 1)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'typed card reply redelivery via checkPriorImAdmission must persist the question card deletion')
+})
