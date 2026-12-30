@@ -14,6 +14,7 @@ import { ModelMenu } from './model-menu.js'
 import { WorkerRoutingSection } from './worker-settings.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { restHourChoices, restHoursOf } from '../shared/rest-hours.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
@@ -134,7 +135,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           }))
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
-        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded !== false, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
     h(SetSection, { key: 'approvals' },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
@@ -189,6 +190,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning })) })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
           h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } })) }))),
+        h(SetRow, { key: 'rest', label: t('New part after a break (hours)'), settingId: 'rest-hours' },
+          h(Choice, { label: t('New part after a break (hours)'), value: restHoursOf(prefs), options: restHourChoices(restHoursOf(prefs)).map(hours => [hours, hours === 0 ? t('Off') : String(hours)]), translate: false, disabled: readOnly, pick: restHours => run(actions.setPrefs({ restHours })) })),
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),

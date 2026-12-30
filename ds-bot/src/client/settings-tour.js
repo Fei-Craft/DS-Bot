@@ -4,7 +4,8 @@
 // open, can be replayed from About DS Bot, and every section has its own focused guide.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon } from './icons.js'
-import { ESCAPE_PRIORITY, acquireInert, hasRelevantModalMutation, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
+import { hasRelevantModalMutation } from './focus-trap.js'
+import { ESCAPE_PRIORITY, acquireInert, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
