@@ -88,6 +88,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   let capReclaimTimer = null
   let useSeq = 0
   let disposed = false
+  let resettingCount = 0
   const names = new Set(toolDefs.map(tool => tool.name))
   const currentDriver = () => {
     const dyn = typeof resolveDriverOptions === 'function' ? resolveDriverOptions() : null
@@ -143,7 +144,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   }
   const syncControlling = (botId, forceIdle = false) => {
     if (!tracksControlling) return
-    const active = !forceIdle && !disposed && currentDriver().controlsSidebarPane && (isBusy(botId) || isLeased(botId)) && !getHold?.(botId)
+    const active = !forceIdle && !disposed && ((currentDriver().controlsSidebarPane && (isBusy(botId) || isLeased(botId))) || (resettingCount > 0 && controllingBots.has(botId))) && !getHold?.(botId)
     if (active) {
       if (!controllingBots.has(botId)) {
         controllingBots.add(botId)
@@ -449,8 +450,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   const offEffect = ctx.effect(() => () => closeAll(), 'ds-bot: browser plugin')
 
   async function resetSessions() {
-    turnLeases.clear()
-    for (const botId of [...controllingBots]) syncControlling(botId, true)
+    resettingCount += 1
+    const leasesAtReset = new Map(turnLeases)
     clearAllIdle()
     lastUsed.clear()
     lastActiveAt.clear()
@@ -459,7 +460,20 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     const open = [...sessions.entries()]
     sessions.clear()
     const tracked = open.map(([botId, session]) => trackClosing(botId, session))
-    await Promise.all([...new Set([...closingSessions.values(), ...tracked])])
+    try {
+      await Promise.allSettled([...new Set([...closingSessions.values(), ...tracked])])
+    } finally {
+      resettingCount = Math.max(0, resettingCount - 1)
+      // Hold sidebar pane control until every closing session has finished disconnecting
+      // so user input cannot race with an in-flight session teardown, without wiping
+      // leases acquired by newer calls after reset started.
+      for (const [botId, lease] of leasesAtReset) {
+        if (turnLeases.get(botId) === lease) turnLeases.delete(botId)
+      }
+      if (resettingCount === 0) {
+        for (const botId of [...controllingBots]) syncControlling(botId)
+      }
+    }
   }
 
   // Closes a Bot's browser and removes its profile directory; used when the Bot is deleted.

@@ -486,6 +486,57 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       </body></html>`)
       return
     }
+    if (pathname === '/sandbox-ws-parent') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Sandboxed Iframe WS</title></head><body>
+        <p id="sb-out">pending</p>
+        <iframe sandbox="allow-scripts" src="/sandbox-ws-child"></iframe>
+        <script>
+          window.addEventListener('message', e => { document.getElementById('sb-out').textContent = String(e.data); });
+        </script>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/sandbox-ws-child') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body><script>
+        (async () => {
+          // Sandboxed iframe has opaque Origin: null; WS_GUARD_PATH must return Access-Control-Allow-Origin: *
+          // so preflight reads signed allow/block verdicts cleanly without CORS TypeError.
+          try {
+            const allowTxt = await fetch(location.origin + '/__dsb_internal_ws_guard__?u=' + encodeURIComponent('ws://allowed.example/ws') + '&r=sb1').then(r => r.text());
+            const blockTxt = await fetch(location.origin + '/__dsb_internal_ws_guard__?u=' + encodeURIComponent('ws://rebind-meta.example/ws') + '&r=sb2').then(r => r.text());
+            parent.postMessage('SB_CORS:' + allowTxt.startsWith('allow:') + ':' + blockTxt.startsWith('block:'), '*');
+          } catch (err) {
+            parent.postMessage('SB_ERR:' + err.message, '*');
+          }
+        })();
+      </script></body></html>`)
+      return
+    }
+    if (pathname === '/pac-window-open') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>PAC Window Open Guard</title></head><body>
+        <p id="pwo-out">pending</p>
+        <script>
+          (async () => {
+            const probe = (WS, u) => new Promise(resolve => {
+              const ws = new WS(u);
+              ws.onopen = () => { ws.close(); resolve('open'); };
+              ws.onclose = e => resolve('close:' + e.code);
+            });
+            const f = document.createElement('iframe');
+            document.body.appendChild(f);
+            const rIdx = await probe(window[0].WebSocket, 'ws://rebind-meta.example/ws');
+            const w = window.open('about:blank');
+            const rPop = w ? await probe(w.WebSocket, 'ws://rebind-meta.example/ws') : 'popup-blocked';
+            try { w?.close(); } catch {}
+            document.getElementById('pwo-out').textContent = rIdx + '|' + rPop;
+          })();
+        </script>
+      </body></html>`)
+      return
+    }
     if (pathname === '/pac-worker') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><html><head><title>PAC Worker Guard</title></head><body>
@@ -679,6 +730,22 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
     waitMs: 5_000,
   })
   assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008\|fetch-blocked\|nested-ws:1008/)
+
+  // pac-only synchronous iframe window[0].WebSocket and window.open('about:blank').WebSocket must both fail closed (1008).
+  await pacSession.open(`http://127.0.0.1:${port}/pac-window-open`)
+  const pwoSnap = await pacSession.snapshotText({
+    waitFor: 'close:1008|close:1008',
+    waitMs: 5_000,
+  })
+  assert.match(pwoSnap, /close:1008\|close:1008/)
+
+  // Sandboxed iframe (opaque Origin: null) must NOT hit CORS rejection on WS_GUARD_PATH.
+  await pacSession.open(`http://127.0.0.1:${port}/sandbox-ws-parent`)
+  const sbSnap = await pacSession.snapshotText({
+    waitFor: 'SB_CORS:true:true',
+    waitMs: 5_000,
+  })
+  assert.match(sbSnap, /SB_CORS:true:true/)
 
   // Scrolled-down same-origin iframe: default viewport snapshot + click must use child frameId/offset, not mainFrameId.
   await session.open(`http://127.0.0.1:${port}/same-origin-scroll-parent`)

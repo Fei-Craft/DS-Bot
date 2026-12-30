@@ -2026,14 +2026,6 @@ export class BotViews {
     }
     const pending = []
     let draining = false
-    const childQueues = new Map()
-    const clearChildQueue = (childSessionId) => {
-      const q = childQueues.get(childSessionId)
-      if (q) {
-        q.pending.length = 0
-        childQueues.delete(childSessionId)
-      }
-    }
     const dropEntrySessions = (entry, { releaseDebugger = true } = {}) => {
       const had = entry.sessions.delete(socket)
       if (had) entry.lastAttachedAt = Date.now()
@@ -2042,7 +2034,6 @@ export class BotViews {
       for (const [sessionId, route] of [...sessions]) {
         if (route.entry === entry) {
           sessions.delete(sessionId)
-          clearChildQueue(sessionId)
           removed = true
         }
       }
@@ -2070,8 +2061,6 @@ export class BotViews {
       if (ending) return ending
       clientState.closed = true
       pending.length = 0
-      for (const q of childQueues.values()) q.pending.length = 0
-      childQueues.clear()
       const nativeRoutes = new Map()
       const affected = new Set()
       for (const route of sessions.values()) {
@@ -2132,6 +2121,7 @@ export class BotViews {
       'Browser.cancelDownload',
       'Browser.setDownloadBehavior',
       'Page.setDownloadBehavior',
+      'Runtime.runIfWaitingForDebugger',
     ])
     const handleMessage = async raw => {
       if (!isActive()) return
@@ -2204,7 +2194,6 @@ export class BotViews {
                   for (const [id, candidate] of sessionMap) {
                     if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
                       sessionMap.delete(id)
-                      if (sessionMap === sessions) clearChildQueue(id)
                       removed.add(id)
                       this.#rememberDetachedChildSession(route.entry, id)
                       changed = true
@@ -2259,12 +2248,14 @@ export class BotViews {
         throw new Error(`Unsupported CDP method: ${method}`)
       } catch (error) { fail(error) }
     }
-    // Preserve strict FIFO ordering for regular commands (so socket close, user hold,
-    // forget, and dispose cleanly drop queued attaches/creates behind an in-flight command),
-    // isolate each attached child session (OOPIF/worker) onto its own per-session FIFO queue
-    // (so child setup commands + Runtime.runIfWaitingForDebugger are never blocked behind a
-    // parent command AND always execute in strict FIFO order relative to each other), while
-    // fast-tracking dialog/download control commands out-of-band.
+    // Preserve strict FIFO ordering for regular browser/root commands (so socket close, user hold,
+    // forget, and dispose cleanly drop queued attaches/creates behind an in-flight command).
+    // For attached child sessions (OOPIF/worker), dispatch pipelined commands immediately in
+    // synchronous socket-arrival order without awaiting the previous reply: handleMessage calls
+    // contents.debugger.sendCommand synchronously before its first await, so child setup commands
+    // (Page.enable, DOM.enable, Network.enable, Target.setAutoAttach, Runtime.runIfWaitingForDebugger)
+    // reach Chromium's DevTools pipe strictly in FIFO order while never deadlocking paused targets
+    // behind renderer-side enable replies or stalled parent-tab commands.
     const drain = async () => {
       if (draining) return
       draining = true
@@ -2275,22 +2266,6 @@ export class BotViews {
         }
       } finally {
         draining = false
-      }
-    }
-    const drainChild = async (childSessionId) => {
-      const q = childQueues.get(childSessionId)
-      if (!q || q.draining) return
-      q.draining = true
-      try {
-        while (q.pending.length > 0 && isActive()) {
-          const nextRaw = q.pending.shift()
-          try { await handleMessage(nextRaw) } catch {}
-        }
-      } finally {
-        q.draining = false
-        if (q.pending.length === 0 && childQueues.get(childSessionId) === q) {
-          childQueues.delete(childSessionId)
-        }
       }
     }
     socket.on('message', raw => {
@@ -2305,22 +2280,10 @@ export class BotViews {
       const isChildDetach = parsedMethod === 'Target.detachFromTarget'
         && typeof parsedMsg?.params?.sessionId === 'string'
         && Boolean(sessions.get(parsedMsg.params.sessionId)?.nativeId)
-      if (OUT_OF_BAND_METHODS.has(parsedMethod) || isChildDetach) {
-        void handleMessage(raw).catch(() => {})
-        return
-      }
-      const targetChildSessionId = typeof parsedMsg?.sessionId === 'string'
+      const isChildCommand = typeof parsedMsg?.sessionId === 'string'
         && Boolean(sessions.get(parsedMsg.sessionId)?.nativeId)
-        ? parsedMsg.sessionId
-        : null
-      if (targetChildSessionId) {
-        let q = childQueues.get(targetChildSessionId)
-        if (!q) {
-          q = { pending: [], draining: false }
-          childQueues.set(targetChildSessionId, q)
-        }
-        q.pending.push(raw)
-        void drainChild(targetChildSessionId)
+      if (OUT_OF_BAND_METHODS.has(parsedMethod) || isChildDetach || isChildCommand) {
+        void handleMessage(raw).catch(() => {})
         return
       }
       pending.push(raw)

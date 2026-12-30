@@ -22,7 +22,7 @@ import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js
 import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './src/host/browser/proxy.js'
 import { CdpTransport } from './src/host/browser/cdp/transport.js'
 import { CdpGateway } from './src/host/browser/cdp/gateway.js'
-import { computeWsGuardToken, createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
+import { computeWsGuardBlockToken, computeWsGuardToken, createWsGuardInitScript, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -1320,20 +1320,23 @@ export function createNativeCdpBrowserFetch({
           try { parsedGuardUrl = new URL(reqUrl) } catch {}
         }
         if (parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
-          let verdict = 'block'
+          const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
+          const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
+          let verdict = computeWsGuardBlockToken(wsGuardNonce, targetWsUrl, reqId)
           try {
-            const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
-            const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
             if (await validateRequestUrl(targetWsUrl, false, { allowWebSocket: true })) {
               verdict = computeWsGuardToken(wsGuardNonce, targetWsUrl, reqId)
             }
           } catch {
-            verdict = 'block'
+            verdict = computeWsGuardBlockToken(wsGuardNonce, targetWsUrl, reqId)
           }
           await transport.send('Fetch.fulfillRequest', {
             requestId: evt.requestId,
             responseCode: 200,
-            responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }],
+            responseHeaders: [
+              { name: 'Content-Type', value: 'text/plain; charset=utf-8' },
+              { name: 'Access-Control-Allow-Origin', value: '*' },
+            ],
             body: Buffer.from(verdict, 'utf8').toString('base64'),
           }, sendOpts).catch(() => {})
           return

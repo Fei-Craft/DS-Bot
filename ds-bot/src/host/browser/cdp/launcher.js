@@ -174,6 +174,10 @@ export function computeWsGuardToken(guardNonce, targetWsUrl, reqId = '') {
   return `allow:${createHash('sha256').update(`${String(guardNonce || '')}|${String(targetWsUrl || '')}|${String(reqId || '')}`, 'utf8').digest('hex')}`
 }
 
+export function computeWsGuardBlockToken(guardNonce, targetWsUrl, reqId = '') {
+  return `block:${createHash('sha256').update(`${String(guardNonce || '')}|block|${String(targetWsUrl || '')}|${String(reqId || '')}`, 'utf8').digest('hex')}`
+}
+
 export function createWsGuardInitScript({
   allowLoopback = true,
   hasGuardProxy = false,
@@ -187,8 +191,10 @@ export function createWsGuardInitScript({
   if (typeof NativeWS !== 'function' || NativeWS.__dsbGuarded) return;
   const _bind = Function.prototype.bind;
   const _call = Function.prototype.call;
+  const _apply = Function.prototype.apply;
   const uncurry = (fn) => _bind.call(_call, fn);
   const fnCall = uncurry(_call);
+  const fnApply = uncurry(_apply);
   const getOwnDesc = Object.getOwnPropertyDescriptor;
   const getProtoOf = Object.getPrototypeOf;
   const getterOf = (proto, prop) => {
@@ -242,6 +248,11 @@ export function createWsGuardInitScript({
   const ObjectCreate = Object.create;
   const ObjectDefineProperties = Object.defineProperties;
   const ObjectDefineProperty = Object.defineProperty;
+  const markGuarded = (fn) => {
+    try {
+      ObjectDefineProperty(fn, '__dsbGuarded', { value: true });
+    } catch {}
+  };
   const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? _bind.call(globalThis.addEventListener, globalThis) : null;
   const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? _bind.call(globalThis.removeEventListener, globalThis) : null;
 
@@ -549,20 +560,20 @@ export function createWsGuardInitScript({
     const normalizedHref = proto + strSlice(fullHref, rawProto.length);
     return { normalizedHref, hostname };
   };
-  const runWsGuardPreflight = (normalizedHref, hostname, isClosedEarly, onAllow, onBlock) => {
+  const runWsGuardPreflight = (normalizedHref, hostname, locProto, locOrigin, winOrigin, isClosedEarly, onAllow, onBlock) => {
     if (isMeta(hostname)) { onBlock(); return; }
-    const locProto = getLocProto();
     const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
     const base = (locProto === 'http:' || locProto === 'https:')
-      ? getLocOrigin()
-      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (strStartsWith(globalThis.origin, 'http://') || strStartsWith(globalThis.origin, 'https://')))
-        ? globalThis.origin
+      ? locOrigin
+      : (isWorker && locProto === 'blob:' && typeof winOrigin === 'string' && (strStartsWith(winOrigin, 'http://') || strStartsWith(winOrigin, 'https://')))
+        ? winOrigin
         : null;
     // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
     if (!base || !NativeFetch || !responseText) { onBlock(); return; }
 
     const reqId = NativeString(++guardReqSeq);
-    const expectedVerdict = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
+    const expectedAllow = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
+    const expectedBlock = 'block:' + sha256Hex(GUARD_NONCE + '|block|' + normalizedHref + '|' + reqId);
     const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref) + '&r=' + nativeEncodeURI(reqId);
     let cspBlocked = false;
     let onCspViolation = null;
@@ -595,13 +606,20 @@ export function createWsGuardInitScript({
       (verdict) => {
         clearCspListener();
         if (isClosedEarly()) return;
-        if (verdict !== expectedVerdict) { onBlock(); return; }
-        onAllow();
+        if (verdict === expectedAllow) { onAllow(); return; }
+        if (verdict === expectedBlock) { onBlock(); return; }
+        // Unrecognized body (e.g. a ServiceWorker PWA catch-all router intercepted WS_GUARD_PATH
+        // and returned HTML/404): when HAS_GUARD_PROXY is true, Chromium routes every non-loopback
+        // WebSocket tunnel through --proxy-server=guardProxy which enforces IP-pinned DNS metadata
+        // blocking at TCP connect time; in pacOnly mode (!HAS_GUARD_PROXY) always fail closed.
+        if (HAS_GUARD_PROXY) { onAllow(); return; }
+        onBlock();
       },
       () => {
         // Blink dispatches SecurityPolicyViolationEvent as a queued macrotask that can arrive
         // right after fetch()'s rejection microtask; wait one short macrotask when guardProxy
-        // is active before deciding whether the failure was a trusted connect-src CSP block.
+        // is active before deciding whether the failure was a trusted connect-src CSP block
+        // (protected at TCP connect time by --proxy-server=guardProxy).
         const finishReject = () => {
           clearCspListener();
           if (isClosedEarly()) return;
@@ -616,234 +634,478 @@ export function createWsGuardInitScript({
       },
     );
   };
-  function GuardedWebSocket(url, protocols) {
-    // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
-    // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
-    const { normalizedHref, hostname } = parseAndNormalizeWsUrl(url, 'WebSocket');
-    const safeProtocols = coerceProtocols(protocols);
-    if (ALLOW_LOOPBACK && isLoopback(hostname)) {
-      return safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
-    }
-
-    const pendingListeners = [];
-    let state = 0;
-    let real = null;
-    let closedEarly = false;
-    let pendingBinaryType = 'blob';
-    let onopen = null;
-    let onmessage = null;
-    let onerror = null;
-    let onclose = null;
-
-    const captureOf = (opts) => (typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture));
-
-    const proxy = ObjectCreate(GuardedWebSocket.prototype);
-    ObjectDefineProperties(proxy, {
-      readyState: { get() { return real ? (wsReadyState ? wsReadyState(real) : real.readyState) : state; }, enumerable: true },
-      url: { get() { return real ? (wsUrl ? wsUrl(real) : real.url) : normalizedHref; }, enumerable: true },
-      protocol: { get() { return real ? (wsProtocol ? wsProtocol(real) : real.protocol) : ''; }, enumerable: true },
-      extensions: { get() { return real ? (wsExtensions ? wsExtensions(real) : real.extensions) : ''; }, enumerable: true },
-      bufferedAmount: { get() { return real ? (wsBufferedAmount ? wsBufferedAmount(real) : real.bufferedAmount) : 0; }, enumerable: true },
-      binaryType: {
-        get() { return real ? (wsGetBinaryType ? wsGetBinaryType(real) : real.binaryType) : pendingBinaryType; },
-        set(v) {
-          if (v === 'blob' || v === 'arraybuffer') {
-            pendingBinaryType = v;
-            if (real) {
-              if (wsSetBinaryType) wsSetBinaryType(real, v);
-              else real.binaryType = v;
-            }
-          }
-        },
-        enumerable: true,
-      },
-      onopen: { get() { return onopen; }, set(v) { onopen = typeof v === 'function' ? v : null; }, enumerable: true },
-      onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
-      onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
-      onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
-      send: { value(d) { if (real) wsSend(real, d); }, enumerable: true },
-      close: { value(code, reason) { closedEarly = true; if (real) wsClose(real, code, reason); else state = 3; }, enumerable: true },
-      addEventListener: {
-        value(type, listener, options) {
-          if (real) {
-            if (etAddEventListener) etAddEventListener(real, type, listener, options);
-            else real.addEventListener(type, listener, options);
-            return;
-          }
-          if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
-          const cap = captureOf(options);
-          for (let i = 0; i < pendingListeners.length; i += 1) {
-            const p = pendingListeners[i];
-            if (p.type === type && p.listener === listener && p.capture === cap) return;
-          }
-          arrPush(pendingListeners, { type, listener, options, capture: cap });
-        },
-        enumerable: true,
-      },
-      removeEventListener: {
-        value(type, listener, options) {
-          if (real) {
-            if (etRemoveEventListener) etRemoveEventListener(real, type, listener, options);
-            else real.removeEventListener(type, listener, options);
-            return;
-          }
-          const cap = captureOf(options);
-          for (let i = pendingListeners.length - 1; i >= 0; i -= 1) {
-            const p = pendingListeners[i];
-            if (p.type === type && p.listener === listener && p.capture === cap) arrSplice(pendingListeners, i, 1);
-          }
-        },
-        enumerable: true,
-      },
-      dispatchEvent: {
-        value(e) { return real ? (etDispatchEvent ? etDispatchEvent(real, e) : real.dispatchEvent(e)) : false; },
-        enumerable: true,
-      },
-    });
-
-    const openReal = () => {
-      if (closedEarly) return;
-      real = safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
-      if (wsSetBinaryType) wsSetBinaryType(real, pendingBinaryType);
-      else real.binaryType = pendingBinaryType;
-      const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, e); };
-      const onMsgWrap = (e) => { if (onmessage) fnCall(onmessage, proxy, e); };
-      const onErrWrap = (e) => { if (onerror) fnCall(onerror, proxy, e); };
-      const onCloseWrap = (e) => { if (onclose) fnCall(onclose, proxy, e); };
-      if (wsSetOnOpen) wsSetOnOpen(real, onOpenWrap); else real.onopen = onOpenWrap;
-      if (wsSetOnMessage) wsSetOnMessage(real, onMsgWrap); else real.onmessage = onMsgWrap;
-      if (wsSetOnError) wsSetOnError(real, onErrWrap); else real.onerror = onErrWrap;
-      if (wsSetOnClose) wsSetOnClose(real, onCloseWrap); else real.onclose = onCloseWrap;
-      for (let i = 0; i < pendingListeners.length; i += 1) {
-        const p = pendingListeners[i];
-        if (etAddEventListener) etAddEventListener(real, p.type, p.listener, p.options);
-        else real.addEventListener(p.type, p.listener, p.options);
+  const installOnWindow = (targetWin, isRoot) => {
+    if (!targetWin) return;
+    try {
+      const WinWS = targetWin.WebSocket;
+      if (typeof WinWS !== 'function') return;
+      // Key re-entry on the active realm's constructors rather than WindowProxy identity so
+      // same-origin iframe/popup inner-Window resets (e.g. document.open()) are always re-guarded.
+      if (
+        WinWS.__dsbGuarded
+        && (!targetWin.WebSocketStream || targetWin.WebSocketStream.__dsbGuarded)
+        && (isWorkerScope || typeof targetWin.open !== 'function' || targetWin.open.__dsbGuarded)
+      ) {
+        return;
       }
-      pendingListeners.length = 0;
-    };
 
-    const block = () => {
-      state = 3;
-      nativeSetTimeout(() => {
-        const ev = new NativeCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
+      // Capture child window Location/Document getters at install time (before attacker code
+      // receives the popup/iframe WindowProxy) so prototype tampering cannot forge origins.
+      const childLocProtoObj = !isRoot && targetWin.Location ? targetWin.Location.prototype : null;
+      const childCaptureLoc = (prop) => {
+        if (isRoot) return null;
         try {
-          ObjectDefineProperty(ev, 'target', { value: proxy, configurable: true });
-          ObjectDefineProperty(ev, 'currentTarget', { value: proxy, configurable: true });
+          if (targetWin.location) {
+            const own = getOwnDesc(targetWin.location, prop);
+            if (own && typeof own.get === 'function') return uncurry(own.get);
+          }
         } catch {}
-        try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
-        const listenersCopy = arrSlice(pendingListeners);
-        pendingListeners.length = 0;
-        for (let i = 0; i < listenersCopy.length; i += 1) {
-          const p = listenersCopy[i];
-          if (p.type !== 'close') continue;
-          try {
-            if (typeof p.listener === 'function') fnCall(p.listener, proxy, ev);
-            else if (p.listener && typeof p.listener.handleEvent === 'function') fnCall(p.listener.handleEvent, p.listener, ev);
-          } catch {}
-        }
-      }, 0);
-    };
+        return getterOf(childLocProtoObj, prop);
+      };
+      const childLocProtoGet = childCaptureLoc('protocol');
+      const childLocOriginGet = childCaptureLoc('origin');
+      const childLocHrefGet = childCaptureLoc('href');
+      const childBaseUriGet = !isRoot
+        ? (getterOf(targetWin.Document ? targetWin.Document.prototype : null, 'baseURI')
+          || getterOf(targetWin.Node ? targetWin.Node.prototype : null, 'baseURI'))
+        : null;
 
-    runWsGuardPreflight(normalizedHref, hostname, () => closedEarly, openReal, block);
-    return proxy;
-  }
-  GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;
-  GuardedWebSocket.prototype = NativeWS.prototype;
-  try {
-    ObjectDefineProperty(NativeWS.prototype, 'constructor', {
-      value: GuardedWebSocket,
-      writable: true,
-      configurable: true,
-    });
-  } catch {}
-  GuardedWebSocket.__dsbGuarded = true;
-  globalThis.WebSocket = GuardedWebSocket;
-
-  const NativeWSS = typeof globalThis.WebSocketStream === 'function' ? globalThis.WebSocketStream : null;
-  if (NativeWSS && !NativeWSS.__dsbGuarded) {
-    const wssProto = NativeWSS.prototype;
-    const wssUrl = getterOf(wssProto, 'url');
-    const wssOpened = getterOf(wssProto, 'opened');
-    const wssClosed = getterOf(wssProto, 'closed');
-    const wssClose = wssProto && typeof wssProto.close === 'function' ? uncurry(wssProto.close) : null;
-    function GuardedWebSocketStream(url, options) {
-      if (!(this instanceof GuardedWebSocketStream)) {
-        throw new NativeTypeError("Failed to construct 'WebSocketStream': Please use the 'new' operator.");
-      }
-      const { normalizedHref, hostname } = parseAndNormalizeWsUrl(url, 'WebSocketStream');
-      let safeOptions;
-      if (options !== undefined && options !== null) {
-        if (typeof options !== 'object') {
-          throw new NativeTypeError("Failed to construct 'WebSocketStream': The provided value is not of type 'WebSocketStreamOptions'.");
-        }
-        safeOptions = {};
-        if (options.protocols !== undefined) safeOptions.protocols = coerceProtocols(options.protocols);
-        if (options.signal !== undefined) safeOptions.signal = options.signal;
-      }
-      if (ALLOW_LOOPBACK && isLoopback(hostname)) {
-        return safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
-      }
-      let real = null;
-      let closedEarly = false;
-      let resolveOpened, rejectOpened, resolveClosed, rejectClosed;
-      const openedPromise = new NativePromise((resolve, reject) => { resolveOpened = resolve; rejectOpened = reject; });
-      const closedPromise = new NativePromise((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject; });
-      const makeBlockedError = () => (NativeDOMException
-        ? new NativeDOMException('WebSocket blocked by security policy.', 'SecurityError')
-        : new NativeSyntaxError('WebSocket blocked by security policy.'));
-      const openReal = () => {
-        if (closedEarly) return;
+      const readWinLoc = () => {
+        if (isRoot) return { proto: getLocProto(), origin: getLocOrigin(), winOrigin: typeof globalThis.origin === 'string' ? globalThis.origin : '', baseHref: resolveBaseHref() };
+        let proto = '';
+        let origin = '';
+        let href = '';
+        let baseHref = '';
         try {
-          real = safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
-        } catch (err) {
-          rejectOpened(err);
-          rejectClosed(err);
-          return;
+          const loc = targetWin.location;
+          if (loc) {
+            proto = strLower(NativeString(childLocProtoGet ? childLocProtoGet(loc) : (loc.protocol || '')));
+            origin = NativeString(childLocOriginGet ? childLocOriginGet(loc) : (loc.origin || ''));
+            href = NativeString(childLocHrefGet ? childLocHrefGet(loc) : (loc.href || ''));
+          }
+        } catch {}
+        try {
+          const doc = targetWin.document;
+          if (doc) {
+            const b = childBaseUriGet ? childBaseUriGet(doc) : doc.baseURI;
+            if (typeof b === 'string' && b) baseHref = b;
+          }
+        } catch {}
+        return { proto, origin, winOrigin: typeof targetWin.origin === 'string' ? targetWin.origin : '', baseHref: baseHref || href };
+      };
+
+      const parseWinWsUrl = (url, ctorName) => {
+        if (isRoot) return parseAndNormalizeWsUrl(url, ctorName);
+        const rawUrl = NativeString(url);
+        const locInfo = readWinLoc();
+        let parsed;
+        try {
+          parsed = locInfo.baseHref ? new NativeURL(rawUrl, locInfo.baseHref) : new NativeURL(rawUrl);
+        } catch {
+          throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
         }
-        const realOpened = wssOpened ? wssOpened(real) : real.opened;
-        const realClosed = wssClosed ? wssClosed(real) : real.closed;
-        promiseThen(realOpened, resolveOpened, rejectOpened);
-        promiseThen(realClosed, resolveClosed, rejectClosed);
+        const rawProto = urlProtocol ? urlProtocol(parsed) : '';
+        let proto = rawProto;
+        if (proto === 'http:') proto = 'ws:';
+        else if (proto === 'https:') proto = 'wss:';
+        if (proto !== 'ws:' && proto !== 'wss:') {
+          throwSyntax("Failed to construct '" + ctorName + "': The URL's scheme must be either 'ws' or 'wss'.");
+        }
+        const fullHref = urlHref ? urlHref(parsed) : '';
+        const hostname = urlHostname ? urlHostname(parsed) : '';
+        if (!fullHref || !hostname) {
+          throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
+        }
+        return { normalizedHref: proto + strSlice(fullHref, rawProto.length), hostname };
       };
-      const block = () => {
-        const err = makeBlockedError();
-        rejectOpened(err);
-        rejectClosed(err);
-      };
-      const streamProxy = ObjectCreate(GuardedWebSocketStream.prototype);
-      ObjectDefineProperties(streamProxy, {
-        url: { get() { return real ? (wssUrl ? wssUrl(real) : real.url) : normalizedHref; }, enumerable: true },
-        opened: { get() { return openedPromise; }, enumerable: true },
-        closed: { get() { return closedPromise; }, enumerable: true },
-        close: {
-          value(closeInfo) {
-            closedEarly = true;
-            if (real) {
-              if (wssClose) wssClose(real, closeInfo);
-              else real.close(closeInfo);
-            } else {
-              const err = makeBlockedError();
+
+      if (!WinWS.__dsbGuarded) {
+        const wProto = isRoot ? NativeWS.prototype : WinWS.prototype;
+        const wSend = isRoot ? wsSend : uncurry(wProto.send);
+        const wClose = isRoot ? wsClose : uncurry(wProto.close);
+        const wReadyState = isRoot ? wsReadyState : getterOf(wProto, 'readyState');
+        const wUrl = isRoot ? wsUrl : getterOf(wProto, 'url');
+        const wProtocol = isRoot ? wsProtocol : getterOf(wProto, 'protocol');
+        const wExtensions = isRoot ? wsExtensions : getterOf(wProto, 'extensions');
+        const wBufferedAmount = isRoot ? wsBufferedAmount : getterOf(wProto, 'bufferedAmount');
+        const wGetBinaryType = isRoot ? wsGetBinaryType : getterOf(wProto, 'binaryType');
+        const wSetBinaryType = isRoot ? wsSetBinaryType : setterOf(wProto, 'binaryType');
+        const wSetOnOpen = isRoot ? wsSetOnOpen : setterOf(wProto, 'onopen');
+        const wSetOnMessage = isRoot ? wsSetOnMessage : setterOf(wProto, 'onmessage');
+        const wSetOnError = isRoot ? wsSetOnError : setterOf(wProto, 'onerror');
+        const wSetOnClose = isRoot ? wsSetOnClose : setterOf(wProto, 'onclose');
+        const wEtProto = isRoot ? (typeof EventTarget === 'function' ? EventTarget.prototype : null) : (wProto ? getProtoOf(wProto) : null);
+        const wAddEL = isRoot ? etAddEventListener : (wEtProto && typeof wEtProto.addEventListener === 'function' ? uncurry(wEtProto.addEventListener) : null);
+        const wRemEL = isRoot ? etRemoveEventListener : (wEtProto && typeof wEtProto.removeEventListener === 'function' ? uncurry(wEtProto.removeEventListener) : null);
+        const wDispE = isRoot ? etDispatchEvent : (wEtProto && typeof wEtProto.dispatchEvent === 'function' ? uncurry(wEtProto.dispatchEvent) : null);
+        const WinCloseEvent = isRoot ? NativeCloseEvent : (targetWin.CloseEvent || NativeCloseEvent);
+
+        function GuardedWebSocket(url, protocols) {
+          // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
+          // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
+          const { normalizedHref, hostname } = parseWinWsUrl(url, 'WebSocket');
+          const safeProtocols = coerceProtocols(protocols);
+          if (ALLOW_LOOPBACK && isLoopback(hostname)) {
+            return safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
+          }
+
+          const pendingListeners = [];
+          let state = 0;
+          let real = null;
+          let closedEarly = false;
+          let pendingBinaryType = 'blob';
+          let onopen = null;
+          let onmessage = null;
+          let onerror = null;
+          let onclose = null;
+
+          const captureOf = (opts) => (typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture));
+
+          const proxy = ObjectCreate(GuardedWebSocket.prototype);
+          ObjectDefineProperties(proxy, {
+            readyState: { get() { return real ? (wReadyState ? wReadyState(real) : real.readyState) : state; }, enumerable: true },
+            url: { get() { return real ? (wUrl ? wUrl(real) : real.url) : normalizedHref; }, enumerable: true },
+            protocol: { get() { return real ? (wProtocol ? wProtocol(real) : real.protocol) : ''; }, enumerable: true },
+            extensions: { get() { return real ? (wExtensions ? wExtensions(real) : real.extensions) : ''; }, enumerable: true },
+            bufferedAmount: { get() { return real ? (wBufferedAmount ? wBufferedAmount(real) : real.bufferedAmount) : 0; }, enumerable: true },
+            binaryType: {
+              get() { return real ? (wGetBinaryType ? wGetBinaryType(real) : real.binaryType) : pendingBinaryType; },
+              set(v) {
+                if (v === 'blob' || v === 'arraybuffer') {
+                  pendingBinaryType = v;
+                  if (real) {
+                    if (wSetBinaryType) wSetBinaryType(real, v);
+                    else real.binaryType = v;
+                  }
+                }
+              },
+              enumerable: true,
+            },
+            onopen: { get() { return onopen; }, set(v) { onopen = typeof v === 'function' ? v : null; }, enumerable: true },
+            onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
+            onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
+            onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
+            send: { value(d) { if (real) wSend(real, d); }, enumerable: true },
+            close: { value(code, reason) { closedEarly = true; if (real) wClose(real, code, reason); else state = 3; }, enumerable: true },
+            addEventListener: {
+              value(type, listener, options) {
+                if (real) {
+                  if (wAddEL) wAddEL(real, type, listener, options);
+                  else real.addEventListener(type, listener, options);
+                  return;
+                }
+                if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
+                const cap = captureOf(options);
+                for (let i = 0; i < pendingListeners.length; i += 1) {
+                  const p = pendingListeners[i];
+                  if (p.type === type && p.listener === listener && p.capture === cap) return;
+                }
+                arrPush(pendingListeners, { type, listener, options, capture: cap });
+              },
+              enumerable: true,
+            },
+            removeEventListener: {
+              value(type, listener, options) {
+                if (real) {
+                  if (wRemEL) wRemEL(real, type, listener, options);
+                  else real.removeEventListener(type, listener, options);
+                  return;
+                }
+                const cap = captureOf(options);
+                for (let i = pendingListeners.length - 1; i >= 0; i -= 1) {
+                  const p = pendingListeners[i];
+                  if (p.type === type && p.listener === listener && p.capture === cap) arrSplice(pendingListeners, i, 1);
+                }
+              },
+              enumerable: true,
+            },
+            dispatchEvent: {
+              value(e) { return real ? (wDispE ? wDispE(real, e) : real.dispatchEvent(e)) : false; },
+              enumerable: true,
+            },
+          });
+
+          const openReal = () => {
+            if (closedEarly) return;
+            real = safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
+            if (wSetBinaryType) wSetBinaryType(real, pendingBinaryType);
+            else real.binaryType = pendingBinaryType;
+            const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, e); };
+            const onMsgWrap = (e) => { if (onmessage) fnCall(onmessage, proxy, e); };
+            const onErrWrap = (e) => { if (onerror) fnCall(onerror, proxy, e); };
+            const onCloseWrap = (e) => { if (onclose) fnCall(onclose, proxy, e); };
+            if (wSetOnOpen) wSetOnOpen(real, onOpenWrap); else real.onopen = onOpenWrap;
+            if (wSetOnMessage) wSetOnMessage(real, onMsgWrap); else real.onmessage = onMsgWrap;
+            if (wSetOnError) wSetOnError(real, onErrWrap); else real.onerror = onErrWrap;
+            if (wSetOnClose) wSetOnClose(real, onCloseWrap); else real.onclose = onCloseWrap;
+            for (let i = 0; i < pendingListeners.length; i += 1) {
+              const p = pendingListeners[i];
+              if (wAddEL) wAddEL(real, p.type, p.listener, p.options);
+              else real.addEventListener(p.type, p.listener, p.options);
+            }
+            pendingListeners.length = 0;
+          };
+
+          const block = () => {
+            state = 3;
+            nativeSetTimeout(() => {
+              const ev = new WinCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
+              try {
+                ObjectDefineProperty(ev, 'target', { value: proxy, configurable: true });
+                ObjectDefineProperty(ev, 'currentTarget', { value: proxy, configurable: true });
+              } catch {}
+              try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
+              const listenersCopy = arrSlice(pendingListeners);
+              pendingListeners.length = 0;
+              for (let i = 0; i < listenersCopy.length; i += 1) {
+                const p = listenersCopy[i];
+                if (p.type !== 'close') continue;
+                try {
+                  if (typeof p.listener === 'function') fnCall(p.listener, proxy, ev);
+                  else if (p.listener && typeof p.listener.handleEvent === 'function') fnCall(p.listener.handleEvent, p.listener, ev);
+                } catch {}
+              }
+            }, 0);
+          };
+
+          const locInfo = readWinLoc();
+          runWsGuardPreflight(normalizedHref, hostname, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
+          return proxy;
+        }
+        GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;
+        GuardedWebSocket.prototype = wProto;
+        try {
+          ObjectDefineProperty(wProto, 'constructor', {
+            value: GuardedWebSocket,
+            writable: true,
+            configurable: true,
+          });
+        } catch {}
+        markGuarded(GuardedWebSocket);
+        targetWin.WebSocket = GuardedWebSocket;
+      }
+
+      const NativeWSS = typeof targetWin.WebSocketStream === 'function' ? targetWin.WebSocketStream : null;
+      if (NativeWSS && !NativeWSS.__dsbGuarded) {
+        const wssProto = NativeWSS.prototype;
+        const wssUrl = getterOf(wssProto, 'url');
+        const wssOpened = getterOf(wssProto, 'opened');
+        const wssClosed = getterOf(wssProto, 'closed');
+        const wssClose = wssProto && typeof wssProto.close === 'function' ? uncurry(wssProto.close) : null;
+        function GuardedWebSocketStream(url, options) {
+          if (!(this instanceof GuardedWebSocketStream)) {
+            throw new NativeTypeError("Failed to construct 'WebSocketStream': Please use the 'new' operator.");
+          }
+          const { normalizedHref, hostname } = parseWinWsUrl(url, 'WebSocketStream');
+          let safeOptions;
+          if (options !== undefined && options !== null) {
+            if (typeof options !== 'object') {
+              throw new NativeTypeError("Failed to construct 'WebSocketStream': The provided value is not of type 'WebSocketStreamOptions'.");
+            }
+            safeOptions = {};
+            if (options.protocols !== undefined) safeOptions.protocols = coerceProtocols(options.protocols);
+            if (options.signal !== undefined) safeOptions.signal = options.signal;
+          }
+          if (ALLOW_LOOPBACK && isLoopback(hostname)) {
+            return safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
+          }
+          let real = null;
+          let closedEarly = false;
+          let resolveOpened, rejectOpened, resolveClosed, rejectClosed;
+          const openedPromise = new NativePromise((resolve, reject) => { resolveOpened = resolve; rejectOpened = reject; });
+          const closedPromise = new NativePromise((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject; });
+          const makeBlockedError = () => (NativeDOMException
+            ? new NativeDOMException('WebSocket blocked by security policy.', 'SecurityError')
+            : new NativeSyntaxError('WebSocket blocked by security policy.'));
+          const openReal = () => {
+            if (closedEarly) return;
+            try {
+              real = safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
+            } catch (err) {
               rejectOpened(err);
               rejectClosed(err);
+              return;
             }
-          },
-          enumerable: true,
-        },
-      });
-      runWsGuardPreflight(normalizedHref, hostname, () => closedEarly, openReal, block);
-      return streamProxy;
+            const realOpened = wssOpened ? wssOpened(real) : real.opened;
+            const realClosed = wssClosed ? wssClosed(real) : real.closed;
+            promiseThen(realOpened, resolveOpened, rejectOpened);
+            promiseThen(realClosed, resolveClosed, rejectClosed);
+          };
+          const block = () => {
+            const err = makeBlockedError();
+            rejectOpened(err);
+            rejectClosed(err);
+          };
+          const streamProxy = ObjectCreate(GuardedWebSocketStream.prototype);
+          ObjectDefineProperties(streamProxy, {
+            url: { get() { return real ? (wssUrl ? wssUrl(real) : real.url) : normalizedHref; }, enumerable: true },
+            opened: { get() { return openedPromise; }, enumerable: true },
+            closed: { get() { return closedPromise; }, enumerable: true },
+            close: {
+              value(closeInfo) {
+                closedEarly = true;
+                if (real) {
+                  if (wssClose) wssClose(real, closeInfo);
+                  else real.close(closeInfo);
+                } else {
+                  const err = makeBlockedError();
+                  rejectOpened(err);
+                  rejectClosed(err);
+                }
+              },
+              enumerable: true,
+            },
+          });
+          const locInfo = readWinLoc();
+          runWsGuardPreflight(normalizedHref, hostname, locInfo.proto, locInfo.origin, locInfo.winOrigin, () => closedEarly, openReal, block);
+          return streamProxy;
+        }
+        GuardedWebSocketStream.prototype = NativeWSS.prototype;
+        try {
+          ObjectDefineProperty(NativeWSS.prototype, 'constructor', {
+            value: GuardedWebSocketStream,
+            writable: true,
+            configurable: true,
+          });
+        } catch {}
+        markGuarded(GuardedWebSocketStream);
+        targetWin.WebSocketStream = GuardedWebSocketStream;
+      }
+
+      // Guard synchronous same-origin popup/iframe WindowProxy creation (window.open('about:blank'),
+      // iframe.contentWindow, and indexed window[i] subframes) before browser-process CDP
+      // Target.attachedToTarget -> Page.addScriptToEvaluateOnNewDocument can run.
+      if (!isWorkerScope) {
+        const winLenDesc = getOwnDesc(targetWin, 'length');
+        const winLengthGet = winLenDesc && typeof winLenDesc.get === 'function'
+          ? uncurry(winLenDesc.get)
+          : getterOf(getProtoOf(targetWin), 'length');
+        const guardChildFrames = () => {
+          try {
+            const len = winLengthGet ? winLengthGet(targetWin) : targetWin.length;
+            if (typeof len === 'number' && len > 0) {
+              for (let i = 0; i < len; i += 1) {
+                try {
+                  const child = targetWin[i];
+                  if (child && child !== targetWin) installOnWindow(child, false);
+                } catch {}
+              }
+            }
+          } catch {}
+        };
+        if (typeof targetWin.open === 'function' && !targetWin.open.__dsbGuarded) {
+          const origOpen = targetWin.open;
+          const guardedOpen = function open() {
+            const popup = fnApply(origOpen, targetWin, arguments);
+            if (popup && popup !== targetWin) {
+              try { installOnWindow(popup, false); } catch {}
+            }
+            return popup;
+          };
+          markGuarded(guardedOpen);
+          try {
+            ObjectDefineProperty(targetWin, 'open', {
+              value: guardedOpen,
+              writable: true,
+              configurable: true,
+            });
+          } catch {
+            try { targetWin.open = guardedOpen; } catch {}
+          }
+        }
+        const wrapWindowGetter = (ctorName, propName, extractWin) => {
+          try {
+            const Ctor = targetWin[ctorName];
+            const proto = Ctor && Ctor.prototype;
+            if (!proto) return;
+            const desc = getOwnDesc(proto, propName);
+            if (!desc || typeof desc.get !== 'function' || desc.get.__dsbGuarded) return;
+            const origGet = uncurry(desc.get);
+            const wrappedGet = function () {
+              const val = origGet(this);
+              try {
+                const win = extractWin(val);
+                if (win && win !== targetWin) installOnWindow(win, false);
+              } catch {}
+              return val;
+            };
+            markGuarded(wrappedGet);
+            ObjectDefineProperty(proto, propName, {
+              get: wrappedGet,
+              set: desc.set,
+              enumerable: desc.enumerable,
+              configurable: true,
+            });
+          } catch {}
+        };
+        wrapWindowGetter('HTMLIFrameElement', 'contentWindow', (v) => v);
+        wrapWindowGetter('HTMLIFrameElement', 'contentDocument', (d) => d && d.defaultView);
+        wrapWindowGetter('HTMLFrameElement', 'contentWindow', (v) => v);
+        wrapWindowGetter('HTMLFrameElement', 'contentDocument', (d) => d && d.defaultView);
+        wrapWindowGetter('HTMLObjectElement', 'contentWindow', (v) => v);
+        wrapWindowGetter('HTMLObjectElement', 'contentDocument', (d) => d && d.defaultView);
+
+        const wrapDomMutator = (ctorName, methodName) => {
+          try {
+            const Ctor = targetWin[ctorName];
+            const proto = Ctor && Ctor.prototype;
+            if (!proto || typeof proto[methodName] !== 'function' || proto[methodName].__dsbGuarded) return;
+            const origFn = proto[methodName];
+            const wrapped = function () {
+              const res = fnApply(origFn, this, arguments);
+              guardChildFrames();
+              return res;
+            };
+            markGuarded(wrapped);
+            ObjectDefineProperty(proto, methodName, {
+              value: wrapped,
+              writable: true,
+              configurable: true,
+            });
+          } catch {}
+        };
+        wrapDomMutator('Node', 'appendChild');
+        wrapDomMutator('Node', 'insertBefore');
+        wrapDomMutator('Node', 'replaceChild');
+        wrapDomMutator('Element', 'append');
+        wrapDomMutator('Element', 'prepend');
+        wrapDomMutator('Element', 'after');
+        wrapDomMutator('Element', 'before');
+        wrapDomMutator('Element', 'insertAdjacentHTML');
+        wrapDomMutator('Element', 'insertAdjacentElement');
+        wrapDomMutator('Document', 'write');
+        wrapDomMutator('Document', 'writeln');
+        const wrapHtmlSetter = (ctorName, propName) => {
+          try {
+            const Ctor = targetWin[ctorName];
+            const proto = Ctor && Ctor.prototype;
+            const desc = proto ? getOwnDesc(proto, propName) : null;
+            if (desc && typeof desc.set === 'function' && !desc.set.__dsbGuarded) {
+              const origSet = uncurry(desc.set);
+              const wrappedSet = function (v) {
+                origSet(this, v);
+                guardChildFrames();
+              };
+              markGuarded(wrappedSet);
+              ObjectDefineProperty(proto, propName, {
+                get: desc.get,
+                set: wrappedSet,
+                enumerable: desc.enumerable,
+                configurable: true,
+              });
+            }
+          } catch {}
+        };
+        wrapHtmlSetter('Element', 'innerHTML');
+        wrapHtmlSetter('Element', 'outerHTML');
+        wrapHtmlSetter('ShadowRoot', 'innerHTML');
+        guardChildFrames();
+      }
+    } catch (err) {
+      if (isRoot) throw err;
     }
-    GuardedWebSocketStream.prototype = NativeWSS.prototype;
-    try {
-      ObjectDefineProperty(NativeWSS.prototype, 'constructor', {
-        value: GuardedWebSocketStream,
-        writable: true,
-        configurable: true,
-      });
-    } catch {}
-    GuardedWebSocketStream.__dsbGuarded = true;
-    globalThis.WebSocketStream = GuardedWebSocketStream;
-  }
+  };
+  installOnWindow(globalThis, true);
 })();`
 }
 
@@ -880,20 +1142,24 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
       try { parsedGuardUrl = new URL(reqUrl) } catch {}
     }
     if (parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
-      let verdict = 'block'
+      const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
+      const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
+      let verdict = computeWsGuardBlockToken(guardNonce, targetWsUrl, reqId)
       try {
-        const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
-        const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
         if (await isAllowed(targetWsUrl, { navigation: false })) {
           verdict = computeWsGuardToken(guardNonce, targetWsUrl, reqId)
         }
       } catch {
-        verdict = 'block'
+        verdict = computeWsGuardBlockToken(guardNonce, targetWsUrl, reqId)
       }
       await gateway.transport.send('Fetch.fulfillRequest', {
         requestId,
         responseCode: 200,
-        responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }],
+        responseHeaders: [
+          { name: 'Content-Type', value: 'text/plain; charset=utf-8' },
+          // Allow sandboxed iframes (opaque Origin: null) to read the session-nonce-bound verdict.
+          { name: 'Access-Control-Allow-Origin', value: '*' },
+        ],
         body: Buffer.from(verdict, 'utf8').toString('base64'),
       }, sendOpts).catch(() => {})
       return

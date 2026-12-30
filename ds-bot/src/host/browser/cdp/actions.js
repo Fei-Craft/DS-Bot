@@ -496,18 +496,43 @@ export class ActionDispatcher {
     })
     // Prevent unhandledRejection if the target closes/disconnects while Page.navigate itself rejects.
     loadedPromise.catch(() => {})
+    // Bind lifecycle settlement to this navigation's loaderId so stale domContentEventFired,
+    // navigatedWithinDocument, or 204/205 events from the prior document never resolve early.
+    let expectedLoaderId = null
+    let lastCommittedLoaderId = null
+    let sawTargetCommit = false
+    let sawDownload = false
+    const committedLoaders = new Set()
+    const loadedLoaders = new Set()
+    const errorPageLoaders = new Set()
+    const noContentLoaders = new Set()
+    const failedLoaders = new Map()
+
     const currentSessionId = () => this.#gateway.getPageRecord(targetId)?.sessionId
     const onLoaded = evt => {
       const sid = currentSessionId()
-      if (evt.targetId === targetId && sid && evt.sessionId === sid) settleResolve('loaded')
-    }
-    const onWithinDoc = evt => {
-      const sid = currentSessionId()
-      if (evt.targetId === targetId && sid && evt.sessionId === sid) settleResolve('same-document')
+      if (evt.targetId !== targetId || !sid || evt.sessionId !== sid) return
+      if (expectedLoaderId !== null) {
+        if (sawTargetCommit) settleResolve('loaded')
+      } else if (lastCommittedLoaderId) {
+        loadedLoaders.add(lastCommittedLoaderId)
+      }
     }
     const onNavigated = evt => {
-      if (evt.targetId === targetId && evt.isMain) {
-        if (evt.frame?.url?.startsWith('chrome-error://')) settleResolve('error-page')
+      if (evt.targetId !== targetId || !evt.isMain) return
+      const lid = evt.frame?.loaderId || null
+      if (lid) {
+        lastCommittedLoaderId = lid
+        committedLoaders.add(lid)
+        if (expectedLoaderId !== null && lid === expectedLoaderId) {
+          sawTargetCommit = true
+        }
+      }
+      if (evt.frame?.url?.startsWith('chrome-error://')) {
+        if (lid) errorPageLoaders.add(lid)
+        if (expectedLoaderId !== null && (!lid || lid === expectedLoaderId)) {
+          settleResolve('error-page')
+        }
       }
     }
     const onDialog = evt => {
@@ -515,14 +540,38 @@ export class ActionDispatcher {
     }
     const onDownload = evt => {
       const dlTarget = evt?.targetId ?? this.#gateway.targetIdForFrame?.(evt?.frameId) ?? null
-      if (dlTarget === targetId) settleResolve('download')
+      if (dlTarget === targetId) {
+        sawDownload = true
+        settleResolve('download')
+      }
     }
     const onResponse = evt => {
       const sid = currentSessionId()
       if (evt.targetId !== targetId || !sid || evt.sessionId !== sid) return
       if (evt.type !== 'Document') return
       const status = evt.response?.status
-      if (status === 204 || status === 205) settleResolve('no-content')
+      if (status === 204 || status === 205) {
+        const lid = evt.loaderId || null
+        if (lid) noContentLoaders.add(lid)
+        if (expectedLoaderId !== null && (!lid || lid === expectedLoaderId)) {
+          settleResolve('no-content')
+        }
+      }
+    }
+    const onLoadingFailed = evt => {
+      const sid = currentSessionId()
+      if (evt.targetId !== targetId || !sid || evt.sessionId !== sid) return
+      if (evt.type !== 'Document' || sawDownload) return
+      const lid = evt.loaderId || evt.requestId || null
+      if (!lid || evt.canceled === true) return
+      const errText = evt.errorText || 'net::ERR_FAILED'
+      if (errText === 'net::ERR_ABORTED') return
+      failedLoaders.set(lid, errText)
+      if (expectedLoaderId !== null && lid === expectedLoaderId) {
+        const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
+        navErr.errorText = errText
+        settleReject(navErr)
+      }
     }
     const onClosed = evt => {
       if (!evt || evt.targetId === targetId) {
@@ -542,11 +591,11 @@ export class ActionDispatcher {
     }
 
     this.#gateway.on(targetEvent, onLoaded)
-    this.#gateway.on('Page.navigatedWithinDocument', onWithinDoc)
     this.#gateway.on('frameNavigated', onNavigated)
     this.#gateway.on('dialogOpening', onDialog)
     this.#gateway.on('Browser.downloadWillBegin', onDownload)
     this.#gateway.on('Network.responseReceived', onResponse)
+    this.#gateway.on('Network.loadingFailed', onLoadingFailed)
     this.#gateway.on('targetDestroyed', onClosed)
     this.#gateway.on('targetCrashed', onClosed)
     this.#gateway.on('disconnected', onDisconnected)
@@ -562,6 +611,17 @@ export class ActionDispatcher {
       if (!nav?.loaderId) {
         await this.#gateway.refreshFrameTree(targetId).catch(() => {})
         return nav
+      }
+      expectedLoaderId = nav.loaderId
+      if (committedLoaders.has(expectedLoaderId)) sawTargetCommit = true
+      if (loadedLoaders.has(expectedLoaderId)) settleResolve('loaded')
+      else if (errorPageLoaders.has(expectedLoaderId)) settleResolve('error-page')
+      else if (noContentLoaders.has(expectedLoaderId)) settleResolve('no-content')
+      else if (!sawDownload && failedLoaders.has(expectedLoaderId)) {
+        const errText = failedLoaders.get(expectedLoaderId)
+        const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
+        navErr.errorText = errText
+        settleReject(navErr)
       }
       const remainingMs = Math.max(500, totalTimeoutMs - (Date.now() - startedAt))
       await new Promise((resolve, reject) => {
@@ -580,11 +640,11 @@ export class ActionDispatcher {
     } finally {
       if (timer !== null) clearTimeout(timer)
       this.#gateway.off(targetEvent, onLoaded)
-      this.#gateway.off('Page.navigatedWithinDocument', onWithinDoc)
       this.#gateway.off('frameNavigated', onNavigated)
       this.#gateway.off('dialogOpening', onDialog)
       this.#gateway.off('Browser.downloadWillBegin', onDownload)
       this.#gateway.off('Network.responseReceived', onResponse)
+      this.#gateway.off('Network.loadingFailed', onLoadingFailed)
       this.#gateway.off('targetDestroyed', onClosed)
       this.#gateway.off('targetCrashed', onClosed)
       this.#gateway.off('disconnected', onDisconnected)

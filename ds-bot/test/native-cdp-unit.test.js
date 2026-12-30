@@ -26,7 +26,8 @@ import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/sna
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
-import { computeWsGuardToken, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { computeWsGuardBlockToken, computeWsGuardToken, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { hostResolvesToMetadata } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
 import { createBrowserGuardProxy } from '../src/host/browser/proxy.js'
@@ -865,6 +866,7 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
       }
       setTimeout(() => {
         const currentSid = gw.getPageRecord('t1')?.sessionId
+        fakeTransport.emit('event', { method: 'Page.frameNavigated', sessionId: currentSid, params: { frame: { id: 'f1', loaderId: 'l2', url: 'https://reattached.test/' } } })
         fakeTransport.emit('event', { method: 'Page.domContentEventFired', sessionId: currentSid, params: {} })
       }, 10)
       return { frameId: 'f1', loaderId: 'l2' }
@@ -1500,4 +1502,233 @@ test('R8 regression: WS constructor leak, WebSocketStream guard, pacOnly fail-cl
   })
   assert.equal(page1Downloads, 0, 'unmapped download must not be falsely attributed to pages()[0]')
   assert.equal(ctxDownloads, 1, 'unmapped download should be tracked at context level')
+})
+
+test('R9 regression: synchronous window.open WS guard, SW/CORS preflight verdicts, loaderId-bound navigate, Page.frameDetached cleanup, attachPage inflight await, and resetSessions pane lock', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r9-reg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. P1 #1 + P1 #2: window.open('about:blank') synchronous WS guard + signed block token vs SW HTML fallback.
+  let popupRawWs = 0
+  let pwaRawWs = 0
+  let pacRawWs = 0
+  class ChildFakeWS {
+    constructor(url) { popupRawWs += 1; this.url = url; this.readyState = 1 }
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  const makeSandbox = ({ fetchBody, onRawWs }) => {
+    class FakeWS {
+      constructor(url) { onRawWs(url); this.url = url; this.readyState = 1 }
+      send() {}
+      close() {}
+      addEventListener() {}
+      removeEventListener() {}
+      dispatchEvent() { return true }
+    }
+    const popupWin = {
+      WebSocket: ChildFakeWS,
+      location: { protocol: 'about:', origin: 'null', href: 'about:blank' },
+      document: { baseURI: 'about:blank' },
+      CloseEvent: class CloseEvent { constructor(type, init) { this.type = type; Object.assign(this, init) } },
+      open: () => null,
+      length: 0,
+    }
+    class FakeResponse {
+      constructor(body) { this._body = body }
+      text() { return Promise.resolve(this._body) }
+    }
+    const sb = {
+      WebSocket: FakeWS,
+      URL,
+      CloseEvent: class CloseEvent { constructor(type, init) { this.type = type; Object.assign(this, init) } },
+      DOMException,
+      WeakSet,
+      location: { protocol: 'https:', origin: 'https://pwa.test', href: 'https://pwa.test/' },
+      fetch: async (u) => new FakeResponse(typeof fetchBody === 'function' ? fetchBody(u) : fetchBody),
+      Response: FakeResponse,
+      open: () => popupWin,
+      length: 0,
+      setTimeout,
+      encodeURIComponent,
+      String,
+      Number,
+      parseInt,
+      Uint8Array,
+      Int32Array,
+      Array,
+      Object,
+      Function,
+      Promise,
+      SyntaxError,
+      TypeError,
+      RegExp,
+      Symbol,
+    }
+    sb.globalThis = sb
+    return { sb, popupWin }
+  }
+
+  // 1a. pacOnly (!hasGuardProxy): synchronous window.open('about:blank') immediately guards popup.WebSocket,
+  // and SW HTML fallback fails closed.
+  const pacNonce = 'r9-pac'
+  const { sb: pacSb } = makeSandbox({ fetchBody: '<!doctype html>SW', onRawWs: () => { pacRawWs += 1 } })
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce: pacNonce }), pacSb)
+  const openedPopup = pacSb.open('about:blank')
+  assert.equal(openedPopup.WebSocket.__dsbGuarded, true, 'window.open popup must synchronously receive GuardedWebSocket')
+  assert.equal(Object.keys(openedPopup.WebSocket).includes('__dsbGuarded'), false, '__dsbGuarded marker must be non-enumerable')
+  // Simulate WindowProxy inner-Window replacement (e.g. document.open()) — re-opening the same WindowProxy must re-guard!
+  class FreshPopupWs {
+    constructor() { popupRawWs += 1 }
+    send() {}
+    close() {}
+  }
+  openedPopup.WebSocket = FreshPopupWs
+  pacSb.open('about:blank')
+  assert.equal(openedPopup.WebSocket.__dsbGuarded, true, 'reused WindowProxy with reset inner Window must be re-guarded')
+  const popupClosed = await new Promise(resolve => {
+    const ws = new openedPopup.WebSocket('ws://rebind-meta.example/ws')
+    ws.onclose = e => resolve(e.code)
+  })
+  assert.equal(popupClosed, 1008)
+  assert.equal(popupRawWs, 0, 'window.open about:blank popup must never construct raw NativeWS')
+  const pacSwClosed = await new Promise(resolve => {
+    const ws = new pacSb.WebSocket('ws://legit.example/ws')
+    ws.onclose = e => resolve(e.code)
+  })
+  assert.equal(pacSwClosed, 1008, 'pacOnly must fail closed on non-token SW HTML response')
+  assert.equal(pacRawWs, 0)
+
+  // 1b. hasGuardProxy=true: signed block token STILL closes 1008, while SW HTML response falls through to guardProxy.
+  const pwaNonce = 'r9-pwa'
+  const { sb: pwaSb } = makeSandbox({
+    fetchBody: (u) => {
+      const parsed = new URL(u)
+      const target = parsed.searchParams.get('u')
+      const reqId = parsed.searchParams.get('r')
+      if (target.includes('blocked-meta.example')) return computeWsGuardBlockToken(pwaNonce, target, reqId)
+      return '<!doctype html><html>SW catch-all</html>'
+    },
+    onRawWs: () => { pwaRawWs += 1 },
+  })
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: true, guardNonce: pwaNonce }), pwaSb)
+  const explicitBlocked = await new Promise(resolve => {
+    const ws = new pwaSb.WebSocket('ws://blocked-meta.example/ws')
+    ws.onclose = e => resolve(e.code)
+  })
+  assert.equal(explicitBlocked, 1008, 'signed block token must still close with 1008 under hasGuardProxy')
+  assert.equal(pwaRawWs, 0)
+  // Legitimate SW catch-all HTML response under hasGuardProxy opens real WS (protected by IP-pinned guardProxy).
+  new pwaSb.WebSocket('ws://chat.example/live')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(pwaRawWs, 1, 'SW catch-all HTML response under hasGuardProxy must allow WS through IP-pinned guardProxy')
+
+  // 2. P2 #1 + P2 #2 + P2 #3: ActionDispatcher.navigate loaderId binding, Page.frameDetached cleanup, attachPage inflight await.
+  const tr = new EventEmitter()
+  let releaseNavReply = null
+  let releaseAttachRefresh = null
+  tr.closed = false
+  tr.isSessionFresh = () => true
+  tr.forgetSession = () => {}
+  tr.rejectSessionPending = () => {}
+  tr.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-slow-attach' && releaseAttachRefresh === null) {
+        await new Promise(resolve => { releaseAttachRefresh = resolve })
+      }
+      return { frameTree: { frame: { id: 'f-main', loaderId: 'L-old', url: 'https://spa.test/' } } }
+    }
+    if (method === 'Page.navigate') {
+      await new Promise(resolve => { releaseNavReply = resolve })
+      return { frameId: 'f-main', loaderId: 'L-new' }
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(tr)
+  // P2 #3: concurrent attachPage must await in-flight #attachingPages setupPromise (not return incomplete mainFrameId: null).
+  tr.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: { sessionId: 's-slow-attach', targetInfo: { targetId: 't-slow', type: 'page', url: 'https://slow.test/' }, waitingForDebugger: false },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(releaseAttachRefresh, 'setupPromise should be paused inside refreshFrameTree')
+  let secondAttachResolved = false
+  const secondAttach = gw.attachPage('t-slow').then(r => { secondAttachResolved = true; return r })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(secondAttachResolved, false, 'attachPage must await in-flight #attachingPages setupPromise')
+  releaseAttachRefresh()
+  const attachedRec = await secondAttach
+  assert.equal(attachedRec.mainFrameId, 'f-main', 'attachPage must return fully initialized record with mainFrameId')
+
+  // P2 #2: Page.frameDetached removes detached same-origin frames + nested children and invalidates refs.
+  await gw.attachPage('t-nav', { url: 'https://spa.test/' })
+  const ctx = createCdpContext({ gateway: gw, botId: 'r9-bot', ledgerDir: dir, browserInstanceId: 'inst-r9' })
+  await ctx.initializeLedger()
+  tr.emit('event', { method: 'Page.frameAttached', sessionId: 's-t-nav', params: { frameId: 'f-sub', parentFrameId: 'f-main' } })
+  tr.emit('event', { method: 'Page.frameAttached', sessionId: 's-t-nav', params: { frameId: 'f-sub-child', parentFrameId: 'f-sub' } })
+  assert.equal(gw.getPageRecord('t-nav').frames.has('f-sub'), true)
+  assert.equal(gw.getPageRecord('t-nav').frames.has('f-sub-child'), true)
+  const [subEntry] = ctx.refRegistry.replace('t-nav', [{ frameId: 'f-sub', documentId: 'f-sub:L1', backendNodeId: 11, role: 'button', name: 'Sub', frameProvenance: 'same-origin' }])
+  const subRef = subEntry.canonical
+  tr.emit('event', { method: 'Page.frameDetached', sessionId: 's-t-nav', params: { frameId: 'f-sub' } })
+  assert.equal(gw.getPageRecord('t-nav').frames.has('f-sub'), false, 'detached frame must be removed from record.frames')
+  assert.equal(gw.getPageRecord('t-nav').frames.has('f-sub-child'), false, 'nested child of detached frame must also be removed')
+  assert.throws(() => ctx.refRegistry.resolve('t-nav', subRef), err => err?.code === BROWSER_ERROR_CODES.STALE_REF)
+
+  // P2 #1: ActionDispatcher.navigate ignores stale prior-doc domContentEventFired / navigatedWithinDocument.
+  const actions = new ActionDispatcher(gw, new ElementResolver(gw, ctx.refRegistry))
+  let navDone = false
+  const navPromise = actions.navigate('t-nav', 'https://spa.test/next', { timeoutMs: 2_000 }).then(r => { navDone = true; return r })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(releaseNavReply)
+  // Stale events from prior document while Page.navigate is in flight MUST NOT resolve navigate early.
+  tr.emit('event', { method: 'Page.navigatedWithinDocument', sessionId: 's-t-nav', params: { frameId: 'f-main', url: 'https://spa.test/#stale' } })
+  tr.emit('event', { method: 'Page.domContentEventFired', sessionId: 's-t-nav', params: {} })
+  releaseNavReply()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(navDone, false, 'stale prior-doc events must not prematurely resolve navigate before L-new commits')
+  tr.emit('event', { method: 'Page.frameNavigated', sessionId: 's-t-nav', params: { frame: { id: 'f-main', loaderId: 'L-new', url: 'https://spa.test/next' } } })
+  tr.emit('event', { method: 'Page.domContentEventFired', sessionId: 's-t-nav', params: {} })
+  await navPromise
+  assert.equal(navDone, true)
+
+  // 3. P2 #5: mountBrowserPlugin resetSessions holds setControlling(botId, true) until old session.close() finishes.
+  const controlEvents = []
+  let releaseClose = null
+  const registeredTools = []
+  const fakeCtx = {
+    effect: () => () => {},
+    on: () => () => {},
+    tools: { register: tool => registeredTools.push(tool) },
+  }
+  const mounted = {}
+  mountBrowserPlugin(fakeCtx, {
+    toolDefs: [{ name: 'test_ping', needsBrowser: true, parameters: {}, execute: async () => 'pong' }],
+    defineTool: spec => spec,
+    keyOf: async () => 'b1',
+    profileRoot: join(dir, 'profiles'),
+    headless: true,
+    api: mounted,
+    setControlling: (botId, active) => controlEvents.push({ botId, active }),
+    resolveDriverOptions: () => ({ controlsSidebarPane: true }),
+    openSession: async () => ({
+      close: () => new Promise(resolve => { releaseClose = resolve }),
+      page: () => null,
+    }),
+  })
+  await registeredTools[0].execute({}, { agent: { id: 's1', session: { id: 's1', seq: 1, eventAt: () => ({ type: 'turn/start' }) } } })
+  assert.equal(controlEvents.at(-1)?.active, true, 'turn lease keeps sidebar pane locked')
+  const resetPromise1 = mounted.resetSessions()
+  const resetPromise2 = mounted.resetSessions()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(releaseClose, 'resetSessions should be awaiting session.close()')
+  assert.equal(controlEvents.some(e => e.active === false), false, 'sidebar pane must stay locked while old session is still closing')
+  releaseClose()
+  await Promise.all([resetPromise1, resetPromise2])
+  assert.equal(controlEvents.at(-1)?.active, false, 'sidebar pane unlocks only after all overlapping session closes settle')
 })

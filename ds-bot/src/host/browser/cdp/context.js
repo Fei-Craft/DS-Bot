@@ -927,6 +927,12 @@ export class CdpContext extends EventEmitter {
       }
     })
 
+    gw.on('frameDetached', ({ targetId, frameId }) => {
+      if (targetId && frameId) {
+        this.#refRegistry.invalidateFrame(targetId, frameId)
+      }
+    })
+
     gw.on('documentUpdated', ({ targetId, sessionId }) => {
       const rec = gw.getPageRecord(targetId)
       if (rec && sessionId && sessionId !== rec.sessionId) {

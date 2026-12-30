@@ -185,12 +185,12 @@ export class CdpGateway extends EventEmitter {
         { retryability: 'permanent', details: { targetId } },
       )
     }
+    const inflight = this.#attachingPages.get(targetId)
+    if (inflight) return inflight
     const existing = this.#pageSessions.get(targetId)
     if (existing && this.#transport.isSessionFresh(existing.sessionId, 60_000)) {
       return existing
     }
-    const inflight = this.#attachingPages.get(targetId)
-    if (inflight) return inflight
 
     const run = (async () => {
       const { sessionId } = await this.#transport.send(
@@ -728,6 +728,32 @@ export class CdpGateway extends EventEmitter {
     if (method === 'Inspector.targetCrashed') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
       if (targetId) this.emit('targetCrashed', { targetId, sessionId })
+      return
+    }
+    if (method === 'Page.frameDetached') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      const detachedFrameId = params?.frameId
+      if (targetId && detachedFrameId) {
+        const record = this.#pageSessions.get(targetId)
+        if (record && detachedFrameId !== record.mainFrameId) {
+          const removed = new Set([detachedFrameId])
+          let changed = true
+          while (changed) {
+            changed = false
+            for (const [fid, fmeta] of record.frames.entries()) {
+              if (!removed.has(fid) && fmeta?.parentId && removed.has(fmeta.parentId)) {
+                removed.add(fid)
+                changed = true
+              }
+            }
+          }
+          for (const fid of removed) {
+            record.frames.delete(fid)
+            this.#invalidateIsolatedWorldsFor(sessionId, fid)
+            this.emit('frameDetached', { targetId, frameId: fid, sessionId })
+          }
+        }
+      }
       return
     }
     if (method === 'Page.frameAttached') {
