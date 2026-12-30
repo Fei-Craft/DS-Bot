@@ -22,7 +22,8 @@ import { TaskBoard } from './task-board.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
-import { WorkerInspectorView } from './worker-island.js'
+import { WorkerInspectorView } from './worker-view.js'
+import { canStartWorker } from './worker-model.js'
 import { useEscape } from './overlay-hooks.js'
 import { Switch } from './ui/controls.js'
 import { t } from './i18n.js'
@@ -70,7 +71,7 @@ function DutyRow({ bot, roster, actions, run }) {
     back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
-// The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
+// The current part's speed, cache hits and context, refreshed when a turn starts or ends.
 export function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ''}`
   const [read, setRead] = useState(null)
@@ -263,7 +264,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
   ]
 }
 
-export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, workerPages, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const owner = roster.byId[sessionId]
   const part = owner ? currentPart(owner) : sessionId
@@ -296,7 +297,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   // The settings view comes in from the right and the overview back from the left; a
   // new tab clears from a blur. The first view arrives with the panel.
   const last = useRef({ view, tab: activeTab, move: undefined })
-  if (last.current.view !== view) last.current = { view, tab: activeTab, move: view === 'settings' ? 'in' : 'out' }
+  if (last.current.view !== view) last.current = { view, tab: activeTab, move: view === 'overview' ? 'out' : 'in' }
   else if (last.current.tab !== activeTab) last.current = { view, tab: activeTab, move: 'tab' }
   const move = last.current.move
   const side = move === 'tab' ? undefined : move
@@ -339,6 +340,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     bot: bot !== undefined,
     room: room !== undefined,
     canBrowse: bot !== undefined && roster.browser === true && actions.openBrowser !== undefined,
+    canWorker: canStartWorker(bot, roster),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true,
@@ -351,7 +353,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     : baseMore
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
-    more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
+    !hasStrip && more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
@@ -435,6 +437,8 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
         h(ScheduleSummary, { key: 'routines', bot, actions }),
       ] : null,
-      activeTab === 'workers' ? h(WorkerInspectorView, { bot: bot ?? room, roster, actions }) : null,
+      activeTab === 'workers' ? h(WorkerInspectorView, {
+        bot: bot ?? room, roster, actions, useWork, pages: workerPages, onOpen: worker => actions.openWorker(sessionId, worker),
+      }) : null,
       bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]
 }
