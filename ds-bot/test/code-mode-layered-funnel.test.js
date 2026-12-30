@@ -391,10 +391,8 @@ test('variant-layered implements benchmark interface with prefix lock, namespace
   assert.equal(controlCall.nudge, null)
 
   const sunkCall = variant.describeDirectCall('mcp__github__list_prs')
-  assert.equal(sunkCall.softFallback, true)
+  assert.equal(sunkCall.allowed, false)
+  assert.equal(sunkCall.softFallback, false)
   assert.equal(sunkCall.dotPath, 'mcp.github.list_prs')
-  assert.equal(
-    sunkCall.nudge,
-    '[code-mode] "mcp__github__list_prs" is available inside run_code as tools.mcp.github.list_prs(args). Next time batch it in run_code to save turns.',
-  )
+  assert.equal(sunkCall.nudge, null)
 })
