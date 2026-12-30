@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSyn
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { deflateRawSync } from 'node:zlib'
@@ -94,6 +94,66 @@ async function searchAll(rt, params, { maxPages = 200, sessionId = 'b1' } = {}) 
   }
   assert.fail(`workspace search never finished within ${maxPages} pages`)
 }
+
+test('workspace-read with check only says whether a file can be read, without parsing it', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-check-'))
+  const dshHome = mkdtempSync(join(tmpdir(), 'dsb-wp-check-dsh-'))
+  t.after(() => {
+    rmSync(workDir, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  })
+  mkdirSync(join(workDir, 'src'))
+  for (const name of ['notes.md', 'deck.pptx', 'pack.zip', 'app.sqlite', 'doc.pdf']) writeFileSync(join(workDir, name), 'not really that format')
+  const { rt } = createRuntime(workDir, { dshHome })
+  const check = path => rt.workspaceEndpoint('read', { sessionId: 'b1', path, check: true })
+  for (const name of ['notes.md', 'deck.pptx', 'pack.zip', 'app.sqlite', 'doc.pdf']) {
+    const found = await check(name)
+    assert.deepEqual(Object.keys(found).sort(), ['kind', 'mtimeMs', 'name', 'path', 'root', 'size'], name)
+    assert.deepEqual([found.kind, found.path, found.size], ['file', name, 22])
+  }
+  assert.equal((await check('src')).kind, 'dir')
+  await assert.rejects(check('gone.md'), error => error.code === 'bot/not-found')
+  await assert.rejects(check('../out.md'), error => ['bot/refused', 'bot/not-found'].includes(error.code))
+})
+
+test('workspace-read with check looks in the folder the Session worked in, not the one the chat moved to', async (t) => {
+  const [oldDir, newDir, dshHome] = ['old', 'new', 'dsh'].map(name => realpathSync(mkdtempSync(join(tmpdir(), `dsb-wp-moved-${name}-`))))
+  t.after(() => { for (const dir of [oldDir, newDir, dshHome]) rmSync(dir, { recursive: true, force: true }) })
+  writeFileSync(join(oldDir, 'app.js'), 'the file the card is about')
+  for (const name of ['app.js', 'only-new.js']) writeFileSync(join(newDir, name), 'another file')
+  let folder = async () => oldDir
+  const start = config => createRuntime(newDir, { dshHome, config, extraRt: { readSessionFolder: id => folder(id) } }).rt
+  const read = (rt, body) => rt.workspaceEndpoint('read', { sessionId: 'b1', ...body }, undefined, { requestHost: '127.0.0.1' })
+
+  const app = start({ ownWindow: true })
+  const found = await read(app, { path: 'app.js', check: true })
+  assert.equal(found.path, join(oldDir, 'app.js'))
+  assert.equal((await read(app, { path: found.path })).text, 'the file the card is about', 'the path given back opens that file')
+  await assert.rejects(read(app, { path: 'only-new.js', check: true }), error => error.code === 'bot/not-found')
+  // Where nothing outside the current folder may be read, the card opens nothing.
+  await assert.rejects(read(start({}), { path: 'app.js', check: true }), error => error.code === 'bot/refused')
+
+  folder = async () => newDir
+  assert.equal((await read(app, { path: 'app.js', check: true })).path, 'app.js')
+  writeFileSync(join(newDir, '..', `${basename(newDir)}.beside.js`), 'beside it')
+  t.after(() => rmSync(`${newDir}.beside.js`, { force: true }))
+  assert.equal((await read(app, { path: `../${basename(newDir)}.beside.js`, check: true })).path, `${newDir}.beside.js`)
+
+  // An extra folder is reachable, but a relative path would be looked up in the main one.
+  mkdirSync(join(newDir, 'nested'))
+  writeFileSync(join(newDir, 'nested', 'app.js'), 'the nested one')
+  for (const extra of [oldDir, join(newDir, 'nested')]) {
+    folder = async () => extra
+    const { rt } = createRuntime(newDir, { dshHome, extraRt: { readSessionFolder: id => folder(id), extraDirsOf: () => [extra] } })
+    const inExtra = await read(rt, { path: 'app.js', check: true })
+    assert.equal(inExtra.path, join(extra, 'app.js'))
+    assert.notEqual((await read(rt, { path: inExtra.path })).text, 'another file')
+    assert.equal((await read(rt, { path: 'app.js', root: newDir, check: true })).path, 'app.js', 'a root that was asked for wins')
+  }
+
+  folder = async () => { throw new Error('unreadable') }
+  await assert.rejects(read(app, { path: 'app.js', check: true }), error => error.code === 'bot/not-found')
+})
 
 test('workspace-list and workspace-read enforce containment, skip symlink cycles & escapes, preserve whitespace paths, and classify formats', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-work-'))
