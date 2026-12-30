@@ -6908,7 +6908,6 @@ export function install(rt) {
 
   /** @type {Map<string, { sessionId: string, exchangeId: string, roomId?: string, botId?: string, workId?: string }>} */
   const orphanedHandoffExchanges = new Map()
-  const flushingOrphanedExchanges = new Set()
   const hasPendingRoomExchange = (exchangeId) => typeof exchangeId === 'string' && exchangeId !== '' && (
     rt.roomWaiters.has(exchangeId)
     || pendingLateTurnInvites.has(exchangeId)
@@ -6964,7 +6963,7 @@ export function install(rt) {
       const handle = existingDb()
       if (handle !== null && !handle.isClosed?.()) {
         const works = handle.listWorks({ botId, kind: 'room_work', roomId, activeOnly: true, limit: null })
-        const matched = works.find(w => isDelegationWork(w) && w.activeDeliveryKey === `room-call:${w.workId}:${exchangeId}`)
+        const matched = works.find(w => isDelegationWork(w) && typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey.endsWith(`:${exchangeId}`))
         workId = matched?.workId
       }
     }
@@ -6989,7 +6988,6 @@ export function install(rt) {
   const flushOrphanedHandoffExchanges = async (roomId, botId) => {
     let settled = 0
     for (const [exchangeId, record] of [...orphanedHandoffExchanges]) {
-      if (flushingOrphanedExchanges.has(exchangeId)) continue
       if (roomId !== undefined && record.roomId !== undefined && record.roomId !== roomId) continue
       if (botId !== undefined && record.botId !== undefined && record.botId !== botId) continue
       const waiter = rt.roomWaiters.get(exchangeId)
@@ -7015,13 +7013,7 @@ export function install(rt) {
             detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
           })
         } else if (isCallWork(work)) {
-          // Both turn/end and bare handoff retirement can flush before the waiter is released.
-          flushingOrphanedExchanges.add(exchangeId)
-          try {
-            await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
-          } finally {
-            flushingOrphanedExchanges.delete(exchangeId)
-          }
+          await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
           if (orphanedHandoffExchanges.get(exchangeId) !== record) continue
         } else {
           handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })

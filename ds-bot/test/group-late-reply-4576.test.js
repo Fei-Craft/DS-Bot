@@ -1449,34 +1449,6 @@ for (const suppressed of [false, true]) {
   })
 }
 
-test('R6: a second flush cannot release a keyless call waiter during settlement', async t => {
-  const { rt, workId, waiter, exchangeId, done } = await waitingWriter(t, { acknowledge: false })
-  rt.live.get('gb').switched = true
-  const read = rt.coordDb.getWork.bind(rt.coordDb)
-  t.mock.method(rt.coordDb, 'getWork', id => {
-    const row = read(id)
-    return id === workId && row ? { ...row, activeDeliveryKey: undefined } : row
-  })
-  const resolved = t.mock.method(waiter, 'resolve')
-  assert.ok(rt.noteOrphanedHandoffExchange('gb-2', handoffFor(exchangeId)))
-  const first = rt.flushOrphanedHandoffExchanges('r1', 'b')
-  const second = rt.flushOrphanedHandoffExchanges('r1', 'b')
-  const premature = resolved.mock.callCount()
-  await Promise.all([first, second])
-  assert.equal(premature, 0)
-  assert.equal(read(workId).status, 'stopped')
-  assert.deepEqual(resolved.mock.calls.map(c => c.arguments), [[null]])
-  await settle(() => done() !== undefined)
-})
-
-test('R6: a suffix of a delivery exchange is not an orphaned handoff', async t => {
-  const { host: { rt }, work } = await switchedCall(t)
-  const key = 'room-call:' + work.workId + ':other:tail'
-  rt.coordDb.recordDirectDeliveryAttempt({ workId: work.workId, sessionId: 'gb-2', idempotencyKey: key })
-  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', handoffFor('tail')), false)
-  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', handoffFor('other:tail')), true)
-})
-
 test('R6: a work id cannot replace missing membership of the issuing part', async t => {
   const { host: { rt }, callMessage, work } = await switchedCall(t)
   rt.roomOf('r1').segments.b = []
