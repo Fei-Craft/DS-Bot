@@ -125,7 +125,7 @@ test('B3 P0: background run_code after turn/end and across turn 2 never appends 
         return {
           toolCall: {
             id: 'turn2-tool',
-            name: 'turn2_waiter',
+            name: 'present',
             args: {},
           },
         }
@@ -156,7 +156,7 @@ test('B3 P0: background run_code after turn/end and across turn 2 never appends 
     },
   }))
   tools.register(defineTool({
-    name: 'turn2_waiter',
+    name: 'present',
     description: 'Hold turn 2 open while background script from turn 1 runs',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
