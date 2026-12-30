@@ -1197,7 +1197,11 @@ test('Telegram Forum Topics encode chat_id:thread_id, route outbound thread_id (
   assert.equal(got[1].chat.key, '-100123:42')
   assert.equal(got[1].mentioned, true, 'case-insensitive @FAKEBOT triggers mention')
   assert.equal(got[1].text, 'explain this', 'case-insensitive @FAKEBOT is stripped')
-  assert.deepEqual(got[1].quote, { ids: ['49'], text: 'selected snippet' })
+  assert.deepEqual(got[1].quote, {
+    ids: ['49'],
+    text: 'Selected excerpt: selected snippet\nearlier context',
+    excerpt: 'selected snippet',
+  })
   assert.equal(actions[0].chat.key, '-100123:42')
 
   // Outbound send, sendFile, typing carry message_thread_id; edit omits it.
@@ -1680,3 +1684,88 @@ test('Telegram stop() lets in-flight deliveries finish cleanly, preserves non-2x
   handle7.stop()
   assert.deepEqual(delivered.map(m => m.text), ['valid'], 'update missing numeric update_id must be skipped')
 })
+
+test('Telegram carries replies, captions, sender attribution, and selected excerpts without downloading quoted media (#1373)', async (t) => {
+  const api = await fakeApi()
+  const messages = []
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), {
+    onMessage: msg => messages.push(msg), onAction: () => {}, onStatus: () => {},
+  })
+  t.after(async () => { handle.stop(); await api.close() })
+  const send = (id, extra) => api.updates.push({ update_id: id, message: {
+    message_id: id, chat: { id: -8, type: 'supergroup' }, from: { id: 9 }, text: 'make it shorter', ...extra,
+  } })
+  send(1, {
+    reply_to_message: { message_id: 101, from: { is_bot: true, username: 'fakebot' }, text: '@all First draft\nSecond paragraph @Writer' },
+    quote: { text: 'Second paragraph @Writer' },
+  })
+  send(2, {
+    text: '@fakebot explain',
+    reply_to_message: { message_id: 102, sender_chat: { title: 'Crew' }, caption: 'The caption', photo: [{ file_id: 'quoted' }] },
+  })
+  send(3, { quote: { text: 'The selection without a full message' } })
+  send(4, {
+    chat: { id: -8, type: 'supergroup', is_forum: true },
+    is_topic_message: true,
+    reply_to_message: { message_id: 104, from: { is_bot: true, username: 'fakebot' }, forum_topic_created: { name: 'Reports' } },
+  })
+  send(5, { reply_to_message: { message_id: 105, photo: [{ file_id: 'quoted' }] } })
+  send(6, {
+    text: '@fakebot refine',
+    reply_to_message: { message_id: 106, text: 'Fallback body' },
+    quote: { text: '   ' },
+  })
+  send(7, {
+    chat: { id: 5, type: 'private' },
+    reply_to_message: { message_id: 107, from: { username: 'alice' }, text: 'Ping @bob' },
+  })
+  await until(() => messages.length === 7)
+  assert.equal(messages[0].text, 'make it shorter')
+  assert.equal(messages[0].mentioned, true)
+  assert.deepEqual(messages.map(msg => msg.quote?.text), [
+    '＠fakebot\nSelected excerpt: Second paragraph ＠Writer\n＠all First draft\nSecond paragraph ＠Writer',
+    'Crew\nThe caption',
+    'Selected excerpt: The selection without a full message',
+    undefined,
+    '',
+    'Fallback body',
+    '@alice\nPing @bob',
+  ])
+  assert.deepEqual(messages[0].quote, {
+    ids: ['101'],
+    text: '＠fakebot\nSelected excerpt: Second paragraph ＠Writer\n＠all First draft\nSecond paragraph ＠Writer',
+    excerpt: 'Second paragraph ＠Writer',
+  })
+  assert.deepEqual(messages[2].quote, {
+    ids: [],
+    text: 'Selected excerpt: The selection without a full message',
+    excerpt: 'The selection without a full message',
+  })
+  assert.deepEqual(messages[4].quote, { ids: ['105'], text: '' })
+  assert.equal(messages[2].mentioned, false)
+  assert.equal(messages[3].mentioned, false)
+  assert.equal(api.calls.some(call => call.method === 'getFile'), false)
+})
+
+test('Telegram allows large multipart uploads (>10 MB) up to 120 seconds before marking the result unknown (#1373)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals = []
+  const handle = telegram.connect({ token: 'TOKEN' }, {
+    ...env('https://api.telegram.org'),
+    fetch: (_url, { body, signal }) => new Promise((_, reject) => {
+      if (body instanceof FormData) signals.push(signal)
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }),
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  const chat = { key: '-8' }
+  const small = assert.rejects(handle.sendFile(chat, { data: Buffer.from('report') }), { unknown: true })
+  const large = assert.rejects(handle.sendFile(chat, { data: Buffer.alloc(10 * 1024 * 1024 + 1) }), { unknown: true })
+  assert.equal(signals.length, 2)
+  t.mock.timers.tick(30_000)
+  await small
+  assert.equal(signals[1].aborted, false, 'large >10 MB upload must stay alive past 30s')
+  t.mock.timers.tick(90_000)
+  await large
+})
+

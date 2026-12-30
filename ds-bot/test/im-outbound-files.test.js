@@ -458,3 +458,48 @@ test('resolveOutboundFile does not pin a platform-sized slab for a tiny file', a
   assert.equal(got.bytes.length, 3)
   assert.ok(got.bytes.buffer.byteLength < 128 * 1024, `backing store is ${got.bytes.buffer.byteLength} bytes`)
 })
+
+test('resolveOutboundFile with presented: true allows arbitrary workspace files, preserves # filenames, returns raster MIME/realPath, and keeps fences + too-large reason', async (t) => {
+  const root = fixture(t, 'presented')
+  const home = join(root, 'home')
+  const workspace = join(root, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(home, { recursive: true })
+  const rawFile = join(workspace, 'report#final.raw')
+  const imgFile = join(workspace, 'chart.png')
+  const bigFile = join(workspace, 'big.bin')
+  const outsideFile = join(home, 'secret.raw')
+  writeFileSync(rawFile, 'raw bytes')
+  writeFileSync(imgFile, 'png bytes')
+  writeFileSync(bigFile, '1234567890')
+  writeFileSync(outsideFile, 'do not leak')
+  const rt = makeRt({ home, workspace })
+
+  const rawGot = await resolveOutboundFile(rt, { sessionId: 's', path: rawFile, trustedAuthorId: 'a', presented: true })
+  assert.equal(rawGot.name, 'report#final.raw')
+  assert.equal(rawGot.mime, 'application/octet-stream')
+  assert.equal(rawGot.bytes.toString(), 'raw bytes')
+  assert.equal(rawGot.realPath, realpathSync.native(rawFile))
+
+  const imgGot = await resolveOutboundFile(rt, { sessionId: 's', path: imgFile, trustedAuthorId: 'a', presented: true })
+  assert.equal(imgGot.mime, 'image/png')
+  assert.equal(imgGot.realPath, realpathSync.native(imgFile))
+
+  await assert.rejects(
+    () => resolveOutboundFile(rt, { sessionId: 's', path: './report#final.raw', trustedAuthorId: 'a', presented: true }),
+    /Expected a local absolute file path/,
+  )
+  await assert.rejects(
+    () => resolveOutboundFile(rt, { sessionId: 's', path: '\\\\attacker.example\\share\\x.raw', trustedAuthorId: 'a', presented: true }),
+    /Expected a local absolute file path/,
+  )
+  await assert.rejects(
+    () => resolveOutboundFile(rt, { sessionId: 's', path: outsideFile, trustedAuthorId: 'a', presented: true, maxBytes: 1 }),
+    err => /File outside workspace/.test(err.message) && err.safeFileReason === undefined,
+  )
+  await assert.rejects(
+    () => resolveOutboundFile(rt, { sessionId: 's', path: bigFile, trustedAuthorId: 'a', presented: true, maxBytes: 5 }),
+    err => err.safeFileReason === 'too-large' && err.realPath === realpathSync.native(bigFile),
+  )
+})
+

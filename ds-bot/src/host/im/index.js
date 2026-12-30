@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { extname, isAbsolute, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { createTrackedMap } from '../live-versions.js'
@@ -13,9 +13,11 @@ import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
 import { stripReasoning } from '../text.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
+import { presentedFileName, presentedFiles } from '../../shared/presented-files.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
+import { cleanLocalTarget, isUncPath } from '../local-targets.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
@@ -50,6 +52,7 @@ const REMOVED_CHAT_TARGETS_MAX = 256
 const SETTLED_EDIT_MAX_ATTEMPTS = 3
 const PRESENTED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const PRESENTED_RASTER_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const TURN_MEDIA_DEDUPE_MAX = 200
 const REQUESTS_MAX = 1_000
 const RESUMED_ORIGINS_MAX = 200
 const WITHHELD_ORIGINS_MAX = 500
@@ -1227,6 +1230,7 @@ export function install(rt) {
   // ever matches a message this connection actually sent there, so a wrong one
   // cannot pull in another chat's text.
   const quotedText = async (conn, chatKey, quote) => {
+    const excerpt = typeof quote?.excerpt === 'string' ? quote.excerpt.trim() : ''
     const ids = (Array.isArray(quote?.ids) ? quote.ids : [])
       .map(value => String(value ?? '').trim()).filter(value => value !== '')
     if (ids.length > 0) {
@@ -1234,7 +1238,12 @@ export function install(rt) {
       const entries = data.sent[chatKey] ?? []
       for (const id of ids) {
         const found = entries.find(entry => entry.ids.includes(id))
-        if (found !== undefined) return found.text
+        if (found !== undefined) {
+          if (excerpt !== '' && found.text.trim() !== excerpt) {
+            return `Selected excerpt: ${excerpt}\n${found.text}`
+          }
+          return found.text
+        }
       }
     }
     return typeof quote?.text === 'string' ? quote.text.trim() : ''
@@ -2166,6 +2175,78 @@ export function install(rt) {
     const droppedRoom = rt.roomOf(sessionId)
     if (droppedRoom !== undefined) taintCoordForRoom(droppedRoom.id, undefined)
   }
+  // Captured per turn by sendPresented/sendReply so async afterStage callbacks
+  // keep deduplicating against the turn that spawned them even after turn/end.
+  const turnMediaState = new Map()
+  const createTurnMedia = () => ({ presented: new Map(), replyMedia: new Map() })
+  const turnMediaFor = (sessionId) => {
+    let entry = turnMediaState.get(sessionId)
+    if (entry === undefined) {
+      entry = createTurnMedia()
+      turnMediaState.set(sessionId, entry)
+      while (turnMediaState.size > TURN_MEDIA_DEDUPE_MAX) turnMediaState.delete(turnMediaState.keys().next().value)
+    }
+    return entry
+  }
+  const resetTurnMedia = (sessionId) => {
+    turnMediaState.delete(sessionId)
+  }
+  const mediaKeySet = (store, stageKey, create = false) => {
+    let set = store.get(stageKey)
+    if (set === undefined && create) {
+      set = new Set()
+      store.set(stageKey, set)
+    }
+    return set
+  }
+  const recordMediaPaths = (store, stageKey, paths) => {
+    const set = mediaKeySet(store, stageKey, true)
+    for (const value of paths) {
+      if (typeof value === 'string' && value !== '') set.add(value)
+    }
+  }
+  const canonicalLinkCandidates = async (sessionId, botId, linkPath) => {
+    let cleaned
+    try {
+      cleaned = cleanLocalTarget(linkPath)
+    } catch {
+      return []
+    }
+    if (isAbsolute(cleaned)) return [...new Set([cleaned, resolve(cleaned)])]
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    const pastOwner = rt.pastOwners?.get(sessionId)
+    const room = rt.roomOf?.(sessionId) ?? rt.roomOf?.(groupOwner?.roomId ?? pastOwner?.roomId)
+    const ownerBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+      ?? (room === undefined ? rt.chatOwners?.get(sessionId) ?? pastOwner?.botId ?? rt.botOf?.(sessionId)?.id : undefined)
+    const targetSessionId = room !== undefined
+      ? (sessionId === room.id && rt.sessionOfRoom?.(room) !== sessionId && !(room.parts ?? []).some(part => part.sessionId === sessionId)
+        ? rt.sessionOfRoom?.(room) ?? sessionId
+        : sessionId)
+      : (sessionId === ownerBotId && pastOwner === undefined && !rt.chatOwners?.has(sessionId)
+        ? rt.chatOf?.(ownerBotId) ?? sessionId
+        : sessionId)
+    const sessionDir = typeof rt.readSessionFolder === 'function'
+      ? await rt.readSessionFolder(targetSessionId).catch(() => undefined)
+      : undefined
+    const baseDirs = [
+      typeof sessionDir === 'string' && isAbsolute(sessionDir) ? sessionDir : undefined,
+      botId !== undefined && room !== undefined ? rt.workDirOf?.({ botId, roomId: room.id }) : undefined,
+      rt.workDirOf?.({ botId: ownerBotId, roomId: room?.id }),
+      rt.teamFolder?.(),
+      rt.defaultTeamFolder?.(),
+    ].filter(dir => typeof dir === 'string' && isAbsolute(dir))
+    return [...new Set(baseDirs.map(dir => resolve(dir, cleaned)))]
+  }
+  const linkMatchesSent = async (seenKeys, sessionId, botId, linkPath) => {
+    if (seenKeys === undefined || seenKeys.size === 0) return false
+    const candidates = await canonicalLinkCandidates(sessionId, botId, linkPath)
+    for (const candidate of candidates) {
+      if (seenKeys.has(candidate)) return true
+      const real = typeof rt.real === 'function' ? await rt.real(candidate).catch(() => undefined) : undefined
+      if (real !== undefined && seenKeys.has(real)) return true
+    }
+    return false
+  }
   const resetOrigin = (sessionId, { excludeInboxEventSeq, excludeInboxRpcId } = {}) => {
     apiOrigins.delete(sessionId)
     origins.delete(sessionId)
@@ -2177,6 +2258,7 @@ export function install(rt) {
     withheldOrigins.delete(sessionId)
     proactiveTurns.delete(sessionId)
     proactiveTainted.delete(sessionId)
+    resetTurnMedia(sessionId)
     const resetRoom = rt.roomOf(sessionId)
     if (resetRoom !== undefined && rt.roomHasLiveWork?.(resetRoom.id, { excludeInboxEventSeq, excludeInboxRpcId }) !== true) {
       roomWebRounds.delete(resetRoom.id)
@@ -3190,7 +3272,11 @@ export function install(rt) {
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
     return liveConn
   }
-  const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
+  const isPresentedImagePath = (rawPath) => {
+    const cleaned = String(rawPath ?? '').trim().replace(/\\/g, '/')
+    return PRESENTED_IMAGE_EXTS.has(extname(cleaned).toLowerCase())
+  }
+  const sendReply = (origin, body, { sessionId, botId, prefix = '', mediaState, deferPresented } = {}) => {
     const { conn, chatKey, chat, senderId, binding } = origin
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
@@ -3206,6 +3292,7 @@ export function install(rt) {
       enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
       return
     }
+    const turnMedia = mediaState ?? (sessionId !== undefined ? turnMediaFor(sessionId) : undefined)
     afterStage(conn, chatKey, async () => {
       if (runner !== undefined && runner.handle === undefined && runner.ready !== undefined) {
         await runner.ready
@@ -3218,6 +3305,24 @@ export function install(rt) {
         enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
         return
       }
+      const seenPresented = new Set(turnMedia === undefined ? [] : (mediaKeySet(turnMedia.presented, stageKey) ?? []))
+      if (Array.isArray(deferPresented) && deferPresented.length > 0) {
+        const hasSendFile = typeof runner?.handle?.sendFile === 'function'
+        const hasSendImage = typeof runner?.handle?.sendImage === 'function'
+        if (hasSendFile || hasSendImage) {
+          const uniqueDeferred = [...new Map(presentedFiles(deferPresented).map(file => [file.path, file])).values()].slice(0, MAX_OUTBOUND_FILES)
+          for (const file of uniqueDeferred) {
+            const raw = file.path
+            if (raw === '' || !isAbsolute(raw) || isUncPath(raw)) continue
+            if (!hasSendFile && !isPresentedImagePath(raw)) continue
+            seenPresented.add(raw)
+            seenPresented.add(resolve(raw))
+            const real = typeof rt.real === 'function' ? await rt.real(raw).catch(() => undefined) : undefined
+            if (real !== undefined) seenPresented.add(real)
+          }
+        }
+      }
+      const acceptedMedia = []
       const prepared = await prepareOutboundReply(body, {
         maxBytes: adapters[conn.platform]?.imageMaxBytes,
         resolveImage: canImages ? (path) => rt.mobileEndpoint('markdown-image', {
@@ -3231,14 +3336,35 @@ export function install(rt) {
           trustedAuthorId: botId,
           maxBytes: adapters[conn.platform]?.fileMaxBytes,
         }) : undefined,
+        isAlreadySent: seenPresented.size > 0
+          ? (linkPath) => linkMatchesSent(seenPresented, sessionId, botId, linkPath)
+          : undefined,
+        onAccepted: turnMedia === undefined
+          ? undefined
+          : async (linkPath, _kind, got) => {
+            if (typeof got?.realPath === 'string' && got.realPath !== '') {
+              acceptedMedia.push(got.realPath)
+              return
+            }
+            const candidates = await canonicalLinkCandidates(sessionId, botId, linkPath)
+            for (const candidate of candidates) {
+              acceptedMedia.push(candidate)
+              const real = typeof rt.real === 'function' ? await rt.real(candidate).catch(() => undefined) : undefined
+              if (real !== undefined) acceptedMedia.push(real)
+            }
+          },
       })
       for (const failure of prepared.failed) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (liveConn === undefined) return
+      if (turnMedia !== undefined && acceptedMedia.length > 0) {
+        recordMediaPaths(turnMedia.replyMedia, stageKey, acceptedMedia)
+      }
       const mediaCount = prepared.images.length + prepared.files.length
-      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
+      const hasDeferred = Array.isArray(deferPresented) && deferPresented.length > 0
+      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : ((mediaCount > 0 || hasDeferred) && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
@@ -3427,103 +3553,109 @@ export function install(rt) {
       await sendText(conn, chat, reply)
     }
   }
-  const isPresentedImagePath = (rawPath) => {
-    const cleaned = String(rawPath ?? '').trim().replace(/\\/g, '/')
-    return PRESENTED_IMAGE_EXTS.has(extname(cleaned).toLowerCase())
-  }
-  const sendPresented = (origin, files, { sessionId, botId, prefix = '' } = {}) => {
-    if (!Array.isArray(files) || files.length === 0) return
+  const sendPresented = (origin, files, { sessionId, botId, prefix = '', mediaState } = {}) => {
+    const normalized = presentedFiles(files)
+    if (normalized.length === 0) return
     const { conn, chatKey, chat, senderId, binding } = origin
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    const unique = [...new Map(normalized.map(file => [file.path, file])).values()]
+    const room = rt.roomOf(sessionId)
+    const turnMedia = mediaState ?? (sessionId !== undefined ? turnMediaFor(sessionId) : undefined)
     afterStage(conn, chatKey, async () => {
       if (runner !== undefined && runner.handle === undefined && runner.ready !== undefined) {
         await runner.ready
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (before === undefined) return
-      const canImages = typeof rt.mobileEndpoint === 'function' && typeof runner?.handle?.sendImage === 'function'
+      const canImages = typeof runner?.handle?.sendImage === 'function'
       const canFiles = typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) return
-      const maxImageBytes = adapters[conn.platform]?.imageMaxBytes
-      const maxFileBytes = adapters[conn.platform]?.fileMaxBytes
-      const seenPaths = new Set()
-      const outImages = []
-      const outFiles = []
-      let totalFileBytes = 0
-      for (const entry of files) {
-        const rawPath = typeof entry?.path === 'string' ? entry.path.trim() : ''
-        if (rawPath === '' || seenPaths.has(rawPath)) continue
-        seenPaths.add(rawPath)
-        const alt = typeof entry?.description === 'string' ? entry.description.trim() : ''
-        if (isPresentedImagePath(rawPath)) {
-          if (!canImages) continue
-          try {
-            const got = await rt.mobileEndpoint('markdown-image', {
-              sessionId,
-              path: rawPath,
-            }, { allowAgentArtifacts: true, trustedAuthorId: botId })
-            const mediaType = String(got?.mime ?? '').toLowerCase()
-            const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : undefined
-            if (!PRESENTED_RASTER_MIMES.has(mediaType)) {
-              rt.warn('ds-bot: im presented image %s skipped: Unsupported IM image format (%s)', rawPath, mediaType || 'unknown')
-              continue
-            }
-            if (data === undefined || data.byteLength === 0) {
-              rt.warn('ds-bot: im presented image %s skipped: Empty image', rawPath)
-              continue
-            }
-            if (maxImageBytes !== undefined && data.byteLength > maxImageBytes) {
-              rt.warn('ds-bot: im presented image %s skipped: Image over the IM platform\'s %d-byte limit', rawPath, maxImageBytes)
-              continue
-            }
-            const safeName = basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `image-${outImages.length + 1}.png`
-            outImages.push({ data, mediaType, name: safeName, alt })
-          } catch (error) {
-            rt.warn('ds-bot: im presented image %s skipped: %s', rawPath, String(error?.message ?? error))
-          }
+      const rawImageMax = adapters[conn.platform]?.imageMaxBytes
+      const rawFileMax = adapters[conn.platform]?.fileMaxBytes
+      const maxImageBytes = typeof rawImageMax === 'number' && rawImageMax > 0 ? rawImageMax : undefined
+      const maxFileBytes = typeof rawFileMax === 'number' && rawFileMax > 0 ? rawFileMax : undefined
+      const platformName = imPlatform(conn.platform)?.name ?? 'IM'
+      let remaining = maxFileBytes !== undefined
+        ? Math.max(MAX_OUTBOUND_FILE_BYTES, maxFileBytes)
+        : MAX_OUTBOUND_FILE_BYTES
+      let prefixSent = prefix === ''
+      const emitJob = (liveConn, job) => {
+        if (!prefixSent) {
+          enqueue(liveConn, chatKey, { chat: where, text: prefix.trimEnd() })
+          prefixSent = true
+        }
+        enqueue(liveConn, chatKey, { chat: where, ...job })
+      }
+      const replyMedia = turnMedia === undefined ? undefined : mediaKeySet(turnMedia.replyMedia, stageKey)
+      for (const entry of unique.slice(0, MAX_OUTBOUND_FILES)) {
+        if (originStillValid(conn.id, chatKey, runner, senderId, binding) === undefined) return
+        const rawPath = entry.path
+        const alt = typeof entry.description === 'string' ? entry.description.trim() : ''
+        if (!canFiles && !isPresentedImagePath(rawPath)) {
+          rt.warn('ds-bot: im presented file %s skipped: Platform does not support file uploads', rawPath)
           continue
         }
-        if (!canFiles) continue
-        if (outFiles.length >= MAX_OUTBOUND_FILES) {
-          rt.warn('ds-bot: im presented file %s skipped: Too many files in one reply (limit %d)', rawPath, MAX_OUTBOUND_FILES)
-          continue
-        }
+        const sourceId = entry.sessionId
+        const owner = sourceId !== undefined ? (rt.groupOwners?.get(sourceId) ?? rt.pastOwners?.get(sourceId)) : undefined
+        const fileSessionId = room !== undefined && owner?.roomId === room.id && owner.botId === botId ? sourceId : sessionId
+        const perFileCap = canFiles
+          ? (maxFileBytes !== undefined ? Math.min(maxFileBytes, remaining) : remaining)
+          : (maxImageBytes !== undefined ? Math.min(maxImageBytes, remaining) : remaining)
+        let job
         try {
-          const got = await resolveOutboundFile(rt, {
-            sessionId,
+          const file = await resolveOutboundFile(rt, {
+            sessionId: fileSessionId,
             path: rawPath,
             trustedAuthorId: botId,
-            maxBytes: maxFileBytes,
+            maxBytes: Math.max(0, perFileCap),
+            presented: true,
           })
-          const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : Buffer.isBuffer(got?.bytes) ? got.bytes : undefined
-          if (data === undefined || data.byteLength === 0) {
-            rt.warn('ds-bot: im presented file %s skipped: Empty file', rawPath)
+          if (file.size === 0) throw new Error('Empty file')
+          if (replyMedia !== undefined && (replyMedia.has(file.realPath) || replyMedia.has(rawPath))) {
+            if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, [rawPath, file.realPath])
             continue
           }
-          if (maxFileBytes !== undefined && data.byteLength > maxFileBytes) {
-            rt.warn('ds-bot: im presented file %s skipped: File over the IM platform\'s %d-byte limit', rawPath, maxFileBytes)
-            continue
+          remaining -= file.size
+          if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, [rawPath, file.realPath])
+          const asImage = canImages
+            && PRESENTED_RASTER_MIMES.has(file.mime)
+            && (maxImageBytes === undefined || file.size <= maxImageBytes)
+          if (asImage) {
+            job = { image: { data: file.bytes, mediaType: file.mime, name: file.name, alt } }
+          } else if (canFiles) {
+            job = { file: { data: file.bytes, mediaType: file.mime, name: file.name, alt } }
+          } else {
+            throw Object.assign(new Error(`Image over the IM platform's ${maxImageBytes}-byte limit`), {
+              safeFileReason: 'too-large',
+              realPath: file.realPath,
+            })
           }
-          if (totalFileBytes + data.byteLength > MAX_OUTBOUND_FILE_BYTES) {
-            rt.warn('ds-bot: im presented file %s skipped: Files over the reply\'s %d-byte total limit', rawPath, MAX_OUTBOUND_FILE_BYTES)
-            continue
-          }
-          const safeName = typeof got?.name === 'string' && got.name !== ''
-            ? got.name
-            : (basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `file-${outFiles.length + 1}`)
-          outFiles.push({ data, mediaType: typeof got?.mime === 'string' ? got.mime : undefined, name: safeName, alt })
-          totalFileBytes += data.byteLength
         } catch (error) {
-          rt.warn('ds-bot: im presented file %s skipped: %s', rawPath, String(error?.message ?? error))
+          const tooLarge = error?.safeFileReason === 'too-large'
+          // Keep the fallback notice consistent with unavailable notices by naming
+          // only the basename rather than exposing a full host filesystem path.
+          const label = rt.redactSecrets(presentedFileName(rawPath))
+          if (tooLarge) {
+            if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, [rawPath, error.realPath])
+            rt.warn('ds-bot: im presented file %s skipped: %s', rawPath, String(error?.message ?? error))
+            job = { text: `File not sent (${platformName} upload size limit). Open it on the host: ${label}` }
+          } else {
+            rt.warn('ds-bot: im presented file %s skipped: %s', rawPath, String(error?.message ?? error))
+            job = { text: `[File unavailable: ${label}]` }
+          }
+        }
+        const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+        if (liveConn === undefined) return
+        emitJob(liveConn, job)
+      }
+      if (unique.length > MAX_OUTBOUND_FILES) {
+        const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+        if (liveConn !== undefined) {
+          emitJob(liveConn, { text: `Only the first ${MAX_OUTBOUND_FILES} presented files can be sent at once.` })
         }
       }
-      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) return
-      if (outImages.length === 0 && outFiles.length === 0) return
-      if (prefix !== '') enqueue(liveConn, chatKey, { chat: where, text: prefix.trimEnd() })
-      for (const image of outImages) enqueue(liveConn, chatKey, { chat: where, image })
-      for (const file of outFiles) enqueue(liveConn, chatKey, { chat: where, file })
     })
   }
 
@@ -4525,10 +4657,12 @@ export function install(rt) {
       try {
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
-        // commands above are read from the reply alone.
+        // commands above are read from the reply alone. Replace `@` in group quotes
+        // so mentions inside an earlier quoted message never wake other room Bots.
         const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote)
         if (msg.quote !== undefined) assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
+        const safeQuoted = quoted !== undefined && liveTarget.roomId !== undefined ? quoted.replaceAll('@', '＠') : quoted
+        const said = safeQuoted === undefined ? effectiveBody : composeQuoted(effectiveBody, safeQuoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         const env = await envFor(liveConnNow)
@@ -7521,6 +7655,7 @@ export function install(rt) {
         recordTurnSignal(session.id, { turn: event.data?.turn, usage: undefined, wroteText: false })
       }
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
+      resetTurnMedia(session.id)
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
       selfStarted.delete(session.id)
@@ -8256,6 +8391,7 @@ export function install(rt) {
         }
       }
       turnWork.delete(session.id)
+      resetTurnMedia(session.id)
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
       selfStarted.delete(session.id)
@@ -8402,10 +8538,8 @@ export function install(rt) {
       return
     }
     const hasText = typeof line.text === 'string' && line.text.trim() !== ''
-    const presentedFiles = Array.isArray(line.presented)
-      ? line.presented.filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
-      : []
-    if (line.botId === undefined || line.kind !== undefined || (!hasText && presentedFiles.length === 0)) return
+    const linePresented = presentedFiles(line.presented)
+    if (line.botId === undefined || line.kind !== undefined || (!hasText && linePresented.length === 0)) return
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
       rawImText = pendingRoomImText.text
@@ -8428,6 +8562,7 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
+    const lineMedia = createTurnMedia()
     let sentReplyText = false
     let cutoffNotice
     if (hasText) {
@@ -8447,20 +8582,33 @@ export function install(rt) {
         const maxTokens = meta?.maxTokens ?? (partialCutoff[2] !== undefined ? Number(partialCutoff[2]) : undefined)
         const trimmedBody = body.slice(0, partialCutoff.index)
         if (trimmedBody !== '') {
-          sendReply(origin, trimmedBody, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+          sendReply(origin, trimmedBody, {
+            sessionId: roomSessionId,
+            botId: line.botId,
+            prefix: `**${line.who}**: `,
+            mediaState: lineMedia,
+            deferPresented: linePresented,
+          })
           sentReplyText = true
         }
         cutoffNotice = formatTruncationNotice({ usage, maxTokens, wroteText: trimmedBody !== '', text })
       } else {
-        sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+        sendReply(origin, body, {
+          sessionId: roomSessionId,
+          botId: line.botId,
+          prefix: `**${line.who}**: `,
+          mediaState: lineMedia,
+          deferPresented: linePresented,
+        })
         sentReplyText = true
       }
     }
-    if (presentedFiles.length > 0) {
-      sendPresented(origin, presentedFiles, {
+    if (linePresented.length > 0) {
+      sendPresented(origin, linePresented, {
         sessionId: roomSessionId,
         botId: line.botId,
         prefix: sentReplyText ? '' : `**${line.who}**:`,
+        mediaState: lineMedia,
       })
     }
     if (cutoffNotice !== undefined) {

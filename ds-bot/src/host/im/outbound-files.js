@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { within } from '../folders.js'
-import { cleanLocalTarget } from '../local-targets.js'
+import { cleanLocalTarget, isUncPath } from '../local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from '../safe-file.js'
 import { executionRoomId } from '../threads.js'
 import { FILE_EXTENSIONS } from './outbound-images.js'
@@ -42,6 +42,11 @@ const MIME_BY_EXT = new Map([
   ['.mp4', 'video/mp4'],
   ['.mov', 'video/quicktime'],
   ['.webm', 'video/webm'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.png', 'image/png'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
 ])
 
 const cleanLocalPath = raw => cleanLocalTarget(raw, {
@@ -74,17 +79,26 @@ const readFolderForSession = async (rt, sessionId) => {
   }
 }
 
-const readBoundedFile = async (root, path, maxBytes) => {
+const readBoundedFile = async (root, path, maxBytes, realPath) => {
   try {
     return await readFileWithinRoot(root, path, maxBytes)
   } catch (error) {
-    if (error?.safeFileReason === 'too-large') throw new Error(`File over the IM platform's ${maxBytes}-byte limit`)
+    if (error?.safeFileReason === 'too-large') {
+      throw Object.assign(new Error(`File over the IM platform's ${maxBytes}-byte limit`), {
+        safeFileReason: 'too-large',
+        realPath,
+      })
+    }
     throw error
   }
 }
 
-export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId, maxBytes = FILE_MAX }) {
-  const cleanPath = cleanLocalPath(path)
+export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId, maxBytes = FILE_MAX, presented = false }) {
+  if (presented) {
+    if (typeof path !== 'string' || path.trim() === '') throw new Error('No file named')
+    if (!isAbsolute(path) || isUncPath(path)) throw new Error('Expected a local absolute file path')
+  }
+  const cleanPath = presented ? path : cleanLocalPath(path)
   const groupOwner = rt.groupOwners?.get(sessionId)
   const pastOwner = rt.pastOwners?.get(sessionId)
   const sourceRoomId = executionRoomId(rt, sessionId, { includePast: true })
@@ -234,12 +248,13 @@ export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId
   if (!allowed || authorizedRoot === undefined || openPath === undefined || privateOwner !== undefined || sensitive || await rt.inData?.(realPath)) {
     throw new Error('File outside workspace')
   }
-  if (!FILE_EXTENSIONS.has(extname(realPath).toLowerCase())) throw new Error('Unsupported file format')
-  const bytes = await readBoundedFile(authorizedRoot, openPath, maxBytes)
+  if (!presented && !FILE_EXTENSIONS.has(extname(realPath).toLowerCase())) throw new Error('Unsupported file format')
+  const bytes = await readBoundedFile(authorizedRoot, openPath, maxBytes, realPath)
   return {
     name: basename(realPath).replaceAll('\r', '').replaceAll('\n', '').replaceAll('\0', '').replaceAll('/', '').replaceAll('\\', '') || 'file',
     mime: MIME_BY_EXT.get(extname(realPath).toLowerCase()) ?? 'application/octet-stream',
     bytes,
     size: bytes.length,
+    realPath,
   }
 }

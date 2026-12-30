@@ -544,7 +544,7 @@ const cleanRewrittenText = (text) => {
 // Resolves local image references via `resolveImage(path)` and local deliverable
 // document links via `resolveFile(path)`, strips successfully resolved tags from
 // the reply text, and replaces unresolved ones with a visible failure note.
-export async function prepareOutboundReply(body, { resolveImage, maxBytes, resolveFile, maxFileBytes }) {
+export async function prepareOutboundReply(body, { resolveImage, maxBytes, resolveFile, maxFileBytes, isAlreadySent, onAccepted }) {
   const source = String(body ?? '')
   const images = typeof resolveImage === 'function' ? extractLocalMarkdownImages(source) : []
   const files = typeof resolveFile === 'function' ? extractLocalMarkdownFiles(source) : []
@@ -556,6 +556,7 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
   const failed = []
   const outcomes = []
   let outboundFileBytes = 0
+  const maxTotalFileBytes = Math.max(MAX_OUTBOUND_FILE_BYTES, maxFileBytes ?? 0)
 
   const links = [
     ...images.map(link => ({ ...link, kind: 'image' })),
@@ -574,7 +575,9 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
     let outcome = cache.get(cacheKey)
     if (outcome === undefined) {
       try {
-        if (link.kind === 'image') {
+        if (typeof isAlreadySent === 'function' && await isAlreadySent(link.path, link.kind)) {
+          outcome = { ok: true, kind: link.kind, deduplicated: true }
+        } else if (link.kind === 'image') {
           const got = await resolveImage(link.path)
           const mediaType = String(got?.mime ?? '').toLowerCase()
           const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : undefined
@@ -592,6 +595,7 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
               alt: link.alt,
             }
             outImages.push(image)
+            await onAccepted?.(link.path, link.kind, got)
             outcome = { ok: true, kind: link.kind, image }
           }
         } else {
@@ -604,8 +608,8 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
               outcome = { ok: false, kind: link.kind, reason: 'Empty file' }
             } else if (maxFileBytes !== undefined && data.byteLength > maxFileBytes) {
               outcome = { ok: false, kind: link.kind, reason: `File over the IM platform's ${maxFileBytes}-byte limit` }
-            } else if (outboundFileBytes + data.byteLength > MAX_OUTBOUND_FILE_BYTES) {
-              outcome = { ok: false, kind: link.kind, reason: `Files over the reply's ${MAX_OUTBOUND_FILE_BYTES}-byte total limit` }
+            } else if (outboundFileBytes + data.byteLength > maxTotalFileBytes) {
+              outcome = { ok: false, kind: link.kind, reason: `Files over the reply's ${maxTotalFileBytes}-byte total limit` }
             } else {
               const file = {
                 data,
@@ -615,6 +619,7 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
               }
               outFiles.push(file)
               outboundFileBytes += data.byteLength
+              await onAccepted?.(link.path, link.kind, got)
               outcome = { ok: true, kind: link.kind, file }
             }
           }

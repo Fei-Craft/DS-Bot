@@ -1,5 +1,6 @@
 // Telegram Bot API adapter: getUpdates long polling in, sendMessage out. Parts of the
 // protocol mapping follow dsh-im (MIT, © 2026 xmanrui — see NOTICE).
+import { inlineUntrusted } from '../../../shared/quoted-text-fence.js'
 import { chunkTelegram, hasVisibleTelegramText, telegramGraphemes, telegramGraphemeEnds, telegramHtmlText, telegramPrefixEnd, toPlain, unescapeTelegramHtml } from '../format.js'
 import { detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, isPreConnectError, readCappedBytes, readJson, sanitizeFilename } from './media.js'
 import { MAX_TIMER_MS, parseRetryAfter, parseRetryAfterMs, retryDelay, retryWait } from './retry.js'
@@ -71,6 +72,30 @@ const realReplyOf = (message) => {
   if (reply === null || typeof reply !== 'object') return undefined
   if (reply.forum_topic_created !== undefined) return undefined
   return reply
+}
+
+// Preserves sender attribution, selected quote excerpts, and full text/caption
+// without downloading quoted media. Group quotes replace `@` with fullwidth `＠`
+// so historical mentions inside a quoted message cannot wake other room Bots.
+const quoteOf = (message, reply, kind) => {
+  const full = typeof reply?.text === 'string' ? reply.text.trim()
+    : typeof reply?.caption === 'string' ? reply.caption.trim() : ''
+  const selected = typeof message.quote?.text === 'string' ? message.quote.text.trim() : ''
+  if (!reply && selected === '') return undefined
+  const ids = reply?.message_id === undefined || reply?.message_id === null ? [] : [String(reply.message_id)]
+  if (full === '' && selected === '') return { ids, text: '' }
+  const sender = inlineUntrusted(reply?.sender_chat?.title, 100) || inlineUntrusted(nameOf(reply?.from), 100)
+  const text = [
+    sender,
+    selected !== '' && full !== selected ? `Selected excerpt: ${selected}` : '',
+    full,
+  ].filter(Boolean).join('\n')
+  const sanitize = value => (kind === 'group' ? value.replaceAll('@', '＠') : value)
+  return {
+    ids,
+    text: sanitize(text),
+    ...(selected !== '' ? { excerpt: sanitize(selected) } : {}),
+  }
 }
 
 const isNotModified = error => error?.status === 400 && /message is not modified/i.test(String(error?.message ?? ''))
@@ -339,12 +364,7 @@ export default {
           ? { images: [], files: [], notes: [] }
           : await fileBlocks(message)
         const body = kind === 'group' ? strip(raw) : raw
-        const quote = reply !== undefined
-          ? {
-            ids: reply.message_id === undefined || reply.message_id === null ? [] : [String(reply.message_id)],
-            text: String(message.quote?.text ?? reply.text ?? reply.caption ?? ''),
-          }
-          : undefined
+        const quote = quoteOf(message, reply, kind)
         await handlers.onMessage({
           chat: { key: encodeChatKey(chat.id, message), kind, title: chat.title ?? nameOf(from) },
           sender: { id: String(from.id ?? ''), name: nameOf(from) },
@@ -557,6 +577,7 @@ export default {
       if (threadId !== undefined) form.append('message_thread_id', String(threadId))
       const filename = sanitizeFilename(name, fallbackName)
       form.append(field, new Blob([data], { type: mediaType || 'application/octet-stream' }), filename)
+      const uploadTimeoutMs = fetchTimeoutOf(env, data.byteLength > TELEGRAM_IMAGE_MAX_BYTES ? 120_000 : 30_000)
       let headersReceived = false
       try {
         // Non-idempotent multipart uploads finish on their normal deadline instead
@@ -582,7 +603,7 @@ export default {
           }
           if (!response.ok || !body?.ok) throw telegramError(body, response)
           return { messageId: body.result?.message_id }
-        }, defaultTimeoutMs)
+        }, uploadTimeoutMs)
       } catch (error) {
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
         if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
