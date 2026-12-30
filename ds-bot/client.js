@@ -2118,6 +2118,26 @@ var init_zh = __esm({
       "Up to date": "已是最新版本",
       "Checked {time}": "检查于 {time}",
       "Could not check for updates.": "没能检查更新。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "没能检查更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "没能检查更新：代理连接失败，请检查代理设置。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "没能检查更新：连接 GitHub 超时，请检查网络或代理设置。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "没能检查更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "没能检查更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not download the update.": "没能下载更新。",
+      "Could not verify the downloaded update.": "下载的更新校验失败。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "没能下载更新：代理连接失败，请检查代理设置。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "没能下载更新：连接超时，请检查网络或代理设置。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "没能下载更新：无法连接 GitHub，请检查网络或代理设置。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "没能下载更新：GitHub 请求频率受限，请稍后再试。",
+      "Could not download the update: GitHub returned an error. Try again later.": "没能下载更新：GitHub 服务暂时异常，请稍后再试。",
+      "Could not roll back to {version}: {reason}": "未能回退到 {version}：{reason}",
+      "Could not roll back: {reason}": "未能回退版本：{reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub 请求频率受限，请稍后再试。",
+      "Proxy connection failed. Check your proxy settings.": "代理连接失败，请检查代理设置。",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "连接 GitHub 超时，请检查网络或代理设置。",
+      "Could not reach GitHub. Check your network or proxy settings.": "无法连接 GitHub，请检查网络或代理设置。",
+      "Package verification failed.": "安装包校验失败。",
+      "GitHub returned an error. Try again later.": "GitHub 服务暂时异常，请稍后再试。",
       "Update checks are off.": "已关闭更新检查。",
       "Automatic updates": "自动更新",
       "Update channel": "更新通道",
@@ -6495,6 +6515,26 @@ var init_ja = __esm({
       "Up to date": "最新バージョンです",
       "Checked {time}": "{time} に確認",
       "Could not check for updates.": "アップデートを確認できませんでした。",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "アップデートを確認できませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "アップデートを確認できませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "アップデートを確認できませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not check for updates: GitHub returned an error. Try again later.": "アップデートを確認できませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not download the update.": "アップデートをダウンロードできませんでした。",
+      "Could not verify the downloaded update.": "ダウンロードしたアップデートの検証に失敗しました。",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "アップデートをダウンロードできませんでした：プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "アップデートをダウンロードできませんでした：GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "アップデートをダウンロードできませんでした：GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Could not download the update: GitHub returned an error. Try again later.": "アップデートをダウンロードできませんでした：GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
+      "Could not roll back to {version}: {reason}": "{version} に戻せませんでした：{reason}",
+      "Could not roll back: {reason}": "バージョンを戻せませんでした：{reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub のリクエスト上限に達しました。しばらくしてから再試行してください。",
+      "Proxy connection failed. Check your proxy settings.": "プロキシへの接続に失敗しました。プロキシ設定を確認してください。",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してください。",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub に接続できませんでした。ネットワークまたはプロキシ設定を確認してください。",
+      "Package verification failed.": "パッケージの検証に失敗しました。",
+      "GitHub returned an error. Try again later.": "GitHub で一時的なエラーが発生しました。しばらくしてから再試行してください。",
       "Update checks are off.": "アップデート確認はオフになっています。",
       "Automatic updates": "自動アップデート",
       "Update channel": "アップデートチャンネル",
@@ -11422,6 +11462,26 @@ var init_ko = __esm({
       "Up to date": "최신 버전입니다",
       "Checked {time}": "{time} 확인됨",
       "Could not check for updates.": "업데이트를 확인하지 못했습니다.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "업데이트를 확인하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "업데이트를 확인하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "업데이트를 확인하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "업데이트를 확인하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update.": "업데이트를 다운로드하지 못했습니다.",
+      "Could not verify the downloaded update.": "다운로드한 업데이트를 검증하지 못했습니다.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "업데이트를 다운로드하지 못했습니다: 프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "업데이트를 다운로드하지 못했습니다: GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Could not download the update: GitHub returned an error. Try again later.": "업데이트를 다운로드하지 못했습니다: GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
+      "Could not roll back to {version}: {reason}": "{version}(으)로 되돌리지 못했습니다: {reason}",
+      "Could not roll back: {reason}": "버전을 되돌리지 못했습니다: {reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
+      "Proxy connection failed. Check your proxy settings.": "프록시 연결에 실패했습니다. 프록시 설정을 확인하세요.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "GitHub 연결 시간이 초과되었습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub에 연결할 수 없습니다. 네트워크 또는 프록시 설정을 확인하세요.",
+      "Package verification failed.": "패키지 검증에 실패했습니다.",
+      "GitHub returned an error. Try again later.": "GitHub에서 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.",
       "Update checks are off.": "업데이트 확인이 꺼져 있습니다.",
       "Automatic updates": "자동 업데이트",
       "Update channel": "업데이트 채널",
@@ -16356,6 +16416,26 @@ var init_es = __esm({
       "Up to date": "Actualizado",
       "Checked {time}": "Comprobado {time}",
       "Could not check for updates.": "No se pudo buscar actualizaciones.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "No se pudo buscar actualizaciones: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "No se pudo buscar actualizaciones: falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "No se pudo buscar actualizaciones: se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "No se pudo buscar actualizaciones: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "No se pudo buscar actualizaciones: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not download the update.": "No se pudo descargar la actualización.",
+      "Could not verify the downloaded update.": "No se pudo verificar la actualización descargada.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "No se pudo descargar la actualización: falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "No se pudo descargar la actualización: se agotó el tiempo de conexión. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "No se pudo descargar la actualización: no se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "No se pudo descargar la actualización: se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Could not download the update: GitHub returned an error. Try again later.": "No se pudo descargar la actualización: GitHub devolvió un error. Inténtalo más tarde.",
+      "Could not roll back to {version}: {reason}": "No se pudo revertir a {version}: {reason}",
+      "Could not roll back: {reason}": "No se pudo revertir la versión: {reason}",
+      "GitHub rate limit reached. Try again later.": "Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde.",
+      "Proxy connection failed. Check your proxy settings.": "Falló la conexión con el proxy. Revisa la configuración del proxy.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Se agotó el tiempo de conexión con GitHub. Revisa tu red o la configuración del proxy.",
+      "Could not reach GitHub. Check your network or proxy settings.": "No se pudo conectar con GitHub. Revisa tu red o la configuración del proxy.",
+      "Package verification failed.": "Falló la verificación del paquete.",
+      "GitHub returned an error. Try again later.": "GitHub devolvió un error. Inténtalo más tarde.",
       "Update checks are off.": "La búsqueda de actualizaciones está desactivada.",
       "Automatic updates": "Actualizaciones automáticas",
       "Update channel": "Canal de actualización",
@@ -21252,6 +21332,26 @@ var init_fr = __esm({
       "Up to date": "À jour",
       "Checked {time}": "Vérifié {time}",
       "Could not check for updates.": "Impossible de vérifier les mises à jour.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Impossible de vérifier les mises à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Impossible de vérifier les mises à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Impossible de vérifier les mises à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Impossible de vérifier les mises à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not download the update.": "Impossible de télécharger la mise à jour.",
+      "Could not verify the downloaded update.": "Impossible de vérifier la mise à jour téléchargée.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Impossible de télécharger la mise à jour : échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : délai de connexion dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Impossible de télécharger la mise à jour : impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Impossible de télécharger la mise à jour : limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Impossible de télécharger la mise à jour : GitHub a renvoyé une erreur. Réessayez plus tard.",
+      "Could not roll back to {version}: {reason}": "Impossible de revenir à {version} : {reason}",
+      "Could not roll back: {reason}": "Impossible de revenir à une version antérieure : {reason}",
+      "GitHub rate limit reached. Try again later.": "Limite de requêtes GitHub atteinte. Réessayez plus tard.",
+      "Proxy connection failed. Check your proxy settings.": "Échec de la connexion au proxy. Vérifiez vos paramètres de proxy.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Délai de connexion à GitHub dépassé. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Could not reach GitHub. Check your network or proxy settings.": "Impossible de joindre GitHub. Vérifiez votre réseau ou vos paramètres de proxy.",
+      "Package verification failed.": "Échec de la vérification du paquet.",
+      "GitHub returned an error. Try again later.": "GitHub a renvoyé une erreur. Réessayez plus tard.",
       "Update checks are off.": "La vérification des mises à jour est désactivée.",
       "Automatic updates": "Mises à jour automatiques",
       "Update channel": "Canal de mise à jour",
@@ -26179,6 +26279,26 @@ var init_de = __esm({
       "Up to date": "Auf dem neuesten Stand",
       "Checked {time}": "Geprüft {time}",
       "Could not check for updates.": "Suche nach Updates fehlgeschlagen.",
+      "Could not check for updates: GitHub rate limit reached. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not check for updates: proxy connection failed. Check your proxy settings.": "Suche nach Updates fehlgeschlagen: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: could not reach GitHub. Check your network or proxy settings.": "Suche nach Updates fehlgeschlagen: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not check for updates: GitHub returned an error. Try again later.": "Suche nach Updates fehlgeschlagen: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not download the update.": "Update konnte nicht heruntergeladen werden.",
+      "Could not verify the downloaded update.": "Heruntergeladenes Update konnte nicht überprüft werden.",
+      "Could not download the update: proxy connection failed. Check your proxy settings.": "Update konnte nicht heruntergeladen werden: Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Could not download the update: connection timed out. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: Zeitüberschreitung bei der Verbindung. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: could not reach GitHub. Check your network or proxy settings.": "Update konnte nicht heruntergeladen werden: GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not download the update: GitHub rate limit reached. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Could not download the update: GitHub returned an error. Try again later.": "Update konnte nicht heruntergeladen werden: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
+      "Could not roll back to {version}: {reason}": "Zurücksetzen auf {version} fehlgeschlagen: {reason}",
+      "Could not roll back: {reason}": "Version konnte nicht zurückgesetzt werden: {reason}",
+      "GitHub rate limit reached. Try again later.": "GitHub-Anfragelimit erreicht. Bitte später erneut versuchen.",
+      "Proxy connection failed. Check your proxy settings.": "Proxy-Verbindung fehlgeschlagen. Prüfe deine Proxy-Einstellungen.",
+      "Connection to GitHub timed out. Check your network or proxy settings.": "Zeitüberschreitung bei der Verbindung zu GitHub. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Could not reach GitHub. Check your network or proxy settings.": "GitHub nicht erreichbar. Prüfe Netzwerk- oder Proxy-Einstellungen.",
+      "Package verification failed.": "Paketüberprüfung fehlgeschlagen.",
+      "GitHub returned an error. Try again later.": "GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.",
       "Update checks are off.": "Automatische Update-Prüfung ist deaktiviert.",
       "Automatic updates": "Automatische Updates",
       "Update channel": "Update-Kanal",
@@ -95303,6 +95423,66 @@ function botHint(update) {
   const checked = t("Checked {time}", { time: whenText(update.checkedAt) });
   return `${update.latest ? t("Up to date") : t("Could not check for updates.")} · ${checked}`;
 }
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case "rate-limit":
+      return t("GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not reach GitHub. Check your network or proxy settings.");
+    case "verify":
+      return t("Package verification failed.");
+    case "http":
+      return t("GitHub returned an error. Try again later.");
+    default:
+      return "";
+  }
+}
+function ownAppFailedHint(ownApp, version2, isRollback) {
+  const errorKind = typeof ownApp.errorKind === "string" ? ownApp.errorKind : "";
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind);
+    if (reason) {
+      return version2 ? t("Could not roll back to {version}: {reason}", { version: version2, reason }) : t("Could not roll back: {reason}", { reason });
+    }
+    return version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.");
+  }
+  if (ownApp.failedStage === "download") {
+    switch (errorKind) {
+      case "verify":
+        return t("Could not verify the downloaded update.");
+      case "proxy":
+        return t("Could not download the update: proxy connection failed. Check your proxy settings.");
+      case "timeout":
+        return t("Could not download the update: connection timed out. Check your network or proxy settings.");
+      case "network":
+        return t("Could not download the update: could not reach GitHub. Check your network or proxy settings.");
+      case "rate-limit":
+        return t("Could not download the update: GitHub rate limit reached. Try again later.");
+      case "http":
+        return t("Could not download the update: GitHub returned an error. Try again later.");
+      default:
+        return t("Could not download the update.");
+    }
+  }
+  switch (errorKind) {
+    case "rate-limit":
+      return t("Could not check for updates: GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Could not check for updates: proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not check for updates: could not reach GitHub. Check your network or proxy settings.");
+    case "http":
+      return t("Could not check for updates: GitHub returned an error. Try again later.");
+    default:
+      return t("Could not check for updates.");
+  }
+}
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
@@ -95329,7 +95509,7 @@ function ownAppRow(ownApp) {
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
       return {
-        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        hint: ownAppFailedHint(ownApp, version2, isRollback),
         button: "check"
       };
     default:
