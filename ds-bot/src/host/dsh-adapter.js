@@ -6382,8 +6382,9 @@ export function install(rt) {
         dropPendingContinuation(coordDb, workId, item.idempotencyKey)
         return { sent: false, held: false, terminal: true, discarded: item.source?.coordDiscardContinuation === true }
       }
+      const undurableIfEnqueued = () => (item.state === 'enqueued' ? { durable: false } : {})
       if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
-        return { sent: false, held: true, status: work.status }
+        return { sent: false, held: true, status: work.status, ...undurableIfEnqueued() }
       }
       const matchesContinuationClaim = (claim, entry) => claim !== undefined
         && claim.workId === workId
@@ -6394,10 +6395,23 @@ export function install(rt) {
         return sid !== undefined ? activeClaims.get(sid) : activeClaims.get(entry.sessionId)
       }
       const confirmAlreadyEnqueuedFlush = async (sid, existingClaim) => {
-        const liveSession = (typeof sid === 'string' && sid !== ''
-          ? (serviceOf(ctx, 'agents')?.get?.(sid)?.session ?? serviceOf(ctx, 'sessions')?.get?.(sid))
-          : undefined)
-          ?? (existingClaim?.session !== null && typeof existingClaim?.session === 'object' ? existingClaim.session : undefined)
+        const agentsSvc = serviceOf(ctx, 'agents')
+        const sessionsSvc = serviceOf(ctx, 'sessions')
+        const hasLiveRegistry = typeof agentsSvc?.get === 'function' || typeof sessionsSvc?.get === 'function'
+        const liveAgent = typeof sid === 'string' && sid !== '' && typeof agentsSvc?.get === 'function'
+          ? agentsSvc.get(sid)
+          : undefined
+        const liveFromRegistry = liveAgent?.status === 'disposed'
+          ? undefined
+          : (liveAgent?.session ?? (typeof sid === 'string' && sid !== '' && typeof sessionsSvc?.get === 'function'
+            ? sessionsSvc.get(sid)
+            : undefined))
+        const liveSession = (liveFromRegistry !== null && typeof liveFromRegistry === 'object')
+          ? liveFromRegistry
+          : (!hasLiveRegistry && existingClaim?.session !== null && typeof existingClaim?.session === 'object'
+            ? existingClaim.session
+            : undefined)
+        let flushError
         if (liveSession !== undefined && typeof ctx.sessions?.flush === 'function') {
           try {
             const flushed = await boundedDispatchStage(
@@ -6406,18 +6420,43 @@ export function install(rt) {
               sid,
               flushTimeoutMs(),
             )
-            if (flushed === false) {
-              const error = Object.assign(
-                new Error(`Session flush for ${sid} returned false`),
-                { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
-              )
-              return { sent: false, held: true, durable: false, error }
+            if (flushed !== false) {
+              return { sent: true, held: false, alreadyEnqueued: true }
             }
+            flushError = Object.assign(
+              new Error(`Session flush for ${sid} returned false`),
+              { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
+            )
           } catch (error) {
-            return { sent: false, held: true, durable: false, error }
+            flushError = error
           }
         }
-        return { sent: true, held: false, alreadyEnqueued: true }
+        if (typeof rt.readSessionEvidence === 'function' && typeof sid === 'string' && sid !== '') {
+          try {
+            const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(flushTimeoutMs()), { preferPersisted: true })
+            const persistedMatch = read?.status === 'ok'
+              && read.persisted === true
+              && Array.isArray(read.events)
+              && read.events.some(ev => ev?.type === 'user/message' && (
+                (ev.data?.source?.idempotencyKey === item.idempotencyKey
+                  && ev.data?.source?.coordContinuationToken === item.continuationToken)
+                || ev.data?.source?.coordDeliveryKey === item.idempotencyKey
+                || ev.data?.id === item.idempotencyKey
+                || (typeof item.source?.rpcId === 'string' && item.source.rpcId !== ''
+                  && ev.data?.source?.rpcId === item.source.rpcId)
+              ))
+            if (persistedMatch) {
+              return { sent: true, held: false, alreadyEnqueued: true }
+            }
+          } catch {
+            // Fall through to fail closed when persisted evidence cannot be verified.
+          }
+        }
+        const error = flushError ?? Object.assign(
+          new Error(`Session flush for ${sid ?? workId} could not be confirmed`),
+          { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
+        )
+        return { sent: false, held: true, durable: false, error }
       }
       const initialClaim = activeClaimForItem(item)
       if (item.state === 'enqueued' && matchesContinuationClaim(initialClaim, item)) {
@@ -6452,18 +6491,19 @@ export function install(rt) {
           sent: false,
           held: true,
           status: isContinuationAlreadyAdmittedMeta(work, item) ? 'already_admitted' : 'session_unavailable',
+          ...undurableIfEnqueued(),
         }
       } else if (liveSessionId !== item.sessionId) {
         // Keep already-admitted continuations on the existing exact-delivery handoff path.
         if (isContinuationAlreadyAdmittedMeta(work, item)) {
-          return { sent: false, held: true, status: 'already_admitted' }
+          return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
         }
         const oldSessionId = item.sessionId
         const oldLiveAgent = ctx.get?.('agents')?.get?.(oldSessionId)
         const inOldLiveInbox = [...(oldLiveAgent?.inbox?.nextStep ?? []), ...(oldLiveAgent?.inbox?.nextTurn ?? [])]
           .some(msg => matchesPendingMessage(item, msg))
         if (inOldLiveInbox) {
-          return { sent: false, held: true, status: 'already_admitted' }
+          return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
         }
         const binding = work.meta?.activeDirectContinuation && typeof work.meta.activeDirectContinuation === 'object'
           ? work.meta.activeDirectContinuation
@@ -6475,7 +6515,7 @@ export function install(rt) {
         // `readSessionInbox` only exposes unconsumed inbox entries and cannot prove
         // a previously-claimed continuation was never consumed on `oldSessionId`.
         if (wasPreviouslyClaimedOnOld && !hasStatusBackend) {
-          return { sent: false, held: true, status: 'admission_unverified' }
+          return { sent: false, held: true, status: 'admission_unverified', ...undurableIfEnqueued() }
         }
         if (hasStatusBackend || hasColdInboxReader) {
           let admittedOnOld = false
@@ -6529,8 +6569,8 @@ export function install(rt) {
             endWorkDispatch(workId)
             endContinuationRebind(workId)
           }
-          if (admittedOnOld) return { sent: false, held: true, status: 'already_admitted' }
-          if (unverified) return { sent: false, held: true, status: 'admission_unverified' }
+          if (admittedOnOld) return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
+          if (unverified) return { sent: false, held: true, status: 'admission_unverified', ...undurableIfEnqueued() }
           if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
           work = coordDb.getWork(workId)
           item = pendingContinuationsOf(work).find(candidate =>
@@ -6542,13 +6582,13 @@ export function install(rt) {
             return { sent: false, held: false, terminal: true, discarded: item.source?.coordDiscardContinuation === true }
           }
           if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
-            return { sent: false, held: true, status: work.status }
+            return { sent: false, held: true, status: work.status, ...undurableIfEnqueued() }
           }
           if (isContinuationAlreadyAdmittedMeta(work, item)) {
-            return { sent: false, held: true, status: 'already_admitted' }
+            return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
           }
           liveSessionId = resolveLiveContinuationSession(work, item)
-          if (liveSessionId === undefined) return { sent: false, held: true, status: 'session_unavailable' }
+          if (liveSessionId === undefined) return { sent: false, held: true, status: 'session_unavailable', ...undurableIfEnqueued() }
         }
         if (liveSessionId !== item.sessionId) {
           if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
@@ -6568,6 +6608,7 @@ export function install(rt) {
           sent: false,
           held: true,
           status: isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching',
+          ...undurableIfEnqueued(),
         }
       }
       const matchedClaim = activeClaimForItem(item)
@@ -6583,7 +6624,7 @@ export function install(rt) {
         coordContinuationToken: item.continuationToken,
       }
       const claim = adoptDirectContinuation(targetSessionId, source)
-      if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status }
+      if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status, ...undurableIfEnqueued() }
       const claimRecord = claim.claimRecord ?? claim
       const sessionGuard = acquireSessionGeneration(targetSessionId)
       const releaseReleasedContinuationBeforeSend = () => {
@@ -7033,8 +7074,7 @@ export function install(rt) {
     if (isStopped(coordDb) || typeof workId !== 'string' || workId === '') return { sent: false, held: false, unavailable: true }
     const key = typeof idempotencyKey === 'string' && idempotencyKey !== '' ? idempotencyKey : `coord-direct:${workId}:${randomUUID()}`
     const existingWork = coordDb.getWork(workId)
-    if (existingWork !== undefined && !continuationTerminal(existingWork)
-      && existingWork.status !== 'paused' && existingWork.status !== 'needs_verification' && existingWork.status !== 'stopping') {
+    if (existingWork !== undefined && !continuationTerminal(existingWork)) {
       const alreadyEnqueued = pendingContinuationsOf(existingWork).find(entry =>
         entry?.state === 'enqueued'
         && (entry.idempotencyKey === key

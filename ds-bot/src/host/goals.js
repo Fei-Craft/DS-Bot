@@ -591,7 +591,7 @@ export function install(rt) {
       if (flushed === false) {
         throw Object.assign(
           new Error(`Session flush for ${targetSessionId} returned false`),
-          { code: 'session/flush-failed', delivered: true, sessionId: targetSessionId },
+          { code: 'session/flush-failed', delivered: true, durable: false, sessionId: targetSessionId },
         )
       }
     } catch (error) {

@@ -1067,3 +1067,208 @@ test('flushReplySession normalizes thrown flush errors and confirmImCardClaim ne
   assert.ok(flushArgs.every(arg => typeof arg !== 'string'),
     `ctx.sessions.flush must never receive a string, got ${JSON.stringify(flushArgs)}`)
 })
+
+test('R6 P1-1: stale/unloaded claim.session does not shadow alreadyDurable or persisted readSessionEvidence fallback', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Stale session test'), source: { kind: 'user' } })
+
+  // Expose a live `agents` registry so unloading a session is distinguishable from a live session.
+  const agents = new Map()
+  const staleSession = { id: 'writer', stale: true }
+  agents.set('writer', { id: 'writer', session: staleSession, status: 'idle' })
+  const origCtxGet = rt.ctx.get
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  const origResolveAgent = rt.resolveAgent
+  rt.resolveAgent = async (sid) => ({
+    session: agents.get(sid)?.session ?? { id: sid },
+    followup: () => {},
+  })
+  const origFlush = rt.ctx.sessions.flush
+  const flushedSessions = []
+  rt.ctx.sessions.flush = async (session) => {
+    flushedSessions.push(session)
+    return false
+  }
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.resolveAgent = origResolveAgent
+    rt.ctx.sessions.flush = origFlush
+  })
+
+  // Subcase A: session is unloaded from `agents` after flush failed; stale claim.session
+  // must NOT block `confirmImCardClaim(..., { alreadyDurable: true })`.
+  await ask('writer', 'call-r6-stale-a')
+  const askedA = rt.state.questions.writer
+  const reqA = `im:telegram:c1:action:bot1:act-r6-stale-a-${askedA.id}`
+  const { wait: waitA, db: dbA } = fakeQuestionWait(askedA.id, 'wt-r6-stale-a')
+  const prevDb = rt.existingCoordDb
+  rt.existingCoordDb = dbA
+  t.after(() => { rt.existingCoordDb = prevDb })
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', askedA.id, { selected: ['Lookout'] }, reqA),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  // Unload writer from live agents; flush() would still return false if called on staleSession.
+  agents.delete('writer')
+  const flushesBeforeA = flushedSessions.length
+  assert.equal(await rt.confirmImCardClaim(reqA, { sessionId: 'writer', alreadyDurable: true }), true,
+    'alreadyDurable: true must settle immediately without being shadowed by stale claim.session')
+  assert.equal(flushedSessions.length, flushesBeforeA, 'alreadyDurable: true must not re-flush stale/unloaded session')
+  assert.equal(waitA.status, 'resolved')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+
+  // Subcase B: non-alreadyDurable confirm where flush() returns false on live session still falls
+  // through to persisted readSessionEvidence and settles when disk proves durability.
+  agents.set('writer', { id: 'writer', session: staleSession, status: 'idle' })
+  await ask('writer', 'call-r6-stale-b')
+  const askedB = rt.state.questions.writer
+  const reqB = `im:telegram:c1:action:bot1:act-r6-stale-b-${askedB.id}`
+  const { wait: waitB, db: dbB } = fakeQuestionWait(askedB.id, 'wt-r6-stale-b')
+  rt.existingCoordDb = dbB
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', askedB.id, { selected: ['Lookout'] }, reqB),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  const origReadEvidence = rt.readSessionEvidence
+  let readCalls = 0
+  rt.readSessionEvidence = async (sid) => {
+    readCalls += 1
+    if (sid !== 'writer') return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+    return {
+      status: 'ok',
+      persisted: true,
+      source: 'persisted',
+      events: [{ type: 'user/message', data: { content: text('Lookout'), source: { kind: 'user', rpcId: reqB } } }],
+    }
+  }
+  t.after(() => { rt.readSessionEvidence = origReadEvidence })
+
+  assert.equal(await rt.confirmImCardClaim(reqB, { sessionId: 'writer' }), true,
+    'flush() === false must fall through to persisted readSessionEvidence and settle once on disk')
+  assert.equal(readCalls, 1)
+  assert.equal(waitB.status, 'resolved')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('R6 P1-2: coordDirectContinuation enqueued retry fails closed when flush is missing, session is unloaded, paused, or retired', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Direct retry fail-closed'), source: { kind: 'user' } })
+
+  const agents = new Map()
+  const liveSession = { id: 'writer' }
+  agents.set('writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } })
+  const origCtxGet = rt.ctx.get
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  const origReadEvidence = rt.readSessionEvidence
+  rt.readSessionEvidence = async () => ({ status: 'not_found', events: [], persisted: true, source: 'persisted' })
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+  })
+
+  await ask('writer', 'call-r6-enq')
+  const asked = rt.state.questions.writer
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  // 1) Initial flush === false parks continuation as state: 'enqueued'.
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 2) Missing ctx.sessions.flush must NOT fail-open on alreadyEnqueued retry.
+  const origFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = undefined
+  try {
+    await assert.rejects(
+      () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+      error => error?.code === 'session/flush-failed' && error?.durable === false,
+    )
+    assert.equal(rt.state.questions.writer?.id, asked.id)
+    assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+  } finally {
+    rt.ctx.sessions.flush = origFlush
+  }
+
+  // 3) Unloaded live session (agents Map empty) must NOT fail-open on alreadyEnqueued retry.
+  setFlushResult(true)
+  agents.delete('writer')
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 4) Paused work with state: 'enqueued' must return durable: false and reject.
+  agents.set('writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } })
+  rt.coordDb.pauseWork(work.workId, { reason: 'manual-pause' })
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // 5) Once resumed with live session and flush === true, retry succeeds cleanly.
+  rt.coordDb.resumeWork(work.workId, { resumeChain: false })
+  assert.equal(await rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }), true)
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
+})
+
+test('R6 P2-1: answerQuestion retains flushed imClaim when rt.save() transiently throws so redelivery persists deletion', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Save failure after flush'), source: { kind: 'user' } })
+  await ask('writer', 'call-r6-save')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r6-save-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-r6-save')
+  const prevDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = prevDb })
+
+  setFlushResult(true)
+  const origSave = rt.save
+  let failSaveOnce = true
+  rt.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw new Error('transient save boom')
+    }
+    return origSave.apply(rt, args)
+  }
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    /transient save boom/,
+  )
+  rt.save = origSave
+
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true,
+    'imClaim must remain in pendingImCardClaims when rt.save() fails after flush')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id,
+    'state.json still contains old card before retry save succeeds')
+  assert.equal(wait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1)
+
+  // Redelivery confirms claim: retries rt.save(), deletes claim, and does NOT double-resolve wait.
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer', throwOnSaveError: true, alreadyDurable: true }), true)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(resolvedWaits.length, 1, 'retry save must not resolve user_question wait a second time')
+})

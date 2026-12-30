@@ -1028,7 +1028,7 @@ export function createScriptSchedules(rt) {
         if (flushed === false) {
           throw Object.assign(
             new Error(`Session flush for ${sessionId} returned false`),
-            { code: 'session/flush-failed', delivered: true, sessionId },
+            { code: 'session/flush-failed', delivered: true, durable: false, sessionId },
           )
         }
       }

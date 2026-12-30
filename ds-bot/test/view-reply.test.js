@@ -1268,3 +1268,39 @@ test('answerView normalizes thrown sessions.flush() errors to session/flush-fail
   assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer-now', alreadyDurable: true }), true)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
 })
+
+test('R6 P2-1: answerView retains flushed imClaim when rt.save() transiently throws so redelivery persists deletion', async (t) => {
+  const { home, ctx, show, team, stop } = await start()
+  t.after(stop)
+  const originalFlush = ctx.sessions.flush
+  ctx.sessions.flush = async () => true
+  t.after(() => { ctx.sessions.flush = originalFlush })
+
+  await show('writer-now', { title: 'Save fail view', view: CHOICES }, 'call-r6-v-save')
+  const pending = (await team()).views['writer-now']
+  const imReqId = `im:telegram:c1:action:bot1:act-r6-v-save-${pending.id}`
+
+  const origSave = rt.save
+  let failSaveOnce = true
+  rt.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw new Error('transient view save boom')
+    }
+    return origSave.apply(rt, args)
+  }
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, imReqId),
+    /transient view save boom/,
+  )
+  rt.save = origSave
+
+  assert.equal(rt.state.views['writer-now'], undefined)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', pending.id), true,
+    'imClaim must remain in pendingImCardClaims when rt.save() fails after flush')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, pending.id)
+
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer-now', throwOnSaveError: true, alreadyDurable: true }), true)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', pending.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
+})
