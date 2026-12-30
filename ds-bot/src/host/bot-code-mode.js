@@ -146,6 +146,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const managers = new Map()
   const sessionStores = new Map()
   const storeKeys = new Map()
+  const workerScriptOutcomes = new Map()
   const pendingSettlements = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
@@ -354,7 +355,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return /^\.*$/.test(clean) || clean.length > 255 ? undefined : clean
   }
   // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
-  const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
+  // Bots, group member sessions, and Workers keep durable stores across restarts until retired/deleted.
+  const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-') || key.startsWith('worker-')
   // Writes here are synchronous, so holding the lease when one starts is enough.
   const canWriteTeam = () => rt.readOnly?.() === undefined
     && (typeof rt.teamWriteAccess !== 'function' || rt.teamWriteAccess() !== undefined)
@@ -365,6 +367,16 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const key = storeKeys.get(id) ?? storeKeyFor(id)
     storeKeys.delete(id)
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
+  }
+
+  const listCoordWorkers = () => {
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (!coordDb || coordDb.isClosed?.() === true || typeof coordDb.workers?.list !== 'function') return null
+    try {
+      return coordDb.workers.list()
+    } catch {
+      return null
+    }
   }
 
   const collectActiveLogSessions = ({ ignoreTaskSessionId } = {}) => {
@@ -385,7 +397,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     for (const [sid, w] of rt.workerOwners?.entries?.() ?? []) {
       if (w?.status !== 'retired') keep(sid)
     }
-    for (const w of rt.existingCoordDb?.()?.workers?.list?.() ?? []) {
+    for (const w of listCoordWorkers() ?? []) {
       if (!w || w.status === 'retired') continue
       keep(w.sessionId)
       for (const prevSid of w.previousSessions ?? []) keep(prevSid)
@@ -452,22 +464,40 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const bots = Object.keys(rt.state.bots)
     // A member that leaves a group loses its conversation there, so its store goes too.
     const members = Object.values(rt.state.rooms).flatMap(room => (room.members ?? []).map(botId => `group-${room.id}-${botId}`))
+    const dbWorkers = listCoordWorkers()
+    const workersKnown = dbWorkers !== null
+    const workers = workersKnown
+      ? [...new Set([
+          ...dbWorkers
+            .filter(w => w && w.status !== 'retired' && typeof w.id === 'string' && w.id !== '')
+            .map(w => `worker-${w.id}`),
+          ...[...(rt.workerOwners?.values?.() ?? [])]
+            .filter(w => w && w.status !== 'retired' && typeof w.id === 'string' && w.id !== '')
+            .map(w => `worker-${w.id}`),
+        ])].sort()
+      : null
     if (storeDir !== undefined) {
-      const owners = JSON.stringify([bots, members])
+      const owners = JSON.stringify([bots, members, workers])
       if (owners !== prunedOwners) {
         const live = new Set([
           ...bots.map(botId => `bot-${botId}`),
           ...members,
+          ...(workers ?? []),
         ].map(storeFileName))
+        const pruneRe = workersKnown
+          ? /^(?:bot|group|worker|task|session)-.*\.json(?:\.tmp\..*)?$/
+          : /^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/
         try {
           for (const [key, store] of sessionStores) {
-            if (!isDurableStoreKey(key) || live.has(storeFileName(key))) continue
+            if (!isDurableStoreKey(key)) continue
+            if (!workersKnown && key.startsWith('worker-')) continue
+            if (live.has(storeFileName(key))) continue
             sessionStores.delete(key)
             store.destroy()
           }
           for (const name of readdirSync(storeDir)) {
             // A name with `.json.tmp.` is what a write cut short by a crash left.
-            if (/^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/.test(name) && !live.has(name)) {
+            if (pruneRe.test(name) && !live.has(name)) {
               rmSync(join(storeDir, name), { force: true })
             }
           }
@@ -537,6 +567,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error }) => {
+    // On Worker sessions, only inject into an actively running turn. Once the Worker's turn
+    // has ended, `onRunSettled` wakes worker-sessions.js to settle the Worker with the script's
+    // terminal outcome rather than starting an untracked followup turn.
+    if (rt.workerOwners?.has?.(sessionId)) {
+      const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
+      if (agent?.status !== 'running') return
+    }
     const textParts = [
       `[Background script ${toolCallId} ${status}]`,
       ...(blocks ?? []).filter(b => b.type === 'text').map(b => b.text),
@@ -546,7 +583,22 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'))
   }
 
+  const onRunSettled = ({ sessionId, toolCallId, status, error, closingLine }) => {
+    if (!rt.workerOwners?.has?.(sessionId)) return
+    let outcomes = workerScriptOutcomes.get(sessionId)
+    if (outcomes === undefined) {
+      outcomes = new Map()
+      workerScriptOutcomes.set(sessionId, outcomes)
+    }
+    outcomes.set(toolCallId, { status, error, closingLine })
+    rt.onWorkerScriptSettled?.(sessionId, { toolCallId, status, error, closingLine })
+  }
+
   const onNotify = ({ sessionId, toolCallId, message }) => {
+    if (rt.workerOwners?.has?.(sessionId)) {
+      const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
+      if (agent?.status !== 'running') return
+    }
     deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`)
   }
 
@@ -575,6 +627,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         foregroundWaitMs: config.foregroundWaitMs,
         onBackgroundComplete,
         onNotify,
+        onRunSettled,
       })
       managers.set(id, manager)
     }
@@ -694,9 +747,24 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const projectCodeModeHistory = (messages, events) => projectMessagesFromScriptRuns(messages, events)
+  const runningCodeModeScripts = sessionId => (
+    typeof sessionId === 'string' && sessionId !== ''
+      ? (managers.get(sessionId)?.runningRuns(sessionId) ?? [])
+      : []
+  )
+  const stopCodeModeScripts = async (sessionId, reason = 'Worker stopped') => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const manager = managers.get(sessionId)
+    if (manager === undefined) return false
+    return manager.stopRunning(sessionId, reason)
+  }
+  const codeModeScriptOutcome = (sessionId, toolCallId) => workerScriptOutcomes.get(sessionId)?.get(toolCallId)
   rt.scopeCodeMode = scopeCodeMode
   rt.codeModeFor = effectiveModeFor
   rt.codeModeDefault = defaultOn
+  rt.runningCodeModeScripts = runningCodeModeScripts
+  rt.stopCodeModeScripts = stopCodeModeScripts
+  rt.codeModeScriptOutcome = codeModeScriptOutcome
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
     if (effectiveModeFor(sessionId) === 'off' || !Array.isArray(newToolSchemas) || newToolSchemas.length === 0) return ''
     return renderDeltaBindings(visibleToolsOf(sessionId, newToolSchemas))
@@ -947,7 +1015,25 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
       disposeSessionManager(id)
     }
-    if (!isStaleAgentRelease) evictEphemeralStoreFor(id)
+    if (!isStaleAgentRelease) {
+      workerScriptOutcomes.delete(id)
+      if (reason === 'worker-retired') {
+        const key = storeKeys.get(id) ?? storeKeyFor(id)
+        storeKeys.delete(id)
+        if (key.startsWith('worker-')) {
+          const existing = sessionStores.get(key)
+          if (existing !== undefined) {
+            sessionStores.delete(key)
+            existing.destroy()
+          } else if (storeDir !== undefined && canWriteTeam()) {
+            try { rmSync(join(storeDir, storeFileName(key)), { force: true }) } catch { /* ignore ENOENT */ }
+          }
+          prunedOwners = undefined
+        }
+      } else {
+        evictEphemeralStoreFor(id)
+      }
+    }
     const key = isStaleAgentRelease
       ? (agent.ctx === undefined ? undefined : scopeOf(agent.ctx))
       : (held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx)))
@@ -1014,7 +1100,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         disposeSessionManager(id)
       }
       evictEphemeralStoreFor(id)
-      if (!isStaleDisposed) clearEmptyStopState(id)
+      if (!isStaleDisposed) {
+        clearEmptyStopState(id)
+        workerScriptOutcomes.delete(id)
+      }
       if (trackedFallback?.agent === agent) fallbackKeys.delete(id)
     }
     const key = agent?.ctx === undefined ? undefined : scopeOf(agent.ctx)
@@ -1054,7 +1143,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       rt.codeModeFor = undefined
       rt.codeModeDefault = undefined
       rt.codeModeDeltaFor = undefined
+      rt.runningCodeModeScripts = undefined
+      rt.stopCodeModeScripts = undefined
+      rt.codeModeScriptOutcome = undefined
     }
+    workerScriptOutcomes.clear()
     if (rt.projectCodeModeHistory === projectCodeModeHistory) rt.projectCodeModeHistory = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true, disposeManager: true })))

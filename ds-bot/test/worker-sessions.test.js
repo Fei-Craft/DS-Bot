@@ -14,7 +14,8 @@ import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-journal.js'
-import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { detachedScriptsOf, workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 import { isWorkerResultSource } from '../src/shared/worker-source.js'
@@ -1903,4 +1904,111 @@ test('retireWorkers calls releaseSession while workerOwners still maps the retir
     { sid: 'ws-retire', reason: 'worker-retired', ownerAtRelease: w.id },
   ])
   assert.equal(rt.workerOwners.has('ws-retire'), false, 'workerOwners entry must be deleted after releaseSession completes')
+})
+
+test('detached Code Mode script holds Worker open past turn/end, stops on stopWorker, propagates post-turn failure/success, and marks restart-orphaned scripts needs_verification', async (t) => {
+  const runningResult = callId => ({
+    type: 'tool/result',
+    data: {
+      message: {
+        toolCallId: callId,
+        toolName: 'run_code',
+        content: [{ type: 'text', text: `[Script still running]\n${JSON.stringify({ toolCallId: callId, status: 'running' })}` }],
+      },
+    },
+  })
+  const makeTurnEvents = (runId, callId, extra = []) => [
+    { type: 'user/message', data: { source: { idempotencyKey: runId } } },
+    { type: 'tool/call', data: { callId, name: 'run_code', arguments: '{}' } },
+    runningResult(callId),
+    ...extra,
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+
+  // 1. Unit contract: restart-orphaned detached script (no in-memory outcome) => needs_verification;
+  //    in-turn wait_for_script terminal collection removes it from detachedScriptsOf.
+  const orphanEvents = makeTurnEvents('r-orphan', 'call-orphan')
+  const orphanTurn = workerTurn(orphanEvents, 'r-orphan')
+  assert.deepEqual([...detachedScriptsOf(orphanTurn)], ['call-orphan'])
+  assert.equal(workerJobOutcome(orphanTurn, orphanEvents, () => undefined)?.status, 'needs_verification')
+
+  const collectedEvents = makeTurnEvents('r-collected', 'call-col', [
+    { type: 'tool/call', data: { callId: 'w-col', name: 'wait_for_script', arguments: JSON.stringify({ toolCallId: 'call-col', action: 'wait' }) } },
+    { type: 'tool/result', data: { message: { toolCallId: 'w-col', toolName: 'wait_for_script', content: [{ type: 'text', text: 'done\n[Script completed · 0.1 s]' }] } } },
+  ])
+  assert.deepEqual([...detachedScriptsOf(workerTurn(collectedEvents, 'r-collected'))], [])
+
+  // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
+  for (const mode of ['fail', 'succeed', 'stop']) {
+    const ctx = new Context()
+    const db = openCoordinationDb({ path: ':memory:' })
+    t.after(async () => { await ctx.fiber.dispose(); db.close() })
+    const sid = `ws-bg-${mode}`
+    const callId = `call-${mode}`
+    const w = begin(db, `bg-${mode}`, sid)
+    db.workers.change(w, ['running'], { candidate: done, answerOnly: true })
+    const events = makeTurnEvents(w.runId, callId)
+    const gate = Promise.withResolvers()
+    const outcomes = new Map()
+    let manager
+    let stopped = false
+    const rt = runtime(ctx, db, {
+      onAdopted: index => { index() },
+      runningCodeModeScripts: id => manager.runningRuns(id),
+      stopCodeModeScripts: async id => manager.stopRunning(id, 'Worker stopped'),
+      codeModeScriptOutcome: (_id, cid) => outcomes.get(cid),
+      resolveAgent: async () => ({ status: 'idle', cancel() {}, whenIdle: async () => {} }),
+      stopSessionJobs: async () => {},
+      readSessionEvidence: async () => ({ status: 'ok', events }),
+    })
+    manager = new ScriptRunManager({
+      foregroundWaitMs: 50,
+      onRunSettled: ({ toolCallId, status, error, closingLine }) => {
+        outcomes.set(toolCallId, { status, error, closingLine })
+        rt.onWorkerScriptSettled(sid)
+      },
+    })
+    t.after(() => manager.disposeAll())
+
+    await manager.startRun({
+      sessionId: sid,
+      toolCallId: callId,
+      startInBackground: true,
+      executeFn: async ({ runSignal }) => {
+        await new Promise((resolve) => {
+          if (runSignal.aborted) { stopped = true; resolve(); return }
+          runSignal.addEventListener('abort', () => { stopped = true; resolve() }, { once: true })
+          gate.promise.then(resolve)
+        })
+        if (runSignal.aborted) return { status: 'cancelled' }
+        if (mode === 'fail') return { status: 'failed', error: new Error('script boom') }
+        return { status: 'completed' }
+      },
+    })
+
+    // Turn ends while script is STILL running -> Worker must stay running (not prematurely settled).
+    const session = { id: sid, snapshotEvents: () => events }
+    ctx.emit('session/event', session, events.at(-1))
+    await delay(30)
+    assert.equal(db.workers.get(w.id).status, 'running', `${mode}: Worker must stay running while background script runs`)
+    assert.equal(db.workers.get(w.id).report, undefined)
+
+    if (mode === 'stop') {
+      await rt.stopWorker(bot.id, w.id)
+      assert.equal(stopped, true, 'stopWorker must abort running Code Mode script')
+      assert.equal(manager.runningRuns(sid).length, 0)
+      assert.equal(db.workers.get(w.id).status, 'stopped')
+    } else {
+      gate.resolve()
+      await settle(() => db.workers.get(w.id).report !== undefined, 5000, `${mode}: Worker did not settle after background script finished`)
+      const finalRow = db.workers.get(w.id)
+      if (mode === 'fail') {
+        assert.equal(finalRow.status, 'failed', 'post-turn background script failure must fail the Worker')
+        assert.match(finalRow.report.summary, /background script failed/i)
+      } else {
+        assert.equal(finalRow.status, 'completed', 'post-turn background script completion settles cleanly')
+        assert.equal(finalRow.report.summary, 'Drafted.')
+      }
+    }
+  }
 })

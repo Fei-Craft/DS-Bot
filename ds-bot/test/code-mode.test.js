@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -996,6 +996,106 @@ test('code mode excludes browser_exec from program bindings and guides direct ca
   assert.equal(direct.results[0].result.isError, true)
   assert.match(content(direct), /unknown tool "browser_exec"[\s\S]*run_code|bound browser_\* tools/)
   assert.doesNotMatch(content(direct), /tools\.browser_exec/)
+})
+
+test('Worker Code Mode store persists across restarts for follow-ups and cleans up on worker-retired or orphan prune', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-worker-store-'))
+  const db = openCoordinationDb({ home })
+  const cleanups = []
+  try {
+    const { worker } = db.workers.accept({ botId: 'b1', title: 'Analyze', input: ['Analyze'], model: 'api/m' }, 'k-store')
+    const running = db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'ws-1' })
+
+    const storeFile = join(home, 'script-stores', `worker-${worker.id}.json`)
+    const orphanFile = join(home, 'script-stores', 'worker-orphaned-id.json')
+
+    const mountSession = async (label, { coordDb = db, includeWorkerOwner = true } = {}) => {
+      const ctx = new Context()
+      await mountAgentLoopTestDependencies(ctx)
+      await provideWorkingDirectoryFixture(ctx, { initial: home })
+      const session = await createTestSession(t, running.sessionId, { meta: { cwd: home } })
+      const agent = { id: running.sessionId, session }
+      const scope = createScope(ctx, agent)
+      cleanups.push(async () => {
+        await scope.dispose()
+        await ctx.fiber.dispose()
+      })
+      agent.ctx = scope.ctx
+      const releaseHooks = new Set()
+      const savedHooks = new Set()
+      const rt = {
+        ctx,
+        home,
+        state: { bots: { b1: { id: 'b1', sessionId: 'b1', model: 'api/m' } }, rooms: {} },
+        workerOwners: new Map(includeWorkerOwner ? [[running.sessionId, running]] : []),
+        chatOwners: new Map([['b1', 'b1']]),
+        groupOwners: new Map(),
+        taskOwners: new Map(),
+        pastOwners: new Map(),
+        existingCoordDb: () => coordDb,
+        hasLoaded: () => true,
+        readOnly: () => undefined,
+        isBotSession: id => id === running.sessionId || id === 'b1',
+        isRouterPrimarySession: id => id === 'b1',
+        selfOf: id => (id === running.sessionId || id === 'b1' ? 'b1' : undefined),
+        botOf: id => (id === 'b1' ? rt.state.bots.b1 : undefined),
+        hiddenToolsFor: () => new Set(),
+        connectorOffFor: () => [],
+        onSaved: fn => { savedHooks.add(fn); return () => savedHooks.delete(fn) },
+        onLoad: fn => { fn(); return () => {} },
+        onSessionReleased: fn => { releaseHooks.add(fn); return () => releaseHooks.delete(fn) },
+        releaseSession: (sid, meta) => Promise.all([...releaseHooks].map(fn => fn(sid, meta))),
+        triggerSave: () => { for (const fn of savedHooks) fn() },
+      }
+      await ctx.plugin({
+        name: 'test-worker-code-mode',
+        inject: codeMode.inject,
+        apply(child) {
+          installBotCodeMode(rt, { ctx: child, plugin: codeMode, defaultEnabled: true })
+        },
+      })
+      rt.scopeCodeMode(agent)
+      const execScript = (script, callId) => ctx.tools.execute({
+        calls: [program(script, callId)],
+        agent,
+        log: { turn: 1, step: 1 },
+        signal: new AbortController().signal,
+      })
+      return { ctx, agent, rt, execScript, label }
+    }
+
+    // 1. First session saves state via store('results', ...) -> persisted to worker-<id>.json on disk.
+    const first = await mountSession('before-restart')
+    const saved = await first.execScript("store('results', { total: 42, items: ['a', 'b'] }); return 'saved'", 'c-save')
+    assert.equal(saved.results[0].result.isError, false, content(saved))
+    assert.equal(existsSync(storeFile), true, 'Worker store must persist to disk under worker-<id>.json')
+
+    // Drop an orphaned worker store file alongside the live one (simulating a crash before retirement cleanup).
+    writeFileSync(orphanFile, JSON.stringify({ entries: {} }))
+
+    // When coordDb is not yet available, startup pruning must never blindly delete worker-*.json files.
+    const noDb = await mountSession('before-coord-db', { coordDb: null })
+    noDb.rt.triggerSave()
+    assert.equal(existsSync(storeFile), true, 'live Worker store must not be deleted while coordDb is unavailable')
+    assert.equal(existsSync(orphanFile), true, 'worker-*.json files must wait until coordDb is available before pruning')
+
+    // 2. Simulated restart (brand-new installBotCodeMode & sessionStores map with coordDb loaded):
+    //    startup prune keeps live Worker store, removes orphan, and follow-up loads saved state!
+    const restarted = await mountSession('after-restart')
+    assert.equal(existsSync(storeFile), true, 'live Worker store must survive startup pruning')
+    assert.equal(existsSync(orphanFile), false, 'orphaned Worker store must be pruned once coordDb is loaded')
+    const loaded = await restarted.execScript("return JSON.stringify(load('results'))", 'c-load')
+    assert.equal(loaded.results[0].result.isError, false, content(loaded))
+    assert.match(content(loaded), /\{"total":42,"items":\["a","b"\]\}/)
+
+    // 3. Retiring the Worker removes its durable store file cleanly.
+    await restarted.rt.releaseSession(running.sessionId, { reason: 'worker-retired' })
+    assert.equal(existsSync(storeFile), false, 'worker-retired release must delete worker-<id>.json')
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup()
+    db.close()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
 })
 
 test('store.js clears legacy per-Bot bot.codeMode overrides and roster.js enforces single default-on host policy', async (t) => {

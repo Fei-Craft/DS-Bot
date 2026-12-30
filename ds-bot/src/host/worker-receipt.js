@@ -80,26 +80,122 @@ export function workerTurn(events, runId) {
   return events.slice(at, end + 1)
 }
 
-// A successful shell tool result can be just a job handle. Its terminal
-// event may arrive after turn/end, or be absent after a crash.
-export function workerJobOutcome(turn, events) {
+function trailingScriptSnapshot(event) {
+  const blocks = event?.data?.message?.content ?? event?.data?.content
+  if (!Array.isArray(blocks)) return undefined
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    const lines = block.text.trimEnd().split('\n')
+    for (let j = lines.length - 1; j >= 0; j -= 1) {
+      const line = lines[j].trim()
+      if (!line) continue
+      if (!line.startsWith('{') || !line.endsWith('}')) return undefined
+      try {
+        const parsed = JSON.parse(line)
+        if (parsed && typeof parsed === 'object' && typeof parsed.toolCallId === 'string') return parsed
+      } catch {
+        return undefined
+      }
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function waitTargetCallId(rawArgs) {
+  if (rawArgs && typeof rawArgs === 'object') {
+    return typeof rawArgs.toolCallId === 'string' ? rawArgs.toolCallId : undefined
+  }
+  if (typeof rawArgs !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(rawArgs)
+    return typeof parsed?.toolCallId === 'string' ? parsed.toolCallId : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Detached Code Mode scripts (`run_code` returning `status: "running"`) that were
+// not collected to a terminal outcome by `wait_for_script` before `turn/end`.
+export function detachedScriptsOf(turn) {
+  const callNames = new Map()
+  const waitTargets = new Map()
+  const detached = new Set()
+  for (const event of turn) {
+    if (replaced(event)) continue
+    if (event.type === 'tool/call') {
+      const id = event.data?.callId
+      const name = event.data?.name
+      if (id && name) callNames.set(id, name)
+      if (id && name === 'wait_for_script') {
+        const target = waitTargetCallId(event.data?.arguments)
+        if (target) waitTargets.set(id, target)
+      }
+      continue
+    }
+    if (event.type !== 'tool/result') continue
+    const id = callIdOf(event)
+    const name = callNames.get(id) ?? event.data?.message?.toolName ?? event.data?.name ?? event.data?.toolName
+    if (name === 'run_code') {
+      const snap = trailingScriptSnapshot(event)
+      if (snap?.status === 'running') detached.add(snap.toolCallId)
+    } else if (name === 'wait_for_script') {
+      const snap = trailingScriptSnapshot(event)
+      if (snap?.status === 'running') continue
+      const target = waitTargets.get(id)
+      const collected = succeeded(event) || event.data?.error?.code === 'CODE_RUN_FAILED'
+      if (!target || !collected) continue
+      if (detached.has(target)) {
+        detached.delete(target)
+      } else {
+        const matches = [...detached].filter(entry => entry.startsWith(target))
+        if (matches.length === 1) detached.delete(matches[0])
+      }
+    }
+  }
+  return detached
+}
+
+// A successful shell tool result or detached Code Mode script can be just a job
+// handle. Its terminal event may arrive after turn/end, or be absent after a crash.
+export function workerJobOutcome(turn, events, scriptOutcome) {
   const pending = new Set()
   for (const event of turn) {
     if (event.type === 'job/registered' && event.data?.jobId) pending.add(event.data.jobId)
   }
-  if (!pending.size) return
-  let failed = 0
-  let uncertain = false
+  const detachedScripts = detachedScriptsOf(turn)
+  if (!pending.size && !detachedScripts.size) return
+  let failedJobs = 0
+  let uncertainJobs = false
   // The launch result only proves acceptance. A job can finish while the
   // model is still composing its answer, as well as after turn/end.
   for (let i = events.lastIndexOf(turn[0]) + 1; i < events.length && pending.size; i++) {
     const { type, data } = events[i]
     if (type !== 'job/settled' || !pending.delete(data?.jobId)) continue
-    if (data.producerReported === false || data.cause === 'teardown') uncertain = true
-    else if (data.status !== 'completed' || (Number.isInteger(data.exitCode) && data.exitCode !== 0)) failed++
+    if (data.producerReported === false || data.cause === 'teardown') uncertainJobs = true
+    else if (data.status !== 'completed' || (Number.isInteger(data.exitCode) && data.exitCode !== 0)) failedJobs++
   }
-  if (pending.size || uncertain) return { status: 'needs_verification', summary: 'Background command outcome unavailable. Check existing effects before continuing.' }
-  if (failed) return { status: 'failed', errors: failed, summary: 'A background command failed or was interrupted.' }
+  let failedScripts = 0
+  let uncertainScripts = false
+  for (const toolCallId of detachedScripts) {
+    const outcome = scriptOutcome?.(toolCallId)
+    if (!outcome || typeof outcome.status !== 'string') uncertainScripts = true
+    else if (outcome.status !== 'completed') failedScripts++
+  }
+  if (pending.size || uncertainJobs || uncertainScripts) {
+    const summary = !pending.size && !uncertainJobs
+      ? 'Background script outcome unavailable. Check existing effects before continuing.'
+      : 'Background command outcome unavailable. Check existing effects before continuing.'
+    return { status: 'needs_verification', summary }
+  }
+  const failed = failedJobs + failedScripts
+  if (failed) {
+    const summary = failedScripts > 0 && failedJobs === 0
+      ? 'A background script failed or was interrupted.'
+      : 'A background command failed or was interrupted.'
+    return { status: 'failed', errors: failed, summary }
+  }
 }
 
 // A CLI says what it is about to do in the same message as its conclusion, which follows its last step.

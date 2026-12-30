@@ -129,6 +129,7 @@ export class ScriptRunManager {
     maxCompletedRuns = DEFAULT_MAX_COMPLETED_RUNS,
     onBackgroundComplete,
     onNotify,
+    onRunSettled,
   } = {}) {
     this.foregroundWaitMs = Math.max(0, Math.floor(foregroundWaitMs))
     this.maxCompletedRuns = Number.isFinite(maxCompletedRuns) && maxCompletedRuns >= 0
@@ -136,6 +137,7 @@ export class ScriptRunManager {
       : DEFAULT_MAX_COMPLETED_RUNS
     this.onBackgroundComplete = onBackgroundComplete
     this.onNotify = onNotify
+    this.onRunSettled = onRunSettled
     this.runs = new Map()
     this.disposed = false
   }
@@ -254,6 +256,19 @@ export class ScriptRunManager {
 
     run.ledger?.close?.()
     run.resolveDone()
+    if (typeof this.onRunSettled === 'function') {
+      try {
+        this.onRunSettled({
+          sessionId: run.sessionId,
+          toolCallId: run.toolCallId,
+          status: run.status,
+          ...(run.error !== undefined ? { error: run.error } : {}),
+          closingLine: run.closingLine,
+        })
+      } catch {
+        // Isolate settlement observer errors from run finalization.
+      }
+    }
   }
 
   async startRun({
@@ -520,6 +535,36 @@ export class ScriptRunManager {
       }
     }
     return false
+  }
+
+  runningRuns(sessionId) {
+    const running = []
+    for (const run of this.runs.values()) {
+      if ((sessionId === undefined || run.sessionId === sessionId) && run.status === 'running') {
+        running.push({
+          sessionId: run.sessionId,
+          toolCallId: run.toolCallId,
+          status: run.status,
+          startedAt: run.startedAt,
+        })
+      }
+    }
+    return running
+  }
+
+  async stopRunning(sessionId, reason = 'Script cancelled') {
+    const targets = []
+    for (const run of this.runs.values()) {
+      if ((sessionId === undefined || run.sessionId === sessionId) && run.status === 'running') {
+        run.killRequested = true
+        run.notifiedBackgroundComplete = true
+        run.controller.abort(new Error(reason))
+        targets.push(run)
+      }
+    }
+    if (targets.length === 0) return false
+    await Promise.all(targets.map(run => this.#awaitCancelled(run)))
+    return true
   }
 
   listRuns(sessionId) {

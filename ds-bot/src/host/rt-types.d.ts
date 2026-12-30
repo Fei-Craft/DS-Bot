@@ -426,6 +426,8 @@ export interface HostRuntime {
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeScriptOutcome: any
   /** @owner src/host/bot-tasks.js */
   collectReissuedSourceIds: any
   /** @owner src/host/handoffs.js */
@@ -1368,6 +1370,8 @@ export interface HostRuntime {
   onStoreSync: any
   /** @owner src/host/bot-tasks.js */
   onTaskEvent: any
+  /** @owner src/host/worker-sessions.js */
+  onWorkerScriptSettled: any
   /** @owner src/host/dsh-adapter.js */
   onWorkSettled: any
   /** @owner src/host/handoffs.js */
@@ -1814,6 +1818,8 @@ export interface HostRuntime {
   rotateCoordRetryDelivery: any
   /** @owner src/host/models.js */
   routeRefused: any
+  /** @owner src/host/bot-code-mode.js */
+  runningCodeModeScripts: any
   /** @owner src/host/steer.js */
   runningJobs: any
   /** @owner src/host/extra-folders.js */
@@ -2004,6 +2010,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/bot-code-mode.js */
+  stopCodeModeScripts: any
   /** @owner src/host/turns.js */
   stopDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */

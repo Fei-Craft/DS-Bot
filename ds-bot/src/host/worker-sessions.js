@@ -254,25 +254,32 @@ export function install(rt) {
     return turn > 0 ? turn : null
   }
 
-  // Keep both the execution slot and Stop control while DSH owns live jobs.
-  // job/settled wakes this path promptly. The timer covers missed events and
-  // temporary registry outages; it never starts a turn or polls a model.
+  // Keep both the execution slot and Stop control while DSH owns live jobs
+  // or Code Mode still runs detached background scripts.
+  // job/settled and onWorkerScriptSettled wake this path promptly. The timer covers
+  // missed events and temporary registry outages; it never starts a turn or polls a model.
   function jobState(w, fallback) {
-    if (!w.sessionId || !rt.runningJobs || !ownerActive(w)) return
+    if (!w.sessionId || (!rt.runningJobs && !rt.runningCodeModeScripts) || !ownerActive(w)) return
     let jobs
-    try { jobs = rt.runningJobs(w.sessionId) } catch { /* registry unavailable */ }
+    if (rt.runningJobs) {
+      try { jobs = rt.runningJobs(w.sessionId) } catch { /* registry unavailable */ }
+    } else {
+      jobs = []
+    }
+    let scripts
+    try { scripts = rt.runningCodeModeScripts?.(w.sessionId) ?? [] } catch { scripts = [] }
     const check = jobChecks.get(w.runId) ?? {}
     // Count consecutive polling intervals, not bursts of Session events.
     // Live jobs have no deadline; an unreadable registry cannot prove success.
     if (jobs !== undefined) check.misses = 0
-    if (jobs?.length === 0) return
+    if (jobs?.length === 0 && scripts.length === 0) return
     // Only a stop that already waited for Agent idle can settle on a job
     // event. Earlier events may arrive while cancellation is still in flight.
     if (w.status === 'stopping') check.stopReport = fallback
     if (check.timer) return 'waiting'
     if (jobs === undefined) {
       check.misses = (check.misses ?? 0) + 1
-      if (check.misses >= 3) return 'unavailable'
+      if (check.misses >= 3 && scripts.length === 0) return 'unavailable'
     }
     const timer = setTimeout(async () => {
       check.timer = undefined
@@ -285,6 +292,7 @@ export function install(rt) {
         if (live.status === 'stopping') {
           if (!check.stopReport) return
           await rt.stopSessionJobs?.(live.sessionId)
+          await rt.stopCodeModeScripts?.(live.sessionId)
           finish(live, check.stopReport)
           return
         }
@@ -355,7 +363,8 @@ export function install(rt) {
     if (!turn) return false
     const state = jobState(w, unknown)
     if (state === 'waiting') return true
-    let job = state === 'unavailable' ? unknown : workerJobOutcome(turn, events)
+    const scriptOutcome = toolCallId => rt.codeModeScriptOutcome?.(w.sessionId, toolCallId)
+    let job = state === 'unavailable' ? unknown : workerJobOutcome(turn, events, scriptOutcome)
     if (!state && job?.status === 'needs_verification') {
       // The last job can settle between the initial snapshot and the registry
       // read. Re-read the same run once; never infer success from an empty list.
@@ -365,7 +374,7 @@ export function install(rt) {
         const latest = fresh && workerTurn(fresh, w.runId)
         if (latest) {
           turn = latest
-          job = workerJobOutcome(turn, fresh)
+          job = workerJobOutcome(turn, fresh, scriptOutcome)
         }
       } catch (error) {
         rt.warn('ds-bot: Worker outcome still unverified: %s', error.message)
@@ -597,6 +606,7 @@ export function install(rt) {
           rt.cancelApprovals?.(sid)
           ctx.get('agents')?.get(sid)?.cancel?.({ kind: 'user' })
           await rt.stopSessionJobs?.(sid)
+          await rt.stopCodeModeScripts?.(sid)
           if (!writable()) return
           await rt.closeLocalAgentSession?.(sid, 'Worker retired')
           if (!writable()) return
@@ -737,7 +747,8 @@ export function install(rt) {
           agent = await rt.resolveAgent(w.sessionId)
           agent.cancel({ kind: 'user' })
         } finally {
-          await rt.stopSessionJobs(w.sessionId)
+          await rt.stopSessionJobs?.(w.sessionId)
+          await rt.stopCodeModeScripts?.(w.sessionId)
         }
         await agent.whenIdle?.()
       }
@@ -932,8 +943,33 @@ export function install(rt) {
     const w = workerOf(sessionId)
     if (w?.status === 'running') live.local(w, doing, keepWaiting, step && redact(w, step))
   }
+  function onWorkerScriptSettled(sessionId) {
+    const w = workerOf(sessionId)
+    if (!w || !jobChecks.has(w.runId) || !['running', 'stopping'].includes(w.status)) return
+    const run = w.runId
+    queueMicrotask(async () => {
+      const live = workerOf(sessionId)
+      if (live?.runId !== run) return
+      try {
+        if (live.status === 'running') {
+          const session = ctx.get?.('agents')?.get?.(sessionId)?.session
+          let events
+          if (session && typeof session.snapshotEvents === 'function') {
+            try { events = session.snapshotEvents() } catch { /* fall back to evidence reader */ }
+          }
+          if (!events) events = (await rt.readSessionEvidence?.(sessionId).catch(() => undefined))?.events
+          if (events) await checkTurn(live, events, session)
+        } else if (live.status === 'stopping') {
+          const report = jobChecks.get(run)?.stopReport
+          if (report) finish(live, report)
+        }
+      } catch (error) {
+        rt.warn('ds-bot: worker script settlement failed: %s', error.message)
+      }
+    })
+  }
   Object.assign(rt, {
-    workerWorkView, noteWorkerActivity,
+    workerWorkView, noteWorkerActivity, onWorkerScriptSettled,
     redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
     isRouterBot, isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
