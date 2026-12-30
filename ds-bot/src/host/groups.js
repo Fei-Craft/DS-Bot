@@ -11262,14 +11262,11 @@ export function install(rt) {
         // whose own retirement threw must not stay discoverable — `runningRound` does not
         // filter closed rounds, so a leftover entry keeps the room parked (#3778).
         const leftover = rt.roomProgress.get(key)
-        if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
+        const ownsProgress = leftover !== undefined && (leftover === holder || leftover === holder.round)
+        if (ownsProgress) {
           rt.roomProgress.delete(key)
           rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
-          // Stop can mark reports while the opening still makes the room busy.
-          if (controller.signal.aborted && !disposed) {
-            void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
-          }
         }
         if (!recoveredFinalized) {
           if (queuedRecoveredSeqs.length > 0) untrackRecoveredDispatches(room.id, queuedRecoveredSeqs)
@@ -11329,6 +11326,11 @@ export function install(rt) {
             }
             clearPendingRoomLedgerRetry(room.id)
           }
+        }
+        // A stale Bot relay makes the room look busy until partitionStoppedLater retires it.
+        // If a new round took over, its cleanup will settle the reports.
+        if (ownsProgress && controller.signal.aborted && !disposed) {
+          void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()

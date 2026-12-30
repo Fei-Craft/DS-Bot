@@ -6400,7 +6400,7 @@ for (const bot of [false, true]) test(`#3612 R8: Stop at a ${bot ? 'Bot' : 'user
   assert.equal(host.agentOf('gc').calls.length, 0)
 })
 
-for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'finalizing'} cleanup retires a late pre-stop relay`, async t => {
+async function checkLateRelay(t, { opening, withReport = false }) {
   const { host, caller, relay, origin } = await queueCrossGroupChild(t)
   const hold = Promise.withResolvers()
   const finalizing = Promise.withResolvers()
@@ -6427,6 +6427,11 @@ for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'fi
       // Split the stale relay behind a fresh, isolated image in the follow-up round.
       rt.roomInbox.set('r1', [{ text: 'Next', images: [openingImage], stopGen: rt.roomStopGenOf('r1') }])
       rt.imagesForGroup = async () => {
+        if (withReport) {
+          // A discarded post leaves a stopped report waiting for the opening to retire.
+          rt.openRoomReportCall(rt.roomOf('r1'), { id: 'pending', botId: 'a', name: 'Chief', status: 'queued' })
+          rt.roomRelayDiscarded({ roomId: 'r1', reportId: 'pending', exchangeId: 'discarded' })
+        }
         rt.stopRoomRound('r1')
         return undefined
       }
@@ -6443,6 +6448,11 @@ for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'fi
     assert.equal(rt.coordDb.getWork(`room-report:${relay.source.reportId}`).status, 'stopped')
     await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
     assert.equal(host.agentOf('gc').calls.length, 0)
+    if (withReport) {
+      await settle(() => host.agentOf('a').calls.length === 1, 5000, 'stopped report delivered without another round')
+      assert.match(text(host.agentOf('a').calls[0]), /stopped before your post started/)
+      assert.deepEqual(activeRoomReports('r1'), [])
+    }
     await rt.ledger.written('pair-a-b')
   } finally {
     hold.resolve()
@@ -6451,7 +6461,11 @@ for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'fi
     rt.stopRoomRound('r1')
     await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
   }
-})
+}
+
+for (const opening of [false, true]) test(`#3612 R8: ${opening ? 'opening' : 'finalizing'} cleanup retires a late pre-stop relay`, t => checkLateRelay(t, { opening }))
+
+test('#3612 R9: a stopped opening delivers its report after retiring a late relay', t => checkLateRelay(t, { opening: true, withReport: true }))
 
 test('#3612 R4: a cancelled Bot image in the opening queue never becomes a live history line', async t => {
   const host = await start(t)
