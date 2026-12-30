@@ -1745,11 +1745,15 @@ export function install(rt) {
   }
 
   // A deleted Bot's memory moves to the archive, whole.
-  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride } = {}) {
+  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride, reviewSessions } = {}) {
     const bot = rt.botOf(botId)
     const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId), ...extraSessions].filter(Boolean)
     for (const sessionId of sessions) renewMemory(sessionId)
-    forgetBotReview?.(sessions)
+    // A deleted Bot retires every review key that wrote its memory. A clear only retires
+    // the chat parts it actually removed: its fresh part, live task sessions and group
+    // member sessions keep writing the memory that follows them, so their keys must stay.
+    const retiring = reviewSessions === undefined ? sessions : reviewSessions
+    forgetBotReview?.([...new Set(retiring.filter(id => typeof id === 'string' && id !== ''))])
     forgetTidyScope?.(scopeKey(ownScope(botId)))
     const dir = dirOf(ownScope(botId))
     // The caller may pin the privacy state it saw at entry: a Bot flipped public while

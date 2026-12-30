@@ -685,3 +685,108 @@ test('compaction that starts while the clear save is queued aborts it before com
   assert.deepEqual(archived, [created[0].sessionId])
   assert.equal(rt.chatOf('b1'), 'dm-2')
 })
+
+const priorOrphanSwitching = { 'dm-1': { botId: 'b1', archiveOnly: true, since: 1, attempts: 1, freshId: 'orphan-1' } }
+
+test('a failed schedule move keeps the prior orphan freshId on the clear record until heldBack retires it', async (t) => {
+  const h = openClearingHost(t, { team: baseTeam({ switching: priorOrphanSwitching }) })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = async (from, to, opts) => {
+    if (from === 'dm-1') throw new Error('schedule db locked')
+    return origMove(from, to, opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const entry = rt.state.switching['dm-1']
+  assert.equal(entry?.archiveOnly, true)
+  assert.equal(entry?.freshId, 'orphan-1', 'the prior orphan freshId survives the overwrite')
+  const disk = readJson(join(home, 'state.json'))
+  assert.equal(disk.switching['dm-1']?.freshId, 'orphan-1', 'the persisted record keeps the orphan freshId')
+  assert.equal(disk.switching['dm-1']?.archiveOnly, true)
+  assert.equal(archived.includes('orphan-1'), false)
+
+  rt.moveSchedules = origMove
+  await rt.heldBack()
+  assert.ok(archived.includes('dm-1'), 'heldBack archives the cleared part')
+  assert.ok(archived.includes('orphan-1'), 'heldBack retires the orphan fresh part too')
+  assert.deepEqual(rt.state.switching, {})
+})
+
+test('a schedule service still attaching keeps the prior orphan freshId and heldBack retires it later', async (t) => {
+  const h = openClearingHost(t, { team: baseTeam({ switching: priorOrphanSwitching }) })
+  const { rt, archived } = h
+  await rt.load()
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = (from, to, opts) => {
+    if (from === 'dm-1') return Promise.reject(Object.assign(new Error('schedule service is still attaching'), { code: 'schedule/pending' }))
+    return origMove(from, to, opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const pending = rt.state.switching['dm-1']
+  assert.equal(pending?.archiveOnly, true)
+  assert.equal(pending?.freshId, 'orphan-1')
+  assert.equal(pending?.attempts, undefined, 'waiting for the schedule service consumes no retry attempts')
+  assert.equal(archived.includes('dm-1'), false)
+  assert.equal(archived.includes('orphan-1'), false)
+
+  rt.moveSchedules = origMove
+  await rt.heldBack()
+  assert.ok(archived.includes('dm-1'))
+  assert.ok(archived.includes('orphan-1'))
+  assert.deepEqual(rt.state.switching, {})
+})
+
+test('an orphan fresh part that still fails to archive waits as orphanOnly on the cleared part record', async (t) => {
+  const h = openClearingHost(t, { team: baseTeam({ switching: priorOrphanSwitching }) })
+  const { rt, archived } = h
+  await rt.load()
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = async (from, to, opts) => {
+    if (from === 'dm-1') throw new Error('schedule db locked')
+    return origMove(from, to, opts)
+  }
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failOrphan = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failOrphan && id === 'orphan-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  rt.moveSchedules = origMove
+  await rt.heldBack()
+  assert.ok(archived.includes('dm-1'), 'the cleared part itself is archived')
+  assert.equal(archived.includes('orphan-1'), false)
+  const entry = rt.state.switching['dm-1']
+  assert.equal(entry?.orphanOnly, true)
+  assert.equal(entry?.archiveOnly, undefined, 'only the orphan remains to archive')
+  assert.equal(entry?.freshId, 'orphan-1')
+
+  failOrphan = false
+  await rt.heldBack()
+  assert.ok(archived.includes('orphan-1'), 'heldBack retries the orphan fresh part')
+  assert.deepEqual(rt.state.switching, {})
+})
+
+test('a prior freshId that became the new chat is never archived by the clear cleanup', async (t) => {
+  const h = openClearingHost(t, {
+    team: baseTeam({ switching: priorOrphanSwitching }),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'orphan-1': [] },
+  })
+  const { rt, archived } = h
+  await rt.load()
+  const origCreate = h.ctx.sessionController.create
+  h.ctx.sessionController.create = async (request) => {
+    const made = await origCreate(request)
+    return { ...made, sessionId: 'orphan-1' }
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.sessionId, 'orphan-1')
+  assert.equal(rt.chatOf('b1'), 'orphan-1')
+  assert.ok(archived.includes('dm-1'), 'the old part is still archived')
+  assert.equal(archived.includes('orphan-1'), false, 'the live new chat is held by the team and must not be archived')
+  assert.deepEqual(rt.state.switching, {}, 'the merged record is cleaned')
+})

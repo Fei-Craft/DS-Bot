@@ -5329,11 +5329,28 @@ export function install(rt) {
               : await rt.moveSchedules?.(sessionId, cleanupTarget, { stopActivity: true, resolveTarget: () => threadTargetOf(sessionId, owner) })
             try {
               await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
-              await finishSchedules?.().catch(error => rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error))
             } catch (archiveError) {
               if (!isSessionArchiveTerminal(sessionId, archiveError)) throw archiveError
-              await finishSchedules?.().catch(error => rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error))
             }
+            // The record may carry an unowned freshId left by an earlier failed switch
+            // that the clear preserved. Retire it with the old part, or keep only the
+            // orphan in the record so the next heldBack retry archives it.
+            if (typeof owner.freshId === 'string' && owner.freshId !== '' && owner.freshId !== sessionId) {
+              const orphanPending = await retireOrphanFresh(sessionId, owner)
+              if (orphanPending) {
+                state.switching[sessionId] = {
+                  botId: owner.botId,
+                  ...(owner.roomId !== undefined ? { roomId: owner.roomId } : {}),
+                  orphanOnly: true,
+                  freshId: owner.freshId,
+                  since: Date.now(),
+                }
+                scheduleHeldBackRetry()
+                await rt.save().catch(() => {})
+                continue
+              }
+            }
+            await finishSchedules?.().catch(error => rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error))
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
             switchFailures.delete(sessionId)
@@ -12225,7 +12242,11 @@ export function install(rt) {
         bot.retiredChatSessions = [...new Set([...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : []), ...oldSids])]
         if (clearMemory === true) bot.memoryClearGeneration = (bot.memoryClearGeneration ?? 0) + 1
         for (const sid of oldSids) {
-          state.switching[sid] = { botId: bot.id, archiveOnly: true, since }
+          // A prior failed switch may have left an unowned fresh part on this record.
+          // It must survive the overwrite so a later heldBack retry can still retire it.
+          const prior = priorSwitching.get(sid)
+          const priorFreshId = typeof prior?.freshId === 'string' && prior.freshId !== '' && prior.freshId !== sid ? prior.freshId : undefined
+          state.switching[sid] = { botId: bot.id, archiveOnly: true, since, ...(priorFreshId !== undefined ? { freshId: priorFreshId } : {}) }
           for (const key of ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
             if (state[key] != null) delete state[key][sid]
           }
@@ -12325,14 +12346,13 @@ export function install(rt) {
         }
       }
       const cleanupFailed = (label, error) => rt.warn('ds-bot: clearing chat history of %s: %s failed: %s', bot.name, label, error)
-      // The review state of every session that writes this Bot's own memory goes
-      // before the memory itself moves: an in-flight review must be dead and its
-      // cursor gone before the wipe, or it writes cleared-chat findings into the
-      // fresh memory afterwards. Task sessions write the same memory but are not
-      // part of the cleared chat, so they only join when the memory is cleared too.
-      const forgetSids = clearMemory === true
-        ? [...new Set([...oldSids, ...(bot.tasks ?? []).map(task => task?.sessionId)].filter(id => typeof id === 'string' && id !== ''))]
-        : oldSids
+      // The review state of the cleared parts goes before the memory itself moves:
+      // an in-flight review must be dead and its cursor gone before the wipe, or it
+      // writes cleared-chat findings into the fresh memory afterwards. Live task and
+      // group sessions are not part of the cleared chat and keep their review keys;
+      // a memory clear fences their in-flight reviews through `memoryClearGeneration`
+      // while their cursors stay, so they resume reviewing new lines afterwards.
+      const forgetSids = oldSids
       try { rt.forgetBotReview?.(forgetSids) } catch (error) { cleanupFailed('memory review', error) }
       let memoryCleared = false
       if (clearMemory === true) {
@@ -12372,7 +12392,7 @@ export function install(rt) {
           : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
         if (!guardFailed) {
           try {
-            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids, private: archivePrivate })
+            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids, private: archivePrivate, reviewSessions: oldSids })
             moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
             if (moved && archivePrivate) {
               const owner = archiveOwner()
