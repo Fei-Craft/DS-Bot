@@ -1738,6 +1738,72 @@ test('dsh-client-bridge exportInspectTokens merges builtins, registered and over
   bridge.dispose()
 })
 
+test('register validates the tokens it freezes when a getter returns different values on each read', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  let tokenReads = 0
+  const disposeTheme = bridge.service.register({
+    id: 'getter-tokens',
+    colorScheme: 'dark',
+    get tokens() {
+      tokenReads += 1
+      return tokenReads === 1
+        ? { '--dsw-alias-bg-base': '#000' }
+        : { display: 'block', 'bad token': 42 }
+    },
+  })
+  assert.equal(tokenReads, 1, 'the theme definition is snapshotted once')
+  const theme = bridge.service.getTheme().themes.find((entry) => entry.id === 'getter-tokens')
+  assert.deepEqual({ ...theme.tokens }, { '--dsw-alias-bg-base': '#000' }, 'the frozen tokens are the validated ones')
+  disposeTheme()
+
+  // A getter that starts with a valid value and then returns an invalid one must
+  // not let the unvalidated map slip into the registered theme.
+  let sneakyReads = 0
+  assert.doesNotThrow(() => bridge.service.register({
+    id: 'getter-tokens-valid',
+    colorScheme: 'light',
+    get tokens() {
+      sneakyReads += 1
+      return sneakyReads === 1 ? { '--dsw-alias-bg-base': '#fff' } : { display: 'block' }
+    },
+  }))
+  const validTheme = bridge.service.getTheme().themes.find((entry) => entry.id === 'getter-tokens-valid')
+  assert.deepEqual({ ...validTheme.tokens }, { '--dsw-alias-bg-base': '#fff' })
+
+  // Validation still rejects invalid tokens on first read.
+  assert.throws(
+    () => bridge.service.register({ id: 'bad-tokens', colorScheme: 'dark', tokens: { display: 'block' } }),
+    /must be --dsw-\* custom properties/,
+  )
+  assert.throws(
+    () => bridge.service.register({ id: 'bad-token-value', colorScheme: 'dark', tokens: { '--dsw-alias-bg-base': 42 } }),
+    /must be a string/,
+  )
+  bridge.dispose()
+})
+
+test('register snapshots the theme id once so a getter cannot register a different reserved id', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  let idReads = 0
+  const disposeTheme = bridge.service.register({
+    get id() {
+      idReads += 1
+      return idReads === 1 ? 'getter-id' : 'system'
+    },
+    colorScheme: 'light',
+    tokens: {},
+  })
+  assert.equal(idReads, 1, 'the definition is snapshotted once')
+  const ids = bridge.service.getTheme().themes.map((theme) => theme.id)
+  assert.ok(ids.includes('getter-id'), 'the validated id is the one registered')
+  assert.ok(!ids.includes('system'), 'the getter cannot swap in the reserved id')
+  disposeTheme()
+  assert.throws(() => bridge.service.register({ id: 'system', colorScheme: 'light', tokens: {} }), /not a registrable theme id/)
+  bridge.dispose()
+})
+
 test('dsh-client-bridge register validates theme icons', () => {
   const { mod } = loadBundleModule()
   const bridge = mod.createThemeBridge(null, { iconSymbols: { 'my-symbol': { path: 'M0 0h16v16H0z' } } })
@@ -3966,6 +4032,136 @@ test('a normal hot reload of the same dsh-client does not forget its owner and s
   assert.equal(factoryRuns, 3)
   mod.resetExternalUiPluginsForTest()
   bridge.dispose()
+})
+
+test('a hot reload to a new bundle URL resolves a sibling require.async to the new bundle, never the retired URL', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const loads = []
+  let blocked = false
+  let releaseV2 = null
+  let beta = null
+  const scriptLoader = async (url) => {
+    loads.push(url)
+    if (url === '/api/alpha/client.js') {
+      sandbox.__ModuleLoader__.load({ id: 'alpha-helper', factory: () => ({ helper: 'v1' }) })
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { require('alpha-helper'); return { apply() {} } } })
+    } else if (url === '/api/alpha/client.v2.js') {
+      sandbox.__ModuleLoader__.load({ id: 'alpha-helper', factory: () => ({ helper: 'v2' }) })
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { require('alpha-helper'); return { apply() {} } } })
+    } else if (url === '/api/beta/client.js') {
+      sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadShared: () => require.async('alpha-helper') }; return { apply() {} } } })
+    }
+  }
+  const loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  // The production module namespace exposes exactly these owner functions; also
+  // hold the next generation's load before it reaches the bridge, so the
+  // require.async below lands in the gap between dispose and the new load.
+  const namespace = Object.freeze({
+    loadDshClientPlugin: async (desc, options) => {
+      if (String(options?.url).includes('client.v2.js') && !blocked) {
+        blocked = true
+        await new Promise((resolve) => { releaseV2 = resolve })
+      }
+      return loader.loadDshClientPlugin(desc, options)
+    },
+    invalidateDshClientPlugin: (owner) => loader.invalidateDshClientPlugin(owner),
+    forgetDshClientPlugin: (owner) => loader.forgetDshClientPlugin(owner),
+    setDshClientBundleUrl: (owner, url) => loader.setDshClientBundleUrl(owner, url),
+  })
+  const alpha = {
+    id: 'dsh:alpha', name: 'Alpha', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'alpha', url: '/api/alpha/client.js', pages: [], inject: [],
+  }
+  const betaDescriptor = {
+    id: 'dsh:beta', name: 'Beta', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'beta', url: '/api/beta/client.js', pages: [], inject: [],
+  }
+  let plugins = [alpha, betaDescriptor]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'expected state not reached')
+  }
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: namespace })
+  await settle(() => runtime.getSnapshot().find(p => p.id === 'dsh:alpha')?.status === 'active'
+    && runtime.getSnapshot().find(p => p.id === 'dsh:beta')?.status === 'active' && beta)
+  assert.deepEqual(loads, ['/api/alpha/client.js', '/api/beta/client.js'])
+  const v1Loads = () => loads.filter(url => url === '/api/alpha/client.js').length
+
+  // Manifest replaces the bundle URL: the hot reload's next load is held before
+  // it starts, so alpha's new generation has not written its URL yet.
+  plugins = [{ ...alpha, url: '/api/alpha/client.v2.js' }, betaDescriptor]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: namespace })
+  await settle(() => blocked)
+  assert.ok(!loads.includes('/api/alpha/client.v2.js'), 'the new bundle load has not started yet')
+
+  // Another owner's require.async in that gap must repaint the sibling from the
+  // new bundle URL, not the retired v1 bundle the sibling registrar used to name.
+  const helper = await beta.loadShared()
+  assert.equal(helper.helper, 'v2')
+  assert.equal(v1Loads(), 1, 'the retired bundle URL was not requested again')
+  assert.ok(loads.includes('/api/alpha/client.v2.js'))
+
+  releaseV2()
+  await settle(() => runtime.getSnapshot().find(p => p.id === 'dsh:alpha')?.status === 'active')
+  mod.resetExternalUiPluginsForTest()
+  loader.dispose()
+})
+
+test('ui-plugin-loader cleans owners through the same owner API the production module namespace exports', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const loads = []
+  let beta = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      loads.push(url)
+      if (url === '/api/ns-alpha/client.js') {
+        sandbox.__ModuleLoader__.load({ id: 'ns-helper', factory: () => ({ helper: true }) })
+        sandbox.__ModuleLoader__.load({ id: 'ns-alpha', factory: (require) => { require('ns-helper'); return { apply() {} } } })
+      } else if (url === '/api/ns-beta/client.js') {
+        sandbox.__ModuleLoader__.load({ id: 'ns-beta', factory: (require) => { beta = { loadShared: () => require.async('ns-helper') }; return { apply() {} } } })
+      }
+    },
+  })
+  // Only the module-namespace names: no instance-level invalidate()/forgetOwner().
+  const namespace = Object.freeze({
+    loadDshClientPlugin: (desc, options) => loader.loadDshClientPlugin(desc, options),
+    invalidateDshClientPlugin: (owner) => loader.invalidateDshClientPlugin(owner),
+    forgetDshClientPlugin: (owner) => loader.forgetDshClientPlugin(owner),
+    setDshClientBundleUrl: (owner, url) => loader.setDshClientBundleUrl(owner, url),
+  })
+  const alpha = {
+    id: 'dsh:ns-alpha', name: 'NS Alpha', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'ns-alpha', url: '/api/ns-alpha/client.js', pages: [], inject: [],
+  }
+  const betaDescriptor = {
+    id: 'dsh:ns-beta', name: 'NS Beta', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'ns-beta', url: '/api/ns-beta/client.js', pages: [], inject: [],
+  }
+  let plugins = [alpha, betaDescriptor]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'expected state not reached')
+  }
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: namespace })
+  await settle(() => runtime.getSnapshot().find(p => p.id === 'dsh:ns-beta')?.status === 'active' && beta)
+
+  // Removal must reach the bridge's forget function through the namespace shape:
+  // the removed owner's sibling registrar is dropped so require.async rejects
+  // instead of replaying the removed bundle URL.
+  plugins = [betaDescriptor]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: namespace })
+  const alphaLoads = loads.filter(url => url === '/api/ns-alpha/client.js').length
+  await assert.rejects(beta.loadShared(), /ns-helper/)
+  assert.equal(loads.filter(url => url === '/api/ns-alpha/client.js').length, alphaLoads, 'the removed bundle URL was not requested again')
+  mod.resetExternalUiPluginsForTest()
+  loader.dispose()
 })
 
 test('createDshClientLoader.dispose detaches its global loader listener', () => {

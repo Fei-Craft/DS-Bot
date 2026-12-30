@@ -123,6 +123,12 @@ export function createAppearanceHost(doc = typeof document !== 'undefined' ? doc
   }
 }
 
+// Whether a host has actually been created for this document (and so attached its
+// own media listener): mode.js keeps its baseline painter until this turns true.
+export function hasAppearanceHost(doc = null) {
+  return Boolean(doc && hosts.has(doc))
+}
+
 export function appearanceHostFor(doc = null) {
   if (!doc) return createAppearanceHost(null)
   let host = hosts.get(doc)
@@ -133,4 +139,4 @@ export function appearanceHostFor(doc = null) {
   return host
 }
 
-setAppearanceHost(appearanceHostFor)
+setAppearanceHost(appearanceHostFor, hasAppearanceHost)

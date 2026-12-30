@@ -67,6 +67,12 @@ function descriptorSignature(desc, epoch) {
   })
 }
 
+function versionedDshUrl(desc, epoch) {
+  return epoch > 0
+    ? `${desc.url}${desc.url.includes('?') ? '&' : '?'}v=${epoch}`
+    : desc.url
+}
+
 function registerDescriptor(runtime, desc, epoch, importer, dshLoader, descriptorChanged = false) {
   const base = {
     id: desc.id,
@@ -91,14 +97,11 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader, descripto
   }
 
   if (desc.kind === 'dsh-client' && desc.url) {
-    const versionedUrl = epoch > 0
-      ? `${desc.url}${desc.url.includes('?') ? '&' : '?'}v=${epoch}`
-      : desc.url
+    const versionedUrl = versionedDshUrl(desc, epoch)
     let bridge
     let disposed = false
     const invalidate = () => {
       bridge?.invalidateDshClientPlugin?.(desc.packageName || desc.id)
-      bridge?.invalidate?.(desc.packageName || desc.id)
     }
     const dispose = runtime.use({
       ...base,
@@ -170,22 +173,33 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
   // its sibling registrar would keep pointing at the removed bundle URL.
   const invalidateRemovedDshClient = async (entry) => {
     if (!entry?.dshClient) return
+    // The bridge module was never imported: no owner can exist in its registry yet,
+    // so cleaning up must not evaluate the module (and its appearance host) for it.
+    if (!dshLoader && dshBridgePromise === null) return
     const bridge = dshLoader ?? await loadDshBridge()
     bridge.invalidateDshClientPlugin?.(entry.ownerId)
-    bridge.invalidate?.(entry.ownerId)
     bridge.forgetDshClientPlugin?.(entry.ownerId)
-    bridge.forgetOwner?.(entry.ownerId)
   }
   // Replacing the mounted record is not enough to retire a bridge owner: its
   // factories, caches and sibling registrars stay reachable through the shared
   // module loader unless the old owner is forgotten. Only a still-dsh-client
   // successor with the same owner is a hot reload (invalidate() alone) — any
   // other replacement ends the old owner for good.
-  const retireReplacedDshClient = async (prev, next) => {
+  const retireReplacedDshClient = async (prev, next, nextEpoch) => {
     if (!prev?.dshClient) return
     const nextOwner = next ? (next.packageName || next.id) : ''
     const nextIsClient = Boolean(next) && next.kind === 'dsh-client' && Boolean(next.url)
-    if (nextIsClient && prev.ownerId === nextOwner) return
+    if (nextIsClient && prev.ownerId === nextOwner) {
+      // A hot reload with another bundle URL: record it before the async reload
+      // starts so another owner's require.async replay does not fall back to the
+      // retired URL its sibling registrar still names.
+      const nextUrl = versionedDshUrl(next, nextEpoch)
+      if (nextUrl !== prev.url) {
+        const bridge = dshLoader ?? (dshBridgePromise === null ? null : await dshBridgePromise)
+        bridge?.setDshClientBundleUrl?.(prev.ownerId, nextUrl)
+      }
+      return
+    }
     await invalidateRemovedDshClient(prev)
   }
 
@@ -233,7 +247,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
         pluginEpochs.set(targetId, nextEpoch)
         if (prev) {
           try { prev.dispose() } catch { /* ignore */ }
-          await retireReplacedDshClient(prev, match)
+          await retireReplacedDshClient(prev, match, nextEpoch)
           mounted.delete(targetId)
         }
         const dispose = registerDescriptor(runtime, match, nextEpoch, importer, dshLoader)
@@ -242,6 +256,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           dispose,
           ownerId: match.packageName || match.id,
           dshClient: match.kind === 'dsh-client' && Boolean(match.url),
+          url: match.kind === 'dsh-client' && match.url ? versionedDshUrl(match, nextEpoch) : '',
         })
         emitMeta()
         return metaSnapshot
@@ -259,7 +274,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
         if (prev && prev.sig === sig) continue
         if (prev) {
           try { prev.dispose() } catch { /* ignore */ }
-          await retireReplacedDshClient(prev, desc)
+          await retireReplacedDshClient(prev, desc, epoch)
           mounted.delete(desc.id)
         }
         const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader, Boolean(prev))
@@ -268,6 +283,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           dispose,
           ownerId: desc.packageName || desc.id,
           dshClient: desc.kind === 'dsh-client' && Boolean(desc.url),
+          url: desc.kind === 'dsh-client' && desc.url ? versionedDshUrl(desc, epoch) : '',
         })
       }
       for (const [id, entry] of Array.from(mounted.entries())) {

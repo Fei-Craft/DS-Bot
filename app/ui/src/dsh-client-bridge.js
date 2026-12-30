@@ -751,18 +751,29 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
 
   const registerWithOwner = (definition, owner) => {
     if (!definition || typeof definition !== 'object') throw new TypeError('theme definition must be an object')
-    if (definition.id === 'system') throw new Error('"system" is a preference, not a registrable theme id')
-    if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
-    if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
-    const icons = validateThemeIcons(definition.id, definition.icons, iconSymbols)
-    for (const [name, value] of Object.entries(definition.tokens || {})) {
-      validateThemeTokenName(name, `theme "${definition.id}"`)
-      validateThemeTokenValue(name, value, `theme "${definition.id}"`)
+    // Snapshot the own fields once: a getter that returns different values on
+    // successive reads must not slip an unvalidated tokens map into the theme.
+    const snapshot = { ...definition }
+    const id = snapshot.id
+    if (id === 'system') throw new Error('"system" is a preference, not a registrable theme id')
+    if (typeof id !== 'string' || !id) throw new Error('theme definition needs a string id')
+    if (hasTheme(id)) throw new Error(`theme "${id}" is already registered`)
+    const icons = validateThemeIcons(id, snapshot.icons, iconSymbols)
+    const tokens = {}
+    const rawTokens = snapshot.tokens
+    if (rawTokens != null) {
+      if (typeof rawTokens !== 'object') throw new TypeError(`theme "${id}" tokens must be an object`)
+      for (const [name, value] of Object.entries(rawTokens)) {
+        validateThemeTokenName(name, `theme "${id}"`)
+        validateThemeTokenValue(name, value, `theme "${id}"`)
+        tokens[name] = value
+      }
     }
     const theme = Object.freeze({
-      ...definition,
-      colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
-      tokens: Object.freeze({ ...(definition.tokens || {}) }),
+      ...snapshot,
+      id,
+      colorScheme: snapshot.colorScheme === 'dark' ? 'dark' : 'light',
+      tokens: Object.freeze(tokens),
       ...(icons ? { icons } : {}),
     })
     const entry = { theme, owner }
@@ -1385,7 +1396,7 @@ export function createDshClientLoader({
       if (seedsEpoch !== seedEpoch) return null
       if (!loadCache.has(pkgId) && !factories.has(pkgId)) return null
       try {
-        const ns = extractModuleNamespace(materialize(pkgId, pkgId, seeds, seedsEpoch))
+        const ns = extractModuleNamespace(materialize(pkgId, pkgId, seeds, null, false, pkgId, seedsEpoch))
         if (!ns) loadCache.delete(pkgId)
         return ns
       } catch {
@@ -2098,10 +2109,30 @@ export function createDshClientLoader({
     }
   }
 
+  // An updated manifest URL for an owner that stays mounted (a hot reload): record
+  // it before the async reload starts so a sibling require.async replay uses the
+  // new bundle instead of the retired URL its registrars still point at. The
+  // registrars are refreshed too: a later invalidate() drops bundleUrls but keeps
+  // them, and that fallback must still name the new URL, never the retired one.
+  const setBundleUrl = (packageName, url) => {
+    const normalized = stripClientSuffix(packageName)
+    if (!normalized || !url) return
+    bundleUrls.set(normalized, url)
+    for (const registrar of siblingRegistrars.values()) {
+      if (registrar.ownerId === normalized) registrar.bundleUrl = url
+    }
+  }
   return {
     loadDshClientPlugin,
     invalidate,
     forgetOwner,
+    setBundleUrl,
+    // Same names as the module namespace's owner-scoped functions, so callers
+    // (ui-plugin-loader) depend on one API whether they hold this instance or
+    // the imported module.
+    invalidateDshClientPlugin: invalidate,
+    forgetDshClientPlugin: forgetOwner,
+    setDshClientBundleUrl: setBundleUrl,
     installGlobalLoader,
     themeBridge: sharedThemeBridge,
     dispose() {
@@ -2146,4 +2177,8 @@ export function invalidateDshClientPlugin(packageName) {
 
 export function forgetDshClientPlugin(packageName) {
   defaultBridge?.forgetOwner(packageName)
+}
+
+export function setDshClientBundleUrl(packageName, url) {
+  defaultBridge?.setBundleUrl(packageName, url)
 }

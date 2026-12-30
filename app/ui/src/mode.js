@@ -7,20 +7,22 @@
 // overrides, listeners) lives in appearance-host.js and is installed here when the
 // lazily imported dsh-client-bridge.js loads it.
 let installHost = null
+let hostOwns = null
 let chosen
 const dark = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null
 
 const paint = () => {
-  // Once the lazy appearance host is installed it owns the DOM: its own media
-  // listener repaints from live mode/overrides, so this baseline painter must
-  // not write a stale `chosen` over it (e.g. on an OS colour-scheme change).
-  if (installHost) return
+  // Only a created appearance host owns the DOM: its own media listener repaints
+  // from live mode/overrides. The factory is installed when the lazy bridge module
+  // evaluates, before any host exists — until then this baseline must keep painting
+  // (the bridge import may be abandoned before a host is ever created).
+  if (installHost && (!hostOwns || hostOwns(document))) return
   document.body.toggleAttribute('data-ds-dark-theme', chosen === 'dark' || (chosen !== 'light' && dark?.matches))
   document.documentElement.dataset.dsThemeSource = chosen === 'light' || chosen === 'dark' ? chosen : 'system'
 }
 dark?.addEventListener?.('change', paint)
 
-export function setAppearanceHost(factory) { installHost = factory }
+export function setAppearanceHost(factory, owns = null) { installHost = factory; hostOwns = owns }
 
 export function appearanceHostFor(doc = null) {
   return installHost ? installHost(doc) : null
