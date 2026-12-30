@@ -74,7 +74,7 @@ async function eachLimited(items, limit, work) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
 }
 
-export function install(rt) {
+export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } = {}) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
@@ -371,6 +371,22 @@ export function install(rt) {
     }
     return list
   }
+
+  // The note a part that is still in use keeps ready for the day it moves on. It lives
+  // beside the segment notes under a name of its own, so that no reader takes it for the
+  // note that closed a part. `seq` is where the part stood when it was written.
+  const restNoteId = sessionId => `${sessionId}~rest`
+  const readRestNote = async (sessionId) => {
+    if (sessionIdOf(sessionId) === undefined) return undefined
+    const text = await readSegmentNoteAsync(restNoteId(sessionId))
+    const found = /^seq (\d+)\n([\s\S]+)$/.exec(text ?? '')
+    return found === null ? undefined : { seq: Number(found[1]), note: found[2] }
+  }
+  const writeRestNote = (sessionId, { seq, note }) => (sessionIdOf(sessionId) === undefined
+    ? Promise.resolve(false)
+    : writeSegmentNote(restNoteId(sessionId), `seq ${seq}\n${note}`))
+  const deleteRestNote = sessionIds => deleteSegmentNotes([sessionIds].flat().map(sessionIdOf).filter(Boolean).map(restNoteId))
+
   // Migrates inline `segment.note` bodies out of `state.json` into `<home>/segment-notes/`.
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
@@ -868,7 +884,10 @@ export function install(rt) {
           migrated = true
         } else bot.pace = pace
       }
-      if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+      // LEGACY: Code Mode is now a single default-on host architecture with no per-Bot UI toggle.
+      // Clear persisted legacy per-Bot overrides (`layered`/`hybrid`/`script`/`code-only`/`off`/`on`)
+      // on load so upgraded Bots neither stay stranded off nor defeat host `codeMode.enabled: false`.
+      if ('codeMode' in bot) {
         delete bot.codeMode
         migrated = true
       }
@@ -1044,6 +1063,10 @@ export function install(rt) {
         state.prefs.defaultBotPreset = clean
         migrated = true
       }
+    }
+    if (state.prefs.defaultWorkMode !== undefined && state.prefs.defaultWorkMode !== 'router') {
+      delete state.prefs.defaultWorkMode
+      migrated = true
     }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.closedWorks === null || typeof state.closedWorks !== 'object' || Array.isArray(state.closedWorks)) state.closedWorks = {}
@@ -1616,6 +1639,11 @@ export function install(rt) {
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockReleased) {
+            const error = new Error('ds-bot lost the state lock during shutdown')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
           if (lease !== undefined) assertTeamWriteLease(lease)
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
@@ -1798,6 +1826,44 @@ export function install(rt) {
     }
   }
 
+  // Cover `local-agents` account manager's 8_000ms child/settlement cleanup budget with margin.
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000
+  const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
+    ? explicitDrainTimeoutMs
+    : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+  /** @type {Set<() => unknown>} */
+  const shutdownDrains = new Set()
+  /** @type {Set<() => unknown>} */
+  const postDrainClosers = new Set()
+  let shutdownPromise
+
+  // Registers a shutdown drain hook awaited by `store.js` (up to a bounded safety
+  // timeout) before closing storage/coordination DB handles and releasing `state.lock`.
+  // Pass `{ phase: 'storage' }` for handles such as `coordination.sqlite` that must
+  // close after business drains finish and before `state.lock` is released.
+  const registerShutdownDrain = (fn, options) => {
+    if (typeof fn !== 'function') return () => {}
+    const target = options?.phase === 'storage' ? postDrainClosers : shutdownDrains
+    target.add(fn)
+    const unregister = () => { target.delete(fn) }
+    unregister.shutdownPromise = () => shutdownPromise
+    return unregister
+  }
+
+  const settleShutdownPhase = (promises, timeoutMs, label) => {
+    if (promises.length === 0) return Promise.resolve()
+    let timer
+    const all = Promise.allSettled(promises)
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        rt.warn?.('ds-bot: %s timed out after %dms during shutdown', label, timeoutMs)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return Promise.race([all, timeout]).finally(() => clearTimeout(timer))
+  }
+
   ctx.effect(() => () => {
     stopped = true
     loadHooks.clear()
@@ -1816,20 +1882,56 @@ export function install(rt) {
     storageMigrations.clear()
     partRetirementHooks.clear()
     clearTimeout(waitingForSchedules)
-    const pendingLockHooks = [...beforeLockReleaseHooks].map((hook) => {
+    const drains = [...shutdownDrains]
+    shutdownDrains.clear()
+    const closers = [...postDrainClosers]
+    postDrainClosers.clear()
+    const lockHooks = [...beforeLockReleaseHooks]
+    beforeLockReleaseHooks.clear()
+    const invoke = (fn) => {
       try {
-        return hook()
+        return Promise.resolve(fn())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const invokeLockHook = (hook) => {
+      try {
+        return Promise.resolve(hook())
       } catch (error) {
         warn('ds-bot: before-lock-release hook failed: %s', error)
         return undefined
       }
-    })
-    beforeLockReleaseHooks.clear()
-    return Promise.allSettled([writing, retiring, sweeping, ...pendingLockHooks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
-      lockReleased = true
-      lockOwned = false
-      lock.release()
-    })
+    }
+    const businessDrains = [
+      ...lockHooks.map(invokeLockHook),
+      ...activePreloads,
+      ...noteReads.values(),
+      ...drains.map(invoke),
+    ]
+    // New state/note write submissions were already closed when `stopped = true` was set
+    // at teardown entry; loop until every already-submitted filesystem publish, retirement,
+    // or sweep has settled: `state.lock` must NEVER be released while an async
+    // `replaceFile`/rename or note mutation is still in flight, or an old rename could
+    // overwrite a new host's save.
+    const settleSubmittedWrites = async () => {
+      while (true) {
+        const snapshot = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (snapshot.length === 0) break
+        await Promise.allSettled(snapshot)
+        const next = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (next.length === snapshot.length && next.every((promise, idx) => promise === snapshot[idx])) break
+      }
+    }
+    shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
+      .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .then(settleSubmittedWrites)
+      .finally(() => {
+        lockReleased = true
+        lockOwned = false
+        lock.release()
+      })
+    return shutdownPromise
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -2085,7 +2187,7 @@ export function install(rt) {
       sessionForgottenRegistry.emit(segId, { roomId: room.id, botId, segment: true })
       void ctx.workspaceRegistry.archiveSession(segId, { stopActivity: true }).catch(() => {})
     }
-    const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
+    const notesDeleted = Promise.all([deleteSegmentNotes(segIds), deleteRestNote(sessionIds)]).then(() => {})
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
     if (room.cleanFloorGaps !== undefined) {
@@ -2133,6 +2235,7 @@ export function install(rt) {
     }
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
+    void deleteRestNote(sessionId)
     groupOwners.delete(sessionId)
     bumpOwnershipRevision()
     roomMemberAfterDropRegistry.emit(event)
@@ -2174,9 +2277,9 @@ export function install(rt) {
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
-    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
+    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
-    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
+    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes, readRestNote, writeRestNote, deleteRestNote,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     ownershipRevision, bumpOwnershipRevision,
