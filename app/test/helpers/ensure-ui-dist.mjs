@@ -74,13 +74,14 @@ function tryClearStaleLock() {
 }
 
 function withDistBuildLock(fn) {
+  const lockContent = `${process.pid}\n`
   const deadline = Date.now() + LOCK_TIMEOUT_MS
   let acquired = false
   while (!acquired) {
     try {
       const fd = openSync(LOCK_PATH, 'wx')
       try {
-        writeSync(fd, `${process.pid}\n`)
+        writeSync(fd, lockContent)
       } finally {
         closeSync(fd)
       }
@@ -98,7 +99,9 @@ function withDistBuildLock(fn) {
     return fn()
   } finally {
     try {
-      unlinkSync(LOCK_PATH)
+      if (readFileSync(LOCK_PATH, 'utf8') === lockContent) {
+        unlinkSync(LOCK_PATH)
+      }
     } catch {
       // Ignore if already removed.
     }
