@@ -296,7 +296,7 @@ test('useIslandExit keeps the closing panel in the same .bt-island-slot without 
     assert.equal(timers.size, 1)
 
     // 3. CSS defines --bt-slot-w, hides non-last closing slots, and reverses smoothly via transition
-    assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\)\{--bt-slot-w:100%;[^}]*transition:opacity \.2s ease-out,translate \.2s ease-out/)
+    assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\)\{--bt-slot-w:100%;[^}]*transition:opacity \.2s ease-out,translate var\(--bt-spring-tap\)/)
     assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\[data-closing\]:not\(:last-child\)\)\{display:none\}/)
 
     // 4. Re-opening mid-close cancels the exit timer and clears inert & data-closing
