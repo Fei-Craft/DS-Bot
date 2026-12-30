@@ -270,16 +270,14 @@ export class ActionDispatcher {
   }
 
   /**
-   * Race an action promise against synchronous JS dialogs (`Page.javascriptDialogOpening`)
-   * so clicking/pressing/filling a control with synchronous `alert()`/`confirm()`/`prompt()`
-   * returns control immediately instead of blocking until the CDP RPC times out.
+   * Race an action RPC thunk against synchronous JS dialogs (`Page.javascriptDialogOpening`)
+   * triggered WHILE the action RPC is in flight, so clicking/pressing/filling a control with
+   * synchronous `alert()`/`confirm()`/`prompt()` returns control immediately instead of blocking.
+   * Pre-existing open dialogs are NEVER swallowed here — `assertNoOpenDialog()` rejects up front
+   * and `dialogOpening` is subscribed BEFORE `startPromise()` invokes the CDP RPC.
    */
-  #raceWithDialog(targetId, promise) {
-    if (this.#gateway.getOpenDialog(targetId)) {
-      promise.catch(() => {})
-      return Promise.resolve({ interruptedByDialog: true, result: undefined })
-    }
-    promise.catch(() => {})
+  #raceWithDialog(targetId, startPromise) {
+    this.#gateway.assertNoOpenDialog(targetId, 'running browser action')
     return new Promise((resolve, reject) => {
       let done = false
       const finish = (fn, val) => {
@@ -292,6 +290,14 @@ export class ActionDispatcher {
         if (evt?.targetId === targetId) finish(resolve, { interruptedByDialog: true, result: undefined })
       }
       this.#gateway.on('dialogOpening', onDialog)
+      let promise
+      try {
+        promise = Promise.resolve(startPromise())
+      } catch (err) {
+        finish(reject, err)
+        return
+      }
+      promise.catch(() => {})
       promise.then(
         res => finish(resolve, { interruptedByDialog: false, result: res }),
         err => finish(reject, err),
@@ -300,8 +306,9 @@ export class ActionDispatcher {
   }
 
   async hover(targetId, resolved) {
+    this.#gateway.assertNoOpenDialog(targetId, 'hovering')
     const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: false })
-    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
+    await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
@@ -310,15 +317,16 @@ export class ActionDispatcher {
   }
 
   async click(targetId, resolved) {
+    this.#gateway.assertNoOpenDialog(targetId, 'clicking')
     const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: true })
-    const moved = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
+    const moved = await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       button: 'none',
     }, { targetId }))
     if (moved.interruptedByDialog) return
-    const pressed = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
+    const pressed = await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x,
       y,
@@ -326,7 +334,7 @@ export class ActionDispatcher {
       clickCount: 1,
     }, { targetId }))
     if (pressed.interruptedByDialog) return
-    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
+    await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       x,
       y,
@@ -340,36 +348,38 @@ export class ActionDispatcher {
    * (supports CJK, IME, emoji cleanly). Returns `{ ok, reason }` if element is not directly editable.
    */
   async fill(targetId, resolved, text) {
+    this.#gateway.assertNoOpenDialog(targetId, 'filling')
     await this.#resolver.scrollTargetIntoView(resolved)
 
     const str = String(text ?? '')
-    const prepOutcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
+    const prepOutcome = await this.#raceWithDialog(targetId, () => this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       CLEAR_AND_FOCUS_FN,
       [str],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
     ))
-    if (prepOutcome.interruptedByDialog) return { ok: true, interruptedByDialog: true }
+    if (prepOutcome.interruptedByDialog) return { ok: true, interruptedByDialog: true, delivered: false }
     const prep = prepOutcome.result
     if (!prep?.ok) return prep ?? { ok: false, reason: 'not-editable' }
-    if (prep.directValueApplied) return { ok: true }
+    if (prep.directValueApplied) return { ok: true, delivered: true }
 
     if (str.length > 0) {
       const inserted = await this.#raceWithDialog(
         targetId,
-        this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId }),
+        () => this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId }),
       )
-      if (inserted.interruptedByDialog) return { ok: true, interruptedByDialog: true }
+      if (inserted.interruptedByDialog) return { ok: true, interruptedByDialog: true, delivered: true }
     }
-    await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
+    if (this.#gateway.getOpenDialog(targetId)) return { ok: true, interruptedByDialog: true, delivered: true }
+    await this.#raceWithDialog(targetId, () => this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       TRIGGER_CHANGE_FN,
       [],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
     )).catch(() => {})
-    return { ok: true }
+    return { ok: true, delivered: true }
   }
 
   /**
@@ -377,7 +387,16 @@ export class ActionDispatcher {
    * targets so secrets can never be typed into an unrelated previously-focused element.
    */
   async blindFill(targetId, resolved, secretText) {
+    this.#gateway.assertNoOpenDialog(targetId, 'filling credentials')
     const res = await this.fill(targetId, resolved, secretText)
+    if (res?.interruptedByDialog && res?.delivered === false) {
+      this.#gateway.assertNoOpenDialog(targetId, 'filling credentials')
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.DIALOG_OPEN,
+        'A JavaScript dialog interrupted credential fill before input was delivered.',
+        { retryability: 'permanent' },
+      )
+    }
     if (!res?.ok) {
       if (res?.reason === 'disabled') {
         throw new BrowserEngineError(
@@ -396,7 +415,8 @@ export class ActionDispatcher {
   }
 
   async select(targetId, resolved, values) {
-    const outcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
+    this.#gateway.assertNoOpenDialog(targetId, 'selecting an option')
+    const outcome = await this.#raceWithDialog(targetId, () => this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       SELECT_OPTIONS_FN,
@@ -425,6 +445,7 @@ export class ActionDispatcher {
   }
 
   async upload(targetId, resolved, files) {
+    this.#gateway.assertNoOpenDialog(targetId, 'uploading files')
     await this.#gateway.send('DOM.setFileInputFiles', {
       backendNodeId: resolved.backendNodeId,
       files,
@@ -432,6 +453,7 @@ export class ActionDispatcher {
   }
 
   async pressKey(targetId, keyName, { sessionId } = {}) {
+    this.#gateway.assertNoOpenDialog(targetId, `pressing ${keyName}`)
     const raw = String(keyName ?? '')
     const parts = raw.split('+').map(s => s.trim()).filter(Boolean)
     let modifiers = 0
@@ -461,7 +483,7 @@ export class ActionDispatcher {
     const sendsText = Boolean(def.text) && (modifiers & ~8) === 0
 
     const targetOpts = { targetId, ...(sessionId ? { sessionId } : {}) }
-    const down = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {
+    const down = await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchKeyEvent', {
       type: sendsText ? 'keyDown' : 'rawKeyDown',
       key: def.key,
       code: def.code,
@@ -471,7 +493,7 @@ export class ActionDispatcher {
       ...(sendsText ? { text: def.text, unmodifiedText: def.unmodifiedText ?? def.text } : {}),
     }, targetOpts))
     if (down.interruptedByDialog) return
-    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {
+    await this.#raceWithDialog(targetId, () => this.#gateway.send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: def.key,
       code: def.code,
@@ -482,23 +504,28 @@ export class ActionDispatcher {
   }
 
   async pressKeyOnNode(targetId, resolved, keyName) {
+    this.#gateway.assertNoOpenDialog(targetId, `pressing ${keyName}`)
     try {
       await this.#gateway.send('DOM.focus', {
         backendNodeId: resolved.backendNodeId,
       }, { targetId, sessionId: resolved.sessionId })
-    } catch {
+    } catch (error) {
+      if (error?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw error
       await this.#gateway.callFunctionOnNode(
         targetId,
         resolved.backendNodeId,
         'function() { if (this && typeof this.focus === "function") this.focus(); }',
         [],
         { sessionId: resolved.sessionId, frameId: resolved.frameId },
-      ).catch(() => {})
+      ).catch((fallbackErr) => {
+        if (fallbackErr?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw fallbackErr
+      })
     }
     await this.pressKey(targetId, keyName, { sessionId: resolved.sessionId })
   }
 
   async scroll(targetId, direction = 'down') {
+    this.#gateway.assertNoOpenDialog(targetId, 'scrolling')
     return this.#gateway.evaluateInIsolatedWorld(targetId, SCROLL_PAGE_FN(direction), { awaitPromise: false })
   }
 

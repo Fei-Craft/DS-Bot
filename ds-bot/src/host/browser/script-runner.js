@@ -149,7 +149,14 @@ export function createScriptSessionPool({
     const entry = typeof entryOrKey === 'string' ? entries.get(entryOrKey) : entryOrKey
     if (!entry) return
     if (entries.get(entry.key) === entry) entries.delete(entry.key)
-    if (markRebuilt && !poolDisposed) rebuiltNotice.add(entry.key)
+    if (markRebuilt && !poolDisposed) {
+      rebuiltNotice.delete(entry.key)
+      rebuiltNotice.add(entry.key)
+      if (rebuiltNotice.size > 64) {
+        const oldest = rebuiltNotice.values().next().value
+        if (oldest !== undefined) rebuiltNotice.delete(oldest)
+      }
+    }
     if (entry.disposed) return
     entry.disposed = true
     if (entry.readyPending) {
@@ -181,7 +188,7 @@ export function createScriptSessionPool({
       .sort((a, b) => a.lastUsed - b.lastUsed)
     for (const victim of candidates) {
       if (entries.size < maxSessions) break
-      destroyEntry(victim.key)
+      destroyEntry(victim.key, { markRebuilt: true })
     }
   }
 

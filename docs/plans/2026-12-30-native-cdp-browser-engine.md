@@ -22,7 +22,7 @@ DS Bot 的内置浏览器长期以 `playwright-core` 作为通用协议适配层
   - **禁止主世界 `Runtime.enable`**（除非显式调试开关），所有页面内辅助脚本按需通过 `Page.createIsolatedWorld` 在独立隔离世界执行。
   - **默认拒绝 Cookie 读取**：拦截 `Network.getCookies` / `Network.getAllCookies` / `Storage.getCookies`（返回 `DSB_BROWSER_COOKIE_READ_BLOCKED`）；仅宿主内部持久化路径允许通过受控内部方法在 standalone 会话关闭时原子落盘 `cookies.json`。
   - **默认隔离扩展目标**：屏蔽 `chrome-extension://` 目标附着与创建（`DSB_BROWSER_EXTENSION_TARGET_BLOCKED`）。
-  - **OOPIF 与 Worker 防死锁及 WebSocket 防护边界**：启用 `Target.setAutoAttach({ flatten: true, waitForDebuggerOnStart: true })`。常规 `guardProxy` 模式下，所有非回环 HTTP(S)/WS(S) 流量（含经 `<-loopback>` 禁用隐式放行的 `169.254.0.0/16` 与 `fe80::/10` 链路本地地址）均在本地 IP-pinned TCP 代理层以 HTTP `403` 硬拦截（浏览器侧按 RFC 6455 返回 `close:1006`，页面原生 `WebSocket` 与 DOM 保持未包装以完整兼容 Zone.js / Sentry / Datadog RUM 等严格模式库），非 iframe 的 Worker/ServiceWorker 目标立即恢复并拆离以避免子线程挂起；无本地 TCP 代理的 `pacOnly` 模式下则对暂停的 Page/OOPIF/Worker 先完成 Fetch 与 `GuardedWebSocket` 守卫注入（预检拒绝返回 `close:1008`）再发送 `Runtime.runIfWaitingForDebugger`，若守卫安装失败则绝不恢复执行而直接 fail-closed 终止/关闭并拆离。
+  - **OOPIF 与 Worker 防死锁及 WebSocket 防护边界**：启用 `Target.setAutoAttach({ flatten: true, waitForDebuggerOnStart: true })`。常规 `guardProxy` 模式下，所有非回环 HTTP(S)/WS(S) 流量（含经 `<-loopback>` 禁用隐式放行的 `169.254.0.0/16` 与 `fe80::/10` 链路本地地址）均在本地 IP-pinned TCP 代理层以 HTTP `403` 硬拦截（浏览器侧按 RFC 6455 返回 `close:1006`，页面原生 `WebSocket` 与 DOM 保持未包装以完整兼容 Zone.js / Sentry / Datadog RUM 等严格模式库），非 iframe 的 Worker/ServiceWorker 目标立即恢复并拆离以避免子线程挂起；无本地 TCP 代理的 `pacOnly` 模式下则对暂停的 Page/OOPIF/Worker 先完成 Fetch 与 `GuardedWebSocket` 守卫注入（预检拒绝返回 `close:1008`）再发送 `Runtime.runIfWaitingForDebugger`，若守卫安装失败则绝不恢复执行而直接 fail-closed 终止/关闭并拆离。其中在无本地 TCP 代理的企业 PAC（`pacOnly`）环境下，`GuardedWebSocket` 预检与 `Network.webSocketCreated` 事后终止属于纵深防御，受限于浏览器独立二次 DNS 解析，无法在 TCP 层彻底消除极短 TTL 的 DNS rebinding TOCTOU（强隔离请使用默认的本地 IP-pinned `guardProxy`）。
   - **跨 Round JS Dialog 状态与快速失败**：缓存未处理的 `alert`/`confirm`/`prompt`/`beforeunload`，对话框开启期间仅放行 `Page.handleJavaScriptDialog` 及下载控制命令，其余交互立即返回 `DSB_BROWSER_DIALOG_OPEN` 而非无限阻塞，并提供 `browser_dialog` 工具显式处理。
   - **四态所有权硬拦截**：`idle` / `agent` / `user` / `agentDelegatedToUser`，当处于用户接管或 handoff 等待态时在网关层硬拒绝所有 Agent 写入/导航命令（`DSB_BROWSER_USER_IN_CONTROL`）。
 
@@ -36,7 +36,7 @@ DS Bot 的内置浏览器长期以 `playwright-core` 作为通用协议适配层
 ### 3. TypeScript 擦除与持久化命名 QuickJS 脚本会话
 
 - `browser_exec` 复用 `src/host/code-mode/ts-strip.js` 自动剥离代码围栏与 TypeScript 类型语法。
-- 新增 `session` 参数（默认一次性沙箱；传名称时复用最多 4 个 LRU 持久化 QuickJS VM，5 分钟空闲回收；崩溃/超时/OOM 后自动重建并向模型附带明确重建提示）。
+- 新增 `session` 参数（默认一次性沙箱；传名称时复用最多 4 个 LRU 持久化 QuickJS VM，5 分钟空闲回收；LRU 驱逐或崩溃/超时/OOM 后自动重建并向模型附带明确重建提示）。
 
 ### 4. Electron 主进程与交互协同（含 `#4606` & `#4608` 加固）
 

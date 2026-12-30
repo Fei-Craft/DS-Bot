@@ -426,6 +426,20 @@ export class CdpGateway extends EventEmitter {
   }
 
   /**
+   * Throw `DSB_BROWSER_DIALOG_OPEN` immediately if `targetId` currently has an unhandled JS dialog.
+   */
+  assertNoOpenDialog(targetId, actionName = 'action') {
+    if (!targetId) return
+    const dlg = this.#openDialogs.get(targetId)
+    if (!dlg) return
+    throw new BrowserEngineError(
+      BROWSER_ERROR_CODES.DIALOG_OPEN,
+      `A JavaScript ${dlg.type} dialog is open ("${redactSensitiveText(dlg.message).slice(0, 140)}"). Handle it with browser_dialog or dialog.accept()/dismiss() before ${actionName}.`,
+      { retryability: 'permanent', details: { dialog: dlg, action: actionName } },
+    )
+  }
+
+  /**
    * Gateway-guarded CDP command dispatch.
    * @param {string} method
    * @param {Record<string, any>} [params]
@@ -502,12 +516,7 @@ export class CdpGateway extends EventEmitter {
     // Dialog-open allowlist: never hang renderer commands behind an open JS dialog.
     if (resolvedTargetId && this.#openDialogs.has(resolvedTargetId)) {
       if (!isBrowserLevelMethod(method) && !DIALOG_OPEN_ALLOWED_METHODS.has(method)) {
-        const dlg = this.#openDialogs.get(resolvedTargetId)
-        throw new BrowserEngineError(
-          BROWSER_ERROR_CODES.DIALOG_OPEN,
-          `A JavaScript ${dlg.type} dialog is open ("${redactSensitiveText(dlg.message).slice(0, 140)}"). Handle it with browser_dialog or dialog.accept()/dismiss() before sending ${method}.`,
-          { retryability: 'permanent', details: { dialog: dlg, method } },
-        )
+        this.assertNoOpenDialog(resolvedTargetId, `sending ${method}`)
       }
     }
 
@@ -832,10 +841,10 @@ export class CdpGateway extends EventEmitter {
     }
   }
 
-  #cleanupChildSession(sessionId, ownerRecord = null) {
+  #cleanupChildSession(sessionId, ownerRecord = null, ownerTargetId = null) {
     const detachErr = new BrowserEngineError(
       BROWSER_ERROR_CODES.TARGET_CLOSED,
-      `CDP child session ${sessionId} closed during guard teardown.`,
+      `CDP child session ${sessionId} detached while command was in flight.`,
       { retryability: 'transient' },
     )
     const detachedSessions = new Set([sessionId])
@@ -851,7 +860,11 @@ export class CdpGateway extends EventEmitter {
         }
       }
     }
+    const detachedFrameIds = new Set()
     for (const sid of detachedSessions) {
+      const childInfo = ownerRecord?.childSessions.get(sid)
+      if (childInfo?.frameId) detachedFrameIds.add(childInfo.frameId)
+      if (childInfo?.targetId) detachedFrameIds.add(childInfo.targetId)
       ownerRecord?.childSessions.delete(sid)
       this.#sessionToTarget.delete(sid)
       this.#workerSessions.delete(sid)
@@ -859,7 +872,28 @@ export class CdpGateway extends EventEmitter {
       this.#transport.rejectSessionPending?.(sid, detachErr)
       this.#transport.forgetSession(sid)
     }
+    if (ownerRecord?.frames) {
+      for (const [fid, frameInfo] of Array.from(ownerRecord.frames.entries())) {
+        if (frameInfo?.sessionId && detachedSessions.has(frameInfo.sessionId)) {
+          ownerRecord.frames.delete(fid)
+          detachedFrameIds.add(fid)
+        }
+      }
+    }
     this.#cleanupWorkerDescendants([...detachedSessions], detachErr)
+    const resolvedOwnerTargetId = ownerTargetId ?? ownerRecord?.targetId ?? null
+    if (resolvedOwnerTargetId) {
+      const openDlg = this.#openDialogs.get(resolvedOwnerTargetId)
+      if (openDlg && detachedSessions.has(openDlg.sessionId)) {
+        this.#openDialogs.delete(resolvedOwnerTargetId)
+        this.emit('dialogClosed', { targetId: resolvedOwnerTargetId, result: false, userInput: '' })
+      }
+      this.emit('childSessionDetached', {
+        targetId: resolvedOwnerTargetId,
+        sessionIds: [...detachedSessions],
+        frameIds: [...detachedFrameIds],
+      })
+    }
   }
 
   #markTargetDestroyed(targetId) {
@@ -909,47 +943,15 @@ export class CdpGateway extends EventEmitter {
       const detachedSessionId = params?.sessionId
       if (detachedSessionId) {
         const ownerTargetId = this.#sessionToTarget.get(detachedSessionId)
-        const detachErr = new BrowserEngineError(
-          BROWSER_ERROR_CODES.TARGET_CLOSED,
-          `CDP session ${detachedSessionId} detached while command was in flight.`,
-          { retryability: 'transient' },
-        )
         const record = ownerTargetId ? this.#pageSessions.get(ownerTargetId) : null
         if (ownerTargetId && record?.sessionId === detachedSessionId) {
           // Root page session detached: evict stale record, children, and open-dialog state
           // so the next command cleanly auto-reattaches via attachPage().
           this.#cleanupTarget(ownerTargetId)
         } else {
-          // Collect detached child session plus any nested descendant OOPIF child sessions.
-          const detachedSessions = new Set([detachedSessionId])
-          if (record) {
-            let changed = true
-            while (changed) {
-              changed = false
-              for (const [childSid, childInfo] of record.childSessions.entries()) {
-                if (!detachedSessions.has(childSid) && childInfo?.parentSessionId && detachedSessions.has(childInfo.parentSessionId)) {
-                  detachedSessions.add(childSid)
-                  changed = true
-                }
-              }
-            }
-          }
-          for (const sid of detachedSessions) {
-            record?.childSessions.delete(sid)
-            this.#sessionToTarget.delete(sid)
-            this.#workerSessions.delete(sid)
-            this.#invalidateIsolatedWorldsFor(sid)
-            this.#transport.rejectSessionPending?.(sid, detachErr)
-            this.#transport.forgetSession(sid)
-          }
-          this.#cleanupWorkerDescendants([...detachedSessions], detachErr)
-          if (ownerTargetId) {
-            const openDlg = this.#openDialogs.get(ownerTargetId)
-            if (openDlg && detachedSessions.has(openDlg.sessionId)) {
-              this.#openDialogs.delete(ownerTargetId)
-              this.emit('dialogClosed', { targetId: ownerTargetId, result: false, userInput: '' })
-            }
-          }
+          // Tear down detached child session, nested OOPIFs, stale subframe entries in record.frames,
+          // and notify CdpContext so refs from detached OOPIF subframes are immediately tombstoned.
+          this.#cleanupChildSession(detachedSessionId, record, ownerTargetId)
         }
       }
       return
@@ -1339,17 +1341,27 @@ export class CdpGateway extends EventEmitter {
           url: info.url || '',
         })
         // Await nested-worker Target.setAutoAttach and the mandatory worker guard while the
-        // worker stays paused. Only send Runtime.runIfWaitingForDebugger if the guard succeeds;
-        // on failure, terminate and detach immediately without ever resuming the worker.
+        // worker stays paused. Dedicated workers fail closed on Target.setAutoAttach errors
+        // (matching page/OOPIF strict auto-attach); shared_worker/service_worker only tolerate
+        // explicit unsupported-method rejections on Chromium builds that do not expose
+        // nested Target.setAutoAttach on those target types.
+        const isUnsupportedAutoAttachErr = (err) => /wasn't found|method not found|not allowed|not implemented/i
+          .test(String(err?.cdpMessage ?? err?.message ?? ''))
+        const nestedAutoAttach = this.#transport.send('Target.setAutoAttach', {
+          autoAttach: true,
+          waitForDebuggerOnStart: true,
+          flatten: true,
+          filter: [{}],
+        }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+        const nestedAutoAttachGuarded = info.type === 'worker'
+          ? nestedAutoAttach
+          : nestedAutoAttach.catch((err) => {
+              if (!isUnsupportedAutoAttachErr(err)) throw err
+            })
         let workerGuardFailed = false
         try {
           await Promise.all([
-            this.#transport.send('Target.setAutoAttach', {
-              autoAttach: true,
-              waitForDebuggerOnStart: true,
-              flatten: true,
-              filter: [{}],
-            }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+            nestedAutoAttachGuarded,
             this.#onWorkerGuard(info, childSessionId),
           ])
         } catch {

@@ -1190,6 +1190,16 @@ export class CdpContext extends EventEmitter {
       }
     })
 
+    gw.on('childSessionDetached', ({ targetId, sessionIds, frameIds }) => {
+      if (!targetId) return
+      for (const sid of sessionIds ?? []) {
+        this.#refRegistry.invalidateSession(targetId, sid)
+      }
+      for (const fid of frameIds ?? []) {
+        this.#refRegistry.invalidateFrame(targetId, fid)
+      }
+    })
+
     gw.on('Page.navigatedWithinDocument', ({ targetId, frameId, url }) => {
       if (!targetId || typeof url !== 'string') return
       const rec = gw.getPageRecord(targetId)

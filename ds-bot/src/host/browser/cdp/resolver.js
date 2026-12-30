@@ -235,8 +235,7 @@ export class ElementResolver {
           entry.frameProvenance === 'main'
           || !entry.frameId
           || entry.frameId === record.mainFrameId
-          || frameInfo
-          || !record.frames?.size
+          || (frameInfo && (!frameInfo.sessionId || frameInfo.sessionId === record.sessionId))
         ) {
           sessionId = record.sessionId
         } else {
@@ -419,18 +418,25 @@ export class ElementResolver {
         const owner = await this.#gateway.send('DOM.getFrameOwner', { frameId: hop.frameId }, {
           targetId: resolved.targetId,
           sessionId: hop.ownerSessionId,
-        }).catch(() => null)
+        }).catch((err) => {
+          if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
+          return null
+        })
         if (Number.isInteger(owner?.backendNodeId)) {
           await this.#gateway.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: owner.backendNodeId }, {
             targetId: resolved.targetId,
             sessionId: hop.ownerSessionId,
-          }).catch(() => {})
+          }).catch((err) => {
+            if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
+          })
         }
       }
     }
     await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
       backendNodeId: resolved.backendNodeId,
-    }, { targetId: resolved.targetId, sessionId: resolved.sessionId }).catch(() => {})
+    }, { targetId: resolved.targetId, sessionId: resolved.sessionId }).catch((err) => {
+      if (err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN) throw err
+    })
   }
 
   /**

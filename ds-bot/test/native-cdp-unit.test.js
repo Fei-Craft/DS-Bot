@@ -4051,3 +4051,216 @@ test('R25 regression: attachPage vs setAutoAttach race awaits _guardPromise befo
     pool.dispose()
   }
 })
+
+test('R26 regression: pre-existing JS dialog throws DIALOG_OPEN across actions, detached OOPIF prunes nested frames/refs without rebinding to main frame, pacOnly worker fails closed on setAutoAttach error, and LRU eviction reports rebuilt notice', async () => {
+  // 1. P1 #1: ActionDispatcher fails fast with DSB_BROWSER_DIALOG_OPEN when a dialog is already open
+  // (never silently returns ok/undefined), while still allowing an in-flight action that OPENS a dialog to return cleanly.
+  const sentDlg = []
+  const trDlg = new EventEmitter()
+  trDlg.closed = false
+  trDlg.isSessionFresh = () => true
+  trDlg.forgetSession = () => {}
+  trDlg.rejectSessionPending = () => {}
+  trDlg.send = async (method, params, opts) => {
+    sentDlg.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-dlg' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-dlg', loaderId: 'L1', url: 'https://r26.example/' }, childFrames: [] } }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 77 }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-1' } }
+    if (method === 'Runtime.callFunctionOn') return { result: { value: { ok: true, x: 10, y: 10 } } }
+    if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed') {
+      // Simulate a synchronous alert() triggered while mousePressed is in flight.
+      trDlg.emit('event', {
+        sessionId: 's-dlg',
+        method: 'Page.javascriptDialogOpening',
+        params: { type: 'alert', message: 'Triggered by click', url: 'https://r26.example/' },
+      })
+      return new Promise(() => {})
+    }
+    return {}
+  }
+  const gwDlg = new CdpGateway(trDlg)
+  await gwDlg.attachPage('t-dlg', { url: 'https://r26.example/' })
+  const regDlg = new PageRefRegistry()
+  const [dlgRef] = regDlg.merge('t-dlg', [{
+    backendNodeId: 42,
+    frameId: 'f-dlg',
+    sessionId: 's-dlg',
+    documentId: 'doc-dlg',
+    frameProvenance: 'main',
+    role: 'textbox',
+    name: 'secret',
+  }])
+  const resDlg = new ElementResolver(gwDlg, regDlg)
+  const actDlg = new ActionDispatcher(gwDlg, resDlg)
+  const resolvedDlg = await resDlg.resolve('t-dlg', dlgRef.canonical)
+
+  // Clicking a button that opens a dialog mid-action returns without hanging:
+  await actDlg.click('t-dlg', resolvedDlg)
+  assert.ok(gwDlg.getOpenDialog('t-dlg'), 'dialog must now be recorded open')
+
+  // Subsequent actions while the dialog is ALREADY open MUST fail fast with DIALOG_OPEN:
+  for (const [label, fn] of [
+    ['fill', () => actDlg.fill('t-dlg', resolvedDlg, 'hello')],
+    ['blindFill', () => actDlg.blindFill('t-dlg', resolvedDlg, 'super-secret')],
+    ['select', () => actDlg.select('t-dlg', resolvedDlg, ['opt1'])],
+    ['pressKey', () => actDlg.pressKey('t-dlg', 'Enter')],
+    ['pressKeyOnNode', () => actDlg.pressKeyOnNode('t-dlg', resolvedDlg, 'Enter')],
+    ['upload', () => actDlg.upload('t-dlg', resolvedDlg, ['/tmp/a.txt'])],
+  ]) {
+    await assert.rejects(
+      fn,
+      err => err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN,
+      `${label} must throw DSB_BROWSER_DIALOG_OPEN when a dialog is already open`,
+    )
+  }
+
+  // 2. P1 #2: Detaching an OOPIF prunes nested same-origin frames from record.frames, invalidates
+  // refs via childSessionDetached, and ElementResolver never rebinds a dead child session onto root.
+  const trOop = new EventEmitter()
+  trOop.closed = false
+  trOop.isSessionFresh = () => true
+  trOop.forgetSession = () => {}
+  trOop.rejectSessionPending = () => {}
+  trOop.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-main-r26' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-main-r26', loaderId: 'L1', url: 'https://parent.example/' },
+          childFrames: [],
+        },
+      }
+    }
+    return {}
+  }
+  const gwOop = new CdpGateway(trOop)
+  const ctxOop = createCdpContext({ gateway: gwOop })
+  await gwOop.attachPage('t-oop-r26', { url: 'https://parent.example/' })
+  trOop.emit('event', {
+    sessionId: 's-main-r26',
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-oopif-r26',
+      targetInfo: { targetId: 'f-oopif-r26', type: 'iframe', url: 'https://cross.example/' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  // Nested same-origin subframe inside the OOPIF:
+  trOop.emit('event', {
+    sessionId: 's-oopif-r26',
+    method: 'Page.frameNavigated',
+    params: {
+      frame: { id: 'f-nested-sub', parentId: 'f-oopif-r26', loaderId: 'L2', url: 'https://cross.example/inner' },
+    },
+  })
+  const recOop = gwOop.getPageRecord('t-oop-r26')
+  assert.ok(recOop.frames.has('f-nested-sub'), 'nested subframe should be recorded under record.frames')
+
+  const [subRef] = ctxOop.refRegistry.merge('t-oop-r26', [{
+    backendNodeId: 999,
+    frameId: 'f-nested-sub',
+    sessionId: 's-oopif-r26',
+    documentId: 'doc-sub',
+    frameProvenance: 'same-origin',
+    role: 'button',
+    name: 'Upload in cross-origin subframe',
+  }])
+
+  // Detach the OOPIF child session:
+  trOop.emit('event', {
+    sessionId: 's-main-r26',
+    method: 'Target.detachedFromTarget',
+    params: { sessionId: 's-oopif-r26' },
+  })
+  assert.equal(recOop.frames.has('f-nested-sub'), false, 'detached OOPIF must prune its nested subframes from record.frames')
+  await assert.rejects(
+    () => ctxOop.resolver.resolve('t-oop-r26', subRef.canonical),
+    err => err?.code === BROWSER_ERROR_CODES.STALE_REF,
+    'detached OOPIF nested subframe ref must throw STALE_REF instead of rebinding to main-frame session',
+  )
+  // Defense in depth: even if a fresh registry holds a ref whose frameInfo points at a dead child session,
+  // ElementResolver must still throw STALE_REF and never fall back to record.sessionId.
+  const isolatedReg = new PageRefRegistry()
+  const [staleChildRef] = isolatedReg.merge('t-oop-r26', [{
+    backendNodeId: 888,
+    frameId: 'f-ghost-sub',
+    sessionId: 's-dead-child',
+    documentId: 'doc-ghost',
+    frameProvenance: 'same-origin',
+    role: 'button',
+    name: 'Ghost',
+  }])
+  recOop.frames.set('f-ghost-sub', { frameId: 'f-ghost-sub', sessionId: 's-dead-child', provenance: 'same-origin' })
+  const isolatedRes = new ElementResolver(gwOop, isolatedReg)
+  await assert.rejects(
+    () => isolatedRes.resolve('t-oop-r26', staleChildRef.canonical),
+    err => err?.code === BROWSER_ERROR_CODES.STALE_REF,
+    'ElementResolver must never rebind a detached child-session ref onto record.sessionId',
+  )
+
+  // 3. P2 #1: pacOnly dedicated worker fails closed when nested Target.setAutoAttach fails,
+  // whereas service_worker tolerates explicit unsupported-method error while still running guard.
+  const sentW = []
+  const trW = new EventEmitter()
+  trW.closed = false
+  trW.isSessionFresh = () => true
+  trW.forgetSession = () => {}
+  trW.rejectSessionPending = () => {}
+  trW.send = async (method, params, opts) => {
+    sentW.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.setAutoAttach' && opts?.sessionId === 's-ded-fail') {
+      throw new Error('nested setAutoAttach timed out')
+    }
+    if (method === 'Target.setAutoAttach' && opts?.sessionId === 's-sw-unsup') {
+      const err = new Error("'Target.setAutoAttach' wasn't found")
+      err.cdpMessage = "'Target.setAutoAttach' wasn't found"
+      throw err
+    }
+    return {}
+  }
+  const gwW = new CdpGateway(trW)
+  gwW.setWorkerGuard(async () => {})
+  trW.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-ded-fail',
+      targetInfo: { targetId: 'w-ded', type: 'worker', url: 'https://r26.example/w.js' },
+      waitingForDebugger: true,
+    },
+  })
+  trW.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-sw-unsup',
+      targetInfo: { targetId: 'w-sw', type: 'service_worker', url: 'https://r26.example/sw.js' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(
+    sentW.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-ded-fail'),
+    false,
+    'pacOnly dedicated worker must NOT resume when nested Target.setAutoAttach fails',
+  )
+  assert.ok(sentW.some(c => c.method === 'Runtime.terminateExecution' && c.sessionId === 's-ded-fail'))
+  assert.ok(
+    sentW.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-sw-unsup'),
+    'service_worker with explicit unsupported-method error still resumes once worker guard succeeds',
+  )
+
+  // 4. P2 #3: LRU eviction of a persistent QuickJS session records rebuiltNotice for next reuse.
+  const lruPool = createScriptSessionPool({ maxSessions: 1, idleTimeoutMs: 60_000 })
+  try {
+    const a1 = await runIsolatedScript('state.v = 42; return String(state.v)', {}, { session: 's1', sessionPool: lruPool, timeout: 10_000 })
+    assert.equal(a1, '42')
+    const b1 = await runIsolatedScript('return "s2-ok"', {}, { session: 's2', sessionPool: lruPool, timeout: 10_000 })
+    assert.equal(b1, 's2-ok')
+    const a2 = await runIsolatedScript('return String(state.v ?? "empty")', {}, { session: 's1', sessionPool: lruPool, timeout: 10_000 })
+    assert.match(String(a2), /rebuilt/i, 'LRU-evicted persistent session must report rebuilt notice when reused')
+    assert.match(String(a2), /empty/)
+  } finally {
+    lruPool.dispose()
+  }
+})
