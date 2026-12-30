@@ -1190,7 +1190,10 @@ export function install(rt) {
     if (state?.switching?.[sessionId] !== undefined || rt.isSwitchingPart?.(sessionId) === true || rt.isCheckingContext?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) return true
     if (rt.hasSubagents?.(sessionId) === true) return true
     if (rt.hasDispatchedSessions?.(sessionId) === true) return true
-    if (typeof rt.runningJobs === 'function' && rt.runningJobs(sessionId).length > 0) return true
+    if (typeof rt.runningJobs === 'function' && (rt.runningJobs(sessionId)?.length ?? 0) > 0) return true
+    if (typeof rt.runningCodeModeScripts === 'function' && (rt.runningCodeModeScripts(sessionId)?.length ?? 0) > 0) return true
+    const workerOwner = rt.workerOwners?.get?.(sessionId)
+    if (workerOwner !== undefined && ['starting', 'running', 'stopping'].includes(workerOwner.status)) return true
     const taskOwner = rt.taskOwners?.get?.(sessionId)
     if (taskOwner !== undefined) {
       const bot = rt.botOf?.(taskOwner.botId)

@@ -205,9 +205,50 @@ const closingText = (content) => {
   return textOf(blocks.slice(last + 1)) || textOf(blocks)
 }
 
+function detachedScriptSummary(turn, scriptOutcome, clean) {
+  if (typeof scriptOutcome !== 'function') return undefined
+  const detached = detachedScriptsOf(turn)
+  if (detached.size === 0) return undefined
+  const outputs = []
+  const errors = []
+  const logPaths = []
+  const seenLogs = new Set()
+  for (const toolCallId of detached) {
+    const outcome = scriptOutcome(toolCallId)
+    if (!outcome) continue
+    if (outcome.status === 'completed') {
+      const text = clean(outcome.output)
+      if (text) outputs.push(text)
+    } else if (outcome.error) {
+      const errText = clean(typeof outcome.error === 'string' ? outcome.error : (outcome.error?.message ?? String(outcome.error)))
+      if (errText) errors.push(errText)
+    }
+    if (typeof outcome.logPath === 'string' && outcome.logPath.trim() && !seenLogs.has(outcome.logPath)) {
+      seenLogs.add(outcome.logPath)
+      logPaths.push(outcome.logPath)
+    }
+  }
+  return { outputs, errors, logPaths }
+}
+
+function mergeSummaryWithScriptOutput(baseSummary, scriptOutput, limit = 1200) {
+  if (!scriptOutput) return baseSummary
+  if (!baseSummary) return scriptOutput.slice(0, limit)
+  if (baseSummary.includes(scriptOutput)) return baseSummary
+  const combined = `${baseSummary}\n\n${scriptOutput}`
+  if (combined.length <= limit) return combined
+  // Preserve the post-turn script output even when the earlier progress summary was long.
+  const clippedOutput = scriptOutput.length > Math.floor(limit * 0.75)
+    ? `${scriptOutput.slice(0, Math.floor(limit * 0.75) - 1)}…`
+    : scriptOutput
+  const baseBudget = limit - clippedOutput.length - 3
+  if (baseBudget <= 20) return clippedOutput
+  return `${baseSummary.slice(0, baseBudget)}…\n\n${clippedOutput}`
+}
+
 // The host observes execution. Conclusions, checks and artifact references
 // belong to the Worker, not to an interpretation of its tool arguments.
-export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {}) {
+export function workerReceipt(turn, candidate, redact, { answerOnly, job, scriptOutcome } = {}) {
   const end = turn.at(-1)?.data?.reason
   const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
   // A failed command can be exactly why the Worker needs a decision. It
@@ -220,7 +261,9 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
   const final = clean(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
-  const summary = clean(candidate?.summary) || final
+  const scriptInfo = detachedScriptSummary(turn, scriptOutcome, clean)
+  const baseSummary = clean(candidate?.summary) || final
+  const summary = mergeSummaryWithScriptOutput(baseSummary, scriptInfo?.outputs.join('\n\n') ?? '')
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()
@@ -244,8 +287,16 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
-  let gap = [waiting && job.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
-  const artifacts = clean(candidate?.artifacts)
+  let gap = [
+    waiting && job.summary,
+    job?.status === 'failed' && scriptInfo?.errors.length ? scriptInfo.errors.join('; ') : '',
+    clean(candidate?.gap),
+  ].filter(Boolean).join(' ').slice(0, 1200)
+  const baseArtifacts = clean(candidate?.artifacts)
+  const extraLogs = (scriptInfo?.logPaths ?? [])
+    .map(p => `\`${redact(p).replaceAll('`', '')}\``)
+    .filter(line => !baseArtifacts.includes(line))
+  const artifacts = [baseArtifacts, ...extraLogs].filter(Boolean).join('\n').slice(0, 1200)
   const verification = clean(candidate?.verification)
   const status = job && !waiting ? job.status
     : !summary ? 'needs_verification'

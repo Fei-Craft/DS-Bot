@@ -382,7 +382,7 @@ export function install(rt) {
     }
     let report
     try {
-      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job })
+      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job, scriptOutcome })
     } catch (error) {
       rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
       report = unknown

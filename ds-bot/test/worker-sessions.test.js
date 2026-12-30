@@ -1952,8 +1952,10 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     const outcomes = new Map()
     let manager
     let stopped = false
+    const logPath = `/tmp/script-logs/${sid}/${callId}.log`
     const rt = runtime(ctx, db, {
       onAdopted: index => { index() },
+      redactSecrets: value => String(value).replaceAll('sk-secret-token', '[redacted]'),
       runningCodeModeScripts: id => manager.runningRuns(id),
       stopCodeModeScripts: async id => manager.stopRunning(id, 'Worker stopped'),
       codeModeScriptOutcome: (_id, cid) => outcomes.get(cid),
@@ -1963,17 +1965,49 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     })
     manager = new ScriptRunManager({
       foregroundWaitMs: 50,
-      onRunSettled: ({ toolCallId, status, error, closingLine }) => {
-        outcomes.set(toolCallId, { status, error, closingLine })
+      onRunSettled: ({ toolCallId, status, error, closingLine, logPath: settledLogPath, willNotifyBackground }) => {
+        outcomes.set(toolCallId, {
+          ...(outcomes.get(toolCallId) ?? {}),
+          status,
+          ...(error !== undefined ? { error } : {}),
+          closingLine,
+          ...(settledLogPath ? { logPath: settledLogPath } : {}),
+        })
+        if (!willNotifyBackground) rt.onWorkerScriptSettled(sid)
+      },
+      onBackgroundComplete: ({ toolCallId, status, blocks, closingLine, error, logPath: bgLogPath }) => {
+        const rawOutput = (blocks ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+        const output = rawOutput ? rt.redactSecrets(rawOutput) : ''
+        outcomes.set(toolCallId, {
+          ...(outcomes.get(toolCallId) ?? {}),
+          status,
+          ...(error !== undefined ? { error } : {}),
+          closingLine,
+          ...(output ? { output } : {}),
+          ...(bgLogPath ? { logPath: bgLogPath } : {}),
+        })
         rt.onWorkerScriptSettled(sid)
       },
     })
     t.after(() => manager.disposeAll())
 
+    const fakeLedger = {
+      hasLog: true,
+      logPath,
+      buffered: [],
+      drainBufferedBlocks({ running } = {}) {
+        if (running) return []
+        return this.buffered.splice(0)
+      },
+      formatClosingLine({ status }) { return `[Script ${status}]` },
+      close() {},
+    }
+
     await manager.startRun({
       sessionId: sid,
       toolCallId: callId,
       startInBackground: true,
+      ledger: fakeLedger,
       executeFn: async ({ runSignal }) => {
         await new Promise((resolve) => {
           if (runSignal.aborted) { stopped = true; resolve(); return }
@@ -1981,7 +2015,8 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
           gate.promise.then(resolve)
         })
         if (runSignal.aborted) return { status: 'cancelled' }
-        if (mode === 'fail') return { status: 'failed', error: new Error('script boom') }
+        if (mode === 'fail') return { status: 'failed', error: new Error('script boom sk-secret-token') }
+        fakeLedger.buffered.push({ type: 'text', text: 'Total revenue: $12,345 (token sk-secret-token)' })
         return { status: 'completed' }
       },
     })
@@ -2005,9 +2040,15 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
       if (mode === 'fail') {
         assert.equal(finalRow.status, 'failed', 'post-turn background script failure must fail the Worker')
         assert.match(finalRow.report.summary, /background script failed/i)
+        assert.match(finalRow.report.gap, /script boom \[redacted\]/)
+        assert.doesNotMatch(finalRow.report.gap, /sk-secret-token/)
+        assert.ok(finalRow.report.artifacts.includes(`\`${logPath}\``), 'failed script receipt preserves log path')
       } else {
         assert.equal(finalRow.status, 'completed', 'post-turn background script completion settles cleanly')
-        assert.equal(finalRow.report.summary, 'Drafted.')
+        assert.match(finalRow.report.summary, /Drafted\./)
+        assert.match(finalRow.report.summary, /Total revenue: \$12,345/)
+        assert.doesNotMatch(finalRow.report.summary, /sk-secret-token/, 'post-turn script output must be redacted')
+        assert.ok(finalRow.report.artifacts.includes(`\`${logPath}\``), 'completed script receipt preserves log path')
       }
     }
   }

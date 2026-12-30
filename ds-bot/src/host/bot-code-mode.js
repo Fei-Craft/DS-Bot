@@ -566,13 +566,47 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }, images)
   }
 
-  const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error }) => {
-    // On Worker sessions, only inject into an actively running turn. Once the Worker's turn
-    // has ended, `onRunSettled` wakes worker-sessions.js to settle the Worker with the script's
-    // terminal outcome rather than starting an untracked followup turn.
+  const recordWorkerScriptOutcome = (sessionId, toolCallId, patch) => {
+    let outcomes = workerScriptOutcomes.get(sessionId)
+    if (outcomes === undefined) {
+      outcomes = new Map()
+      workerScriptOutcomes.set(sessionId, outcomes)
+    }
+    const next = { ...(outcomes.get(toolCallId) ?? {}), ...patch }
+    outcomes.set(toolCallId, next)
+    return next
+  }
+
+  const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error, logPath }) => {
+    // On Worker sessions, preserve bounded redacted output + logPath in workerScriptOutcomes
+    // so Worker settlement carries the terminal result without starting another turn.
+    // Only inject a live notice when the Worker's turn is still actively running.
     if (rt.workerOwners?.has?.(sessionId)) {
+      const rawOutput = (blocks ?? [])
+        .filter(b => b.type === 'text' && typeof b.text === 'string')
+        .map(b => b.text)
+        .join('\n')
+        .trim()
+      const output = rawOutput ? (rt.redactSecrets?.(rawOutput) ?? rawOutput) : ''
+      const saved = recordWorkerScriptOutcome(sessionId, toolCallId, {
+        status,
+        ...(error !== undefined ? { error } : {}),
+        closingLine,
+        ...(output ? { output } : {}),
+        ...(logPath ? { logPath } : {}),
+      })
       const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
-      if (agent?.status !== 'running') return
+      if (agent?.status === 'running') {
+        const textParts = [
+          `[Background script ${toolCallId} ${status}]`,
+          ...(blocks ?? []).filter(b => b.type === 'text').map(b => b.text),
+          closingLine,
+          error ? `Error: ${error}` : '',
+        ].filter(Boolean)
+        deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'))
+      }
+      rt.onWorkerScriptSettled?.(sessionId, { toolCallId, ...saved })
+      return
     }
     const textParts = [
       `[Background script ${toolCallId} ${status}]`,
@@ -583,15 +617,17 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'))
   }
 
-  const onRunSettled = ({ sessionId, toolCallId, status, error, closingLine }) => {
+  const onRunSettled = ({ sessionId, toolCallId, status, error, closingLine, logPath, willNotifyBackground }) => {
     if (!rt.workerOwners?.has?.(sessionId)) return
-    let outcomes = workerScriptOutcomes.get(sessionId)
-    if (outcomes === undefined) {
-      outcomes = new Map()
-      workerScriptOutcomes.set(sessionId, outcomes)
+    const saved = recordWorkerScriptOutcome(sessionId, toolCallId, {
+      status,
+      ...(error !== undefined ? { error } : {}),
+      closingLine,
+      ...(logPath ? { logPath } : {}),
+    })
+    if (!willNotifyBackground) {
+      rt.onWorkerScriptSettled?.(sessionId, { toolCallId, ...saved })
     }
-    outcomes.set(toolCallId, { status, error, closingLine })
-    rt.onWorkerScriptSettled?.(sessionId, { toolCallId, status, error, closingLine })
   }
 
   const onNotify = ({ sessionId, toolCallId, message }) => {

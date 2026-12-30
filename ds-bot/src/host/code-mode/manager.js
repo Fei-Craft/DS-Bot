@@ -257,6 +257,10 @@ export class ScriptRunManager {
     run.ledger?.close?.()
     run.resolveDone()
     if (typeof this.onRunSettled === 'function') {
+      const willNotifyBackground = run.activeWaiters === 0
+        && !run.notifiedBackgroundComplete
+        && !run.disposed
+        && typeof this.onBackgroundComplete === 'function'
       try {
         this.onRunSettled({
           sessionId: run.sessionId,
@@ -264,6 +268,8 @@ export class ScriptRunManager {
           status: run.status,
           ...(run.error !== undefined ? { error: run.error } : {}),
           closingLine: run.closingLine,
+          logPath: run.ledger?.hasLog ? run.ledger.logPath : null,
+          willNotifyBackground,
         })
       } catch {
         // Isolate settlement observer errors from run finalization.
