@@ -32,17 +32,21 @@ export function ownerOfSession(roster, sessionId) {
 // A part can pause before DSH emits a failed-turn row, so use the saved roster failure.
 export function partSwitchPauses(roster, sessionId) {
   const room = roster.roomsById?.[sessionId]
-  const bot = room === undefined ? ownerOfSession(roster, sessionId) : undefined
-  const entries = room === undefined
-    ? (bot === undefined ? [] : [[bot, sessionId === bot.id ? (bot.sessionId ?? bot.id) : sessionId]])
-    : (room.members ?? []).flatMap(id => {
-        const member = roster.byId?.[id]
-        return member === undefined ? [] : (room.parts ?? []).map(partId => [member, partId])
-      })
-  return entries.flatMap(([owner, partId]) => {
+  const pauses = []
+  const add = (owner, partId) => {
     const failure = owner.failures?.[partId]
-    return failure?.code === 'TURN_PAUSED_PART_SWITCH' ? [{ owner, partId, failure }] : []
-  })
+    if (failure?.code === 'TURN_PAUSED_PART_SWITCH') pauses.push({ owner, partId, failure })
+  }
+  if (room === undefined) {
+    const bot = ownerOfSession(roster, sessionId)
+    if (bot !== undefined) add(bot, sessionId === bot.id ? (bot.sessionId ?? bot.id) : sessionId)
+  } else {
+    room.members?.forEach(id => {
+      const member = roster.byId?.[id]
+      if (member !== undefined) room.parts?.forEach(partId => add(member, partId))
+    })
+  }
+  return pauses
 }
 
 // Canonical visit-tracking key: Bots and group chats span parts, so last-left timestamps
