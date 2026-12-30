@@ -1921,29 +1921,29 @@ export const Transcript = memo(function Transcript({
     }
     const prev = dmAssistantMetaCacheRef.current
     const canAppend = prev
-      && prev.sessionId === dmDisplaySessionId
-      && prev.rosterScope === dmRosterScope
+      && prev.sid === dmDisplaySessionId
+      && prev.scope === dmRosterScope
       && prev.classic === classic
       && events.length === prev.events.length + 1
       && (prev.events.length === 0 || (events[0] === prev.events[0] && events[prev.events.length - 1] === prev.events[prev.events.length - 1]))
       && events[events.length - 1]?.type !== 'user/message'
     const acc = canAppend
-      ? { count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq, maxEventSeq: prev.maxEventSeq }
+      ? { ...prev.acc }
       : { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
     if (canAppend) step(acc, events[events.length - 1], events.length - 1)
     else for (let i = 0; i < events.length; i += 1) step(acc, events[i], i)
-    dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, ...acc }
+    dmAssistantMetaCacheRef.current = { events, sid: dmDisplaySessionId, scope: dmRosterScope, classic, acc }
     const cursorSeq = Number.isFinite(dmChat.log?.cursor) ? dmChat.log.cursor : -1
-    return { count: acc.count, maxSeq: acc.maxSeq, allMaxSeq: acc.allMaxSeq, maxEventSeq: Math.max(acc.maxEventSeq, cursorSeq) }
+    return cursorSeq > acc.maxEventSeq ? { ...acc, maxEventSeq: cursorSeq } : acc
   }, [isRoom, dmChat.log?.events, dmChat.log?.cursor, dmRosterScope, dmDisplaySessionId, isClassic])
   const makeDmReply = (sid = null, extra = null) => ({
-    sessionId: sid, synced: false, paging: false, tailEv: null, writing: false, turn: null, step: null, startedAfterSeq: null,
+    sid, synced: false, paging: false, tailEv: null, writing: false, turn: null, step: null, afterSeq: null,
     count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null, ...extra,
   })
   const dmSynced = !dmChat.loading && !dmChat.failed && !dmChat.terminalError
   const dmReplyRef = useRef(makeDmReply(viewedSessionId, dmMatches ? {
     synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (dmChat.log?.events?.at?.(-1) ?? null) : null, writing: dmWriting,
-    turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
+    turn: dmWritingTurn, step: dmWritingStep, afterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
   } : null))
   useEffect(() => {
     if (isRoom) { dmReplyRef.current = makeDmReply(); return }
@@ -1952,9 +1952,9 @@ export const Transcript = memo(function Transcript({
     const events = Array.isArray(dmChat.log?.events) ? dmChat.log.events : []
     const liveSnap = {
       synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (events.at(-1) ?? null) : null, writing: dmWriting,
-      turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq,
+      turn: dmWritingTurn, step: dmWritingStep, afterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
     }
-    if (prev.sessionId !== viewedSessionId) {
+    if (prev.sid !== viewedSessionId) {
       setReplyAnnouncement('')
       dmReplyRef.current = makeDmReply(viewedSessionId, dmMatches ? liveSnap : null)
       return
@@ -1985,7 +1985,7 @@ export const Transcript = memo(function Transcript({
       }
     } else {
       if (prev.writing && !dmChat.terminalError) {
-        pending = { turn: prev.turn, step: prev.step, startedAfterSeq: prev.startedAfterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
+        pending = { turn: prev.turn, step: prev.step, afterSeq: prev.afterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
       }
       let announced = false
       if (pending && !dmChat.loading && !dmChat.terminalError) {
@@ -1995,7 +1995,7 @@ export const Transcript = memo(function Transcript({
             if (ev.data?.turn !== pending.turn) return false
             if (typeof ev.data?.step === 'number') return ev.data.step >= pending.step
           }
-          if (typeof pending.startedAfterSeq === 'number' && typeof ev.seq === 'number') return ev.seq > pending.startedAfterSeq
+          if (typeof pending.afterSeq === 'number' && typeof ev.seq === 'number') return ev.seq > pending.afterSeq
           if (typeof ev.seq === 'number') {
             const floorSeq = pending.allMaxSeq >= 0 ? pending.allMaxSeq : pending.maxSeq
             if (floorSeq >= 0) return ev.seq > floorSeq
@@ -2038,14 +2038,14 @@ export const Transcript = memo(function Transcript({
       synced: true, paging: Boolean(dmChat.paging), tailEv: nextTailEv, writing: dmWriting,
       turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
       step: dmWriting ? (dmWritingStep ?? prev.step) : null,
-      startedAfterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.startedAfterSeq) : null,
+      afterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.afterSeq) : null,
       count: baseCount, maxSeq: baseSeq, allMaxSeq: baseAllSeq, maxEventSeq: baseEventSeq, pending,
     })
   }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmSynced, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.failed, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
 
   const freshRoomReplyState = (roomId = null) => ({
     roomId, seeded: false, seen: new Set(), seenSessions: new Set(),
-    maxPartIndex: -1, maxTime: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0,
+    maxPartIndex: -1, maxTime: -Infinity, maxRoomSeq: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0,
   })
   const roomReplyRef = useRef(freshRoomReplyState())
   useEffect(() => {
@@ -2068,6 +2068,12 @@ export const Transcript = memo(function Transcript({
       const parsed = typeof item?.id === 'string' && /^\d+$/.test(item.id) ? Number.parseInt(item.id, 10) : NaN
       return Number.isSafeInteger(parsed) ? parsed : null
     }
+    const roomSeqOf = (item) => {
+      const m = typeof item?.messageId === 'string' ? /^line:(\d+)$/.exec(item.messageId) : null
+      if (!m) return null
+      const parsed = Number.parseInt(m[1], 10)
+      return Number.isSafeInteger(parsed) ? parsed : null
+    }
     const ownParts = Array.isArray(room?.ownParts) ? room.ownParts : []
     const currentRoomSessionId = room?.sessionId ?? null
     const partIndexOf = (sid) => {
@@ -2083,6 +2089,8 @@ export const Transcript = memo(function Transcript({
       state.seen.add(key)
       const ts = timeOf(item)
       if (ts !== null && ts > state.maxTime) state.maxTime = ts
+      const rSeq = roomSeqOf(item)
+      if (rSeq !== null && rSeq > state.maxRoomSeq) state.maxRoomSeq = rSeq
       const sid = item.sessionId ?? ''
       if (sid) {
         state.seenSessions.add(sid)
@@ -2110,6 +2118,8 @@ export const Transcript = memo(function Transcript({
     const hadEarlierLoad = currentEarlierEpoch > state.earlierEpoch
     state.earlierEpoch = currentEarlierEpoch
     const isStrictlyNewer = (item) => {
+      const rSeq = roomSeqOf(item)
+      if (rSeq !== null && state.maxRoomSeq !== -Infinity) return rSeq > state.maxRoomSeq
       const sid = item.sessionId ?? ''
       const seq = seqOf(item)
       const prevSeq = state.maxSeqBySession.get(sid)
@@ -2117,18 +2127,21 @@ export const Transcript = memo(function Transcript({
       const ts = timeOf(item)
       if (ts === null || state.maxTime === -Infinity) return false
       if (ts > state.maxTime) return true
-      if (ts === state.maxTime && !hadEarlierLoad && sid && !state.seenSessions.has(sid)) {
+      if (ts === state.maxTime && !hadEarlierLoad) {
         const partIdx = partIndexOf(sid)
+        if (sid && state.seenSessions.has(sid)) {
+          return partIdx < 0 || state.maxPartIndex < 0 || partIdx >= state.maxPartIndex
+        }
         return partIdx < 0 || state.maxPartIndex < 0 || partIdx > state.maxPartIndex
       }
       return false
     }
-    let lastSeenIdx = -1
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i] && state.seen.has(keyOf(items[i]))) { lastSeenIdx = i; break }
+    let firstSeenIdx = -1
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i] && state.seen.has(keyOf(items[i]))) { firstSeenIdx = i; break }
     }
-    const candidateItems = lastSeenIdx >= 0
-      ? items.slice(lastSeenIdx + 1)
+    const candidateItems = firstSeenIdx >= 0
+      ? items.filter((item, i) => item && !state.seen.has(keyOf(item)) && (i > firstSeenIdx || (!hadEarlierLoad && isStrictlyNewer(item))))
       : state.seen.size === 0
         ? (hadEarlierLoad ? [] : items)
         : items.filter(item => item && isStrictlyNewer(item))

@@ -53748,7 +53748,7 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
 function useIslandLiveRegion() {
   const entriesRef = (0, import_react17.useRef)(/* @__PURE__ */ new Map());
   const seqRef = (0, import_react17.useRef)(0);
-  const metaRef = (0, import_react17.useRef)({ lastAt: 0, timer: null, displayedPoliteToken: null });
+  const metaRef = (0, import_react17.useRef)({ lastAt: 0, timer: null, displayed: { polite: null, assertive: null } });
   const [liveState, setLiveState] = (0, import_react17.useState)({ polite: "", assertive: "" });
   const clearTimer = () => {
     if (metaRef.current.timer) {
@@ -53759,36 +53759,30 @@ function useIslandLiveRegion() {
   (0, import_react17.useEffect)(() => clearTimer, []);
   const channel3 = (0, import_react17.useMemo)(() => {
     const setText = (politeness, text) => setLiveState((cur) => cur[politeness] === text ? cur : { ...cur, [politeness]: text });
-    const setPoliteAnnouncement = (text) => setLiveState((cur) => {
-      if (!text) return cur.polite === "" ? cur : { ...cur, polite: "" };
-      const next = cur.polite === text ? `${text}​` : text;
-      return { ...cur, polite: next };
+    const setAnnouncement = (politeness, text) => setLiveState((cur) => {
+      if (!text) return cur[politeness] === "" ? cur : { ...cur, [politeness]: "" };
+      const next = cur[politeness] === text ? `${text}​` : text;
+      return { ...cur, [politeness]: next };
     });
     const commit = (politeness) => {
-      if (politeness === "polite") {
-        const best2 = pickLiveEntry(entriesRef.current, "polite", true);
-        if (!best2) {
-          if (!pickLiveEntry(entriesRef.current, "polite")) {
-            metaRef.current.displayedPoliteToken = null;
-            setText("polite", "");
-          }
-          return "";
+      const best = pickLiveEntry(entriesRef.current, politeness, true);
+      if (!best) {
+        if (!pickLiveEntry(entriesRef.current, politeness)) {
+          metaRef.current.displayed[politeness] = null;
+          setText(politeness, "");
         }
-        best2.announced = true;
-        metaRef.current.displayedPoliteToken = best2.token;
-        setPoliteAnnouncement(best2.text);
-        return best2.text;
+        return "";
       }
-      const best = pickLiveEntry(entriesRef.current, politeness);
-      const next = best?.text ?? "";
-      setText(politeness, next);
-      return next;
+      best.announced = true;
+      metaRef.current.displayed[politeness] = best.token;
+      setAnnouncement(politeness, best.text);
+      return best.text;
     };
     const schedulePolite = () => {
       const meta = metaRef.current;
       if (!pickLiveEntry(entriesRef.current, "polite")) {
         clearTimer();
-        meta.displayedPoliteToken = null;
+        meta.displayed.polite = null;
         setText("polite", "");
         return;
       }
@@ -53816,21 +53810,25 @@ function useIslandLiveRegion() {
         }, POLITE_THROTTLE_MS - elapsed);
       }
     };
-    const settleClearedPolite = (token) => {
+    const settleCleared = (token, politeness) => {
       const meta = metaRef.current;
-      clearTimer();
-      const wasDisplayed = meta.displayedPoliteToken === token;
-      if (pickLiveEntry(entriesRef.current, "polite", true)) {
-        schedulePolite();
-        if (wasDisplayed && meta.displayedPoliteToken === token) {
-          meta.displayedPoliteToken = null;
-          setText("polite", "");
+      if (politeness === "polite") clearTimer();
+      const wasDisplayed = meta.displayed[politeness] === token;
+      if (pickLiveEntry(entriesRef.current, politeness, true)) {
+        if (politeness === "polite") {
+          schedulePolite();
+          if (wasDisplayed && meta.displayed.polite === token) {
+            meta.displayed.polite = null;
+            setText("polite", "");
+          }
+        } else {
+          commit("assertive");
         }
         return;
       }
-      if (wasDisplayed || !pickLiveEntry(entriesRef.current, "polite")) {
-        meta.displayedPoliteToken = null;
-        setText("polite", "");
+      if (wasDisplayed || !pickLiveEntry(entriesRef.current, politeness)) {
+        meta.displayed[politeness] = null;
+        setText(politeness, "");
       }
     };
     return {
@@ -53843,10 +53841,7 @@ function useIslandLiveRegion() {
         const prev = entriesRef.current.get(token);
         if (prev && prev.politeness === politeness && prev.text === normalized2 && prev.priority === priority) return;
         entriesRef.current.set(token, { token, politeness, text: normalized2, priority, seq: ++seqRef.current, announced: false });
-        if (prev && prev.politeness !== politeness) {
-          if (prev.politeness === "polite") settleClearedPolite(token);
-          else commit("assertive");
-        }
+        if (prev && prev.politeness !== politeness) settleCleared(token, prev.politeness);
         if (politeness === "assertive") commit("assertive");
         else schedulePolite();
       },
@@ -53854,11 +53849,7 @@ function useIslandLiveRegion() {
         const prev = entriesRef.current.get(token);
         if (!prev) return;
         entriesRef.current.delete(token);
-        if (prev.politeness === "assertive") {
-          commit("assertive");
-          return;
-        }
-        settleClearedPolite(token);
+        settleCleared(token, prev.politeness);
       }
     };
   }, []);

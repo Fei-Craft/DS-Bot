@@ -1705,4 +1705,45 @@ test('DynamicIsland skips own IslandLiveProvider/useIslandLiveRegion when parent
   assert.equal(textOf(findAll(standaloneTree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Standalone status')
 })
 
+test('useIslandLiveRegion clearing a high-priority assertive entry does not re-announce an already-announced lower-priority assertive entry', () => {
+  const { ui, h, render } = loadUi()
+  let liveChannel = null
+  function Harness() {
+    const live = ui.useIslandLiveRegion()
+    liveChannel = live.channel
+    return h(ui.IslandLiveNodes, { polite: live.polite, assertive: live.assertive })
+  }
+
+  const lowToken = Symbol('assertive-low')
+  const highToken = Symbol('assertive-high')
+  let tree = render(Harness, {})
+  liveChannel.report(lowToken, 'assertive', 'Goal blocked', 3)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), 'Goal blocked')
+
+  liveChannel.report(highToken, 'assertive', 'Connection lost', 4)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), 'Connection lost')
+
+  // Clearing the higher-priority assertive alert must clear the alert region instead of re-announcing 'Goal blocked'.
+  liveChannel.clear(highToken)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), '',
+    'clearing high-priority assertive entry does not replay already-announced lower-priority alert')
+
+  // Updating the remaining lower-priority assertive entry still announces the new alert text.
+  liveChannel.report(lowToken, 'assertive', 'Goal needs input', 3)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), 'Goal needs input')
+
+  // Downgrading an assertive entry to polite also clears without replaying historical assertive alerts.
+  liveChannel.report(highToken, 'assertive', 'Offline', 4)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), 'Offline')
+  liveChannel.report(highToken, 'polite', 'Reconnecting', 4)
+  tree = render(Harness, {})
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), '',
+    'downgrading high-priority assertive entry to polite does not replay already-announced lower-priority alert')
+})
+
 

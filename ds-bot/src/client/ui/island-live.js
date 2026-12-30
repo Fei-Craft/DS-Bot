@@ -62,7 +62,7 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', liveP
 export function useIslandLiveRegion() {
   const entriesRef = useRef(new Map())
   const seqRef = useRef(0)
-  const metaRef = useRef({ lastAt: 0, timer: null, displayedPoliteToken: null })
+  const metaRef = useRef({ lastAt: 0, timer: null, displayed: { polite: null, assertive: null } })
   const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
   const clearTimer = () => {
     if (metaRef.current.timer) {
@@ -73,36 +73,30 @@ export function useIslandLiveRegion() {
   useEffect(() => clearTimer, [])
   const channel = useMemo(() => {
     const setText = (politeness, text) => setLiveState(cur => (cur[politeness] === text ? cur : { ...cur, [politeness]: text }))
-    const setPoliteAnnouncement = (text) => setLiveState((cur) => {
-      if (!text) return cur.polite === '' ? cur : { ...cur, polite: '' }
-      const next = cur.polite === text ? `${text}\u200B` : text
-      return { ...cur, polite: next }
+    const setAnnouncement = (politeness, text) => setLiveState((cur) => {
+      if (!text) return cur[politeness] === '' ? cur : { ...cur, [politeness]: '' }
+      const next = cur[politeness] === text ? `${text}\u200B` : text
+      return { ...cur, [politeness]: next }
     })
     const commit = (politeness) => {
-      if (politeness === 'polite') {
-        const best = pickLiveEntry(entriesRef.current, 'polite', true)
-        if (!best) {
-          if (!pickLiveEntry(entriesRef.current, 'polite')) {
-            metaRef.current.displayedPoliteToken = null
-            setText('polite', '')
-          }
-          return ''
+      const best = pickLiveEntry(entriesRef.current, politeness, true)
+      if (!best) {
+        if (!pickLiveEntry(entriesRef.current, politeness)) {
+          metaRef.current.displayed[politeness] = null
+          setText(politeness, '')
         }
-        best.announced = true
-        metaRef.current.displayedPoliteToken = best.token
-        setPoliteAnnouncement(best.text)
-        return best.text
+        return ''
       }
-      const best = pickLiveEntry(entriesRef.current, politeness)
-      const next = best?.text ?? ''
-      setText(politeness, next)
-      return next
+      best.announced = true
+      metaRef.current.displayed[politeness] = best.token
+      setAnnouncement(politeness, best.text)
+      return best.text
     }
     const schedulePolite = () => {
       const meta = metaRef.current
       if (!pickLiveEntry(entriesRef.current, 'polite')) {
         clearTimer()
-        meta.displayedPoliteToken = null
+        meta.displayed.polite = null
         setText('polite', '')
         return
       }
@@ -130,21 +124,25 @@ export function useIslandLiveRegion() {
         }, POLITE_THROTTLE_MS - elapsed)
       }
     }
-    const settleClearedPolite = (token) => {
+    const settleCleared = (token, politeness) => {
       const meta = metaRef.current
-      clearTimer()
-      const wasDisplayed = meta.displayedPoliteToken === token
-      if (pickLiveEntry(entriesRef.current, 'polite', true)) {
-        schedulePolite()
-        if (wasDisplayed && meta.displayedPoliteToken === token) {
-          meta.displayedPoliteToken = null
-          setText('polite', '')
+      if (politeness === 'polite') clearTimer()
+      const wasDisplayed = meta.displayed[politeness] === token
+      if (pickLiveEntry(entriesRef.current, politeness, true)) {
+        if (politeness === 'polite') {
+          schedulePolite()
+          if (wasDisplayed && meta.displayed.polite === token) {
+            meta.displayed.polite = null
+            setText('polite', '')
+          }
+        } else {
+          commit('assertive')
         }
         return
       }
-      if (wasDisplayed || !pickLiveEntry(entriesRef.current, 'polite')) {
-        meta.displayedPoliteToken = null
-        setText('polite', '')
+      if (wasDisplayed || !pickLiveEntry(entriesRef.current, politeness)) {
+        meta.displayed[politeness] = null
+        setText(politeness, '')
       }
     }
     return {
@@ -154,10 +152,7 @@ export function useIslandLiveRegion() {
         const prev = entriesRef.current.get(token)
         if (prev && prev.politeness === politeness && prev.text === normalized && prev.priority === priority) return
         entriesRef.current.set(token, { token, politeness, text: normalized, priority, seq: ++seqRef.current, announced: false })
-        if (prev && prev.politeness !== politeness) {
-          if (prev.politeness === 'polite') settleClearedPolite(token)
-          else commit('assertive')
-        }
+        if (prev && prev.politeness !== politeness) settleCleared(token, prev.politeness)
         if (politeness === 'assertive') commit('assertive')
         else schedulePolite()
       },
@@ -165,8 +160,7 @@ export function useIslandLiveRegion() {
         const prev = entriesRef.current.get(token)
         if (!prev) return
         entriesRef.current.delete(token)
-        if (prev.politeness === 'assertive') { commit('assertive'); return }
-        settleClearedPolite(token)
+        settleCleared(token, prev.politeness)
       },
     }
   }, [])

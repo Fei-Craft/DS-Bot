@@ -4021,5 +4021,98 @@ test('ChatTranscript announces a non-streaming DM reply arriving during loadEarl
   }
 })
 
+test('ChatTranscript announces same-ms same-part disjoint room reconnect replies with non-numeric ids', async () => {
+  let pageItems = [
+    { id: 'call-1:0', sessionId: 'r1-p2', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Initial reply', time: 5000 },
+  ]
+  const room = mountRoom(
+    async (endpoint) => (endpoint === 'room-chat' ? { roomId: 'r1', items: pageItems, cursor: null } : {}),
+    {},
+    {},
+    {
+      sessionId: 'r1-p2',
+      ownParts: ['r1-p1'],
+    },
+  )
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial seed must not announce')
+
+    // Disjoint full-page reconnect in the same session part at the exact same millisecond with a non-numeric id.
+    pageItems = [
+      { id: 'call-2:0', sessionId: 'r1-p2', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Same-ms reconnect reply', time: 5000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta', 'same-ms same-part disjoint reconnect reply announces')
+
+    // Disjoint reconnect with messageId line:<roomSeq> uses roomSeq to announce newer replies and ignore older ones.
+    pageItems = [
+      { id: 'call-3:0', messageId: 'line:20', sessionId: 'r1-p2', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Line 20 reply', time: 5000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha', 'newer line:20 reply announces')
+
+    const prevRaw = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
+    pageItems = [
+      { id: 'call-0:0', messageId: 'line:15', sessionId: 'r1-p2', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Older line 15 reply', time: 5000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? ''), prevRaw, 'older line:15 reply does not announce')
+  } finally {
+    room.unmount()
+  }
+})
+
+test('ChatTranscript announces in-progress room bot replies spliced before already-seen items', async () => {
+  let pageItems = [
+    { id: 'u1', sessionId: 'r1-p1', kind: 'user', text: 'First question', time: 1000 },
+    { id: 'u2', sessionId: 'r1-p1', kind: 'user', text: 'Follow-up while round runs', time: 2000 },
+  ]
+  const room = mountRoom(
+    async (endpoint) => (endpoint === 'room-chat' ? { roomId: 'r1', items: pageItems, cursor: null } : {}),
+    {},
+    {},
+    {
+      sessionId: 'r1-p1',
+      ownParts: [],
+    },
+  )
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial seed must not announce')
+
+    // In-progress round splices a new bot reply between u1 and already-seen u2.
+    pageItems = [
+      { id: 'u1', sessionId: 'r1-p1', kind: 'user', text: 'First question', time: 1000 },
+      { id: 'call-1:0', sessionId: 'r1-p1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Spliced reply', time: 1500 },
+      { id: 'u2', sessionId: 'r1-p1', kind: 'user', text: 'Follow-up while round runs', time: 2000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha', 'spliced bot reply before seen tail item still announces')
+  } finally {
+    room.unmount()
+  }
+})
+
 
 
