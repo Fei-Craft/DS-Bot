@@ -3804,7 +3804,7 @@ test('PR #4917: sidebar-update-button-lazy stays idle without fetching chunk and
   }
 })
 
-test('PR #4917: tool-cell-lazy and sidebar-account-menu-lazy recover from transient chunk load failures via Retry', async () => {
+test('PR #4917: sidebar-account-menu-lazy recovers from transient chunk load failures via Retry', async () => {
   const React = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { installMiniDom } = await import('./mini-dom.mjs')
@@ -3815,13 +3815,6 @@ test('PR #4917: tool-cell-lazy and sidebar-account-menu-lazy recover from transi
   console.error = () => {}
   try {
     for (const spec of [
-      {
-        key: 'tool-cell-lazy-retry',
-        entry: 'ui/src/lazy-client/tool-cell-lazy.js',
-        exportName: 'ToolCell',
-        importStr: "() => import('../../../../ds-bot/src/client/tool-cell.js')",
-        chunkName: 'tool-cell-abc.js',
-      },
       {
         key: 'sidebar-account-menu-lazy-retry',
         entry: 'ui/src/lazy-client/sidebar-account-menu-lazy.js',
@@ -3902,7 +3895,6 @@ test('PR #4917: tool-cell-lazy and sidebar-account-menu-lazy recover from transi
         await React.act(async () => { root.unmount() })
       } finally {
         container.remove()
-        delete globalThis.__TEST_COMPACT_LOAD__
       }
     }
   } finally {
@@ -3910,19 +3902,135 @@ test('PR #4917: tool-cell-lazy and sidebar-account-menu-lazy recover from transi
   }
 })
 
-test('PR #4917: tool-cell-lazy TOOL_ROSTER_FIELDS matches ds-bot/src/client/tool-cell.js exactly', () => {
-  const lazySrc = readFileSync(join(appDir, 'ui/src/lazy-client/tool-cell-lazy.js'), 'utf8')
-  const realSrc = readFileSync(join(appDir, '../ds-bot/src/client/tool-cell.js'), 'utf8')
-  const parseFields = (src, label) => {
-    const match = src.match(/export const TOOL_ROSTER_FIELDS = (\[[^\]]+\])/)
-    assert.ok(match, `expected TOOL_ROSTER_FIELDS array literal in ${label}`)
-    return Array.from(runInNewContext(match[1]))
-  }
-  assert.deepEqual(
-    parseFields(lazySrc, 'tool-cell-lazy.js'),
-    parseFields(realSrc, 'ds-bot/src/client/tool-cell.js'),
-    'tool-cell-lazy.js TOOL_ROSTER_FIELDS must stay in strict parity with tool-cell.js',
+test('PR #4917: computer-bridge-lazy stays idle when disabled and retries from cache-busted URL once activated', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cbridge-'))
+  const chunk = pathToFileURL(join(dir, 'computer-bridge-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(
+    join(dir, 'computer-bridge-abc123.js'),
+    'export const startComputerBridge = (opts) => { opts.onStarted?.(import.meta.url); return () => opts.onStopped?.() }',
   )
+  const code = await memoizedBuild('computer-bridge-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/computer-bridge-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-computer-bridge',
+      setup(bundler) {
+        bundler.onResolve({ filter: /computer-bridge\.js$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_CBRIDGE_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_CBRIDGE_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { startComputerBridge } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    const makeStore = (init) => {
+      let val = init
+      const listeners = new Set()
+      return {
+        getSnapshot: () => val,
+        subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+        set: (next) => { val = next; for (const fn of listeners) fn() },
+      }
+    }
+    const roster = makeStore({ computer: { enabled: false } })
+    const computer = makeStore({ leases: [], bots: {} })
+    const startedUrls = []
+    let stoppedCount = 0
+    const stop = startComputerBridge({
+      store: { roster, computer },
+      appComputer: { computer() {} },
+      onStarted: url => startedUrls.push(url),
+      onStopped: () => { stoppedCount += 1 },
+    })
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(startedUrls.length, 0, 'disabled computer-use must not fetch computer-bridge chunk')
+
+    // Enable computer use -> first attempt fails transiently; next store update retries from ?retry=1.
+    roster.set({ computer: { enabled: true } })
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(startedUrls.length, 0)
+    computer.set({ leases: [{ botId: 'b1' }], bots: {} })
+    for (let i = 0; i < 60 && startedUrls.length === 0; i += 1) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    assert.equal(startedUrls.length, 1, 'second attempt must load and start real computer bridge')
+    assert.match(String(startedUrls[0]), /\/computer-bridge-abc123\.js\?retry=1$/)
+    stop()
+    assert.equal(stoppedCount, 1, 'cleanup must stop the real computer bridge')
+  } finally {
+    delete globalThis.__TEST_CBRIDGE_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PR #4917: appearance-pictures-lazy stays idle without images, retries from cache-busted URL, and replays pins', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-apics-'))
+  const chunk = pathToFileURL(join(dir, 'appearance-pictures-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(
+    join(dir, 'appearance-pictures-abc123.js'),
+    [
+      'export const pinned = []',
+      'export const setPinnedPicture = (owner, id) => { pinned.push([owner, id]) }',
+      'export const disposePictureCache = () => { pinned.length = 0 }',
+      'export const pictureUrl = (id, _call, loaded) => { setTimeout(() => loaded?.(), 5); return `blob:${id}:${import.meta.url}` }',
+    ].join('\n'),
+  )
+  const code = await memoizedBuild('appearance-pictures-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/appearance-pictures-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-appearance-pictures',
+      setup(bundler) {
+        bundler.onResolve({ filter: /appearance-pictures\.js$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_APICS_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_APICS_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { pictureUrl, setPinnedPicture } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    const owner = {}
+    setPinnedPicture(owner, undefined)
+    setPinnedPicture(owner, 'bg-1')
+    let loadedCount = 0
+    // Attempt 0 fails transiently -> returns undefined without throwing.
+    assert.equal(pictureUrl('bg-1', async () => ({}), () => { loadedCount += 1 }), undefined)
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(loadedCount, 0)
+    // Attempt 1 retries from cache-busted URL, replays pending pin, and invokes loaded callback.
+    assert.equal(pictureUrl('bg-1', async () => ({}), () => { loadedCount += 1 }), undefined)
+    for (let i = 0; i < 60 && loadedCount === 0; i += 1) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    assert.ok(loadedCount >= 1, 'loaded callback must fire after retry recovers')
+    const url = pictureUrl('bg-1', async () => ({}), () => {})
+    assert.match(String(url), /^blob:bg-1:.*\/appearance-pictures-abc123\.js\?retry=1$/)
+  } finally {
+    delete globalThis.__TEST_APICS_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('PR #4917: composer-dictation-lazy suppresses autoStartToken when disabled flips true during chunk load', async () => {

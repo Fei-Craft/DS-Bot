@@ -43638,16 +43638,6 @@ function showsDshRow(dsh, app) {
   return dsh.kind === "app" && APP_OFFER.has(app?.phase) && sameVersion(app.version, dsh.verified);
 }
 
-// src/client/polling.js
-var POLL_MAX_MS = 5e3;
-function pollDelay(base, unchanged) {
-  const steps = Math.min(Math.max(unchanged, 0), 8);
-  return Math.min(base * 2 ** steps, Math.max(base, POLL_MAX_MS));
-}
-function needsIdleSample(computer, settings) {
-  return Object.values(computer?.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle") || Object.values(settings?.bots ?? {}).some((bot) => bot?.level === "foreground" || bot?.level === "full");
-}
-
 // src/client/send-request.js
 function newSendRequestId() {
   return globalThis.crypto?.randomUUID?.() ?? `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -43685,6 +43675,207 @@ function dropSession(tabKey, sessionId) {
       sessions.delete(key);
     }
   }
+}
+
+// src/client/polling.js
+var POLL_MAX_MS = 5e3;
+function pollDelay(base, unchanged) {
+  const steps = Math.min(Math.max(unchanged, 0), 8);
+  return Math.min(base * 2 ** steps, Math.max(base, POLL_MAX_MS));
+}
+function needsIdleSample(computer, settings) {
+  return Object.values(computer?.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle") || Object.values(settings?.bots ?? {}).some((bot) => bot?.level === "foreground" || bot?.level === "full");
+}
+
+// src/client/computer-bridge.js
+init_i18n();
+function startComputerBridge({
+  call: call2,
+  store,
+  onStop,
+  onAllowForeground,
+  appComputer = globalThis.dsBotApp
+}) {
+  if (!appComputer) return () => {
+  };
+  const { roster, computer } = store;
+  let stopped = false;
+  const cleanups = [];
+  if (typeof appComputer.computer === "function") {
+    const nameOf2 = (id) => roster.getSnapshot().byId[id]?.name ?? t("a Bot");
+    const syncComputer = () => {
+      if (stopped) return;
+      const live2 = computer.getSnapshot();
+      const look = (id) => lookOf(roster.getSnapshot().byId[id]);
+      const rows2 = (live2.leases ?? []).map((entry) => ({
+        botId: entry.botId,
+        name: nameOf2(entry.botId),
+        app: entry.kind === "foreground" ? t("In the foreground") : entry.appName,
+        label: entry.kind === "foreground" ? t("{name} · foreground", { name: nameOf2(entry.botId) }) : `${nameOf2(entry.botId)} · ${entry.appName}`,
+        color: look(entry.botId).color,
+        avatar: look(entry.botId).image
+      }));
+      for (const [botId, entry] of Object.entries(live2.bots ?? {})) {
+        if (entry.waitingFor === "user-idle") {
+          rows2.push({
+            botId,
+            waiting: true,
+            name: nameOf2(botId),
+            app: t("waits for the computer"),
+            label: t("{name} waits for the computer", { name: nameOf2(botId) }),
+            color: look(botId).color,
+            avatar: look(botId).image
+          });
+        }
+      }
+      appComputer.computer({
+        rows: rows2,
+        labels: { stop: t("Stop"), stopAll: t("Stop all"), letGo: t("Let it continue") }
+      });
+    };
+    syncComputer();
+    cleanups.push(computer.subscribe(syncComputer));
+    cleanups.push(roster.subscribe(() => {
+      const live2 = computer.getSnapshot();
+      if ((live2.leases?.length ?? 0) > 0 || Object.values(live2.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle")) {
+        syncComputer();
+      }
+    }));
+  }
+  if (typeof appComputer.computerCursor === "function") {
+    let pollAbort = null;
+    let wakeEnabled = null;
+    let cancelPause = null;
+    const abortPoll = () => {
+      if (pollAbort) {
+        const ctrl = pollAbort;
+        pollAbort = null;
+        ctrl.abort();
+      }
+    };
+    const waitEnabled = () => new Promise((resolve2) => {
+      if (stopped || roster.getSnapshot().computer?.enabled === true) {
+        resolve2();
+        return;
+      }
+      wakeEnabled = resolve2;
+    });
+    const pause = (ms) => new Promise((resolve2) => {
+      if (stopped) {
+        resolve2();
+        return;
+      }
+      const delay = setTimeout(() => {
+        if (cancelPause === cancel) cancelPause = null;
+        resolve2();
+      }, ms);
+      const cancel = () => {
+        clearTimeout(delay);
+        if (cancelPause === cancel) cancelPause = null;
+        resolve2();
+      };
+      cancelPause = cancel;
+    });
+    const notifyEnabled = () => {
+      if (wakeEnabled) {
+        const fn2 = wakeEnabled;
+        wakeEnabled = null;
+        fn2();
+      }
+    };
+    const offCursorRoster = roster.subscribe(() => {
+      if (roster.getSnapshot().computer?.enabled === true) notifyEnabled();
+      else abortPoll();
+    });
+    const runCursor = async () => {
+      let after = 0;
+      while (!stopped) {
+        if (roster.getSnapshot().computer?.enabled !== true) {
+          await waitEnabled();
+          continue;
+        }
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        pollAbort = ctrl;
+        try {
+          const reply = await call2("computer-cursor-wait", { after }, ctrl?.signal);
+          if (pollAbort === ctrl) pollAbort = null;
+          if (stopped || ctrl?.signal?.aborted) continue;
+          for (const event of reply?.events ?? []) {
+            if (Number.isFinite(event.seq) && event.seq > after) after = event.seq;
+            if (Number.isFinite(event.t) && Number.isFinite(reply?.now) && reply.now - event.t > 3e3) continue;
+            const botLook = lookOf(roster.getSnapshot().byId[event.botId]);
+            appComputer.computerCursor({ ...event, color: botLook.color, avatar: botLook.image });
+          }
+        } catch {
+          if (pollAbort === ctrl) pollAbort = null;
+          if (stopped || ctrl?.signal?.aborted) continue;
+          if (roster.getSnapshot().computer?.enabled === true) await pause(2e3);
+        }
+      }
+    };
+    void runCursor();
+    cleanups.push(() => {
+      abortPoll();
+      offCursorRoster();
+      notifyEnabled();
+      cancelPause?.();
+    });
+  }
+  if (typeof appComputer.idleSeconds === "function") {
+    let idleTimer = 0;
+    let idleSeq = 0;
+    const shouldSampleIdle = () => {
+      if (stopped) return false;
+      const current2 = roster.getSnapshot();
+      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
+    };
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return;
+      const seq = ++idleSeq;
+      void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
+        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
+        });
+      }).catch(() => {
+      });
+    };
+    const syncIdle = () => {
+      if (stopped) return;
+      const shouldSample = shouldSampleIdle();
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2e3);
+        pushIdle();
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1;
+        clearInterval(idleTimer);
+        idleTimer = 0;
+      }
+    };
+    syncIdle();
+    const offIdleRoster = roster.subscribe(syncIdle);
+    const offIdleComputer = computer.subscribe(syncIdle);
+    cleanups.push(() => {
+      offIdleRoster();
+      offIdleComputer();
+      idleSeq += 1;
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = 0;
+      }
+    });
+  }
+  if (typeof appComputer.onComputerAction === "function") {
+    const offAction = appComputer.onComputerAction(({ kind, botId }) => {
+      if (kind === "stop") void onStop?.(botId, false);
+      else if (kind === "stopall") void onStop?.(null, true);
+      else if (kind === "letgo") void onAllowForeground?.(botId);
+    });
+    if (typeof offAction === "function") cleanups.push(offAction);
+  }
+  return () => {
+    stopped = true;
+    for (const cleanup of cleanups) cleanup();
+  };
 }
 
 // src/client/team-core/actions.js
@@ -45196,194 +45387,6 @@ function createBrowserController({
     start
   };
 }
-function startComputerBridge({
-  call: call2,
-  store,
-  onStop,
-  onAllowForeground,
-  appComputer = globalThis.dsBotApp
-}) {
-  if (!appComputer) return () => {
-  };
-  const { roster, computer } = store;
-  let stopped = false;
-  const cleanups = [];
-  if (typeof appComputer.computer === "function") {
-    const nameOf2 = (id) => roster.getSnapshot().byId[id]?.name ?? t("a Bot");
-    const syncComputer = () => {
-      if (stopped) return;
-      const live2 = computer.getSnapshot();
-      const look = (id) => lookOf(roster.getSnapshot().byId[id]);
-      const rows2 = (live2.leases ?? []).map((entry) => ({
-        botId: entry.botId,
-        name: nameOf2(entry.botId),
-        app: entry.kind === "foreground" ? t("In the foreground") : entry.appName,
-        label: entry.kind === "foreground" ? t("{name} · foreground", { name: nameOf2(entry.botId) }) : `${nameOf2(entry.botId)} · ${entry.appName}`,
-        color: look(entry.botId).color,
-        avatar: look(entry.botId).image
-      }));
-      for (const [botId, entry] of Object.entries(live2.bots ?? {})) {
-        if (entry.waitingFor === "user-idle") {
-          rows2.push({
-            botId,
-            waiting: true,
-            name: nameOf2(botId),
-            app: t("waits for the computer"),
-            label: t("{name} waits for the computer", { name: nameOf2(botId) }),
-            color: look(botId).color,
-            avatar: look(botId).image
-          });
-        }
-      }
-      appComputer.computer({
-        rows: rows2,
-        labels: { stop: t("Stop"), stopAll: t("Stop all"), letGo: t("Let it continue") }
-      });
-    };
-    syncComputer();
-    cleanups.push(computer.subscribe(syncComputer));
-    cleanups.push(roster.subscribe(() => {
-      const live2 = computer.getSnapshot();
-      if ((live2.leases?.length ?? 0) > 0 || Object.values(live2.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle")) {
-        syncComputer();
-      }
-    }));
-  }
-  if (typeof appComputer.computerCursor === "function") {
-    let pollAbort = null;
-    let wakeEnabled = null;
-    let cancelPause = null;
-    const abortPoll = () => {
-      if (pollAbort) {
-        const ctrl = pollAbort;
-        pollAbort = null;
-        ctrl.abort();
-      }
-    };
-    const waitEnabled = () => new Promise((resolve2) => {
-      if (stopped || roster.getSnapshot().computer?.enabled === true) {
-        resolve2();
-        return;
-      }
-      wakeEnabled = resolve2;
-    });
-    const pause = (ms) => new Promise((resolve2) => {
-      if (stopped) {
-        resolve2();
-        return;
-      }
-      const delay = setTimeout(() => {
-        if (cancelPause === cancel) cancelPause = null;
-        resolve2();
-      }, ms);
-      const cancel = () => {
-        clearTimeout(delay);
-        if (cancelPause === cancel) cancelPause = null;
-        resolve2();
-      };
-      cancelPause = cancel;
-    });
-    const notifyEnabled = () => {
-      if (wakeEnabled) {
-        const fn2 = wakeEnabled;
-        wakeEnabled = null;
-        fn2();
-      }
-    };
-    const offCursorRoster = roster.subscribe(() => {
-      if (roster.getSnapshot().computer?.enabled === true) notifyEnabled();
-      else abortPoll();
-    });
-    const runCursor = async () => {
-      let after = 0;
-      while (!stopped) {
-        if (roster.getSnapshot().computer?.enabled !== true) {
-          await waitEnabled();
-          continue;
-        }
-        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
-        pollAbort = ctrl;
-        try {
-          const reply = await call2("computer-cursor-wait", { after }, ctrl?.signal);
-          if (pollAbort === ctrl) pollAbort = null;
-          if (stopped || ctrl?.signal?.aborted) continue;
-          for (const event of reply?.events ?? []) {
-            if (Number.isFinite(event.seq) && event.seq > after) after = event.seq;
-            if (Number.isFinite(event.t) && Number.isFinite(reply?.now) && reply.now - event.t > 3e3) continue;
-            const botLook = lookOf(roster.getSnapshot().byId[event.botId]);
-            appComputer.computerCursor({ ...event, color: botLook.color, avatar: botLook.image });
-          }
-        } catch {
-          if (pollAbort === ctrl) pollAbort = null;
-          if (stopped || ctrl?.signal?.aborted) continue;
-          if (roster.getSnapshot().computer?.enabled === true) await pause(2e3);
-        }
-      }
-    };
-    void runCursor();
-    cleanups.push(() => {
-      abortPoll();
-      offCursorRoster();
-      notifyEnabled();
-      cancelPause?.();
-    });
-  }
-  if (typeof appComputer.idleSeconds === "function") {
-    let idleTimer = 0;
-    let idleSeq = 0;
-    const shouldSampleIdle = () => {
-      if (stopped) return false;
-      const current2 = roster.getSnapshot();
-      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
-    };
-    const pushIdle = () => {
-      if (!shouldSampleIdle()) return;
-      const seq = ++idleSeq;
-      void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
-        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
-        });
-      }).catch(() => {
-      });
-    };
-    const syncIdle = () => {
-      if (stopped) return;
-      const shouldSample = shouldSampleIdle();
-      if (shouldSample && !idleTimer) {
-        idleTimer = setInterval(pushIdle, 2e3);
-        pushIdle();
-      } else if (!shouldSample && idleTimer) {
-        idleSeq += 1;
-        clearInterval(idleTimer);
-        idleTimer = 0;
-      }
-    };
-    syncIdle();
-    const offIdleRoster = roster.subscribe(syncIdle);
-    const offIdleComputer = computer.subscribe(syncIdle);
-    cleanups.push(() => {
-      offIdleRoster();
-      offIdleComputer();
-      idleSeq += 1;
-      if (idleTimer) {
-        clearInterval(idleTimer);
-        idleTimer = 0;
-      }
-    });
-  }
-  if (typeof appComputer.onComputerAction === "function") {
-    const offAction = appComputer.onComputerAction(({ kind, botId }) => {
-      if (kind === "stop") void onStop?.(botId, false);
-      else if (kind === "stopall") void onStop?.(null, true);
-      else if (kind === "letgo") void onAllowForeground?.(botId);
-    });
-    if (typeof offAction === "function") cleanups.push(offAction);
-  }
-  return () => {
-    stopped = true;
-    for (const cleanup of cleanups) cleanup();
-  };
-}
 var SETTINGS_PANEL_IDS = /* @__PURE__ */ new Set([
   "overview",
   "account",
@@ -46530,87 +46533,7 @@ function mountUserStylesheet(doc, css) {
   }
 }
 
-// src/client/appearance.js
-var DENSITY = {
-  compact: `.bt-row{min-height:44px;padding:5px 8px;--bt-q-top:1px;--bt-q-hop:-2px}
-.bt-rail .bt-row{width:48px;height:48px;min-height:48px;--bt-q-top:2px;--bt-q-hop:-2px}
-.bt-set-row{min-height:40px;padding:8px 16px}
-.bt-msg-line{gap:6px}`,
-  roomy: `.bt-row{min-height:62px;padding:11px 10px}
-.bt-rail .bt-row{width:60px;height:60px;min-height:60px}
-.bt-set-row{min-height:56px;padding:16px 18px}
-.bt-msg-line{gap:10px}`
-};
-var SYSTEM_UI = '-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif';
-var SYSTEM_CODE = 'ui-monospace,"SF Mono","JetBrains Mono","Fira Code",Consolas,"Liberation Mono",Menlo,monospace';
-var scoped = (css, selector) => css.split("\n").map((rule) => `${selector} ${rule}`).join("\n");
-var fit = (background) => background.fit === "contain" ? "center/contain no-repeat" : background.fit === "tile" ? "top left/auto repeat" : "center/cover no-repeat";
-function backgroundPaint(background, pictureUrl2) {
-  switch (background?.kind) {
-    case "color":
-      return background.color;
-    case "gradient":
-      return `linear-gradient(${background.angle ?? 180}deg,${background.from},${background.to})`;
-    case "image": {
-      const url = pictureUrl2(background.image);
-      return url === void 0 ? void 0 : `url("${url}") ${fit(background)}`;
-    }
-    default:
-      return void 0;
-  }
-}
-function appearanceCss({ appearance, theme, background, pictureUrl: pictureUrl2 = () => void 0, fonts = false, safe: safe2 = false, user = true }) {
-  const look = readAppearance(appearance);
-  const vars = [];
-  const rules = [];
-  if (look.radius !== void 0) vars.push(`--bt-r:${look.radius / 100}`);
-  if (look.uiFont) {
-    vars.push(`--bt-reply-font:${fontStack(look.uiFont)}`, `--bt-font:${fontStack(look.uiFont)},${SYSTEM_UI}`);
-    rules.push(`html body{font-family:${fontStack(look.uiFont)},${SYSTEM_UI}}`);
-  }
-  if (look.codeFont) {
-    vars.push(`--bt-mono:${fontStack(look.codeFont)},${SYSTEM_CODE}`);
-    rules.push(`html body :is(code,pre,kbd,samp){font-family:${fontStack(look.codeFont)},${SYSTEM_CODE}}`);
-  }
-  if (fonts) {
-    if (look.fontSize) vars.push(`--bt-fs:${look.fontSize / FONT_SIZE.initial}`, `--bt-content-fs:${look.fontSize}px`);
-    if (look.lineHeight) {
-      vars.push(`--bt-line-height:${look.lineHeight}`);
-      rules.push(`html body .bt-md,html body .md_markdown{line-height:${look.lineHeight}}`);
-    }
-  }
-  if (look.density !== void 0) rules.push(scoped(DENSITY[look.density], "html body"));
-  const { shown, paint } = painted({ appearance, background, pictureUrl: pictureUrl2, safe: safe2 });
-  if (paint !== void 0) {
-    const alpha = (shown.surface ?? SURFACE.initial) / 100;
-    rules.push(`html body::before{content:"";position:fixed;inset:${shown.blur ? `-${shown.blur * 2}px` : "0"};z-index:-1;pointer-events:none;background:${paint};${shown.blur ? `filter:blur(${shown.blur}px);` : ""}}`);
-    if (theme !== void 0) {
-      const veil = veilColors((shown.dim ?? 0) / 100);
-      const over2 = (mode, dimmed) => `linear-gradient(${washColor(mode, alpha)},${washColor(mode, alpha)}),linear-gradient(${dimmed},${dimmed})`;
-      rules.push(`html body{${surfaceVars(theme.light, alpha)}}`);
-      rules.push(`html body[data-ds-dark-theme]{${surfaceVars(theme.dark, alpha)}}`);
-      rules.push(`html body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:${over2(theme.light, veil.light)}}`);
-      rules.push(`html body[data-ds-dark-theme]::after{background:${over2(theme.dark, veil.dark)}}`);
-    }
-  }
-  const head = vars.length === 0 ? "" : `html body{${vars.join(";")}}`;
-  const own = [head, ...rules].filter(Boolean).join("\n");
-  return user ? own + userCss(appearance, safe2) : own;
-}
-function userCss(appearance, safe2 = false, doc = globalThis.document) {
-  const css = readAppearance(appearance).css;
-  mountUserStylesheet(doc, safe2 ? "" : css ?? "");
-  return "";
-}
-function effectiveBackground(appearance, background, safe2 = false) {
-  if (safe2) return void 0;
-  return readAppearance({ background }).background ?? readAppearance(appearance).background;
-}
-function painted({ appearance, background, pictureUrl: pictureUrl2 = () => void 0, safe: safe2 = false }) {
-  const shown = effectiveBackground(appearance, background, safe2);
-  return { shown, paint: shown === void 0 ? void 0 : backgroundPaint(shown, pictureUrl2) };
-}
-var backgroundShown = (options) => painted(options).paint !== void 0;
+// src/client/appearance-pictures.js
 function dataUrlToBlob(url, fallbackMime = "") {
   if (typeof url !== "string" || url.slice(0, 5).toLowerCase() !== "data:") return null;
   const comma = url.indexOf(",");
@@ -46763,6 +46686,88 @@ function pictureUrl(id, call2, loaded) {
   }, failed);
   return void 0;
 }
+
+// src/client/appearance.js
+var DENSITY = {
+  compact: `.bt-row{min-height:44px;padding:5px 8px;--bt-q-top:1px;--bt-q-hop:-2px}
+.bt-rail .bt-row{width:48px;height:48px;min-height:48px;--bt-q-top:2px;--bt-q-hop:-2px}
+.bt-set-row{min-height:40px;padding:8px 16px}
+.bt-msg-line{gap:6px}`,
+  roomy: `.bt-row{min-height:62px;padding:11px 10px}
+.bt-rail .bt-row{width:60px;height:60px;min-height:60px}
+.bt-set-row{min-height:56px;padding:16px 18px}
+.bt-msg-line{gap:10px}`
+};
+var SYSTEM_UI = '-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif';
+var SYSTEM_CODE = 'ui-monospace,"SF Mono","JetBrains Mono","Fira Code",Consolas,"Liberation Mono",Menlo,monospace';
+var scoped = (css, selector) => css.split("\n").map((rule) => `${selector} ${rule}`).join("\n");
+var fit = (background) => background.fit === "contain" ? "center/contain no-repeat" : background.fit === "tile" ? "top left/auto repeat" : "center/cover no-repeat";
+function backgroundPaint(background, pictureUrl2) {
+  switch (background?.kind) {
+    case "color":
+      return background.color;
+    case "gradient":
+      return `linear-gradient(${background.angle ?? 180}deg,${background.from},${background.to})`;
+    case "image": {
+      const url = pictureUrl2(background.image);
+      return url === void 0 ? void 0 : `url("${url}") ${fit(background)}`;
+    }
+    default:
+      return void 0;
+  }
+}
+function appearanceCss({ appearance, theme, background, pictureUrl: pictureUrl2 = () => void 0, fonts = false, safe: safe2 = false, user = true }) {
+  const look = readAppearance(appearance);
+  const vars = [];
+  const rules = [];
+  if (look.radius !== void 0) vars.push(`--bt-r:${look.radius / 100}`);
+  if (look.uiFont) {
+    vars.push(`--bt-reply-font:${fontStack(look.uiFont)}`, `--bt-font:${fontStack(look.uiFont)},${SYSTEM_UI}`);
+    rules.push(`html body{font-family:${fontStack(look.uiFont)},${SYSTEM_UI}}`);
+  }
+  if (look.codeFont) {
+    vars.push(`--bt-mono:${fontStack(look.codeFont)},${SYSTEM_CODE}`);
+    rules.push(`html body :is(code,pre,kbd,samp){font-family:${fontStack(look.codeFont)},${SYSTEM_CODE}}`);
+  }
+  if (fonts) {
+    if (look.fontSize) vars.push(`--bt-fs:${look.fontSize / FONT_SIZE.initial}`, `--bt-content-fs:${look.fontSize}px`);
+    if (look.lineHeight) {
+      vars.push(`--bt-line-height:${look.lineHeight}`);
+      rules.push(`html body .bt-md,html body .md_markdown{line-height:${look.lineHeight}}`);
+    }
+  }
+  if (look.density !== void 0) rules.push(scoped(DENSITY[look.density], "html body"));
+  const { shown, paint } = painted({ appearance, background, pictureUrl: pictureUrl2, safe: safe2 });
+  if (paint !== void 0) {
+    const alpha = (shown.surface ?? SURFACE.initial) / 100;
+    rules.push(`html body::before{content:"";position:fixed;inset:${shown.blur ? `-${shown.blur * 2}px` : "0"};z-index:-1;pointer-events:none;background:${paint};${shown.blur ? `filter:blur(${shown.blur}px);` : ""}}`);
+    if (theme !== void 0) {
+      const veil = veilColors((shown.dim ?? 0) / 100);
+      const over2 = (mode, dimmed) => `linear-gradient(${washColor(mode, alpha)},${washColor(mode, alpha)}),linear-gradient(${dimmed},${dimmed})`;
+      rules.push(`html body{${surfaceVars(theme.light, alpha)}}`);
+      rules.push(`html body[data-ds-dark-theme]{${surfaceVars(theme.dark, alpha)}}`);
+      rules.push(`html body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:${over2(theme.light, veil.light)}}`);
+      rules.push(`html body[data-ds-dark-theme]::after{background:${over2(theme.dark, veil.dark)}}`);
+    }
+  }
+  const head = vars.length === 0 ? "" : `html body{${vars.join(";")}}`;
+  const own = [head, ...rules].filter(Boolean).join("\n");
+  return user ? own + userCss(appearance, safe2) : own;
+}
+function userCss(appearance, safe2 = false, doc = globalThis.document) {
+  const css = readAppearance(appearance).css;
+  mountUserStylesheet(doc, safe2 ? "" : css ?? "");
+  return "";
+}
+function effectiveBackground(appearance, background, safe2 = false) {
+  if (safe2) return void 0;
+  return readAppearance({ background }).background ?? readAppearance(appearance).background;
+}
+function painted({ appearance, background, pictureUrl: pictureUrl2 = () => void 0, safe: safe2 = false }) {
+  const shown = effectiveBackground(appearance, background, safe2);
+  return { shown, paint: shown === void 0 ? void 0 : backgroundPaint(shown, pictureUrl2) };
+}
+var backgroundShown = (options) => painted(options).paint !== void 0;
 var SAFE_KEY = SESSION_STORAGE.safeAppearance;
 var SAFE_WINDOW_MS = 3e3;
 var SAFE_HOLD_MS = 600;

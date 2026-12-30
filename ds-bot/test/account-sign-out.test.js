@@ -15,20 +15,23 @@ const { outputFiles } = await build({
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
-const slots = []
-let cursor = 0
+const fibers = new Map()
+let currentFiber = null
+const slot = (make) => {
+  const i = currentFiber.cursor++
+  if (currentFiber.slots[i] === undefined) currentFiber.slots[i] = make()
+  return currentFiber.slots[i]
+}
 const react = {
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
   useCallback: fn => fn,
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
   useState(initial) {
-    const i = cursor++
-    if (slots[i] === undefined) slots[i] = { v: typeof initial === 'function' ? initial() : initial }
-    const slot = slots[i]
-    return [slot.v, v => { slot.v = typeof v === 'function' ? v(slot.v) : v }]
+    const s = slot(() => ({ v: typeof initial === 'function' ? initial() : initial }))
+    return [s.v, v => { s.v = typeof v === 'function' ? v(s.v) : v }]
   },
-  useRef(initial) { const i = cursor++; if (slots[i] === undefined) slots[i] = { current: initial }; return slots[i] },
+  useRef(initial) { return slot(() => ({ current: initial })) },
   useMemo: make => make(), useEffect() {}, useLayoutEffect() {}, useSyncExternalStore: (subscribe, get) => get(), useId: () => 'id',
 }
 const module = { exports: {} }
@@ -55,11 +58,33 @@ const textOf = (node) => {
   return textOf(node.props?.children)
 }
 
+function renderTree(node, path, seen) {
+  if (Array.isArray(node)) return node.map((child, i) => renderTree(child, `${path}.${i}`, seen))
+  if (!node || typeof node !== 'object') return node
+  if (node.type === AccountLauncher || node.type?.name === 'AccountMenuPopover') {
+    seen.add(path)
+    let fiber = fibers.get(path)
+    if (!fiber || fiber.type !== node.type) {
+      fiber = { type: node.type, slots: [], cursor: 0 }
+      fibers.set(path, fiber)
+    }
+    fiber.cursor = 0
+    const prev = currentFiber
+    currentFiber = fiber
+    const rendered = node.type(node.props)
+    currentFiber = prev
+    return renderTree(rendered, `${path}/0`, seen)
+  }
+  const children = node.props?.children
+  if (children === undefined) return node
+  return { ...node, props: { ...node.props, children: renderTree(children, `${path}.c`, seen) } }
+}
+
 // `status` is what the account plugin's snapshot reports; `running` is what its
 // hasRunningAccountTasks answers (or throws); `fail` makes signOut reject.
 function launcher({ status = 'credential-stored', running = false, runningError = false, fail = '', withEntry = true, roster, hooks, actions = {} } = {}) {
   const calls = []
-  slots.length = 0
+  fibers.clear()
   const ops = {
     signOut: async () => { calls.push('signOut'); if (fail !== '') throw new Error(fail) },
     hasRunningAccountTasks: async () => { calls.push('hasRunningAccountTasks'); if (runningError) throw new Error('no account api'); return running },
@@ -76,7 +101,12 @@ function launcher({ status = 'credential-stored', running = false, runningError 
       ...actions,
     },
   }
-  const render = () => { cursor = 0; return AccountLauncher(props) }
+  const render = () => {
+    const seen = new Set()
+    const out = renderTree({ type: AccountLauncher, props }, 'root', seen)
+    for (const key of fibers.keys()) if (!seen.has(key)) fibers.delete(key)
+    return out
+  }
   const open = () => {
     const tree = render()
     const [button] = walk(tree, node => node.props?.className === 'bt-account')

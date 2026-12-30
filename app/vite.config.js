@@ -136,6 +136,7 @@ const DSH_PRIMITIVES_SHIMMED_IMPORTS = new Set([
 // later, `first-load-bundle.test.mjs` and `frontend-perf-optimizations.test.mjs` catch any
 // chunk leak or eager-bundle budget regression.
 const EAGER_IMPORTERS = new Set([
+  'ds-bot/src/client/appearance.js',
   'ds-bot/src/client/mark.js',
   'ds-bot/src/client/cells.js',
   'ds-bot/src/client/cells-parts.js',
@@ -164,12 +165,14 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['appearance-pictures.js', lazyTarget('appearance-pictures-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['composer-dictation.js', lazyTarget('composer-dictation-lazy.js')],
+  ['computer-bridge.js', lazyTarget('computer-bridge-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
   ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-shell.js'))],
   ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
@@ -197,7 +200,6 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
-  ['tool-cell.js', lazyTarget('tool-cell-lazy.js')],
   ['ui/dialog.js', lazyTarget('dialog-lazy.js')],
   ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
