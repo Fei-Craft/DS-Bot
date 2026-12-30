@@ -519,22 +519,30 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><html><head><title>PAC Window Open Guard</title></head><body>
         <p id="pwo-out">pending</p>
+        <p id="doc-pwo-out">pending</p>
         <div id="host"></div>
         <button id="open-btn" type="button">Run Sync Guard Probe</button>
+        <button id="doc-open-btn" type="button">Run Doc Open Probe</button>
         <script>
+          const probeWs = (WS, u) => new Promise(resolve => {
+            const ws = new WS(u);
+            ws.onopen = () => { ws.close(); resolve('open'); };
+            ws.onclose = e => resolve('close:' + e.code);
+          });
           document.getElementById('open-btn').addEventListener('click', async () => {
-            const probe = (WS, u) => new Promise(resolve => {
-              const ws = new WS(u);
-              ws.onopen = () => { ws.close(); resolve('open'); };
-              ws.onclose = e => resolve('close:' + e.code);
-            });
             const f = document.createElement('iframe');
             document.getElementById('host').replaceChildren(f);
-            const rIdx = await probe(window[0].WebSocket, 'ws://rebind-meta.example/ws');
+            const rIdx = await probeWs(window[0].WebSocket, 'ws://rebind-meta.example/ws');
             const w = window.open('about:blank');
-            const rPop = w ? await probe(w.WebSocket, 'ws://rebind-meta.example/ws') : 'popup-blocked';
+            const rPop = w ? await probeWs(w.WebSocket, 'ws://rebind-meta.example/ws') : 'popup-blocked';
             try { w?.close(); } catch {}
             document.getElementById('pwo-out').textContent = rIdx + '|' + rPop;
+          });
+          document.getElementById('doc-open-btn').addEventListener('click', async () => {
+            const dw = document.open('about:blank', '_blank', '');
+            const rDocPop = dw ? await probeWs(dw.WebSocket, 'ws://rebind-meta.example/ws') : 'doc-popup-blocked';
+            try { dw?.close(); } catch {}
+            document.getElementById('doc-pwo-out').textContent = 'doc-open:' + rDocPop;
           });
         </script>
       </body></html>`)
@@ -734,16 +742,24 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   })
   assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008\|fetch-blocked\|nested-ws:1008/)
 
-  // pac-only synchronous iframe replaceChildren -> window[0].WebSocket and user-gesture window.open('about:blank').WebSocket must both fail closed (1008).
+  // pac-only synchronous iframe replaceChildren -> window[0].WebSocket, window.open('about:blank'),
+  // and 3-arg document.open('about:blank', '_blank', '') must all fail closed (1008).
   const pwoInitial = await pacSession.open(`http://127.0.0.1:${port}/pac-window-open`)
-  const pwoBtnMatch = pwoInitial.match(/button "Run Sync Guard Probe" \[ref=(e\d+)\]/)
-  assert.ok(pwoBtnMatch, `expected probe button ref on /pac-window-open, got:\n${pwoInitial}`)
+  const pwoBtnMatch = pwoInitial.match(/button "Run Sync Guard Probe" \[ref=((?:f\d+)?e\d+)\]/)
+  const docOpenBtnMatch = pwoInitial.match(/button "Run Doc Open Probe" \[ref=((?:f\d+)?e\d+)\]/)
+  assert.ok(pwoBtnMatch && docOpenBtnMatch, `expected probe buttons on /pac-window-open, got:\n${pwoInitial}`)
   await pacSession.click(pwoBtnMatch[1])
   const pwoSnap = await pacSession.snapshotText({
     waitFor: 'close:1008|close:1008',
     waitMs: 5_000,
   })
   assert.match(pwoSnap, /close:1008\|close:1008/)
+  await pacSession.click(docOpenBtnMatch[1])
+  const docPwoSnap = await pacSession.snapshotText({
+    waitFor: 'doc-open:close:1008',
+    waitMs: 5_000,
+  })
+  assert.match(docPwoSnap, /doc-open:close:1008/)
 
   // Sandboxed iframe (opaque Origin: null) must NOT hit CORS rejection on WS_GUARD_PATH.
   await pacSession.open(`http://127.0.0.1:${port}/sandbox-ws-parent`)

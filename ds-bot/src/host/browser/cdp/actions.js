@@ -328,9 +328,7 @@ export class ActionDispatcher {
    * (supports CJK, IME, emoji cleanly). Returns `{ ok, reason }` if element is not directly editable.
    */
   async fill(targetId, resolved, text) {
-    await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
-      backendNodeId: resolved.backendNodeId,
-    }, { targetId, sessionId: resolved.sessionId }).catch(() => {})
+    await this.#resolver.scrollTargetIntoView(resolved)
 
     const prepOutcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
       targetId,

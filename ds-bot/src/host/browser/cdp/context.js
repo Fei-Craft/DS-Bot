@@ -294,34 +294,14 @@ export class CdpPage extends EventEmitter {
   }
 
   /**
-   * Scroll a resolved element (and any enclosing OOPIF owner iframes) into view and report
-   * whether the element now intersects the visible viewport.
+   * Scroll a resolved element (and any enclosing OOPIF owner iframes top-down) into view
+   * and report whether the element now intersects the visible viewport.
    */
   async scrollTargetIntoView(resolved) {
     const gw = this.#context.gateway
     const record = gw.getPageRecord(this.#targetId)
     if (!record || !resolved?.backendNodeId) return false
-    // If the target lives inside an OOPIF child session, first scroll the host <iframe> in the
-    // root page into view so the inner frame itself is visible inside the main viewport.
-    if (resolved.sessionId && resolved.sessionId !== record.sessionId) {
-      const child = record.childSessions.get(resolved.sessionId)
-      const oopifFrameId = child?.frameId || resolved.frameId
-      if (oopifFrameId) {
-        const owner = await gw.send('DOM.getFrameOwner', { frameId: oopifFrameId }, {
-          targetId: this.#targetId,
-          sessionId: record.sessionId,
-        }).catch(() => null)
-        if (owner?.backendNodeId) {
-          await gw.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: owner.backendNodeId }, {
-            targetId: this.#targetId,
-            sessionId: record.sessionId,
-          }).catch(() => {})
-        }
-      }
-    }
-    await gw.send('DOM.scrollIntoViewIfNeeded', {
-      backendNodeId: resolved.backendNodeId,
-    }, { targetId: this.#targetId, sessionId: resolved.sessionId }).catch(() => {})
+    await this.#context.resolver.scrollTargetIntoView(resolved)
 
     const localVisible = await gw.callFunctionOnNode(
       this.#targetId,

@@ -26,7 +26,7 @@ import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/sna
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
-import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript, installCdpNavigationGuard } from '../src/host/browser/cdp/launcher.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { hostResolvesToMetadata, isMetadataBrowserHost } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
@@ -2894,4 +2894,197 @@ test('R18 regression: slow pendingPopup keeps agent provenance, in-flight idempo
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('R19 regression: 3-arg Document.prototype.open WS guard, GuardedWebSocket target/InvalidStateError, attachPage destroy race, pacOnly fail-closed, and top-down OOPIF scroll', async () => {
+  // 1. P1 + P2 #2: Document.prototype.open 3-arg popup synchronously installs GuardedWebSocket;
+  // GuardedWebSocket throws InvalidStateError on early send() and retargets addEventListener event.target to proxy.
+  const guardNonce = 'r19-ws-guard-nonce'
+  const initScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce })
+  class FakeResponse {
+    constructor(body) { this._body = body }
+    async text() { return this._body }
+  }
+  const msgListeners = []
+  class FakeNativeWS {
+    constructor(url) {
+      this.url = url
+      this.readyState = 1
+      this.binaryType = 'blob'
+      this._listeners = []
+      setTimeout(() => {
+        const openEv = { type: 'open', target: this, currentTarget: this }
+        this.onopen?.(openEv)
+        const msgEv = { type: 'message', data: 'hi', target: this, currentTarget: this }
+        this.onmessage?.(msgEv)
+        for (const l of this._listeners) {
+          if (l.type === 'message') l.fn(msgEv)
+        }
+      }, 5)
+    }
+    send() {}
+    close() { this.readyState = 3 }
+    addEventListener(type, fn) { this._listeners.push({ type, fn }); msgListeners.push({ type, fn }) }
+    removeEventListener(type, fn) {
+      for (let i = this._listeners.length - 1; i >= 0; i -= 1) {
+        if (this._listeners[i].type === type && this._listeners[i].fn === fn) this._listeners.splice(i, 1)
+      }
+    }
+    dispatchEvent() { return true }
+  }
+  class FakeCloseEvent {
+    constructor(type, init = {}) { this.type = type; this.code = init.code ?? 1000 }
+  }
+  const popupWin = {
+    WebSocket: FakeNativeWS,
+    CloseEvent: FakeCloseEvent,
+    Response: FakeResponse,
+    URL,
+    DOMException,
+    location: { href: 'about:blank', protocol: 'about:', origin: 'null' },
+    fetch: async () => new FakeResponse('block'),
+    setTimeout,
+    encodeURIComponent,
+  }
+  popupWin.window = popupWin
+  function FakeDocument() {}
+  FakeDocument.prototype.open = function open() { return popupWin }
+  const sandbox = {
+    WebSocket: FakeNativeWS,
+    CloseEvent: FakeCloseEvent,
+    Response: FakeResponse,
+    Document: FakeDocument,
+    document: new FakeDocument(),
+    URL,
+    DOMException,
+    location: { href: 'https://r19.example/', protocol: 'https:', origin: 'https://r19.example' },
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      return new FakeResponse(computeWsGuardToken(guardNonce, parsed.searchParams.get('u') ?? '', parsed.searchParams.get('r') ?? ''))
+    },
+    setTimeout,
+    encodeURIComponent,
+  }
+  sandbox.window = sandbox
+  sandbox.globalThis = sandbox
+  runInNewContext(initScript, sandbox)
+
+  const openedPopup = sandbox.document.open('about:blank', '_blank', '')
+  assert.equal(openedPopup.WebSocket.__dsbGuarded, true, '3-arg Document.prototype.open must synchronously guard returned WindowProxy.WebSocket')
+
+  const ws = new sandbox.WebSocket('wss://r19.example/stream')
+  assert.throws(
+    () => ws.send('too-early'),
+    err => err?.name === 'InvalidStateError',
+    'GuardedWebSocket.send() before preflight must throw InvalidStateError',
+  )
+  const seenTargets = []
+  const onMsg = (ev) => { seenTargets.push(ev.target === ws && ev.currentTarget === ws) }
+  ws.addEventListener('message', onMsg)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(seenTargets, [true], 'addEventListener callback must observe event.target === proxy and event.currentTarget === proxy')
+  ws.removeEventListener('message', onMsg)
+
+  // 2. P2 #4: attachPage detaches and rejects without leaving ghost pageSession if Target.targetDestroyed arrives mid-attach.
+  let releaseAttach = null
+  const detached = []
+  const trRace = new EventEmitter()
+  trRace.closed = false
+  trRace.isSessionFresh = () => true
+  trRace.forgetSession = () => {}
+  trRace.rejectSessionPending = () => {}
+  trRace.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') {
+      return await new Promise(resolve => { releaseAttach = () => resolve({ sessionId: 's-ghost' }) })
+    }
+    if (method === 'Target.detachFromTarget') {
+      detached.push(params.sessionId)
+      return {}
+    }
+    return {}
+  }
+  const gwRace = new CdpGateway(trRace)
+  const attachP = gwRace.attachPage('t-dying', { url: 'https://r19.example/' })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  trRace.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't-dying' } })
+  releaseAttach()
+  await assert.rejects(attachP, err => err?.code === BROWSER_ERROR_CODES.TARGET_CLOSED)
+  assert.equal(gwRace.getPageRecord('t-dying'), null, 'destroyed target must not leave ghost record in #pageSessions')
+  assert.deepEqual(detached, ['s-ghost'], 'session returned after Target.targetDestroyed must be detached immediately')
+
+  // 3. P2 #3: pacOnly navigation guard fails closed when both browser-level and per-session Fetch.enable fail.
+  const trPacFail = new EventEmitter()
+  trPacFail.closed = false
+  trPacFail.isSessionFresh = () => true
+  trPacFail.forgetSession = () => {}
+  trPacFail.rejectSessionPending = () => {}
+  trPacFail.send = async (method) => {
+    if (method === 'Fetch.enable') throw new Error('Fetch domain unavailable')
+    if (method === 'Target.attachToTarget') return { sessionId: 's-pac-fail' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-pf', loaderId: 'L1', url: 'https://r19.example/' }, childFrames: [] } }
+    return {}
+  }
+  const gwPacFail = new CdpGateway(trPacFail)
+  const disposePac = installCdpNavigationGuard(gwPacFail, { pacOnly: true, hasGuardProxy: false })
+  assert.equal(await disposePac.enableBrowserFetch(), false)
+  await assert.rejects(
+    () => gwPacFail.attachPage('t-pf', { url: 'https://r19.example/' }),
+    /Fetch domain unavailable/,
+    'pacOnly attachPage must fail closed when both browser and per-session Fetch.enable fail',
+  )
+  assert.equal(gwPacFail.getPageRecord('t-pf'), null)
+  disposePac()
+
+  // 4. P2 #1: ElementResolver.computeActionPoint scrolls nested OOPIF host iframes top-down and rejects out-of-viewport points.
+  const scrollOrder = []
+  const trScroll = new EventEmitter()
+  trScroll.closed = false
+  trScroll.isSessionFresh = () => true
+  trScroll.forgetSession = () => {}
+  trScroll.rejectSessionPending = () => {}
+  trScroll.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-root' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-root', loaderId: 'Lr', url: 'https://r19.example/' }, childFrames: [] } }
+    if (method === 'DOM.getFrameOwner') {
+      if (opts?.sessionId === 's-root' && params.frameId === 'f-outer') return { backendNodeId: 100 }
+      if (opts?.sessionId === 's-outer' && params.frameId === 'f-inner') return { backendNodeId: 200 }
+    }
+    if (method === 'DOM.scrollIntoViewIfNeeded') {
+      scrollOrder.push(`${opts?.sessionId}:${params.backendNodeId}`)
+      return {}
+    }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-leaf' } }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 101 }
+    if (method === 'Runtime.callFunctionOn') return { result: { value: { ok: true, x: 20, y: 30, width: 40, height: 20 } } }
+    if (method === 'DOM.getContentQuads') {
+      // Simulate still-offscreen iframe at y=1400 in an 860px viewport!
+      if (params.backendNodeId === 100) return { quads: [[0, 1400, 300, 1400, 300, 1600, 0, 1600]] }
+      if (params.backendNodeId === 200) return { quads: [[0, 10, 200, 10, 200, 100, 0, 100]] }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { clientWidth: 1280, clientHeight: 860, pageX: 0, pageY: 0 } }
+    }
+    return {}
+  }
+  const gwScroll = new CdpGateway(trScroll)
+  const recScroll = await gwScroll.attachPage('t-scroll', { url: 'https://r19.example/' })
+  recScroll.childSessions.set('s-outer', { sessionId: 's-outer', targetId: 'f-outer', frameId: 'f-outer', parentSessionId: 's-root', provenance: 'oopif' })
+  recScroll.childSessions.set('s-inner', { sessionId: 's-inner', targetId: 'f-inner', frameId: 'f-inner', parentSessionId: 's-outer', provenance: 'oopif' })
+  const resolverScroll = new ElementResolver(gwScroll, new PageRefRegistry())
+  await assert.rejects(
+    () => resolverScroll.computeActionPoint({
+      targetId: 't-scroll',
+      sessionId: 's-inner',
+      frameId: 'f-inner',
+      backendNodeId: 300,
+      ref: 'e9',
+    }, { checkClickability: true }),
+    err => err?.code === BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
+    'computeActionPoint must reject out-of-viewport subframe click points instead of dispatching blind coordinates',
+  )
+  assert.deepEqual(
+    scrollOrder,
+    ['s-root:100', 's-outer:200', 's-inner:300'],
+    'nested OOPIF owners must scroll top-down from root to leaf',
+  )
 })

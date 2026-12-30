@@ -33,7 +33,7 @@ const STEALTH_AND_KEEPALIVE_ARGS = [
 ]
 
 function killProcessTree(child) {
-  if (!child || child.exitCode !== null || child.killed) return
+  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) return
   if (process.platform === 'win32') {
     try {
       spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
@@ -46,9 +46,13 @@ function killProcessTree(child) {
     return
   }
   try { process.kill(-child.pid, 'SIGTERM') } catch {}
-  setTimeout(() => {
-    try { process.kill(-child.pid, 'SIGKILL') } catch {}
-  }, 800).unref?.()
+  const killTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, 'SIGKILL') } catch {}
+    }
+  }, 800)
+  killTimer.unref?.()
+  child.once?.('exit', () => clearTimeout(killTimer))
 }
 
 function isHeadlessShellBinary(executablePath) {
@@ -230,6 +234,7 @@ export function createWsGuardInitScript({
   const NativeURL = globalThis.URL;
   const NativeCloseEvent = globalThis.CloseEvent;
   const NativeDOMException = typeof globalThis.DOMException === 'function' ? globalThis.DOMException : null;
+  const NativeError = globalThis.Error;
   const NativeSyntaxError = globalThis.SyntaxError;
   const NativeTypeError = globalThis.TypeError;
   const NativePromise = globalThis.Promise;
@@ -749,7 +754,7 @@ export function createWsGuardInitScript({
             return safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
           }
 
-          const pendingListeners = [];
+          const listenerEntries = [];
           let state = 0;
           let real = null;
           let closedEarly = false;
@@ -762,6 +767,18 @@ export function createWsGuardInitScript({
           const captureOf = (opts) => (typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture));
 
           const proxy = ObjectCreate(GuardedWebSocket.prototype);
+          const retargetEvent = (e) => {
+            if (e && typeof e === 'object') {
+              try { ObjectDefineProperty(e, 'target', { value: proxy, configurable: true }); } catch {}
+              try { ObjectDefineProperty(e, 'currentTarget', { value: proxy, configurable: true }); } catch {}
+            }
+            return e;
+          };
+          const wrapListener = (listener) => function (e) {
+            const ev = retargetEvent(e);
+            if (typeof listener === 'function') return fnCall(listener, proxy, ev);
+            if (listener && typeof listener.handleEvent === 'function') return fnCall(listener.handleEvent, listener, ev);
+          };
           ObjectDefineProperties(proxy, {
             readyState: { get() { return real ? (wReadyState ? wReadyState(real) : real.readyState) : state; }, enumerable: true },
             url: { get() { return real ? (wUrl ? wUrl(real) : real.url) : normalizedHref; }, enumerable: true },
@@ -785,36 +802,47 @@ export function createWsGuardInitScript({
             onmessage: { get() { return onmessage; }, set(v) { onmessage = typeof v === 'function' ? v : null; }, enumerable: true },
             onerror: { get() { return onerror; }, set(v) { onerror = typeof v === 'function' ? v : null; }, enumerable: true },
             onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
-            send: { value(d) { if (real) wSend(real, d); }, enumerable: true },
+            send: {
+              value(d) {
+                if (!real) {
+                  throw (NativeDOMException
+                    ? new NativeDOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError')
+                    : new NativeError("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state."));
+                }
+                wSend(real, d);
+              },
+              enumerable: true,
+            },
             close: { value(code, reason) { closedEarly = true; if (real) wClose(real, code, reason); else state = 3; }, enumerable: true },
             addEventListener: {
               value(type, listener, options) {
-                if (real) {
-                  if (wAddEL) wAddEL(real, type, listener, options);
-                  else real.addEventListener(type, listener, options);
-                  return;
-                }
                 if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
                 const cap = captureOf(options);
-                for (let i = 0; i < pendingListeners.length; i += 1) {
-                  const p = pendingListeners[i];
+                for (let i = 0; i < listenerEntries.length; i += 1) {
+                  const p = listenerEntries[i];
                   if (p.type === type && p.listener === listener && p.capture === cap) return;
                 }
-                arrPush(pendingListeners, { type, listener, options, capture: cap });
+                const entry = { type, listener, options, capture: cap, wrapped: wrapListener(listener) };
+                arrPush(listenerEntries, entry);
+                if (real) {
+                  if (wAddEL) wAddEL(real, type, entry.wrapped, options);
+                  else real.addEventListener(type, entry.wrapped, options);
+                }
               },
               enumerable: true,
             },
             removeEventListener: {
               value(type, listener, options) {
-                if (real) {
-                  if (wRemEL) wRemEL(real, type, listener, options);
-                  else real.removeEventListener(type, listener, options);
-                  return;
-                }
                 const cap = captureOf(options);
-                for (let i = pendingListeners.length - 1; i >= 0; i -= 1) {
-                  const p = pendingListeners[i];
-                  if (p.type === type && p.listener === listener && p.capture === cap) arrSplice(pendingListeners, i, 1);
+                for (let i = listenerEntries.length - 1; i >= 0; i -= 1) {
+                  const p = listenerEntries[i];
+                  if (p.type === type && p.listener === listener && p.capture === cap) {
+                    arrSplice(listenerEntries, i, 1);
+                    if (real) {
+                      if (wRemEL) wRemEL(real, type, p.wrapped, options);
+                      else real.removeEventListener(type, p.wrapped, options);
+                    }
+                  }
                 }
               },
               enumerable: true,
@@ -835,40 +863,32 @@ export function createWsGuardInitScript({
             }
             if (wSetBinaryType) wSetBinaryType(real, pendingBinaryType);
             else real.binaryType = pendingBinaryType;
-            const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, e); };
-            const onMsgWrap = (e) => { if (onmessage) fnCall(onmessage, proxy, e); };
-            const onErrWrap = (e) => { if (onerror) fnCall(onerror, proxy, e); };
-            const onCloseWrap = (e) => { if (onclose) fnCall(onclose, proxy, e); };
+            const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, retargetEvent(e)); };
+            const onMsgWrap = (e) => { if (onmessage) fnCall(onmessage, proxy, retargetEvent(e)); };
+            const onErrWrap = (e) => { if (onerror) fnCall(onerror, proxy, retargetEvent(e)); };
+            const onCloseWrap = (e) => { if (onclose) fnCall(onclose, proxy, retargetEvent(e)); };
             if (wSetOnOpen) wSetOnOpen(real, onOpenWrap); else real.onopen = onOpenWrap;
             if (wSetOnMessage) wSetOnMessage(real, onMsgWrap); else real.onmessage = onMsgWrap;
             if (wSetOnError) wSetOnError(real, onErrWrap); else real.onerror = onErrWrap;
             if (wSetOnClose) wSetOnClose(real, onCloseWrap); else real.onclose = onCloseWrap;
-            for (let i = 0; i < pendingListeners.length; i += 1) {
-              const p = pendingListeners[i];
-              if (wAddEL) wAddEL(real, p.type, p.listener, p.options);
-              else real.addEventListener(p.type, p.listener, p.options);
+            for (let i = 0; i < listenerEntries.length; i += 1) {
+              const p = listenerEntries[i];
+              if (wAddEL) wAddEL(real, p.type, p.wrapped, p.options);
+              else real.addEventListener(p.type, p.wrapped, p.options);
             }
-            pendingListeners.length = 0;
           };
 
           const block = () => {
             state = 3;
             nativeSetTimeout(() => {
-              const ev = new WinCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
-              try {
-                ObjectDefineProperty(ev, 'target', { value: proxy, configurable: true });
-                ObjectDefineProperty(ev, 'currentTarget', { value: proxy, configurable: true });
-              } catch {}
+              const ev = retargetEvent(new WinCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true }));
               try { if (onclose) fnCall(onclose, proxy, ev); } catch {}
-              const listenersCopy = arrSlice(pendingListeners);
-              pendingListeners.length = 0;
+              const listenersCopy = arrSlice(listenerEntries);
+              listenerEntries.length = 0;
               for (let i = 0; i < listenersCopy.length; i += 1) {
                 const p = listenersCopy[i];
                 if (p.type !== 'close') continue;
-                try {
-                  if (typeof p.listener === 'function') fnCall(p.listener, proxy, ev);
-                  else if (p.listener && typeof p.listener.handleEvent === 'function') fnCall(p.listener.handleEvent, p.listener, ev);
-                } catch {}
+                try { p.wrapped(ev); } catch {}
               }
             }, 0);
           };
@@ -1092,6 +1112,32 @@ export function createWsGuardInitScript({
         wrapDomMutator('Document', 'replaceChildren');
         wrapDomMutator('Document', 'write');
         wrapDomMutator('Document', 'writeln');
+        // Wrap 3+ arg Document.prototype.open(url, name, features), which invokes Blink's
+        // C++ DOMWindow::open() directly (bypassing window.open) and synchronously returns
+        // a new WindowProxy before browser-process Target.attachedToTarget can inject guards.
+        try {
+          const DocCtor = targetWin.Document;
+          const docProto = DocCtor && DocCtor.prototype;
+          if (docProto && typeof docProto.open === 'function' && !docProto.open.__dsbGuarded) {
+            const origDocOpen = docProto.open;
+            const wrappedDocOpen = function () {
+              const res = fnApply(origDocOpen, this, arguments);
+              try {
+                if (res && res !== this && res !== targetWin) {
+                  installOnWindow(res, false);
+                }
+              } catch {}
+              guardChildFrames();
+              return res;
+            };
+            markGuarded(wrappedDocOpen);
+            ObjectDefineProperty(docProto, 'open', {
+              value: wrappedDocOpen,
+              writable: true,
+              configurable: true,
+            });
+          }
+        } catch {}
         wrapDomMutator('ShadowRoot', 'append');
         wrapDomMutator('ShadowRoot', 'prepend');
         wrapDomMutator('ShadowRoot', 'replaceChildren');
@@ -1220,34 +1266,33 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
   gateway.on('Network.webSocketCreated', onWebSocketCreated)
 
   gateway.setNavigationGuard(async (_record, sessionId) => {
-    const cmds = [
-      gateway.transport.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: wsGuardScript,
-      }, { sessionId }).catch(() => {}),
-    ]
+    const addScript = gateway.transport.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: wsGuardScript,
+    }, { sessionId })
+    const cmds = [pacOnly ? addScript : addScript.catch(() => {})]
     if (!browserFetchEnabled) {
-      cmds.push(
-        gateway.transport.send('Fetch.enable', {
-          patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-        }, { sessionId }).catch(() => {}),
-      )
+      const enableFetch = gateway.transport.send('Fetch.enable', {
+        patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+      }, { sessionId })
+      cmds.push(pacOnly ? enableFetch : enableFetch.catch(() => {}))
     }
     await Promise.all(cmds)
   })
 
   if (pacOnly) {
     // In pac-only proxy mode there is no local TCP guardProxy, so guard Dedicated Workers,
-    // SharedWorkers, and ServiceWorkers before their first JS line runs (without Runtime.enable).
+    // SharedWorkers, and ServiceWorkers before their first JS line runs (fail-closed: never
+    // swallow wsGuardScript or per-session Fetch.enable errors when browserFetchEnabled is false).
     gateway.setWorkerGuard(async (_info, workerSessionId) => {
       const cmds = [
         gateway.transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
-        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }).catch(() => {}),
+        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId }),
       ]
       if (!browserFetchEnabled) {
         cmds.push(
           gateway.transport.send('Fetch.enable', {
             patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-          }, { sessionId: workerSessionId }).catch(() => {}),
+          }, { sessionId: workerSessionId }),
         )
       }
       await Promise.all(cmds)

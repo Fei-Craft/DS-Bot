@@ -382,13 +382,53 @@ export class ElementResolver {
   }
 
   /**
+   * Scroll any enclosing OOPIF host `<iframe>` owners top-down from the root page session down to
+   * `resolved.sessionId`, then scroll `resolved.backendNodeId` itself into view.
+   */
+  async scrollTargetIntoView(resolved) {
+    if (!resolved?.backendNodeId) return
+    const record = this.#gateway.getPageRecord(resolved.targetId)
+    if (record && resolved.sessionId && resolved.sessionId !== record.sessionId) {
+      // Collect enclosing OOPIF owner hops bottom-up, then scroll them top-down so outer
+      // iframes enter the root viewport before inner frames and leaf controls scroll.
+      const hops = []
+      const seenSessions = new Set()
+      let curSessionId = resolved.sessionId
+      for (let depth = 0; depth < 8 && curSessionId && curSessionId !== record.sessionId; depth += 1) {
+        if (seenSessions.has(curSessionId)) break
+        seenSessions.add(curSessionId)
+        const child = record.childSessions.get(curSessionId)
+        if (!child) break
+        const parentSessionId = child.parentSessionId || record.sessionId
+        const oopifFrameId = child.frameId || child.targetId
+        if (oopifFrameId) hops.push({ ownerSessionId: parentSessionId, frameId: oopifFrameId })
+        curSessionId = parentSessionId
+      }
+      hops.reverse()
+      for (const hop of hops) {
+        const owner = await this.#gateway.send('DOM.getFrameOwner', { frameId: hop.frameId }, {
+          targetId: resolved.targetId,
+          sessionId: hop.ownerSessionId,
+        }).catch(() => null)
+        if (Number.isInteger(owner?.backendNodeId)) {
+          await this.#gateway.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: owner.backendNodeId }, {
+            targetId: resolved.targetId,
+            sessionId: hop.ownerSessionId,
+          }).catch(() => {})
+        }
+      }
+    }
+    await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
+      backendNodeId: resolved.backendNodeId,
+    }, { targetId: resolved.targetId, sessionId: resolved.sessionId }).catch(() => {})
+  }
+
+  /**
    * Scroll element into view, verify composed-tree operability (disabled/aria-disabled/visibility/occlusion),
    * and compute root-viewport click coordinates (translating OOPIF iframe offsets automatically).
    */
   async computeActionPoint(resolved, { checkClickability = true } = {}) {
-    await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
-      backendNodeId: resolved.backendNodeId,
-    }, { targetId: resolved.targetId, sessionId: resolved.sessionId }).catch(() => {})
+    await this.scrollTargetIntoView(resolved)
 
     const check = await this.#gateway.callFunctionOnNode(
       resolved.targetId,
@@ -434,10 +474,27 @@ export class ElementResolver {
     // Translate frame-local coordinates into top-level viewport coordinates for both
     // same-origin nested iframes and cross-origin OOPIFs.
     const record = this.#gateway.getPageRecord(resolved.targetId)
-    if (record && resolved.frameId && resolved.frameId !== record.mainFrameId) {
+    const isSubframe = Boolean(record && resolved.frameId && resolved.frameId !== record.mainFrameId)
+    if (isSubframe) {
       const offset = await this.#computeTotalFrameOffset(record, resolved.frameId, resolved.sessionId)
       x += offset.x
       y += offset.y
+      if (checkClickability) {
+        const metrics = await this.#gateway.send('Page.getLayoutMetrics', {}, {
+          targetId: resolved.targetId,
+          sessionId: record.sessionId,
+        }).catch(() => null)
+        const vp = metrics?.cssVisualViewport || metrics?.layoutViewport || null
+        const vw = Number(vp?.clientWidth ?? 0)
+        const vh = Number(vp?.clientHeight ?? 0)
+        if (x < 0 || y < 0 || (vw > 0 && x > vw) || (vh > 0 && y > vh)) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
+            `Element ${resolved.ref ?? ''} in subframe lies outside the visible viewport (${Math.round(x)}, ${Math.round(y)}).`,
+            { retryability: 'transient', details: { x, y, vw, vh } },
+          )
+        }
+      }
     }
 
     return { x: Math.round(x), y: Math.round(y) }
