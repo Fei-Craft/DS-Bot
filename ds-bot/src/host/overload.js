@@ -264,20 +264,27 @@ const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|li
 // Only explicit exhaustion should block the Bot. Rate-limit help often mentions billing.
 const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached)$/i
 const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance)|billing[\s_-]+(?:hard[\s_-]+limit|(?:limit|quota)[\s_-]+(?:reached|exceeded))|payment required|out of (?:quota|balance|credits?)|credit balance is too low)\b/i
-// Rate, quota, and time-period limits are never per-request context-window
-// overflows and must never be exempted by combined input+output token phrasing.
+const BILLING_PERIOD_LIMIT = /\b(?:weekly|monthly|yearly|annual)\b|\bper\s+(?:\d+\s+)?(?:weeks?|months?|years?)\b|\/\s*(?:weeks?|months?|years?)\b/i
+// Short-window throttles refill automatically; billing-period caps (weekly/monthly/yearly/annual)
+// are hard quota exhaustion and must not be retried as transient RATE_LIMIT.
 const REFILLABLE_LIMIT = new RegExp(
   [
     String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|too[\s_-]*many[\s_-]*requests)\b`,
-    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
-    String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
-    String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\b(?:hourly|daily)\b`,
+    String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
+    String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
     String.raw`\btokens?\s*\/\s*(?:s|m|h)\b`,
   ].join('|'),
   'i',
 )
 
-export const RATE_OR_QUOTA_LIMIT = new RegExp(REFILLABLE_LIMIT.source + String.raw`|\b(?:quota|usage\s+limit)\b`, 'i')
+// Rate, quota, and time-period limits are never per-request context-window
+// overflows and must never be exempted by combined input+output token phrasing.
+export const RATE_OR_QUOTA_LIMIT = new RegExp(
+  `${REFILLABLE_LIMIT.source}|${BILLING_PERIOD_LIMIT.source}|\\b(?:quota|usage\\s+limit)\\b`,
+  'i',
+)
+const PLAIN_QUOTA_EXHAUSTION = /\bexceeded\s+(?:your\s+)?(?:current\s+)?(?:(?:weekly|monthly|yearly|annual)\s+)?quota\b|\b(?:weekly|monthly|yearly|annual)\s+quota\s+(?:exceeded|reached|exhausted)\b/i
 
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
@@ -486,25 +493,71 @@ function fieldLimitCode(item, outerMessage) {
   if (rateLimited) return 'RATE_LIMIT'
 }
 
+const EMBEDDED_ERROR_TEXT_KEYS = ['message', 'detail', 'msg', 'Message', 'error_description', 'error_message', 'raw', 'description', 'reason']
+
 function embeddedRateLimitInfo(text) {
   const targets = []
   const descriptions = []
+  const seen = new Set()
+  let visited = 0
+  const MAX_DEPTH = 4
+  const MAX_NODES = 32
+
+  const pushText = (value, depth) => {
+    if (typeof value !== 'string') return
+    if (depth >= MAX_DEPTH || !value.includes('{')) {
+      descriptions.push(value)
+      return
+    }
+    let pos = 0
+    for (const { body, start, end } of embeddedJsonObjects(value)) {
+      descriptions.push(value.slice(pos, start))
+      pos = end
+      visitRoot(body, depth + 1)
+    }
+    descriptions.push(pos ? value.slice(pos) : value)
+  }
+
+  const visitItem = (item, depth, isRoot = false) => {
+    if (item == null || depth > MAX_DEPTH || visited >= MAX_NODES) return
+    if (typeof item === 'string') {
+      pushText(item, depth)
+      const trimmed = item.trim()
+      if (RATE_LIMIT_CODE_RE.test(trimmed) || EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) {
+        targets.push({ code: item })
+      }
+      return
+    }
+    if (typeof item !== 'object') return
+    if (Array.isArray(item)) {
+      for (const entry of item) visitItem(entry, depth + 1, false)
+      return
+    }
+    if (seen.has(item)) return
+    seen.add(item)
+    visited += 1
+    targets.push(item)
+    for (const key of EMBEDDED_ERROR_TEXT_KEYS) pushText(item[key], depth)
+    if (isRoot) return
+    for (const nested of [item.error, item.details, item.errors, item.metadata, item.cause]) {
+      if (nested !== undefined) visitItem(nested, depth + 1, false)
+    }
+  }
+
+  const visitRoot = (body, depth) => {
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || depth > MAX_DEPTH) return
+    const errors = Array.isArray(body.errors) ? body.errors : []
+    for (const item of [body.error, body.data?.error, body.details?.error, body.details, ...errors]) {
+      visitItem(item, depth, false)
+    }
+    visitItem(body, depth, true)
+  }
+
   let cursor = 0
   for (const { body, start, end } of embeddedJsonObjects(text)) {
     descriptions.push(text.slice(cursor, start))
     cursor = end
-    const errors = Array.isArray(body.errors) ? body.errors : []
-    for (const item of [body.error, body.details?.error, body.details, body, ...errors]) {
-      if (typeof item === 'string') {
-        descriptions.push(item)
-        if (RATE_LIMIT_CODE_RE.test(item.trim()) || EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(item.trim())) {
-          targets.push({ code: item })
-        }
-      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-        targets.push(item)
-        descriptions.push(item.message, item.detail, item.msg, item.Message, item.error_description)
-      }
-    }
+    visitRoot(body, 0)
   }
   if (!cursor) return { message: text }
   descriptions.push(text.slice(cursor))
@@ -537,8 +590,8 @@ function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
   const message = embedded.message
   if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message)) return 'QUOTA'
   // Gemini's RESOURCE_EXHAUSTED uses the same quota guidance for periodic
-  // limits. Plain OpenAI exhaustion without a refill period is permanent.
-  if (!embedded.rateLimitCode && /\bexceeded (?:your )?(?:current )?quota\b/i.test(message)
+  // limits. Plain OpenAI or billing-period exhaustion without a short refill window is permanent.
+  if (!embedded.rateLimitCode && PLAIN_QUOTA_EXHAUSTION.test(message)
     && !REFILLABLE_LIMIT.test(message)) return 'QUOTA'
   if (embedded.rateLimitCode || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
   const hasLimit = value => RATE_LIMIT_TEXT.test(value) || RATE_OR_QUOTA_LIMIT.test(value)

@@ -1022,3 +1022,73 @@ test('bare rate-limit throws expose the corrected code after exhausting retries'
   assert.equal(errors.length, 2)
   assert.equal(errors[0].code, 'CONTEXT_WINDOW_EXCEEDED')
 })
+
+test('embedded errors keep nested metadata.raw, error.details, error.error and data.error diagnostics', () => {
+  const outputMsg = '400 ' + JSON.stringify({
+    error: {
+      message: 'Provider returned error',
+      code: 400,
+      metadata: { raw: 'max_tokens: 65536 > 8192, maximum allowed output tokens' },
+    },
+  })
+  const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+  const outputFailure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message: outputMsg }
+  assert.equal(overload.isOutputConfigLimitMessage(outputMsg), true)
+  assert.equal(isContextOverflowMessage(outputMsg), false)
+  assert.equal(isTokenContextOverflow(outputFailure), false)
+  assert.equal(cr.learnWindowCeiling({ provider: 'openrouter', model: 'm' }, { error: outputFailure, lastInputTokens: 50_000 }), undefined)
+
+  const overflowDetail = "This model's maximum context length is 32768 tokens. Your messages resulted in 40000 tokens."
+  const nestedOverflowJson = JSON.stringify({ error: { code: 'context_length_exceeded', message: overflowDetail } })
+  for (const [label, message] of [
+    ['error.metadata.raw text', '400 ' + JSON.stringify({ error: { message: 'Provider returned error', code: 400, metadata: { raw: overflowDetail } } })],
+    ['error.metadata.raw JSON', '400 ' + JSON.stringify({ error: { message: 'Provider returned error', code: 400, metadata: { raw: nestedOverflowJson } } })],
+    ['error.details array', '400 ' + JSON.stringify({ error: { message: 'Bad request', details: [{ description: overflowDetail }] } })],
+    ['error.error.error_message', '400 ' + JSON.stringify({ error: { error: { error_message: overflowDetail } } })],
+    ['data.error', '400 ' + JSON.stringify({ data: { error: { message: overflowDetail } } })],
+  ]) {
+    assert.equal(parseContextWindowLimit(message), 32_768, label)
+    assert.equal(isContextOverflowMessage(message), true, label)
+    assert.equal(normalizeFailureCode({ code: 'PI_AI_ERROR', status: 400, message }), 'CONTEXT_WINDOW_EXCEEDED', label)
+  }
+
+  const rawQuota = '429 ' + JSON.stringify({
+    error: {
+      message: 'Provider returned error',
+      code: 429,
+      metadata: { raw: JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }) },
+    },
+  })
+  assert.equal(normalizeFailureCode({ code: 'CONTEXT_WINDOW_EXCEEDED', status: 429, message: rawQuota }), 'QUOTA')
+  assert.equal(isTransientTurnFailure({ code: 'CONTEXT_WINDOW_EXCEEDED', status: 429, message: rawQuota }), false)
+})
+
+test('weekly, monthly, yearly and annual quota exhaustion stays non-retryable QUOTA', () => {
+  for (const code of ['CONTEXT_WINDOW_EXCEEDED', 'RATE_LIMIT', 'HTTP_429']) {
+    for (const message of [
+      '429 ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Monthly quota exceeded. Check billing details.' } }),
+      '429 ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Weekly quota exceeded. Upgrade your billing plan.' } }),
+      '429 ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Annual quota exceeded.' } }),
+      '429 ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Limit reached: 1000000 tokens per month.' } }),
+      '429 You exceeded your current monthly quota',
+      '429 You exceeded your current weekly quota. Check billing details.',
+      '429 You exceeded your current quota of 1000000 tokens per month.',
+      '429 Yearly quota exceeded. Check billing details.',
+    ]) {
+      const failure = { code, status: 429, message }
+      assert.equal(normalizeFailureCode(failure), 'QUOTA', `${code} :: ${message}`)
+      assert.equal(isPermanentTurnFailure(failure), true, `${code} :: ${message}`)
+      assert.equal(isTransientTurnFailure(failure), false, `${code} :: ${message}`)
+    }
+  }
+  const perMinute = {
+    code: 'CONTEXT_WINDOW_EXCEEDED',
+    status: 429,
+    message: '429 ' + JSON.stringify({ error: { code: 'quota_exceeded', message: 'Quota exceeded: 30000 tokens per minute' } }),
+  }
+  assert.equal(normalizeFailureCode(perMinute), 'RATE_LIMIT')
+  assert.equal(isTransientTurnFailure(perMinute), true)
+  const monthlyCap = 'Monthly quota for the entire organization: maximum input tokens allowed is 30000.'
+  assert.equal(parseContextWindowLimit(monthlyCap), undefined)
+  assert.equal(isContextOverflowMessage(monthlyCap), false)
+})
