@@ -225,8 +225,9 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
   writeFileSync(join(workspace, 'phone.json'), '{"example":true}')
 
-  const { ctx, home, call } = startHost(t, { team: makeTeam({ prefs: { workspace } }) })
+  const { ctx, rt, home, call } = startHost(t, { team: makeTeam({ prefs: { workspace } }) })
   await call('state')
+  rt.workerOwners.set('w-b2', { id: 'wb2', botId: 'b2', sessionId: 'w-b2', status: 'running', model: 'deepseek/v4' })
   writeFileSync(join(home, 'phone.json'), '{"secret":"relay-token"}')
   writeFileSync(join(home, 'dsh-remote-auth.json'), '{"accessToken":"dsh-host-token"}')
   writeFileSync(join(home, 'plugin-kill-list.json'), '{"issuedAt":"2026-12-04T00:00:00Z","entries":[]}')
@@ -235,7 +236,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   assert.ok(Array.isArray(middleware) && middleware.length > 0, 'tools/execute middleware must be registered')
   const runRead = async (filePath) => {
     let ran = false
-    const exec = { name: 'read', arguments: { file_path: filePath }, agent: { id: 'b2', session: { id: 'b2', cwd: workspace } } }
+    const exec = { name: 'read', arguments: { file_path: filePath }, agent: { id: 'w-b2', session: { id: 'w-b2', cwd: workspace } } }
     let idx = 0
     const next = async () => {
       if (idx < middleware.length) return middleware[idx++](exec, next)
