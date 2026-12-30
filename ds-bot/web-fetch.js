@@ -1250,6 +1250,7 @@ export function createNativeCdpBrowserFetch({
         guardProxy = await createBrowserGuardProxy({
           dnsLookup: lookup,
           bypassLoopback: Boolean(policy.initialPrivateLiteral),
+          ...(!envHasProxy ? { detectSystemProxy } : {}),
           ...(typeof connectSocket === 'function' ? { connectSocket } : {}),
           ...(!policy.initialPrivateLiteral
             ? {
@@ -1536,6 +1537,9 @@ export function createNativeCdpBrowserFetch({
       const finalUrl = await gateway.evaluateInIsolatedWorld(targetId, 'location.href', { awaitPromise: false, timeoutMs: 2_000 }).catch(() => null)
         || gateway.getPageRecord(targetId)?.url
         || url
+      if (finalUrl.startsWith('about:') || finalUrl.startsWith('chrome-error:')) {
+        throw new WebError(`browser navigation did not commit an http(s) document (${finalUrl})`, 'WEB_PROVIDER_ERROR')
+      }
       const parsedFinal = validateFetchUrl(finalUrl)
       if (!policy.initialPrivateLiteral) {
         if (!policy.isTargetHostAllowed(parsedFinal.hostname)) {

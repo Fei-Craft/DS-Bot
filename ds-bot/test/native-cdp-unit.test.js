@@ -2573,3 +2573,110 @@ test('R15 polish: connectNativeCdp closes transport on initialize failure, Guard
   assert.equal(isMetadataBrowserHost('metadata.'), true)
   assert.equal(isMetadataBrowserHost('sub.metadata.google.internal'), true)
 })
+
+test('R16 regression: attachPage reuses same-sessionId autoAttach record without overwriting childSessions or double-enabling domains', async () => {
+  const tr = new EventEmitter()
+  tr.closed = false
+  tr.isSessionFresh = () => true
+  tr.forgetSession = () => {}
+  tr.rejectSessionPending = () => {}
+  let pageEnableCalls = 0
+  let detachCalls = 0
+  tr.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') {
+      // Simulate BotViews' synchronous Target.attachedToTarget notification BEFORE replying
+      // with the identical sessionId.
+      tr.emit('event', {
+        method: 'Target.attachedToTarget',
+        params: {
+          sessionId: 's-shared-1',
+          targetInfo: { targetId: params.targetId, type: 'page', url: 'https://app.test/' },
+          waitingForDebugger: false,
+        },
+      })
+      return { sessionId: 's-shared-1' }
+    }
+    if (method === 'Target.detachFromTarget') {
+      detachCalls += 1
+      return {}
+    }
+    if (method === 'Page.enable') {
+      pageEnableCalls += 1
+      return {}
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://app.test/' }, childFrames: [] } }
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(tr)
+  const rec = await gw.attachPage('t-sync', { url: 'https://app.test/' })
+  assert.equal(rec.sessionId, 's-shared-1')
+  assert.equal(detachCalls, 0, 'same-sessionId attach must never detach the live session')
+  assert.equal(pageEnableCalls, 1, 'Page.enable must run only once, never duplicated by attachPage')
+
+  // Verify CdpPage.evaluateFocusedWriteTarget hops from focused cross-origin <iframe> to OOPIF childSession
+  // using world.executionContextId + DOM.describeNode -> child.frameId.
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r16-oopif-focus-'))
+  try {
+    const trFocus = new EventEmitter()
+    trFocus.closed = false
+    trFocus.isSessionFresh = () => true
+    trFocus.forgetSession = () => {}
+    trFocus.rejectSessionPending = () => {}
+    trFocus.send = async (method, params, opts) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-f', type: 'page', url: 'https://merchant.test/checkout' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: 's-root' }
+      if (method === 'Page.getFrameTree') {
+        if (opts?.sessionId === 's-oopif') {
+          return { frameTree: { frame: { id: 'f-oopif', loaderId: 'Lo', url: 'https://pay.thirdparty.test/card' }, childFrames: [] } }
+        }
+        return { frameTree: { frame: { id: 'f-root', loaderId: 'Lr', url: 'https://merchant.test/checkout' }, childFrames: [] } }
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: opts?.sessionId === 's-oopif' ? 202 : 101 }
+      }
+      if (method === 'Runtime.evaluate') {
+        assert.equal(Number.isInteger(params.contextId), true, 'Runtime.evaluate contextId must be an integer executionContextId')
+        if (opts?.sessionId === 's-root' && params.returnByValue) {
+          return { result: { value: { kind: 'cross-origin-frame' } } }
+        }
+        if (opts?.sessionId === 's-root' && !params.returnByValue) {
+          return { result: { objectId: 'obj-iframe-1' } }
+        }
+        if (opts?.sessionId === 's-oopif' && params.returnByValue) {
+          return {
+            result: {
+              value: {
+                kind: 'result',
+                action: { kind: 'payment', label: 'Pay now', origin: 'https://pay.thirdparty.test', host: 'pay.thirdparty.test' },
+              },
+            },
+          }
+        }
+      }
+      if (method === 'DOM.describeNode' && params.objectId === 'obj-iframe-1') {
+        return { node: { frameId: 'f-oopif', backendNodeId: 55 } }
+      }
+      return {}
+    }
+    const gwFocus = new CdpGateway(trFocus)
+    await gwFocus.attachPage('t-f', { url: 'https://merchant.test/checkout' })
+    trFocus.emit('event', {
+      method: 'Target.attachedToTarget',
+      sessionId: 's-root',
+      params: { sessionId: 's-oopif', targetInfo: { targetId: 'f-oopif', type: 'iframe', url: 'https://pay.thirdparty.test/card' }, waitingForDebugger: false },
+    })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const cdpCtx = createCdpContext({ gateway: gwFocus, botId: 'r16-focus', ledgerDir: dir, browserInstanceId: 'inst-r16' })
+    await cdpCtx.initializeLedger()
+    const focused = await cdpCtx.pages()[0].evaluateFocusedWriteTarget(() => null, 'https://merchant.test/checkout')
+    assert.equal(focused?.sessionId, 's-oopif')
+    assert.equal(focused?.frameId, 'f-oopif')
+    assert.equal(focused?.action?.kind, 'payment')
+    assert.equal(focused?.action?.host, 'pay.thirdparty.test')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

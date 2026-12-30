@@ -293,6 +293,253 @@ export class CdpPage extends EventEmitter {
     return this.#context.gateway.evaluateInIsolatedWorld(this.#targetId, expr, { awaitPromise: false })
   }
 
+  /**
+   * Scroll a resolved element (and any enclosing OOPIF owner iframes) into view and report
+   * whether the element now intersects the visible viewport.
+   */
+  async scrollTargetIntoView(resolved) {
+    const gw = this.#context.gateway
+    const record = gw.getPageRecord(this.#targetId)
+    if (!record || !resolved?.backendNodeId) return false
+    // If the target lives inside an OOPIF child session, first scroll the host <iframe> in the
+    // root page into view so the inner frame itself is visible inside the main viewport.
+    if (resolved.sessionId && resolved.sessionId !== record.sessionId) {
+      const child = record.childSessions.get(resolved.sessionId)
+      const oopifFrameId = child?.frameId || resolved.frameId
+      if (oopifFrameId) {
+        const owner = await gw.send('DOM.getFrameOwner', { frameId: oopifFrameId }, {
+          targetId: this.#targetId,
+          sessionId: record.sessionId,
+        }).catch(() => null)
+        if (owner?.backendNodeId) {
+          await gw.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: owner.backendNodeId }, {
+            targetId: this.#targetId,
+            sessionId: record.sessionId,
+          }).catch(() => {})
+        }
+      }
+    }
+    await gw.send('DOM.scrollIntoViewIfNeeded', {
+      backendNodeId: resolved.backendNodeId,
+    }, { targetId: this.#targetId, sessionId: resolved.sessionId }).catch(() => {})
+
+    const localVisible = await gw.callFunctionOnNode(
+      this.#targetId,
+      resolved.backendNodeId,
+      `function() {
+        const el = this;
+        if (!el || !el.isConnected || !el.getBoundingClientRect) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+        const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+        if (vw <= 0 || vh <= 0) return true;
+        return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+      }`,
+      [],
+      { sessionId: resolved.sessionId, frameId: resolved.frameId, awaitPromise: false },
+    ).catch(() => false)
+    return Boolean(localVisible)
+  }
+
+  /**
+   * Inspect the currently focused element across the main frame, open shadow roots,
+   * nested same-origin iframes, and attached cross-origin OOPIF child sessions without
+   * enabling main-world Runtime.enable.
+   */
+  async evaluateFocusedWriteTarget(inspectFn, fallbackUrl) {
+    const gw = this.#context.gateway
+    const record = gw.getPageRecord(this.#targetId)
+    if (!record) return { action: null, frameId: '', sessionId: null }
+
+    const inspectDeepExpr = (urlArg) => `(() => {
+      let cur = document.activeElement;
+      for (let depth = 0; depth < 8 && cur; depth += 1) {
+        if (cur.shadowRoot && cur.shadowRoot.activeElement) {
+          cur = cur.shadowRoot.activeElement;
+          continue;
+        }
+        const tag = cur.tagName ? cur.tagName.toLowerCase() : '';
+        if (tag === 'iframe' || tag === 'frame') {
+          let inner = null;
+          try { inner = cur.contentDocument && cur.contentDocument.activeElement; } catch { inner = null; }
+          if (inner && inner !== cur) {
+            cur = inner;
+            continue;
+          }
+          return { kind: 'cross-origin-frame' };
+        }
+        break;
+      }
+      const res = (${inspectFn.toString()})(cur, { url: ${JSON.stringify(urlArg)}, mode: 'submit', active: false });
+      return { kind: 'result', action: res ?? null };
+    })()`
+
+    const focusedFrameElExpr = `(() => {
+      let cur = document.activeElement;
+      for (let depth = 0; depth < 8 && cur; depth += 1) {
+        if (cur.shadowRoot && cur.shadowRoot.activeElement) {
+          cur = cur.shadowRoot.activeElement;
+          continue;
+        }
+        const tag = cur.tagName ? cur.tagName.toLowerCase() : '';
+        if (tag === 'iframe' || tag === 'frame') {
+          let inner = null;
+          try { inner = cur.contentDocument && cur.contentDocument.activeElement; } catch { inner = null; }
+          if (inner && inner !== cur) {
+            cur = inner;
+            continue;
+          }
+          return cur;
+        }
+        break;
+      }
+      return null;
+    })()`
+
+    const visitedFrames = new Set()
+    let curSessionId = record.sessionId
+    let curFrameId = record.mainFrameId
+    let curUrl = fallbackUrl || this.url()
+
+    const resolveTargetForFrame = async (childFrameId, ownerBackendId) => {
+      if (childFrameId) {
+        for (const child of record.childSessions.values()) {
+          if (child.frameId === childFrameId || child.targetId === childFrameId) {
+            return {
+              sessionId: child.sessionId,
+              frameId: child.frameId || child.targetId,
+              url: child.url,
+            }
+          }
+        }
+        const frameInfo = record.frames.get(childFrameId)
+        if (frameInfo) {
+          return {
+            sessionId: frameInfo.sessionId || curSessionId,
+            frameId: childFrameId,
+            url: frameInfo.url,
+          }
+        }
+        return { sessionId: curSessionId, frameId: childFrameId, url: '' }
+      }
+      if (ownerBackendId) {
+        for (const child of record.childSessions.values()) {
+          const fid = child.frameId || child.targetId
+          if (!fid || visitedFrames.has(`${child.sessionId}:${fid}`)) continue
+          const owner = await gw.send('DOM.getFrameOwner', { frameId: fid }, {
+            targetId: this.#targetId,
+            sessionId: curSessionId,
+          }).catch(() => null)
+          if (owner?.backendNodeId === ownerBackendId) {
+            return { sessionId: child.sessionId, frameId: fid, url: child.url }
+          }
+        }
+        for (const [fid, frameInfo] of record.frames.entries()) {
+          const sid = frameInfo.sessionId || record.sessionId
+          if (fid === curFrameId || visitedFrames.has(`${sid}:${fid}`)) continue
+          const owner = await gw.send('DOM.getFrameOwner', { frameId: fid }, {
+            targetId: this.#targetId,
+            sessionId: curSessionId,
+          }).catch(() => null)
+          if (owner?.backendNodeId === ownerBackendId) {
+            return { sessionId: sid, frameId: fid, url: frameInfo.url }
+          }
+        }
+      }
+      return null
+    }
+
+    for (let hop = 0; hop < 6; hop += 1) {
+      visitedFrames.add(`${curSessionId}:${curFrameId ?? ''}`)
+      const outcome = await gw.evaluateInIsolatedWorld(
+        this.#targetId,
+        inspectDeepExpr(curUrl),
+        { sessionId: curSessionId, frameId: curFrameId, awaitPromise: false },
+      ).catch(() => null)
+
+      if (outcome?.kind === 'result') {
+        return { action: outcome.action ?? null, frameId: curFrameId ?? '', sessionId: curSessionId }
+      }
+      if (outcome?.kind !== 'cross-origin-frame') break
+
+      let nextTarget = null
+      try {
+        const world = await gw.ensureIsolatedWorld(this.#targetId, { sessionId: curSessionId, frameId: curFrameId })
+        const evalRes = await gw.send('Runtime.evaluate', {
+          expression: focusedFrameElExpr,
+          contextId: world.executionContextId,
+          returnByValue: false,
+          awaitPromise: false,
+        }, { targetId: this.#targetId, sessionId: curSessionId })
+        const objectId = evalRes?.result?.objectId
+        if (objectId) {
+          try {
+            const desc = await gw.send('DOM.describeNode', { objectId, depth: 0 }, {
+              targetId: this.#targetId,
+              sessionId: curSessionId,
+            }).catch(() => null)
+            const childFrameId = desc?.node?.frameId || desc?.node?.contentDocument?.frameId || ''
+            const ownerBackendId = desc?.node?.backendNodeId
+            nextTarget = await resolveTargetForFrame(childFrameId, ownerBackendId)
+          } finally {
+            await gw.send('Runtime.releaseObject', { objectId }, {
+              targetId: this.#targetId,
+              sessionId: curSessionId,
+            }).catch(() => {})
+          }
+        }
+      } catch {}
+
+      if (nextTarget && !visitedFrames.has(`${nextTarget.sessionId}:${nextTarget.frameId ?? ''}`)) {
+        curSessionId = nextTarget.sessionId
+        curFrameId = nextTarget.frameId
+        if (typeof nextTarget.url === 'string' && (nextTarget.url.startsWith('http://') || nextTarget.url.startsWith('https://'))) {
+          curUrl = nextTarget.url
+        }
+        continue
+      }
+
+      // Fallback when DOM.describeNode/getFrameOwner cannot match the exact child:
+      // probe attached OOPIF sessions and subframes whose document holds focus or a non-body activeElement.
+      const candidates = []
+      for (const child of record.childSessions.values()) {
+        const fid = child.frameId || child.targetId
+        if (!visitedFrames.has(`${child.sessionId}:${fid ?? ''}`)) {
+          candidates.push({ sessionId: child.sessionId, frameId: fid, url: child.url })
+        }
+      }
+      for (const [fid, frameInfo] of record.frames.entries()) {
+        const sid = frameInfo.sessionId || record.sessionId
+        if (fid !== record.mainFrameId && !visitedFrames.has(`${sid}:${fid}`)) {
+          candidates.push({ sessionId: sid, frameId: fid, url: frameInfo.url })
+        }
+      }
+      for (const cand of candidates) {
+        const candUrl = typeof cand.url === 'string' && (cand.url.startsWith('http://') || cand.url.startsWith('https://'))
+          ? cand.url
+          : curUrl
+        const probed = await gw.evaluateInIsolatedWorld(
+          this.#targetId,
+          `(() => {
+            const hasFocus = Boolean(document.hasFocus && document.hasFocus());
+            const active = document.activeElement;
+            const hasControl = Boolean(active && active !== document.body && active !== document.documentElement);
+            if (!hasFocus && !hasControl) return null;
+            return (${inspectFn.toString()})(active, { url: ${JSON.stringify(candUrl)}, mode: 'submit', active: true });
+          })()`,
+          { sessionId: cand.sessionId, frameId: cand.frameId, awaitPromise: false },
+        ).catch(() => null)
+        if (probed) {
+          return { action: probed, frameId: cand.frameId || '', sessionId: cand.sessionId }
+        }
+      }
+      break
+    }
+
+    return { action: null, frameId: curFrameId ?? '', sessionId: curSessionId }
+  }
+
   async clickTarget(resolved) {
     return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.click(this.#targetId, resolved), { popupTrigger: true })
   }
@@ -374,6 +621,7 @@ export class CdpPage extends EventEmitter {
   _handleNetworkRequest(evt) {
     const requestId = evt.requestId
     if (!requestId) return
+    const reqKey = evt.sessionId ? `${evt.sessionId}:${requestId}` : requestId
     const req = evt.request ?? {}
     const record = this.#context.gateway.getPageRecord(this.#targetId)
     const isMainFrame = !evt.frameId || !record?.mainFrameId || evt.frameId === record.mainFrameId || evt.frameId === this.#targetId
@@ -398,10 +646,10 @@ export class CdpPage extends EventEmitter {
     }
     if (isNavigation && isMainFrame) {
       this.#mainNavState = 'loading'
-      this.#mainNavRequestId = requestId
+      this.#mainNavRequestId = reqKey
       this.#mainNavError = null
     }
-    const prev = this.#requests.get(requestId)
+    const prev = this.#requests.get(reqKey)
     const frameFor = (fid, fallback) => this.#frameFor(fid, fallback)
     if (prev && evt.redirectResponse) {
       prev.status = evt.redirectResponse.status ?? prev.status
@@ -412,18 +660,19 @@ export class CdpPage extends EventEmitter {
       const nextObj = buildCdpRequestObject(entry, { frameFor })
       prev.redirectedTo = nextObj
       entry.obj = nextObj
-      this.#requests.set(requestId, entry)
+      this.#requests.set(reqKey, entry)
       this.emit('requestfinished', prev.obj)
       this.emit('request', nextObj)
       return
     }
     entry.obj = buildCdpRequestObject(entry, { frameFor })
-    this.#requests.set(requestId, entry)
+    this.#requests.set(reqKey, entry)
     this.emit('request', entry.obj)
   }
 
   _handleNetworkResponse(evt) {
-    const entry = this.#requests.get(evt.requestId)
+    const reqKey = evt.sessionId ? `${evt.sessionId}:${evt.requestId}` : evt.requestId
+    const entry = this.#requests.get(reqKey)
     if (!entry) return
     const res = evt.response ?? {}
     entry.status = typeof res.status === 'number' ? res.status : entry.status
@@ -436,25 +685,27 @@ export class CdpPage extends EventEmitter {
     // 204 No Content and 205 Reset Content navigations commit no document and often omit
     // Network.loadingFinished in Chromium; the HTTP transaction is already complete at headers.
     if (entry.isNavigation && (entry.status === 204 || entry.status === 205)) {
-      if (this.#mainNavRequestId === evt.requestId) {
+      if (this.#mainNavRequestId === reqKey) {
         this.#mainNavState = 'domcontentloaded'
         this.#notifyLoadWaiters()
       }
-      this.#requests.delete(evt.requestId)
+      this.#requests.delete(reqKey)
       this.emit('requestfinished', entry.obj)
     }
   }
 
   _handleNetworkFinished(evt) {
-    const entry = this.#requests.get(evt.requestId)
+    const reqKey = evt.sessionId ? `${evt.sessionId}:${evt.requestId}` : evt.requestId
+    const entry = this.#requests.get(reqKey)
     if (!entry) return
-    this.#requests.delete(evt.requestId)
+    this.#requests.delete(reqKey)
     this.emit('requestfinished', entry.obj)
   }
 
   _handleNetworkFailed(evt) {
-    const entry = this.#requests.get(evt.requestId)
-    if (this.#mainNavRequestId === evt.requestId) {
+    const reqKey = evt.sessionId ? `${evt.sessionId}:${evt.requestId}` : evt.requestId
+    const entry = this.#requests.get(reqKey)
+    if (this.#mainNavRequestId === reqKey) {
       if (evt.errorText === 'net::ERR_ABORTED') {
         // An aborted non-superseded main-frame navigation leaves the prior document intact;
         // settle out of 'loading' so waitForLoadState() never stalls until timeout.
@@ -470,7 +721,7 @@ export class CdpPage extends EventEmitter {
     }
     if (!entry) return
     entry.errorText = evt.errorText || 'net::ERR_FAILED'
-    this.#requests.delete(evt.requestId)
+    this.#requests.delete(reqKey)
     this.emit('requestfailed', entry.obj)
   }
 

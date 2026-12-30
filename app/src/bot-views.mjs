@@ -236,12 +236,28 @@ export class BotViews {
     if (adopt && !dormant) return null
     if (dormant) this.#dormant.delete(tabId)
     const view = new this.#WebContentsView({ webPreferences: this.#webPreferences(botId) })
-    return this.#attachEntry(view, {
-      botId, tabId, url: url || dormant?.url || 'about:blank', createdByBot,
-      openerId: openerId ?? dormant?.openerId,
-      cdpOpenerId: dormant?.cdpOpenerId, canAccessOpener: dormant?.canAccessOpener ?? true,
-      activate, dormant, wasDormant, loadUrl: true,
-    })
+    try {
+      return this.#attachEntry(view, {
+        botId, tabId, url: url || dormant?.url || 'about:blank', createdByBot,
+        openerId: openerId ?? dormant?.openerId,
+        cdpOpenerId: dormant?.cdpOpenerId, canAccessOpener: dormant?.canAccessOpener ?? true,
+        activate, dormant, wasDormant, loadUrl: true,
+      })
+    } catch (error) {
+      const partial = this.#views.get(tabId)
+      if (partial) {
+        try { this.#teardownEntry(partial, { closeContents: true }) } catch {}
+      } else {
+        const wc = view?.webContents
+        try { if (wc && !wc.isDestroyed?.()) wc.close?.({ waitForBeforeUnload: false }) } catch {}
+        try { if (wc && !wc.isDestroyed?.()) wc.destroy?.() } catch {}
+      }
+      if (wasDormant && !this.#views.has(tabId)) {
+        this.#dormant.set(tabId, dormant)
+        this.#persist()
+      }
+      throw error
+    }
   }
 
   #webPreferences(botId) {
@@ -304,14 +320,6 @@ export class BotViews {
     const contents = view.webContents
     contents.setAudioMuted?.(true)
     contents.setZoomMode?.('isolated')
-    const initialInfo = this.#targetInfo(entry)
-    entry.lastPublishedTargetUrl = initialInfo.url
-    entry.lastPublishedTargetTitle = initialInfo.title
-    const clients = this.#clients.get(botId) ?? []
-    for (const client of clients) {
-      if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: initialInfo } })
-      if (client.autoAttach) client.attach(entry)
-    }
     contents.on('did-navigate', () => {
       const navigated = contents.getURL()
       if (navigated) {
@@ -512,6 +520,14 @@ export class BotViews {
       if (!target) { event.preventDefault(); return }
       this.#download(target, event, item)
     })
+    const initialInfo = this.#targetInfo(entry)
+    entry.lastPublishedTargetUrl = initialInfo.url
+    entry.lastPublishedTargetTitle = initialInfo.title
+    const clients = this.#clients.get(botId) ?? []
+    for (const client of clients) {
+      if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: initialInfo } })
+      if (client.autoAttach) client.attach(entry)
+    }
     if (activate) this.#active.set(botId, tabId)
     if (loadUrl) {
       entry.initialLoading = wasDormant && url !== 'about:blank'

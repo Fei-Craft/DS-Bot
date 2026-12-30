@@ -235,13 +235,16 @@ export class CdpGateway extends EventEmitter {
         { targetId, flatten: true },
         { timeoutMs: SESSION_SETUP_WAIT_MS },
       )
-      // Guard against the race where browser-level Target.setAutoAttach delivered
-      // Target.attachedToTarget for this targetId while Target.attachToTarget was in flight.
+      // Guard against the race where browser-level Target.setAutoAttach (or BotViews' synchronous
+      // Target.attachedToTarget notification before replying to Target.attachToTarget) already
+      // registered this targetId while Target.attachToTarget was in flight.
       const raced = this.#pageSessions.get(targetId)
-      if (raced && raced.sessionId !== sessionId) {
-        await this.#transport.send('Target.detachFromTarget', { sessionId }, {
-          timeoutMs: SESSION_SETUP_WAIT_MS,
-        }).catch(() => {})
+      if (raced) {
+        if (raced.sessionId !== sessionId) {
+          await this.#transport.send('Target.detachFromTarget', { sessionId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+        }
         if (raced._setupPromise) return raced._setupPromise
         return raced
       }

@@ -405,7 +405,25 @@ function inspectWrappedEditable(el, innerSelector) {
 }
 
 function inspectWriteTarget(el, { url, mode, active = false }) {
-  const target = active ? document.activeElement : el
+  let target = active ? document.activeElement : el
+  if (active) {
+    for (let depth = 0; depth < 8 && target; depth += 1) {
+      if (target.shadowRoot?.activeElement) {
+        target = target.shadowRoot.activeElement
+        continue
+      }
+      const tag = target.tagName?.toLowerCase()
+      if (tag === 'iframe' || tag === 'frame') {
+        let inner = null
+        try { inner = target.contentDocument?.activeElement ?? null } catch { inner = null }
+        if (inner && inner !== target) {
+          target = inner
+          continue
+        }
+      }
+      break
+    }
+  }
   const labelOf = node => String(
     node?.getAttribute('aria-label')
       || node?.innerText
@@ -433,7 +451,13 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
       : form?.getAttribute('method')
     return (value?.trim() || 'get').toLowerCase()
   }
-  const parsedUrl = new URL(url)
+  // Prefer the target node's own frame document URL (when http/https) so cross-origin OOPIFs
+  // and embedded subframes report their true origin/host/destination for approval and tracking.
+  const docUrl = target?.ownerDocument?.URL
+  const effectiveUrl = typeof docUrl === 'string' && (docUrl.startsWith('http://') || docUrl.startsWith('https://'))
+    ? docUrl
+    : url
+  const parsedUrl = new URL(effectiveUrl)
   const origin = parsedUrl.origin
   const host = parsedUrl.hostname
   const action = (kind, label, submitter = target) => {
@@ -454,7 +478,11 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
       fields.push({ name, value })
     }
     const actionUrl = submitter?.hasAttribute?.('formaction') ? submitter.getAttribute('formaction') : form?.getAttribute?.('action')
-    const destination = new URL(actionUrl || url, form?.ownerDocument?.baseURI || url)
+    const rawBase = form?.ownerDocument?.baseURI
+    const baseHref = typeof rawBase === 'string' && (rawBase.startsWith('http://') || rawBase.startsWith('https://'))
+      ? rawBase
+      : effectiveUrl
+    const destination = new URL(actionUrl || effectiveUrl, baseHref)
     const method = methodOf(form, submitter)
     const enctype = submitter?.getAttribute?.('formenctype') || form?.enctype || 'application/x-www-form-urlencoded'
     const targetName = submitter?.getAttribute?.('formtarget') ?? form?.target ?? ''
@@ -1499,19 +1527,17 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     return { target, locator, ref: resolved }
   }
 
-  async function focusedAction(target) {
+  async function focusedAction(target, { withMeta = false } = {}) {
     if (isNative) {
-      return bounded(target.evaluateOnBody(inspectWriteTarget, {
-        url: target.url(),
-        mode: 'submit',
-        active: true,
-      }))
+      const res = await bounded(target.evaluateFocusedWriteTarget(inspectWriteTarget, target.url()))
+      return withMeta ? (res ?? { action: null, frameId: '', sessionId: null }) : (res?.action ?? null)
     }
-    return bounded(target.locator('body').evaluate(inspectWriteTarget, {
+    const act = await bounded(target.locator('body').evaluate(inspectWriteTarget, {
       url: target.url(),
       mode: 'submit',
       active: true,
     }))
+    return withMeta ? { action: act ?? null, frameId: '', sessionId: null } : act
   }
 
   async function authorizeWrite(action, gate = gateScope.getStore()) {
@@ -2351,9 +2377,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           throw paymentError(action)
         }
         if (action?.kind === 'delete') {
+          const deleteUrl = action.url || target.url()
           const matched = confirm && context.refRegistry.matchesDeleteConfirmation({
             targetId: target.targetId,
-            url: target.url(),
+            url: deleteUrl,
             nodeIdentity: resolved.identity,
             label: action.label,
           })
@@ -2361,13 +2388,23 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             await clearPendingDelete()
             context.refRegistry.armDeleteConfirmation({
               targetId: target.targetId,
-              url: target.url(),
+              url: deleteUrl,
               nodeIdentity: resolved.identity,
               frameId: resolved.frameId,
               documentId: resolved.documentId,
               label: action.label,
             })
-            return `This would delete "${action.label}" on ${action.host}. Nothing was deleted yet. Check in this snapshot that it is the right item, then call browser_click again on it with confirm: true.\n\n${await snapshotText()}`
+            // Scroll offscreen delete controls into view before capturing the confirmation snapshot
+            // so the model sees the target and its ref stays live for the confirm: true retry.
+            const inViewport = await bounded(target.scrollTargetIntoView(resolved)).catch(() => false)
+            let confirmSnap = await snapshotText(inViewport ? {} : { scope: 'full_page' })
+            if (resolved.ref && !snapshotRefs.get(target)?.has(resolved.ref)) {
+              confirmSnap = await snapshotText({
+                scope: 'full_page',
+                ...(action.label ? { query: action.label } : {}),
+              })
+            }
+            return `This would delete "${action.label}" on ${action.host}. Nothing was deleted yet. Check in this snapshot that it is the right item, then call browser_click again on it with confirm: true.\n\n${confirmSnap}`
           }
           await clearPendingDelete()
         }
@@ -2470,20 +2507,30 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           }
           if (submit) {
             const inspectSubmit = async () => {
-              const [direct, focused, differentSubmitForm] = await Promise.all([
+              const [direct, focusedMeta, differentSubmitForm] = await Promise.all([
                 bounded(target.evaluateOnNode(inputResolved, inspectWriteTarget, { url: target.url(), mode: 'submit' })),
-                focusedAction(target),
+                focusedAction(target, { withMeta: true }),
                 bounded(target.evaluateOnNode(inputResolved, el => {
-                  const active = el?.ownerDocument?.activeElement
+                  const root = el?.getRootNode?.() ?? el?.ownerDocument
+                  const active = root?.activeElement ?? el?.ownerDocument?.activeElement
                   if (!active || active === el) return false
                   const formOf = node => node?.form ?? node?.closest?.('form') ?? null
                   const activeForm = formOf(active)
-                  return Boolean(activeForm && activeForm !== formOf(el))
+                  if (activeForm && activeForm !== formOf(el)) return true
+                  const tag = active.tagName?.toLowerCase()
+                  return tag === 'iframe' || tag === 'frame' || active === el?.ownerDocument?.body
                 })),
               ])
+              const focused = focusedMeta?.action ?? null
+              const sessionMoved = Boolean(
+                focused
+                && focusedMeta?.sessionId
+                && inputResolved.sessionId
+                && focusedMeta.sessionId !== inputResolved.sessionId,
+              )
               if (direct?.kind === 'payment') return direct
               if (focused?.kind === 'payment') return focused
-              if (focused && (differentSubmitForm || JSON.stringify(focused) !== JSON.stringify(direct))) {
+              if (focused && (differentSubmitForm || sessionMoved || JSON.stringify(focused) !== JSON.stringify(direct))) {
                 throw new Error('Focus moved to a different write action while typing. Inspect the page before submitting. Nothing was submitted.')
               }
               return direct
@@ -2691,7 +2738,20 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         uploadTargetPage = locRes.target
         locator = locRes.locator
       }
-      const url = new URL(uploadTargetPage.url())
+      let uploadFrameUrl = uploadTargetPage.url()
+      if (isNative && resolvedNative) {
+        const docUrl = await bounded(uploadTargetPage.evaluateOnNode(resolvedNative, el => el?.ownerDocument?.URL || '')).catch(() => '')
+        if (typeof docUrl === 'string' && (docUrl.startsWith('http://') || docUrl.startsWith('https://'))) {
+          uploadFrameUrl = docUrl
+        } else {
+          const rec = context.gateway.getPageRecord(uploadTargetPage.targetId)
+          const fallbackUrl = rec?.childSessions.get(resolvedNative.sessionId)?.url
+            || rec?.frames.get(resolvedNative.frameId)?.url
+            || ''
+          if (fallbackUrl.startsWith('http://') || fallbackUrl.startsWith('https://')) uploadFrameUrl = fallbackUrl
+        }
+      }
+      const url = new URL(uploadFrameUrl)
       const label = labels.join(', ').slice(0, 80) || 'uploaded files'
       // File selection can send bytes through arbitrary page handlers.
       const uploadAction = { kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false }

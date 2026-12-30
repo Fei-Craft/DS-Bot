@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { WebSocketServer } from 'ws'
 import { BROWSER_ERROR_CODES } from '../../src/host/browser/cdp/errors.js'
+import { gateScope } from '../../src/host/browser/gate.js'
 import { openBotBrowser } from '../../src/host/browser/session.js'
-import { createNativeCdpBrowserFetch } from '../../web-fetch.js'
+import { createAutoFetchProvider, createNativeCdpBrowserFetch } from '../../web-fetch.js'
 
 const browserOptions = process.env.BROWSER_EXECUTABLE_PATH
   ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH }
@@ -781,4 +782,197 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   )
   assert.ok(fetchRes && fetchRes.body)
   assert.match(fetchRes.body.content, /BIN_WS_HYDRATED/u)
+})
+
+test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter payment hard-block, offscreen 2-step delete confirm, and about:blank web-fetch fallback', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r16-e2e-'))
+  const uploadDir = join(dir, 'uploads')
+  const uploadFile = join(dir, 'sample.txt')
+  writeFileSync(uploadFile, 'hello-oopif-upload', 'utf8')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  let oopifPostCount = 0
+  let oopifPaySubmitted = false
+  let sameOriginPaySubmitted = false
+
+  // Cross-origin OOPIF server (distinct host: localhost vs 127.0.0.1)
+  const oopifServer = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname
+    if (pathname === '/widget-post' && req.method === 'POST') {
+      oopifPostCount += 1
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body><p id="post-done">OOPIF_POST_OK</p></body></html>')
+      }, 120)
+      return
+    }
+    if (pathname === '/widget-pay' && req.method === 'POST') {
+      oopifPaySubmitted = true
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html><body><p>PAID</p></body></html>')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`<!doctype html><html><head><title>OOPIF Widget</title></head><body>
+      <form id="post-form" method="post" action="/widget-post">
+        <input name="note" value="ok" />
+        <button type="submit">Submit Review</button>
+      </form>
+      <form id="pay-form" method="post" action="/widget-pay">
+        <label>Promo <input id="oopif-pay-input" name="promo" type="text" /></label>
+        <button type="submit">Pay now</button>
+      </form>
+      <input id="oopif-file" type="file" aria-label="Attach Receipt" />
+    </body></html>`)
+  })
+  await new Promise(resolve => oopifServer.listen(0, '127.0.0.1', resolve))
+  const oopifPort = oopifServer.address().port
+  t.after(() => closeHttpServer(oopifServer))
+
+  const mainServer = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname
+    if (pathname === '/same-pay-submit' && req.method === 'POST') {
+      sameOriginPaySubmitted = true
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html><body><p>SAME_PAID</p></body></html>')
+      return
+    }
+    if (pathname === '/same-pay') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body>
+        <form method="post" action="/same-pay-submit">
+          <label>Coupon <input id="same-pay-input" name="coupon" type="text" /></label>
+          <button type="submit">Pay now</button>
+        </form>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/offscreen-delete') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Long Delete Page</title></head><body>
+        <h1>Top Section</h1>
+        <div style="height: 2600px;">Spacer</div>
+        <button id="far-delete" type="button" onclick="document.getElementById('del-out').textContent='DELETED_OK'">Delete project</button>
+        <p id="del-out">alive</p>
+      </body></html>`)
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`<!doctype html><html><head><title>Merchant Checkout</title></head><body>
+      <h1>Merchant Page</h1>
+      <iframe id="oopif-frame" src="http://localhost:${oopifPort}/widget" width="600" height="320"></iframe>
+      <iframe id="same-frame" src="/same-pay" width="600" height="220"></iframe>
+    </body></html>`)
+  })
+  await new Promise(resolve => mainServer.listen(0, '127.0.0.1', resolve))
+  const mainPort = mainServer.address().port
+  t.after(() => closeHttpServer(mainServer))
+
+  const session = await openBotBrowser({
+    botId: 'r16-e2e',
+    profileRoot: dir,
+    headless: true,
+    uploadRoots: async () => [dir, uploadDir],
+    ...browserOptions,
+  })
+  t.after(async () => { await session.close().catch(() => {}) })
+
+  // 1 & 2. Open page with cross-origin OOPIF + same-origin iframe.
+  await session.open(`http://127.0.0.1:${mainPort}/checkout`)
+  const snap = await session.snapshotText({ scope: 'full_page', waitFor: 'Submit Review', waitMs: 5_000 })
+
+  const oopifPayInputRef = snap.match(/textbox "Promo" \[ref=(e\d+)\]/)?.[1]
+  const samePayInputRef = snap.match(/textbox "Coupon" \[ref=(e\d+)\]/)?.[1]
+  const oopifFileRef = snap.match(/Attach Receipt.*?\[ref=(e\d+)\]/)?.[1]
+  const oopifSubmitRef = snap.match(/button "Submit Review" \[ref=(e\d+)\]/)?.[1]
+  assert.ok(oopifPayInputRef, `expected OOPIF Promo textbox ref in:\n${snap}`)
+  assert.ok(samePayInputRef, `expected same-origin Coupon textbox ref in:\n${snap}`)
+  assert.ok(oopifFileRef, `expected OOPIF file input ref in:\n${snap}`)
+  assert.ok(oopifSubmitRef, `expected OOPIF Submit Review button ref in:\n${snap}`)
+
+  // P1 #2a: Focus OOPIF payment input via type(..., false), then press('Enter') -> MUST hard-block payment with OOPIF host!
+  await session.type(oopifPayInputRef, 'SAVE10', false)
+  await assert.rejects(
+    () => session.press('Enter'),
+    /This looks like a payment \("Pay now" on localhost\)/,
+    'browser_press(Enter) while focused in cross-origin OOPIF payment form must hit payment hard-block with OOPIF host',
+  )
+  assert.equal(oopifPaySubmitted, false, 'OOPIF payment form must NOT have submitted')
+
+  // P1 #2b: Focus same-origin iframe payment input via type(..., false), then press('Enter') -> MUST hard-block payment!
+  await session.type(samePayInputRef, 'VIP20', false)
+  await assert.rejects(
+    () => session.press('Enter'),
+    /This looks like a payment \("Pay now" on 127\.0\.0\.1\)/,
+    'browser_press(Enter) while focused in same-origin iframe payment form must hit payment hard-block',
+  )
+  assert.equal(sameOriginPaySubmitted, false, 'same-origin iframe payment form must NOT have submitted')
+
+  // P1 #1a: Upload into cross-origin OOPIF reports OOPIF origin/host (localhost), NOT top-level merchant (127.0.0.1).
+  const gateActions = []
+  await gateScope.run(async (act) => { gateActions.push(act) }, async () => {
+    await session.upload(oopifFileRef, [uploadFile])
+  })
+  assert.equal(gateActions.length, 1)
+  assert.equal(gateActions[0].kind, 'upload')
+  assert.equal(gateActions[0].origin, `http://localhost:${oopifPort}`)
+  assert.equal(gateActions[0].host, 'localhost')
+
+  // P1 #1b: Click Submit inside cross-origin OOPIF reports OOPIF origin/destination AND tracks the OOPIF POST!
+  gateActions.length = 0
+  await gateScope.run(async (act) => { gateActions.push(act) }, async () => {
+    const afterPost = await session.click(oopifSubmitRef)
+    assert.match(afterPost, /OOPIF_POST_OK/, 'performWrite must wait for tracked OOPIF POST completion')
+  })
+  assert.equal(gateActions.length, 1)
+  assert.equal(gateActions[0].origin, `http://localhost:${oopifPort}`)
+  assert.equal(gateActions[0].host, 'localhost')
+  assert.equal(gateActions[0].destination, `http://localhost:${oopifPort}/widget-post`)
+  assert.equal(oopifPostCount, 1)
+
+  // P1 #3: Offscreen delete button 2-step confirmation scrolls button into view and keeps ref valid for confirm: true.
+  await session.open(`http://127.0.0.1:${mainPort}/offscreen-delete`)
+  const fullDelSnap = await session.snapshotText({ scope: 'full_page' })
+  const farDelRef = fullDelSnap.match(/button "Delete project" \[ref=((?:f\d+)?e\d+)\]/)?.[1]
+  assert.ok(farDelRef, `expected offscreen Delete project ref in:\n${fullDelSnap}`)
+  const confirmPrompt = await session.click(farDelRef)
+  assert.match(confirmPrompt, /This would delete "Delete project"/, 'first click must arm 2-step delete confirmation')
+  assert.ok(
+    confirmPrompt.includes(`[ref=${farDelRef}]`),
+    `confirmation snapshot must include scrolled-in ref ${farDelRef}, got:\n${confirmPrompt}`,
+  )
+  await gateScope.run(async () => {}, async () => {
+    const afterConfirm = await session.click(farDelRef, { confirm: true })
+    assert.match(afterConfirm, /DELETED_OK/, 'second click with confirm: true must succeed and execute the delete')
+  })
+
+  // P2 #3: web-fetch Tier 2B about:blank / chrome-error final URL yields fallback-eligible WEB_PROVIDER_ERROR
+  // so createAutoFetchProvider preserves the Tier 1 response instead of throwing WEB_INVALID_URL.
+  const deadPortServer = createServer((_req, res) => { res.end() })
+  await new Promise(resolve => deadPortServer.listen(0, '127.0.0.1', resolve))
+  const deadPort = deadPortServer.address().port
+  await closeHttpServer(deadPortServer)
+  const nativeFetcher = createNativeCdpBrowserFetch(
+    browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {},
+  )
+  await assert.rejects(
+    () => nativeFetcher(
+      { url: `http://127.0.0.1:${deadPort}/spa`, timeoutMs: 12_000, maxBodyChars: 10_000 },
+      AbortSignal.timeout(15_000),
+    ),
+    err => err?.code === 'WEB_PROVIDER_ERROR',
+    'uncommitted chrome-error/about:blank navigation must throw fallback-eligible WEB_PROVIDER_ERROR, never WEB_INVALID_URL',
+  )
+  const spaFallbackProvider = createAutoFetchProvider({
+    fetch: async () => new Response('<html><body><div id="root"></div></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }),
+    browserFetch: nativeFetcher,
+  })
+  const fallbackRes = await spaFallbackProvider.fetch(
+    { url: `http://127.0.0.1:${deadPort}/spa`, timeoutMs: 12_000, maxBodyChars: 10_000 },
+    AbortSignal.timeout(15_000),
+  )
+  assert.equal(fallbackRes.statusCode, 200, 'Tier 2 chrome-error/about:blank must preserve Tier 1 fallback response instead of throwing WEB_INVALID_URL')
 })

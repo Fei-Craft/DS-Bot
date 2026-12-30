@@ -2611,3 +2611,53 @@ test('BotViews rewrites native mainFrameId to tabId inside Accessibility.getFull
   assert.equal(ax.result.nodes[0].frameId, entry.tabId, 'mainFrameId in AX nodes must rewrite to entry.tabId')
   assert.equal(ax.result.nodes[1].frameId, 'CHILD-SUBFRAME', 'child frameId must remain untouched')
 })
+
+test('BotViews.create rolls back cleanly when autoAttach debugger.attach throws', async t => {
+  const { manager, views, added, removed, setWindow } = fixture()
+  t.after(() => manager.dispose())
+  const baseEntry = manager.create('a', { tabId: 'T-OK', url: 'https://example.com/' })
+  assert.equal(baseEntry.tabId, 'T-OK')
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const setAuto = await request(socket, 1, 'Target.setAutoAttach', {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  })
+  assert.equal(setAuto.error, undefined)
+
+  // Make the next created WebContentsView throw during debugger.attach('1.3') inside autoAttach.
+  let failNext = true
+  setWindow({
+    webContents: { getZoomFactor: () => 1 },
+    contentView: {
+      addChildView(view) {
+        added.push(view)
+        if (failNext) {
+          failNext = false
+          view.webContents.debugger.attach = () => {
+            throw new Error('Another debugger is already attached')
+          }
+        }
+      },
+      removeChildView(view) { removed.push(view) },
+    },
+  })
+
+  assert.throws(
+    () => manager.create('a', { tabId: 'T-FAIL', url: 'https://example.com/boom' }),
+    /Another debugger is already attached/,
+  )
+  assert.deepEqual(
+    manager.sync('a').map(tab => tab.tabId),
+    ['T-OK'],
+    'failed create() must tear down the half-initialized entry without leaking it in #views',
+  )
+  assert.equal(
+    removed.includes(views.at(-1)),
+    true,
+    'failed create() must remove the orphaned WebContentsView from owner.contentView',
+  )
+  assert.equal(views.at(-1).webContents.closedCount, 1, 'failed create() must close the leaked webContents')
+})
