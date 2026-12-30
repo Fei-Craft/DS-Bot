@@ -1220,6 +1220,7 @@ export class CdpGateway extends EventEmitter {
       || method === 'Network.loadingFailed'
       || method === 'Network.webSocketCreated'
       || method === 'Fetch.requestPaused'
+      || method === 'Page.fileChooserOpened'
       || method === 'Page.loadEventFired'
       || method === 'Page.domContentEventFired') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null

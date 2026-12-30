@@ -446,10 +446,81 @@ export class ActionDispatcher {
 
   async upload(targetId, resolved, files) {
     this.#gateway.assertNoOpenDialog(targetId, 'uploading files')
-    await this.#gateway.send('DOM.setFileInputFiles', {
-      backendNodeId: resolved.backendNodeId,
-      files,
-    }, { targetId, sessionId: resolved.sessionId })
+    const list = Array.isArray(files) ? files : [files]
+    const rec = this.#gateway.getPageRecord(targetId)
+    const isChildSession = Boolean(resolved.sessionId && rec?.sessionId && resolved.sessionId !== rec.sessionId)
+    const world = await this.#gateway.ensureIsolatedWorld(targetId, {
+      sessionId: resolved.sessionId,
+      frameId: resolved.frameId,
+    })
+    const targetSessionId = world.sessionId
+    const sendOpts = {
+      targetId,
+      sessionId: targetSessionId,
+      ...(isChildSession ? { isRootSession: false } : {}),
+    }
+    let nodeObjId = null
+    let inputObjId = null
+    try {
+      const res = await this.#gateway.send('DOM.resolveNode', {
+        backendNodeId: resolved.backendNodeId,
+        executionContextId: world.executionContextId,
+      }, sendOpts)
+      nodeObjId = res?.object?.objectId ?? null
+      if (!nodeObjId) {
+        throw new BrowserEngineError(
+          BROWSER_ERROR_CODES.STALE_REF,
+          `Element ${resolved.ref ?? ''} is detached from the DOM. Take a new snapshot.`,
+          { retryability: 'permanent' },
+        )
+      }
+      const callRes = await this.#gateway.send('Runtime.callFunctionOn', {
+        objectId: nodeObjId,
+        functionDeclaration: `function() {
+          const el = this && this.nodeType === 1 ? this : this?.parentElement;
+          if (!el) return null;
+          const isFile = n => n && n.tagName && n.tagName.toLowerCase() === 'input'
+            && String(n.type ?? n.getAttribute?.('type') ?? '').toLowerCase() === 'file';
+          if (isFile(el)) return el;
+          if (!el.matches?.('a, input, textarea, button, select, [role="link"], [role="button"], [role="checkbox"], [role="radio"]') && !el.isContentEditable) {
+            const label = el.closest?.('label');
+            if (label && isFile(label.control)) return label.control;
+          }
+          return null;
+        }`,
+        returnByValue: false,
+      }, sendOpts)
+      inputObjId = callRes?.result?.objectId ?? null
+      if (!inputObjId) {
+        throw new Error('Node is not an HTMLInputElement')
+      }
+      if (list.length > 1) {
+        const multiRes = await this.#gateway.send('Runtime.callFunctionOn', {
+          objectId: inputObjId,
+          functionDeclaration: 'function() { return Boolean(this.multiple); }',
+          returnByValue: true,
+        }, sendOpts)
+        if (!multiRes?.result?.value) {
+          throw new Error('Non-multiple file input can only accept single file')
+        }
+      }
+      const desc = await this.#gateway.send('DOM.describeNode', { objectId: inputObjId, depth: 0 }, sendOpts)
+      const targetBackendNodeId = desc?.node?.backendNodeId
+      if (!Number.isInteger(targetBackendNodeId) || targetBackendNodeId <= 0) {
+        throw new Error('Node is not an HTMLInputElement')
+      }
+      await this.#gateway.send('DOM.setFileInputFiles', {
+        backendNodeId: targetBackendNodeId,
+        files: list,
+      }, sendOpts)
+    } finally {
+      if (inputObjId && inputObjId !== nodeObjId) {
+        void this.#gateway.transport.send('Runtime.releaseObject', { objectId: inputObjId }, { sessionId: targetSessionId }).catch(() => {})
+      }
+      if (nodeObjId) {
+        void this.#gateway.transport.send('Runtime.releaseObject', { objectId: nodeObjId }, { sessionId: targetSessionId }).catch(() => {})
+      }
+    }
   }
 
   async pressKey(targetId, keyName, { sessionId } = {}) {

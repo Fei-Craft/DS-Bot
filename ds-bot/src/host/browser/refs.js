@@ -65,7 +65,7 @@ export const toolDefs = [
   {
     name: 'browser_upload',
     needsBrowser: true,
-    description: 'Upload 1–10 local files to a file input.',
+    description: 'Upload 1–10 existing local files through a file input or a button that opens a file chooser.',
     parameters: {
       ref: REF,
       paths: { type: 'array', items: { type: 'string' }, required: true, description: 'Absolute paths (1–10 files)' },

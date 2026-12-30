@@ -549,6 +549,28 @@ export class CdpPage extends EventEmitter {
     return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.upload(this.#targetId, resolved, files))
   }
 
+  async setInterceptFileChooserDialog(enabled) {
+    const gw = this.#context.gateway
+    const record = gw.getPageRecord(this.#targetId)
+    if (!record) return
+    const flag = Boolean(enabled)
+    const sends = [
+      gw.send('Page.setInterceptFileChooserDialog', { enabled: flag }, {
+        targetId: this.#targetId,
+        sessionId: record.sessionId,
+        isRootSession: true,
+      }).catch(() => {}),
+    ]
+    for (const childSid of record.childSessions.keys()) {
+      sends.push(gw.send('Page.setInterceptFileChooserDialog', { enabled: flag }, {
+        targetId: this.#targetId,
+        sessionId: childSid,
+        isRootSession: false,
+      }).catch(() => {}))
+    }
+    await Promise.all(sends)
+  }
+
   async pressKey(keyName, opts) {
     return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKey(this.#targetId, keyName, opts), { popupTrigger: true })
   }
@@ -1259,6 +1281,37 @@ export class CdpContext extends EventEmitter {
         defaultValue: () => dialog.defaultPrompt,
         accept: async (promptText) => gw.handleDialog(targetId, { accept: true, promptText }),
         dismiss: async () => gw.handleDialog(targetId, { accept: false }),
+      })
+    })
+
+    gw.on('Page.fileChooserOpened', (evt) => {
+      const page = lookupPage(evt?.targetId)
+      if (!page) return
+      const rec = gw.getPageRecord(evt.targetId)
+      const chooserSessionId = evt.sessionId || rec?.sessionId
+      const isChildSession = Boolean(chooserSessionId && rec?.sessionId && chooserSessionId !== rec.sessionId)
+      const backendNodeId = evt.backendNodeId
+      const mode = evt.mode
+      page.emit('filechooser', {
+        isMultiple: () => mode === 'selectMultiple',
+        setFiles: async (filePaths) => {
+          if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) {
+            throw new BrowserEngineError(
+              BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
+              'File chooser event did not include a file input backendNodeId.',
+              { retryability: 'permanent' },
+            )
+          }
+          const list = Array.isArray(filePaths) ? filePaths : [filePaths]
+          await gw.send('DOM.setFileInputFiles', {
+            backendNodeId,
+            files: list,
+          }, {
+            targetId: evt.targetId,
+            sessionId: chooserSessionId,
+            ...(isChildSession ? { isRootSession: false } : {}),
+          })
+        },
       })
     })
 

@@ -462,7 +462,7 @@ export class ElementResolver {
       if (reason === 'disabled') {
         throw new BrowserEngineError(
           BROWSER_ERROR_CODES.ELEMENT_DISABLED,
-          `Element ${resolved.ref ?? ''} is disabled (${check.detail}).`,
+          `Element ${resolved.ref ?? ''} is disabled (not enabled: ${check.detail}).`,
           { retryability: 'permanent', details: check },
         )
       }
