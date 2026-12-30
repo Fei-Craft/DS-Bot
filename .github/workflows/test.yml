@@ -666,6 +666,7 @@ jobs:
             test/deep-view-map.test.js \
             test/frontend-audit-regressions.test.js \
             test/host-primitives.test.js \
+            test/motion-guards.test.js \
             test/overlay-attachment-overflow.test.js \
             test/run-node-tests.test.js \
             test/settings-modal-focus.test.js \
