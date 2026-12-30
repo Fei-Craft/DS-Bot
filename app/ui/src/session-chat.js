@@ -1704,7 +1704,7 @@ function renderTranscriptRows(props) {
     if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'
 
-    const rowKey = !classic && !inProcess && !omitRowKey ? row.key : undefined
+    const rowKey = !inProcess && !omitRowKey ? row.key : undefined
     const renderDefault = () => {
       switch (row.kind) {
         case 'user': return h(UserRow, { row, sessionId, parent, mode, ancestors, roster, mentionBots, actions, lang, classic, rowKey, onOpenFile: openSessionFile, onRevealFolder: revealSessionFolder })
@@ -3706,7 +3706,7 @@ export function SessionTranscript({
   const bottomSpacer = virtualSpacer('bottom', virtualLayout?.bottomPx ?? 0, rowGapPx)
   const historyElements = classic
     ? [h(ClassicGroupedRows, {
-      key: '__classic_rows',
+      key: `classic-rows:${sessionId}`,
       page: classicPage,
       following,
       // Keep the loaded transcript readable if the grouping chunk is still loading or fails.

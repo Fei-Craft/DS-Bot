@@ -2636,7 +2636,9 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
   try {
     const tree = classicInst.render()
     const rendered = textOf(tree)
-    assert.equal(all(tree, n => n.props?.className === 'dsb-compaction').length, 1, 'Classic Agent keeps compaction checkpoints')
+    const checkpoints = all(tree, n => n.props?.className === 'dsb-compaction')
+    assert.equal(checkpoints.length, 1, 'Classic Agent keeps compaction checkpoints')
+    assert.equal(checkpoints[0].props['data-bt-row-key'], 'compaction:3', 'short Classic transcripts can anchor to checkpoints')
     assert.ok(all(tree, n => n.props?.className === 'dsb-tool').length >= 4, 'Classic Agent renders raw tool cards')
     assert.match(rendered, /mcp__github__search_issues/)
     assert.match(rendered, /prepare_ds_bot_issue/)
@@ -4227,6 +4229,25 @@ for (const listed of [true, false]) {
       'extractTurnFacts closing reply must be the post-human text, never the internal pre-human one')
   })
 }
+test('Classic keeps its page anchor when a live turn takes the transcript below the virtual threshold', () => {
+  const committed = [
+    { kind: 'user', turn: 1, key: 'user:1' },
+    { kind: 'assistant', turn: 1, key: 'assistant:2', texts: ['Earlier reply'] },
+    { kind: 'user', turn: 2, key: 'user:3' },
+    { kind: 'tool', turn: 2, key: 'tool:4' },
+  ]
+  const previous = {
+    sessionId: 's1', headSeq: 1, showThinking: false, virtualActive: true,
+    rows: prepareClassicTranscript(committed, undefined, () => true).settled,
+  }
+  const next = prepareClassicTranscript(committed, 2, () => true)
+  const anchor = { rowKey: 'assistant:2', rowViewportTop: -25 }
+  const page = next.planPage(previous, { ...previous, virtualActive: false }, anchor)
+  assert.equal(page?.position?.index, 1)
+  assert.equal(page.position.rowViewportTop, -25)
+  assert.equal(next.planPage(previous, previous, anchor), null)
+})
+
 test('long Classic transcripts mount a window of intact process groups and can scroll back to earlier turns', () => {
   const sessionId = 'classic-long'
   const turns = 100

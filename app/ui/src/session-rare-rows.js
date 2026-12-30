@@ -617,7 +617,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
     planPage(previous, { sessionId, headSeq, showThinking, virtualActive }, anchor, scrollerRef, captureViewportAnchor) {
       if (previous?.sessionId !== sessionId || !(virtualActive || previous.virtualActive)) return null
       const prepended = headSeq !== null && headSeq < previous.headSeq
-      if (previous.virtualActive && !prepended && previous.showThinking === showThinking) return null
+      if (previous.virtualActive && virtualActive && !prepended && previous.showThinking === showThinking) return null
       let index = anchor?.rowKey ? locate(anchor.rowKey, previous.rows) : -1
       const rowViewportTop = index >= 0 ? pageRowTop(rows[index].key, anchor) : 0
       const useSuccessor = index < 0 && anchor?.rowKey

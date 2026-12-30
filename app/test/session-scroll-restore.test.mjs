@@ -103,9 +103,10 @@ const entry = `
     const id = parsed.searchParams.get('id')
     return new Response(new ReadableStream({
       start(controller) {
+        window.deliverFrame = frame => controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
         window.deliver = (records, extra = {}) => {
           const frame = { type: 'snapshot', header: { id }, records, cursor: records.length, hasMore: false, ...extra }
-          controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+          window.deliverFrame(frame)
           window.deliver = null
         }
       },
@@ -173,7 +174,7 @@ const entry = `
       } : {}),
     }
     currentProps = {
-      key: id,
+      key: opts.reuseTranscript ? 'retained-transcript' : id,
       sessionId: id,
       viewedSessionId: id,
       activeSessionId: id,
@@ -1548,32 +1549,54 @@ test('Classic recovers folded and virtual rows when a sibling loads the chunk af
   const gate = page.__chunkGate
   gate.match = /session-rare-rows/
   gate.mode = 'abort'
-  await openChat(page, 'classic-failed', true, { isClassic: true })
-  await page.evaluate(data => window.deliver(data), historyOf(60, 'text'))
-  const deadline = Date.now() + 6000
-  while (gate.requests < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
-  assert.ok(gate.requests >= 3)
-  await page.waitForSelector('.dsb-flow[aria-busy="false"] .dsb-dsh-asst')
-  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
-  gate.mode = 'allow'
-  // Switch without remounting the Classic wrapper. A deliverable retries
-  // the shared chunk after the grouping component's own attempts ran out.
-  await openChat(page, 'classic-recover', true, { isClassic: true })
   const records = historyOf(60, 'text')
   const last = records.at(-1).event
   records.splice(-2, 0,
     { type: 'event', event: { type: 'assistant/message', time: last.time - 1500, data: {
       turn: 60, step: 1, message: { content: [{ type: 'text', text: 'Reading the report.' }] },
-    } } },
-    { type: 'event', event: { type: 'deliverables/presented', time: last.time - 1200, data: {
-      turn: 60, files: [{ path: '/work/report.txt' }],
     } } })
   records.at(-2).event.data.step = 2
   records.forEach((record, index) => { record.event.seq = index + 1 })
-  await page.evaluate(data => window.deliver(data), records)
+  await openChat(page, 'classic-failed', true, { isClassic: true })
+  await deliver(page, records)
+  const deadline = Date.now() + 6000
+  while (gate.requests < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(gate.requests, 3)
+  await position(page)
+  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
+  gate.mode = 'allow'
+  // A deliverable in the same conversation can retry the shared chunk.
+  await page.evaluate(event => window.deliverFrame({ type: 'event', event }), {
+    type: 'deliverables/presented',
+    seq: last.seq + 1,
+    time: last.time + 1000,
+    data: { turn: 60, files: [{ path: '/work/report.txt' }] },
+  })
   await page.waitForSelector('[data-bt-virtual] [data-bt-vrow] [data-turn-process="60"]', { timeout: 8000 })
   assert.ok(gate.fulfilled > 0)
   await page.getByText('Reply number 60', { exact: true }).waitFor()
+})
+
+test('Classic retries grouping after switching away from a conversation that exhausted its attempts', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const gate = page.__chunkGate
+  gate.match = /session-rare-rows/
+  gate.mode = 'abort'
+  const records = historyOf(60, 'text')
+  await openChat(page, 'classic-failed', true, { isClassic: true, reuseTranscript: true })
+  await deliver(page, records)
+  const deadline = Date.now() + 6000
+  while (gate.requests < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(gate.requests, 3)
+  await position(page)
+  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
+
+  gate.mode = 'allow'
+  await openChat(page, 'classic-next', true, { isClassic: true, reuseTranscript: true })
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual] [data-bt-vrow]', { timeout: 5000 })
+  assert.ok(gate.fulfilled > 0)
 })
 
 test('PR #3859 R11b: toggling showThinking keeps measured heights for unaffected rows', async t => {
