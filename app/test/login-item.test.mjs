@@ -618,12 +618,31 @@ test('Linux reconcile() does not overwrite externally altered desktop entry when
     })
     assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, lastExecPath: execPath })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/other-wrapper' })
 
     // A second reconcile() with the same execPath must stay idempotent and not overwrite customEntry.
     assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, lastExecPath: execPath })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/other-wrapper' })
+
+    // Upgrading to a new AppImage/executable path after backoff must still respect the custom entry
+    // and not overwrite it or re-enable autostart.
+    const upgraded = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/opt/DS-Bot-0.5.1.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/other-wrapper' })
+
+    // Deleting the custom .desktop entry clears ignoredExecPath on the next reconcile().
+    rmSync(desktopPath)
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -838,7 +857,8 @@ test('isolated DS_BOT_SHELL_DATA runtime does not overwrite another installation
       homeDir: join(dir, 'home'),
     })
 
-    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.get(), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'real dsbot.desktop must remain untouched')
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
   } finally {
@@ -1282,7 +1302,8 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
       env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: pathA, DS_BOT_SHELL_DATA: isolatedLinuxData },
       homeDir: join(dir, 'home'),
     })
-    assert.deepEqual(linuxA.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(linuxA.get(), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(linuxA.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.deepEqual(readLoginItemPrefs(linuxPrefs), { openAtLogin: false })
 
     const linuxB = createLoginItemManager({
@@ -1293,12 +1314,12 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
       env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: pathB, DS_BOT_SHELL_DATA: isolatedLinuxData },
       homeDir: join(dir, 'home'),
     })
-    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(readFileSync(desktopPath, 'utf8'), originalDesktop, 'second isolated launch must not overwrite real .desktop')
 
     // Even if isolated prefs already had openAtLogin: true for pathA, launch B must not overwrite OS .desktop.
     writeLoginItemPrefs(linuxPrefs, true, pathA)
-    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(readFileSync(desktopPath, 'utf8'), originalDesktop, 'isolated saved openAtLogin must not overwrite real .desktop')
 
     // Windows: isolated instance must neither write openAtLogin: true on first launch nor call setLoginItemSettings on path switch.
@@ -1312,7 +1333,8 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
       execPath: 'C:\\Real\\DS Bot.exe',
       env: { DS_BOT_SHELL_DATA: isolatedWinData },
     })
-    assert.deepEqual(winA.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(winA.get(), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(winA.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.deepEqual(readLoginItemPrefs(winPrefs), { openAtLogin: false })
     assert.equal(winApp.calls.some(c => c.method === 'set'), false)
 
@@ -1324,7 +1346,7 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
       execPath: 'D:\\Isolated\\DS Bot.exe',
       env: { DS_BOT_SHELL_DATA: isolatedWinData },
     })
-    assert.deepEqual(winB.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(winB.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(winApp.calls.some(c => c.method === 'set'), false, 'isolated Windows path switch must not call setLoginItemSettings')
 
     // Isolated Windows path switch when externally disabled must not mutate isolated prefs either.
@@ -1336,7 +1358,7 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
       execPath: 'D:\\Isolated\\DS Bot.exe',
       env: { DS_BOT_SHELL_DATA: isolatedWinData },
     })
-    assert.deepEqual(winC.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(winC.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(disabledWinApp.calls.some(c => c.method === 'set'), false)
     assert.deepEqual(
       readLoginItemPrefs(winPrefs),
@@ -1502,7 +1524,8 @@ test('DS_BOT_SHELL_DATA blocks set() and reconcile() WAL recovery from touching 
       env: { XDG_CONFIG_HOME: xdgHome, DS_BOT_SHELL_DATA: isolatedData },
       homeDir: join(dir, 'home'),
     })
-    assert.deepEqual(linuxManager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(linuxManager.get(), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(linuxManager.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'isolated WAL recovery must not delete shared .desktop')
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, pendingTarget: false })
 
@@ -1520,7 +1543,8 @@ test('DS_BOT_SHELL_DATA blocks set() and reconcile() WAL recovery from touching 
       execPath: 'D:\\Isolated\\DS Bot.exe',
       env: { DS_BOT_SHELL_DATA: join(dir, 'isolated-win-wal') },
     })
-    assert.deepEqual(winManager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(winManager.get(), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(winManager.reconcile(), { enabled: false, supported: false, reason: 'isolated' })
     assert.deepEqual(winManager.set(false), { enabled: false, supported: false, reason: 'isolated' })
     assert.equal(winApp.calls.some(c => c.method === 'set'), false, 'isolated Windows instance must never call setLoginItemSettings')
   } finally {

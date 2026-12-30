@@ -34,6 +34,9 @@ export function readLoginItemPrefs(file) {
       if (typeof parsed.lastExecPath === 'string' && parsed.lastExecPath.trim() !== '') {
         result.lastExecPath = parsed.lastExecPath
       }
+      if (typeof parsed.ignoredExecPath === 'string' && parsed.ignoredExecPath.trim() !== '') {
+        result.ignoredExecPath = parsed.ignoredExecPath
+      }
       if (typeof parsed.pendingTarget === 'boolean') {
         result.pendingTarget = parsed.pendingTarget
         if (typeof parsed.pendingDesktopContent === 'string') {
@@ -49,16 +52,19 @@ export function readLoginItemPrefs(file) {
   return { openAtLogin: false }
 }
 
-/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget?, pendingDesktopContent?, pendingDesktopUnreadable? }` under userData. */
+/** Atomically persist `{ openAtLogin, lastExecPath?, ignoredExecPath?, pendingTarget?, pendingDesktopContent?, pendingDesktopUnreadable? }` under userData. */
 export function writeLoginItemPrefs(
   file,
   openAtLogin,
   lastExecPath = null,
-  { pendingTarget = null, pendingDesktopContent = null, pendingDesktopUnreadable = false } = {},
+  { pendingTarget = null, pendingDesktopContent = null, pendingDesktopUnreadable = false, ignoredExecPath = null } = {},
 ) {
   const payload = { openAtLogin: openAtLogin === true }
   if (typeof lastExecPath === 'string' && lastExecPath.trim() !== '') {
     payload.lastExecPath = lastExecPath
+  }
+  if (typeof ignoredExecPath === 'string' && ignoredExecPath.trim() !== '') {
+    payload.ignoredExecPath = ignoredExecPath
   }
   if (typeof pendingTarget === 'boolean') {
     payload.pendingTarget = pendingTarget
@@ -238,10 +244,10 @@ function readLinuxDesktopEntryState(file, expectedExecPath = null) {
   if (argv0 === null) return { status: 'disabled' }
   if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
     if (argv0 !== expectedExecPath) {
-      return { status: 'enabled-stale' }
+      return { status: 'enabled-stale', execPath: argv0 }
     }
   }
-  return { status: 'enabled-current' }
+  return { status: 'enabled-current', execPath: argv0 }
 }
 
 function readLinuxDesktopFileSnapshot(file) {
@@ -313,6 +319,7 @@ export function createLoginItemManager({
   const unsupportedState = () => {
     if (!supportedPlatform) return { enabled: false, supported: false, reason: 'unsupported' }
     if (!app?.isPackaged) return { enabled: false, supported: false, reason: 'unpackaged' }
+    if (isIsolatedShellData()) return { enabled: false, supported: false, reason: 'isolated' }
     return null
   }
 
@@ -369,9 +376,6 @@ export function createLoginItemManager({
     }
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
-    if (isIsolatedShellData()) {
-      return { enabled: false, supported: false, reason: 'isolated' }
-    }
     const prefsPath = resolvePrefsFile()
     let previousPrefs = readLoginItemPrefs(prefsPath)
     if (typeof previousPrefs.pendingTarget === 'boolean') {
@@ -457,6 +461,7 @@ export function createLoginItemManager({
             pendingTarget: typeof previousPrefs.pendingTarget === 'boolean' ? previousPrefs.pendingTarget : null,
             pendingDesktopContent: typeof previousPrefs.pendingDesktopContent === 'string' ? previousPrefs.pendingDesktopContent : null,
             pendingDesktopUnreadable: previousPrefs.pendingDesktopUnreadable === true,
+            ignoredExecPath: previousPrefs.ignoredExecPath ?? null,
           })
         } catch { /* best-effort when prefs disk is unwritable */ }
       }
@@ -468,12 +473,6 @@ export function createLoginItemManager({
   const reconcile = () => {
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
-    if (isIsolatedShellData()) {
-      // An isolated DS_BOT_SHELL_DATA runtime has its own userData prefs while sharing
-      // OS-level autostart registration; never overwrite/delete shared OS entries or
-      // mutate isolated prefs during startup reconciliation or WAL recovery.
-      return get()
-    }
     const prefsPath = resolvePrefsFile()
     const saved = readLoginItemPrefs(prefsPath)
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
@@ -520,9 +519,9 @@ export function createLoginItemManager({
       if (platform === 'linux') {
         const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
         if (entry.status === 'enabled-stale') {
-          // If we already backed off from an externally altered entry at this same execPath,
-          // stay idempotent instead of overwriting the user's custom entry on the next launch.
-          if (saved.lastExecPath === currentExecPath) {
+          // If we already backed off from this externally altered entry, stay idempotent
+          // even after future executable path changes (e.g. AppImage version upgrades).
+          if (typeof saved.ignoredExecPath === 'string' && entry.execPath === saved.ignoredExecPath) {
             return { enabled: false, supported: true, reason: null }
           }
           applyOs(true)
@@ -532,6 +531,9 @@ export function createLoginItemManager({
         if (entry.status === 'enabled-current') {
           writeLoginItemPrefs(prefsPath, true, currentExecPath)
           return { enabled: true, supported: true, reason: null }
+        }
+        if (typeof saved.ignoredExecPath === 'string' && (entry.status === 'missing' || entry.status === 'disabled')) {
+          writeLoginItemPrefs(prefsPath, false)
         }
         return { enabled: false, supported: true, reason: null }
       }
@@ -562,10 +564,11 @@ export function createLoginItemManager({
         return { enabled: false, supported: true, reason: null }
       }
       // When the executable path has not changed, align with Windows/macOS: treat
-      // externally altered entries as disabled instead of overwriting them, and keep
-      // lastExecPath so subsequent reconcile() runs with the same execPath stay idempotent.
+      // externally altered entries as disabled instead of overwriting them, and record
+      // the external Exec= path so subsequent reconcile() runs stay idempotent even
+      // across future executable path upgrades.
       if (hasRecordedPath && !pathChanged && entry.status !== 'enabled-current') {
-        writeLoginItemPrefs(prefsPath, false, saved.lastExecPath)
+        writeLoginItemPrefs(prefsPath, false, null, { ignoredExecPath: entry.execPath ?? null })
         return { enabled: false, supported: true, reason: null }
       }
       if (entry.status !== 'enabled-current') {
