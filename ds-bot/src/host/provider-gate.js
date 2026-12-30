@@ -1271,7 +1271,6 @@ export function install(rt) {
         if (entry === undefined) return
         slot.entry = undefined
         state.active.delete(entry)
-        syncInFlightCounts(state)
         drain(state)
       }
       const abandon = () => {
