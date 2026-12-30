@@ -1,4 +1,4 @@
-import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, Suspense, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
@@ -9,6 +9,7 @@ import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { ChatErrorBoundary } from './error-boundary.js'
+import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
@@ -135,9 +136,22 @@ void initialSystemLanguage.then(async () => {
     : ensureLocale(initialLang).catch(logBootError('i18n-load', `failed to load initial locale "${initialLang}"`))
   await waitWithin(initialLoad, INITIAL_LOCALE_WAIT_MS)
   if (isQuickAssistantView) {
-    const { QuickAssistantApp } = await import('./quick-assistant.js')
+    const LazyQuickAssistant = createRetryableLazy(
+      createChunkLoader(() => import('./quick-assistant.js'), 'quick-assistant'),
+      mod => mod.QuickAssistantApp,
+    )
     document.documentElement.lang = appLocale.getLocale().active
-    root.render(h(ChatErrorBoundary, { name: 'quick-assistant', variant: 'pane' }, h(QuickAssistantApp)))
+    root.render(
+      h(
+        ChatErrorBoundary,
+        {
+          name: 'quick-assistant',
+          variant: 'pane',
+          onRetry: () => { LazyQuickAssistant.reset() },
+        },
+        h(Suspense, { fallback: null }, h(LazyQuickAssistant)),
+      ),
+    )
     return false
   }
   // Start the team store immediately before first render (without blocking FCP) so

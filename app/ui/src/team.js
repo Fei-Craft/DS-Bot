@@ -1407,6 +1407,7 @@ export function createTeam({ onPluginsChange } = {}) {
     const stopFeed = feed.start()
     let stopApprovalNotices = () => {}
     if (typeof window === 'undefined' || typeof window.dsBotApp?.notify !== 'function') {
+      const approvalNoticesSince = Date.now()
       let approvalNoticesStopped = false
       let releaseApprovalNotices = null
       stopApprovalNotices = () => {
@@ -1419,6 +1420,7 @@ export function createTeam({ onPluginsChange } = {}) {
         releaseApprovalNotices = noticeApprovals({
           work,
           roster,
+          since: approvalNoticesSince,
           shownSession: () => shown.getSnapshot(),
           chatCovered: () => {
             const snap = ui.getSnapshot()

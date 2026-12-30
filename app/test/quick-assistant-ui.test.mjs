@@ -68,8 +68,18 @@ function createHarness() {
       if (!(slot in active.refs)) active.refs[slot] = { current: init }
       return active.refs[slot]
     },
-    useMemo: (fn) => fn(),
-    useCallback: fn => fn,
+    useMemo: (fn, deps) => {
+      const slot = active.cursor++
+      const prev = active.memos[slot]
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      if (changed) {
+        const value = fn()
+        active.memos[slot] = { deps, value }
+        return value
+      }
+      return prev.value
+    },
+    useCallback: (fn, deps) => reactStub.useMemo(() => fn, deps),
     useEffect: (fn, deps) => {
       const slot = active.cursor++
       const prev = active.effects[slot]
@@ -191,7 +201,7 @@ function createHarness() {
   })
 
   const mount = (Component, props) => {
-    const inst = { states: {}, refs: {}, effects: {}, cursor: 0 }
+    const inst = { states: {}, refs: {}, memos: {}, effects: {}, cursor: 0 }
     const childInsts = new Map()
     const expand = (node, path = '0') => {
       if (node === null || node === undefined || typeof node !== 'object') return node
@@ -199,7 +209,7 @@ function createHarness() {
       if (typeof node.type === 'function') {
         let sub = childInsts.get(path)
         if (!sub) {
-          sub = { states: {}, refs: {}, effects: {}, cursor: 0 }
+          sub = { states: {}, refs: {}, memos: {}, effects: {}, cursor: 0 }
           childInsts.set(path, sub)
         }
         const prev = active
@@ -627,8 +637,8 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.ok(typeof sendPayloads[0].requestId === 'string' && sendPayloads[0].requestId.startsWith('qa-'))
     const firstRequestId = sendPayloads[0].requestId
 
-    // Retry after editing draft and reverting back to the original prompt, AND after switching Bots and back:
-    // must still reuse the exact same requestId and omit fresh: true.
+    // Retry after editing draft and reverting back to the original prompt in the same session:
+    // reuses the exact same requestId and omits fresh: true.
     const textareaEdit = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
     textareaEdit.props.onChange({ target: { value: 'Check deployment status now' } })
     tree = app.render()
@@ -636,7 +646,39 @@ describe('Quick Assistant renderer real contracts', () => {
     textareaRevert.props.onChange({ target: { value: 'Check deployment status' } })
     tree = app.render()
 
-    // Switch away to Main Bot and back to Vault Bot
+    // Retry with restored draft
+    const retryBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
+    retryBtn.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    assert.equal(sendPayloads.length, 2)
+    assert.equal(sendPayloads[1].requestId, firstRequestId)
+    assert.equal('fresh' in sendPayloads[1], false)
+
+    // Subsequent new message with the same text gets a new requestId with fresh: true
+    const textarea2 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea2.props.onChange({ target: { value: 'Check deployment status' } })
+    tree = app.render()
+    const sendBtn2 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
+    sendBtn2.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    assert.equal(sendPayloads.length, 3)
+    assert.notEqual(sendPayloads[2].requestId, firstRequestId)
+    assert.equal(sendPayloads[2].fresh, true)
+
+    // Switching Bots clears any pending retry slot so re-sending the same text later is fresh
+    failNextSend = true
+    const textarea3 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea3.props.onChange({ target: { value: '继续' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 4)
+    const failedContinueId = sendPayloads[3].requestId
+
     const pill2 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
     pill2.props.onClick()
     tree = app.render()
@@ -652,27 +694,11 @@ describe('Quick Assistant renderer real contracts', () => {
     secretItem2.props.onClick()
     tree = app.render()
 
-    // Retry with restored draft
-    const retryBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
-    retryBtn.props.onClick()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
     await new Promise(resolve => setTimeout(resolve, 10))
-    tree = app.render()
-
-    assert.equal(sendPayloads.length, 2)
-    assert.equal(sendPayloads[1].requestId, firstRequestId)
-    assert.equal('fresh' in sendPayloads[1], false)
-
-    // Subsequent new message gets a new requestId with fresh: true
-    const textarea2 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
-    textarea2.props.onChange({ target: { value: 'Check deployment status' } })
-    tree = app.render()
-    const sendBtn2 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
-    sendBtn2.props.onClick()
-    await new Promise(resolve => setTimeout(resolve, 10))
-
-    assert.equal(sendPayloads.length, 3)
-    assert.notEqual(sendPayloads[2].requestId, firstRequestId)
-    assert.equal(sendPayloads[2].fresh, true)
+    assert.equal(sendPayloads.length, 5)
+    assert.notEqual(sendPayloads[4].requestId, failedContinueId)
+    assert.equal(sendPayloads[4].fresh, true)
 
     app.unmount()
   })
@@ -853,7 +879,7 @@ describe('Quick Assistant renderer real contracts', () => {
     app.unmount()
   })
 
-  test('coalesces rapid feed refreshes, ignores out-of-order state responses, and preserves failed requestIds across intervening sends', async () => {
+  test('coalesces rapid feed refreshes, ignores out-of-order state responses, and clears stale retry state after intervening sends', async () => {
     const { mod, mount } = createHarness()
 
     const stateResolvers = []
@@ -943,7 +969,7 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.equal(sendPayloads[0].fresh, true)
     const firstId = sendPayloads[0].requestId
 
-    // Send a different prompt B -> succeeds; must NOT overwrite prompt A's pending requestId.
+    // Send a different prompt B -> succeeds and clears prompt A's stale retry slot.
     const textarea2 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
     textarea2.props.onChange({ target: { value: 'Second prompt' } })
     tree = app.render()
@@ -954,15 +980,15 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.notEqual(sendPayloads[1].requestId, firstId)
     assert.equal(sendPayloads[1].fresh, true)
 
-    // Retry prompt A -> must still reuse firstId and omit fresh: true.
+    // Sending prompt A again later is an intentional new send -> fresh requestId with fresh: true.
     const textarea3 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
     textarea3.props.onChange({ target: { value: 'First prompt' } })
     tree = app.render()
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(sendPayloads.length, 3)
-    assert.equal(sendPayloads[2].requestId, firstId)
-    assert.equal('fresh' in sendPayloads[2], false)
+    assert.notEqual(sendPayloads[2].requestId, firstId)
+    assert.equal(sendPayloads[2].fresh, true)
 
     app.unmount()
   })
@@ -1021,6 +1047,112 @@ describe('Quick Assistant renderer real contracts', () => {
     await new Promise(resolve => setTimeout(resolve, 10))
     app.render()
     assert.doesNotMatch(styleEl.textContent, /\.bt-qa-prose,\.bt-qa-prose \.bt-md/)
+
+    app.unmount()
+  })
+
+  test('clears pending retry state on window hide/show and when a delivered user/message arrives on the stream', async () => {
+    const { mod, mount } = createHarness()
+    let onStateCb = null
+    let onShownCb = null
+    let followCb = null
+    const sendPayloads = []
+    let failNext = false
+
+    const bridge = {
+      quickAssistant: {
+        getState: async () => ({ pinned: false }),
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        openInMain: () => {},
+        hide: () => {},
+        onShown: (cb) => { onShownCb = cb; return () => { onShownCb = null } },
+        onState: (cb) => { onStateCb = cb; return () => { onStateCb = null } },
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async (method, payload) => {
+        if (method === 'state') {
+          return {
+            mainBotId: 'bot-main',
+            bots: [{ id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main' }],
+          }
+        }
+        if (method === 'send') {
+          sendPayloads.push(payload)
+          if (failNext) {
+            failNext = false
+            throw new Error('DELIVERED_UNKNOWN')
+          }
+          return true
+        }
+        return true
+      },
+      followFeed: () => () => {},
+      followSession: (_opts, cb) => {
+        followCb = cb
+        return { reopen() {}, close() {} }
+      },
+      applyMode: () => {},
+    })
+
+    let tree = app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    // 1. Fail sending '继续', then hide & re-show the window -> next '继续' must be fresh.
+    failNext = true
+    findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+      .props.onChange({ target: { value: '继续' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 1)
+    const idBeforeHide = sendPayloads[0].requestId
+
+    onStateCb?.({ visible: false, pinned: false })
+    onShownCb?.({ pinned: false })
+    tree = app.render()
+
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 2)
+    assert.notEqual(sendPayloads[1].requestId, idBeforeHide)
+    assert.equal(sendPayloads[1].fresh, true)
+
+    // 2. Fail sending '继续', then stream confirms Host delivered '继续' -> next '继续' must be fresh.
+    failNext = true
+    findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+      .props.onChange({ target: { value: '继续' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 3)
+    const idBeforeStream = sendPayloads[2].requestId
+
+    followCb?.('frame', {
+      type: 'snapshot',
+      header: { id: 'sess-main' },
+      cursor: 1,
+      records: [{ event: { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } } }],
+    })
+    tree = app.render()
+
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(sendPayloads.length, 4)
+    assert.notEqual(sendPayloads[3].requestId, idBeforeStream)
+    assert.equal(sendPayloads[3].fresh, true)
 
     app.unmount()
   })

@@ -185,7 +185,7 @@ export function QuickAssistantApp({
   const resyncRef = useRef(false)
   const streamTerminalRef = useRef(false)
   const sendSeqRef = useRef(0)
-  const pendingRequestsRef = useRef(new Map())
+  const pendingRetryRef = useRef(null)
   const copyTimerRef = useRef(null)
   const mountedRef = useRef(true)
   const pinnedRef = useRef(pinned)
@@ -332,6 +332,7 @@ export function QuickAssistantApp({
       }).catch(() => {})
     }
     const offShown = qa?.onShown?.((s) => {
+      pendingRetryRef.current = null
       const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
       if (!isPinned) {
@@ -344,9 +345,12 @@ export function QuickAssistantApp({
     const offState = qa?.onState?.((s) => {
       const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
-      if (s?.visible === false && !isPinned) {
-        setAllowPrivateSelection(false)
-        setSelectedBotId(readSavedBotId())
+      if (s?.visible === false) {
+        pendingRetryRef.current = null
+        if (!isPinned) {
+          setAllowPrivateSelection(false)
+          setSelectedBotId(readSavedBotId())
+        }
       }
     })
     const offGlobal = gs?.onChange?.((s) => {
@@ -396,6 +400,7 @@ export function QuickAssistantApp({
   // and persist in the shared conversation history.
   useEffect(() => {
     sendSeqRef.current += 1
+    pendingRetryRef.current = null
     resyncRef.current = false
     streamTerminalRef.current = false
     const freshLog = emptyLog()
@@ -417,8 +422,24 @@ export function QuickAssistantApp({
         streamTerminalRef.current = false
         setStreamLost(false)
         setStreamError('')
+        const prevLen = Array.isArray(logRef.current?.events) ? logRef.current.events.length : 0
         const { log: nextLog, reopen } = applyFrame(logRef.current, data)
         logRef.current = nextLog
+        if (pendingRetryRef.current?.sessionId === activeSessionId) {
+          const nextEvents = Array.isArray(nextLog?.events) ? nextLog.events : []
+          for (let i = prevLen; i < nextEvents.length; i += 1) {
+            const ev = nextEvents[i]
+            if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue
+            const rawContent = ev.data?.content
+            const evText = Array.isArray(rawContent)
+              ? contentParts(rawContent).text.trim()
+              : (typeof rawContent === 'string' ? rawContent.trim() : '')
+            if (evText === pendingRetryRef.current.text) {
+              pendingRetryRef.current = null
+              break
+            }
+          }
+        }
         setSessionLog(nextLog)
         if (reopen) handle.reopen()
       } else if (event === 'error') {
@@ -511,22 +532,13 @@ export function QuickAssistantApp({
     const targetSessionId = activeSessionId
     if (!text || !targetSessionId || sending) return
     const seq = ++sendSeqRef.current
-    let sessionPending = pendingRequestsRef.current.get(targetSessionId)
-    if (!sessionPending) {
-      sessionPending = new Map()
-      pendingRequestsRef.current.set(targetSessionId, sessionPending)
-    }
-    const existingRequestId = sessionPending.get(text)
-    const isRetry = typeof existingRequestId === 'string' && existingRequestId !== ''
+    const prev = pendingRetryRef.current
+    const isRetry = Boolean(prev && prev.sessionId === targetSessionId && prev.text === text)
     const requestId = isRetry
-      ? existingRequestId
+      ? prev.requestId
       : `qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    sessionPending.delete(text)
-    sessionPending.set(text, requestId)
-    while (sessionPending.size > 20) {
-      const oldestKey = sessionPending.keys().next().value
-      sessionPending.delete(oldestKey)
-    }
+    const attempt = { sessionId: targetSessionId, text, requestId }
+    pendingRetryRef.current = attempt
     setSending(true)
     setSendError('')
     setDraft('')
@@ -536,11 +548,7 @@ export function QuickAssistantApp({
         : { sessionId: targetSessionId, text, requestId, fresh: true }
       const ok = await rpc('send', payload)
       if (ok !== true) throw new Error(t('Request failed'))
-      const currentPending = pendingRequestsRef.current.get(targetSessionId)
-      if (currentPending?.get(text) === requestId) {
-        currentPending.delete(text)
-        if (currentPending.size === 0) pendingRequestsRef.current.delete(targetSessionId)
-      }
+      if (pendingRetryRef.current === attempt) pendingRetryRef.current = null
     } catch (error) {
       if (mountedRef.current && sendSeqRef.current === seq && activeSessionRef.current === targetSessionId) {
         setDraft(prev => (prev === '' ? text : prev))
