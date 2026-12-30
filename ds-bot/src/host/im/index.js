@@ -3798,7 +3798,6 @@ export function install(rt) {
       bag[sessionId] ??= liveCard
       throw error
     }
-    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rt.resolveUserQuestionWait?.({
       sessionId,
       kind,
@@ -3807,6 +3806,7 @@ export function install(rt) {
       status: 'resolved',
       resolution,
     })
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
   }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
@@ -3996,6 +3996,15 @@ export function install(rt) {
         return 'answered'
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
+      const stale = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (stale.status === 'unconfirmed') throw undurableActionError()
+      if (stale.status === 'confirmed') {
+        await confirmDurableCardClaim(stale.proof, conn, expectedEpoch, expectedRunner)
+        assertDurableProof(stale.proof)
+        if (proofRef !== undefined) proofRef.proof = stale.proof
+        return 'answered'
+      }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
@@ -4150,6 +4159,15 @@ export function install(rt) {
         return 'answered'
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
+      const stale = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (stale.status === 'unconfirmed') throw undurableActionError()
+      if (stale.status === 'confirmed') {
+        await confirmDurableCardClaim(stale.proof, conn, expectedEpoch, expectedRunner)
+        assertDurableProof(stale.proof)
+        if (proofRef !== undefined) proofRef.proof = stale.proof
+        return 'answered'
+      }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })

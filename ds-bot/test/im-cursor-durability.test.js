@@ -6134,3 +6134,134 @@ test('host PR4910 R7 P2-1: post-restart consumedCardAction finalizes live host q
   assert.equal(vWait.status, 'resolved', 'consumedCardAction must resolve view wait')
   assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-r7-cons-q', 'wt-r7-cons-v'])
 })
+
+test('host PR4910 R8 P1: cross-bot group card redelivery of "1" checks confirmStaleActionReceipt and never mis-answers Bot B new question/view', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+
+  // Add Bot B and a shared group room bound to IM group chat `grp-r8`.
+  s.rt.state.bots.b = { id: 'b', name: 'Builder', role: 'Build', sessionId: 'b', createdAt: 2 }
+  s.rt.state.rooms.roomR8 = {
+    id: 'roomR8',
+    name: 'R8 Room',
+    members: ['a', 'b'],
+    sessions: { a: 'g-r8-a', b: 'g-r8-b' },
+    log: [],
+    seq: 0,
+  }
+  one.chats['grp-r8'] = { kind: 'group', title: 'R8 Room', at: 1, target: { roomId: 'roomR8' } }
+  await s.rt.save()
+  s.rt.groupOwners.set('g-r8-a', { botId: 'a', roomId: 'roomR8' })
+  s.rt.groupOwners.set('g-r8-b', { botId: 'b', roomId: 'roomR8' })
+
+  const groupOrigin = { connId: conn.id, chatKey: 'grp-r8', senderId: 'u1', binding: 'room:roomR8' }
+  const sendGroupNum = (messageId) => s.fake.handlers.onMessage({
+    chat: { key: 'grp-r8', kind: 'group', title: 'R8 Room' },
+    sender: { id: 'u1', name: 'U1' },
+    text: '1',
+    mentioned: true,
+    messageId,
+  })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlushA = false
+  s.ctx.sessions.flush = async (session) => (failFlushA && session?.id === 'g-r8-a' ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  // 1) Question card on Bot B (`g-r8-b`) while Bot A (`g-r8-a`) already admitted `"1"` (`msg-r8-q`).
+  s.rt.state.questions['g-r8-b'] = {
+    id: 'q-r8-botb',
+    callId: 'call-r8-qb',
+    question: 'Bot B question?',
+    options: [{ label: 'Opt1' }, { label: 'Opt2' }],
+    imOrigin: groupOrigin,
+    roomId: 'roomR8',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Bot B question?'))),
+    'Bot B question card must be sent to group chat')
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r8:msg-r8-q`
+  s.agentOf('g-r8-a').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r8-qa',
+        questions: [{ id: 'q-r8-bota', question: 'Bot A old?', options: [{ label: 'Old' }], multiSelect: false }],
+        answers: [{ id: 'q-r8-bota', selected: ['Old'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r8-qa', rpcId: typedReqQ },
+    },
+  })
+
+  const followupsBStart = s.agentOf('g-r8-b').followups.length
+  const editsBeforeQ = s.fake.edits.length
+  // 1a) Bot A's receipt is UNCONFIRMED: redelivered "1" must reject retryably (durable: false), NOT answer Bot B.
+  failFlushA = true
+  await assert.rejects(sendGroupNum('msg-r8-q'), error => error?.durable === false,
+    'unconfirmed cross-bot receipt on Bot A must throw durable: false instead of answering Bot B')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart, 'Bot B must receive zero followups')
+  assert.equal(s.rt.state.questions['g-r8-b']?.id, 'q-r8-botb', 'Bot B question must stay open')
+  assert.equal(s.fake.edits.length, editsBeforeQ, 'Bot B IM card must not be settled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-q')), false, 'cursor/seenInbound must not advance on unconfirmed')
+
+  // 1b) Bot A's receipt is CONFIRMED: redelivered "1" confirms Bot A and persists seenInbound WITHOUT touching Bot B.
+  failFlushA = false
+  await sendGroupNum('msg-r8-q')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart, 'confirmed Bot A receipt must never send followup to Bot B')
+  assert.equal(s.rt.state.questions['g-r8-b']?.id, 'q-r8-botb', 'Bot B question must remain intact')
+  assert.equal(s.fake.edits.length, editsBeforeQ, 'Bot B IM card must remain unsettled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-q')), true, 'seenInbound persisted once Bot A receipt confirmed')
+
+  // Clear Bot B question so Bot B's view becomes newestOpenCard.
+  delete s.rt.state.questions['g-r8-b']
+  await s.rt.save()
+
+  // 2) View card on Bot B (`g-r8-b`) while Bot A (`g-r8-a`) already admitted `"1"` (`msg-r8-v`).
+  s.rt.state.views['g-r8-b'] = {
+    id: 'v-r8-botb',
+    callId: 'call-r8-vb',
+    title: 'Bot B view?',
+    view: { type: 'confirm', id: 'botb-confirm' },
+    imOrigin: groupOrigin,
+    roomId: 'roomR8',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r8-botb:'))), 100),
+    'Bot B view card must be sent to group chat')
+
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r8:msg-r8-v`
+  s.agentOf('g-r8-a').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r8-va',
+        views: [{ id: 'v-r8-bota', title: 'Bot A old view?', view: { type: 'confirm', id: 'bota-confirm' } }],
+        answers: [{ id: 'v-r8-bota', action: 'confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r8-va', rpcId: typedReqV },
+    },
+  })
+
+  const editsBeforeV = s.fake.edits.length
+  // 2a) Bot A's receipt is UNCONFIRMED: redelivered "1" rejects retryably, leaves Bot B view untouched.
+  failFlushA = true
+  await assert.rejects(sendGroupNum('msg-r8-v'), error => error?.durable === false,
+    'unconfirmed cross-bot receipt on Bot A must throw durable: false instead of answering Bot B view')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart)
+  assert.equal(s.rt.state.views['g-r8-b']?.id, 'v-r8-botb')
+  assert.equal(s.fake.edits.length, editsBeforeV)
+
+  // 2b) Bot A's receipt is CONFIRMED: persists seenInbound and leaves Bot B view completely untouched.
+  failFlushA = false
+  await sendGroupNum('msg-r8-v')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart)
+  assert.equal(s.rt.state.views['g-r8-b']?.id, 'v-r8-botb')
+  assert.equal(s.fake.edits.length, editsBeforeV)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-v')), true)
+})
