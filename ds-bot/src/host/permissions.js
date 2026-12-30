@@ -275,7 +275,7 @@ export function install(rt) {
     // The preset for one Session is read once its agent resolves: undefined once a
     // newer request exists, so a superseded request writes no more Sessions — every
     // Session the Bot has ends at the value the newest request actually applied.
-    const current = () => requests.get(bot.id) === request && request.seq === mine && rt.botOf(bot.id) === bot
+    const current = () => requests.get(bot.id) === request && request.seq === mine && (typeof rt.botOf !== 'function' || rt.botOf(bot.id) === bot)
     const applyTo = (sessionId, room = roomOfSession(sessionId)) => {
       const groupRequest = groupRequests.get(sessionId)
       return setPreset(sessionId, () => current()
