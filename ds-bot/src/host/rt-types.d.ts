@@ -1630,6 +1630,8 @@ export interface HostRuntime {
   registerShutdownDrain: any
   /** @owner src/host/store.js */
   registerStorageMigration: any
+  /** @owner src/host/schedules.js */
+  rehomeWorkerSchedules: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */

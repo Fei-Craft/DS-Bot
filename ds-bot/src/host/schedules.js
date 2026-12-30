@@ -198,6 +198,9 @@ export function install(rt) {
   let disposed = false
   let restartRequired = false
   let enableInFlight = null
+  let scheduleMoves = Promise.resolve()
+  let rehomingWorkers = null
+  let rehomeWorkersPending = false
   let scheduleDeadline = typeof ctx.inject === 'function' ? Date.now() + SCHEDULE_ATTACH_GRACE_MS : 0
   let scheduleGraceTimer
   const attachWaiters = new Set()
@@ -272,14 +275,19 @@ export function install(rt) {
     void rt.retireParts?.()
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
+    void rehomeWorkerSchedules()
   }
   const offPartRetirement = rt.registerPartRetirementHook?.({
     isPending: () => rt.schedulesPending?.() === true,
     prepare: (fromId, toId, opts) => rt.moveSchedules(fromId, toId, opts),
   })
+  const offStoreLoaded = rt.onStoreLoaded?.(({ readOnly } = {}) => {
+    if (!readOnly) void rehomeWorkerSchedules()
+  })
   ctx.effect?.(() => () => {
     disposed = true
     offPartRetirement?.()
+    offStoreLoaded?.()
     clearGraceTimer()
     settleAttachWaiters(false)
   }, 'ds-bot: schedule attach grace')
@@ -314,13 +322,32 @@ export function install(rt) {
   }
 
   // The Bot (and group chat) a task's Session speaks for, the group chat for a group's
-  // own Session, or nothing for a Session outside the team.
+  // own Session, or nothing for a Session outside the team. Caller authorization uses
+  // `ownerOf` exclusively so ephemeral Router Worker sessions always fail closed.
   const ownerOf = (sessionId) => {
     const chat = rt.chatOwners.get(sessionId)
     if (chat !== undefined) return { botId: chat }
     const room = rt.roomOf(sessionId)
     if (room !== undefined) return { roomId: room.id }
     return rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
+  }
+
+  // Ownership of a stored schedule's delivery target. Unlike `ownerOf` (used for callers),
+  // this also recognizes legacy tasks stranded on a Bot's Router Worker session so the
+  // owning Bot/group Router and Settings UI can inspect, edit, delete, and re-home them.
+  const workerOwnerOf = (sessionId) => {
+    const worker = rt.workerOwners?.get(sessionId)
+    if (worker === undefined) return undefined
+    return worker.roomId === undefined ? { botId: worker.botId } : { botId: worker.botId, roomId: worker.roomId }
+  }
+  const taskOwnerOf = (sessionId) => ownerOf(sessionId) ?? workerOwnerOf(sessionId)
+  function liveSessionForWorker(worker) {
+    if (worker === undefined || rt.botOf(worker.botId) === undefined) return undefined
+    if (worker.roomId !== undefined) {
+      const room = rt.roomOf(worker.roomId)
+      return room?.members.includes(worker.botId) ? room.sessions?.[worker.botId] : undefined
+    }
+    return rt.chatOf(worker.botId)
   }
 
   const scripts = createScriptSchedules(rt)
@@ -431,9 +458,11 @@ export function install(rt) {
   }))
 
   // The part that now carries the thread a task's Session belongs to: a Bot's chat and an
-  // older chat still open beside it each go on in their own thread. A group member's own
-  // part has none here.
+  // older chat still open beside it each go on in their own thread. A legacy task stranded
+  // on a Router Worker session resolves to its owning Bot chat or group member session.
   const currentSessionOf = (owner, sessionId) => {
+    const worker = rt.workerOwners?.get(sessionId)
+    if (worker !== undefined) return liveSessionForWorker(worker)
     if (owner === undefined || (owner.botId !== undefined && owner.roomId !== undefined)) return undefined
     if (owner.botId !== undefined) {
       const bot = rt.botOf(owner.botId)
@@ -450,7 +479,7 @@ export function install(rt) {
   const known = owner => owner !== undefined && (owner.botId === undefined ? rt.roomOf(owner.roomId) !== undefined : rt.botOf(owner.botId) !== undefined)
   const roomOfSchedule = (entry) => {
     const id = sessionOf(entry)
-    return id === undefined ? undefined : (ownerOf(id) ?? rt.taskOwners?.get(id))?.roomId
+    return id === undefined ? undefined : (taskOwnerOf(id) ?? rt.taskOwners?.get(id))?.roomId
   }
   async function roomsMatchingSchedules(mask) {
     const schedule = service
@@ -587,9 +616,9 @@ export function install(rt) {
   }
 
   // A Host-wide task delivering to this team Session (or already migrated from an earlier
-  // part / retired task session onto that owner's current Session), or nothing.
+  // part / retired task or Worker session onto that owner's current Session), or nothing.
   const teamTask = async (id, sessionId) => {
-    const owner = ownerOf(sessionId)
+    const owner = taskOwnerOf(sessionId)
     if (owner === undefined) return undefined
     const entry = (await service.catalog()).find(task => task.id === id)
     if (entry === undefined) return undefined
@@ -667,7 +696,7 @@ export function install(rt) {
     const tasks = []
     for (const entry of await service.catalog()) {
       const sessionId = sessionOf(entry)
-      const owner = sessionId === undefined ? undefined : ownerOf(sessionId)
+      const owner = sessionId === undefined ? undefined : taskOwnerOf(sessionId)
       if (!known(owner)) continue
       // The state DSH derives for its own view: a task past its next firing reads
       // overdue; a paused one stays paused; any other is finished. catalog() carries
@@ -769,7 +798,7 @@ export function install(rt) {
         return schedulesView()
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
-      if (typeof body.sessionId !== 'string' || ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string' || taskOwnerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
         if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
@@ -799,9 +828,9 @@ export function install(rt) {
         // would never run and could never resume.
         if (!active && (entry.kind === 'at' || entry.kind === 'after') && Date.parse(entry.scheduledAt) <= Date.now()) throw invalid('This task is due now and can’t be paused.')
         const patch = { active }
-        // A task left on an earlier part (a move that failed) resumes on the chat's
+        // A task left on an earlier part or legacy Worker session resumes on the chat's
         // current part: DSH refuses to resume onto an archived Session.
-        const current = active ? currentSessionOf(ownerOf(body.sessionId), body.sessionId) : undefined
+        const current = active ? currentSessionOf(taskOwnerOf(body.sessionId), body.sessionId) : undefined
         if (current !== undefined && current !== body.sessionId) patch.target = { kind: 'session', sessionId: current }
         let result
         try {
@@ -829,7 +858,6 @@ export function install(rt) {
     },
   }
 
-  let scheduleMoves = Promise.resolve()
   const movesFrom = fromId => (state.legacyScheduleMoves ?? []).filter(move => move.fromId === fromId)
   const saveMoves = moves => {
     if (moves.length === 0) delete state.legacyScheduleMoves
@@ -902,6 +930,52 @@ export function install(rt) {
     return move
   }
 
+  async function rehomeWorkerSchedulesOnce() {
+    if (disposed || service === null || rt.hasLoaded?.() !== true || rt.readOnly?.() !== undefined) return
+    if (!rt.workerOwners || rt.workerOwners.size === 0) return
+    const schedule = service
+    let entries
+    try {
+      entries = await schedule.catalog()
+    } catch (error) {
+      rt.warn('ds-bot: reading schedules to re-home Worker tasks failed: %s', error?.message ?? error)
+      return
+    }
+    if (disposed || service !== schedule || rt.readOnly?.() !== undefined) return
+    const moves = new Map()
+    for (const entry of entries) {
+      if (entry.status === 'ended') continue
+      const workerSid = sessionOf(entry)
+      if (workerSid === undefined || moves.has(workerSid)) continue
+      const worker = rt.workerOwners?.get(workerSid)
+      const targetId = liveSessionForWorker(worker)
+      if (targetId !== undefined && targetId !== workerSid) moves.set(workerSid, targetId)
+    }
+    for (const [workerSid, targetId] of moves) {
+      if (disposed || service !== schedule || rt.readOnly?.() !== undefined) return
+      try {
+        await moveSchedules(workerSid, targetId, {
+          resolveTarget: () => liveSessionForWorker(rt.workerOwners?.get(workerSid)),
+        })
+      } catch (error) {
+        rt.warn('ds-bot: moving legacy Worker schedule from %s to %s failed: %s', workerSid, targetId, error?.message ?? error)
+      }
+    }
+  }
+  function rehomeWorkerSchedules() {
+    if (rehomingWorkers !== null) {
+      rehomeWorkersPending = true
+      return rehomingWorkers
+    }
+    rehomingWorkers = (async () => {
+      do {
+        rehomeWorkersPending = false
+        await rehomeWorkerSchedulesOnce()
+      } while (rehomeWorkersPending && !disposed && service !== null && rt.readOnly?.() === undefined)
+    })().finally(() => { rehomingWorkers = null })
+    return rehomingWorkers
+  }
+
   // DSH 0.2.2's task ids are Host-wide, so a Bot's schedule tools reach only the tasks
   // that deliver to its own chat, or to the same group place, in any of its parts.
   // A Bot session with no schedule owner (for example a Router Worker or an unmapped Bot
@@ -921,7 +995,7 @@ export function install(rt) {
     // An unknown id gets DSH's own not-found result.
     if (entry === undefined) return decision
     const target = sessionOf(entry)
-    if (target !== undefined && sameOwner(own, ownerOf(target))) return decision
+    if (target !== undefined && sameOwner(own, taskOwnerOf(target))) return decision
     return { kind: 'deny', reason: OTHER_TASK_REFUSAL }
   })
   // schedule_list pages over every Host task and cannot filter by Session, and only the
@@ -979,9 +1053,23 @@ export function install(rt) {
         return next()
       }
       if (entry === undefined) return next()
+      const target = sessionOf(entry)
+      const isWorkerTarget = target !== undefined && rt.workerOwners?.has(target) === true
       if (isBot) {
-        const target = sessionOf(entry)
-        if (target === undefined || !sameOwner(own, ownerOf(target))) return next()
+        if (target === undefined || !sameOwner(own, taskOwnerOf(target))) return next()
+      }
+      if (isBot && isWorkerTarget) {
+        // A legacy task still targeting an ephemeral Worker session must never take the
+        // no-op shortcut, and updating it re-homes delivery onto the owning Bot/group chat.
+        if (args.target === undefined) {
+          exec.arguments = { ...args, target: 'this_session' }
+          try {
+            return await next()
+          } finally {
+            exec.arguments = args
+          }
+        }
+        return next()
       }
       // The optimistic lock is part of the write contract: a caller editing against a stale
       // `updatedAt` must hit the real service so it gets `schedule_conflict` and nothing
@@ -1054,7 +1142,7 @@ export function install(rt) {
     const offset = asked.offset ?? 0
     const mine = entry => {
       const target = sessionOf(entry)
-      return target !== undefined && sameOwner(own, ownerOf(target))
+      return target !== undefined && sameOwner(own, taskOwnerOf(target))
     }
     // An invalid page gets DSH's own input error; a page it accepts anyway is still narrowed.
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > LIST_READ_LIMIT || !Number.isSafeInteger(offset) || offset < 0) {
@@ -1153,6 +1241,6 @@ export function install(rt) {
     return blocked
   }
 
-  Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
+  Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, rehomeWorkerSchedules, schedulesPending,
     blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

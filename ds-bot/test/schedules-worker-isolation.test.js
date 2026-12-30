@@ -184,21 +184,48 @@ test('Router Worker calling schedule_list fails closed with an empty page and ne
   })
   assert.equal(rt.isBotSession(workerSid), true, 'Router Worker is recognized as a Bot session')
 
-  // Both the full tools/execute pipeline and direct listOwnSchedules invocation must fail closed.
-  for (const direct of [false, true]) {
+  // Full tools/execute pipeline and tools/pre-execute reject schedule_list on a Router Worker
+  // outright (Workers never manage schedules; Router owns them), with zero catalog/host access.
+  schedule.resetCounts()
+  await assert.rejects(
+    () => runExecuteChain('schedule_list', {}, { id: workerSid }, { direct: false }),
+    /not available in this session/,
+  )
+  await assert.rejects(
+    () => runExecuteChain('schedule_list', { limit: 20, offset: 1 }, { session: { id: workerSid } }, { direct: false }),
+    /not available in this session/,
+  )
+  assert.ok(
+    ctx.guards.some(guard => /Worker sessions cannot manage scheduled tasks/.test(guard({ name: 'schedule_list', arguments: {}, agent: { id: workerSid } }) ?? '')),
+    'tools.guard rejects schedule_list on a Router Worker with Router guidance',
+  )
+  assert.deepEqual(await preExecute('schedule_list', {}, { id: workerSid }), { kind: 'allow' })
+  assert.equal(schedule.catalogCalls, 0, 'Worker schedule_list refusal must not read service.catalog()')
+
+  // Defense-in-depth: direct listOwnSchedules on a Worker (and both direct/full pipeline on an
+  // unowned non-Worker Bot session) still fails closed with an empty page and zero host-wide calls.
+  const mysterySid = 'mystery-unowned-bot-session'
+  const origIsBotSession = rt.isBotSession
+  rt.isBotSession = id => id === mysterySid || origIsBotSession(id)
+  const cases = [
+    { sid: workerSid, direct: true },
+    { sid: mysterySid, direct: false },
+    { sid: mysterySid, direct: true },
+  ]
+  for (const { sid, direct } of cases) {
     schedule.resetCounts()
-    const def = await runExecuteChain('schedule_list', {}, { id: workerSid }, { direct })
+    const def = await runExecuteChain('schedule_list', {}, { id: sid }, { direct })
     assert.deepEqual(def.result, { isError: false, value: { items: [], shown: 0, total: 0, limit: 100, offset: 0 } })
-    assert.equal(def.nextCalls, 0, 'host-wide schedule_list next() must never be invoked for a Router Worker')
+    assert.equal(def.nextCalls, 0, 'host-wide schedule_list next() must never be invoked for an unowned Bot session')
     assert.equal(schedule.catalogCalls, 0, 'service.catalog() must not be read for an unowned Bot session')
 
     const pagedArgs = { limit: 15, offset: 3, active: true }
-    const paged = await runExecuteChain('schedule_list', pagedArgs, { id: workerSid }, { direct })
+    const paged = await runExecuteChain('schedule_list', pagedArgs, { id: sid }, { direct })
     assert.deepEqual(paged.result, { isError: false, value: { items: [], shown: 0, total: 0, limit: 15, offset: 3 } })
     assert.deepEqual(paged.finalArgs, pagedArgs, 'caller arguments must not be mutated')
     assert.equal(paged.nextCalls, 0)
 
-    const inactive = await runExecuteChain('schedule_list', { active: false, limit: 5, offset: 0 }, { id: workerSid }, { direct })
+    const inactive = await runExecuteChain('schedule_list', { active: false, limit: 5, offset: 0 }, { id: sid }, { direct })
     assert.deepEqual(inactive.result, { isError: false, value: { items: [], shown: 0, total: 0, limit: 5, offset: 0 } })
     assert.equal(inactive.nextCalls, 0)
 
@@ -209,7 +236,7 @@ test('Router Worker calling schedule_list fails closed with an empty page and ne
       { limit: 10, offset: -1 },
       { limit: 'all', offset: Number.NaN },
     ]) {
-      const res = await runExecuteChain('schedule_list', badArgs, { id: workerSid }, { direct })
+      const res = await runExecuteChain('schedule_list', badArgs, { id: sid }, { direct })
       assert.equal(res.result.isError, false)
       assert.deepEqual(res.result.value.items, [])
       assert.equal(res.result.value.shown, 0)
@@ -218,13 +245,13 @@ test('Router Worker calling schedule_list fails closed with an empty page and ne
     }
 
     // Session ID provided only via agent.session.id must also fail closed.
-    const sessionOnly = await runExecuteChain('schedule_list', { limit: 20, offset: 1 }, { session: { id: workerSid } }, { direct })
+    const sessionOnly = await runExecuteChain('schedule_list', { limit: 20, offset: 1 }, { session: { id: sid } }, { direct })
     assert.deepEqual(sessionOnly.result, { isError: false, value: { items: [], shown: 0, total: 0, limit: 20, offset: 1 } })
     assert.equal(sessionOnly.nextCalls, 0)
   }
 
-  // tools/pre-execute stays consistent with normal schedule_list admission while tools/execute fails closed.
-  assert.deepEqual(await preExecute('schedule_list', {}, { id: workerSid }), { kind: 'allow' })
+  // tools/pre-execute stays consistent with normal schedule_list admission for non-Worker unowned sessions.
+  assert.deepEqual(await preExecute('schedule_list', {}, { id: mysterySid }), { kind: 'allow' })
 })
 
 test('Router Worker and any unknown-owner Bot session fail closed across all schedule tools without ID existence oracle', async (t) => {
@@ -374,4 +401,147 @@ test('legacy non-hostWide schedule service also fails closed for unowned Bot ses
   assert.equal((await runExecuteChain('schedule_list', {}, { id: 'm1' }, { direct: true })).nextCalls, 1)
   assert.equal((await runExecuteChain('schedule_list', {}, { id: 'classic-1' }, { direct: true })).nextCalls, 1)
   assert.deepEqual(await preExecute('schedule_create', { title: 'Ok', prompt: 'x' }, { id: 'm1' }), { kind: 'allow' })
+})
+
+test('owning Router can list, view, edit (auto-retargeting to this_session), delete, and Settings-manage legacy schedules stranded on its historical Worker sessions while Workers stay fail-closed', async (t) => {
+  const schedule = hostSchedule()
+  schedule.edit = async (request) => {
+    schedule.edits.push(request)
+    const entry = schedule.tasks.get(request.id)
+    if (entry === undefined) return { id: request.id, code: 'schedule_not_found' }
+    if (request.action === 'delete') {
+      schedule.tasks.delete(request.id)
+      return { id: request.id, deleted: true }
+    }
+    if (request.patch?.target !== undefined) entry.target = request.patch.target
+    if (request.patch?.active === true) entry.status = 'active'
+    if (request.patch?.active === false) entry.status = 'paused'
+    if (request.patch?.prompt !== undefined) entry.record.prompt = request.patch.prompt
+    return { ...entry.record, target: entry.target, status: entry.status, updatedAt: entry.updatedAt }
+  }
+  seedHostTasks(schedule)
+  schedule.tasks.set('t-worker-dm', {
+    record: { id: 't-worker-dm', kind: 'at', title: 'Legacy DM worker cron', prompt: 'Check DM inbox', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'worker-dm-old' },
+    status: 'paused',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  })
+  schedule.tasks.set('t-worker-group', {
+    record: { id: 't-worker-group', kind: 'at', title: 'Legacy group worker cron', prompt: 'Check launch status', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'worker-group-old' },
+    status: 'active',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  })
+
+  const { ctx, rt } = await setup(t, schedule)
+  const { preExecute, runExecuteChain } = makeHarness(ctx, schedule)
+  await rt.load()
+
+  rt.workerOwners.set('worker-dm-old', { id: 'wk-dm-1', botId: 'm1', sessionId: 'worker-dm-old', status: 'completed' })
+  rt.workerOwners.set('worker-dm-new', { id: 'wk-dm-2', botId: 'm1', sessionId: 'worker-dm-new', status: 'running' })
+  rt.workerOwners.set('worker-group-old', { id: 'wk-g-1', botId: 'm1', roomId: 'g1', sessionId: 'worker-group-old', status: 'completed' })
+
+  // 1. Owning DM Router sees both its own task and its legacy DM Worker task, but NOT its group Worker task.
+  const dmList = await runExecuteChain('schedule_list', {}, { id: 'm1' }, { direct: true })
+  assert.deepEqual(dmList.result.value.items.map(item => item.id).sort(), ['t-chief', 't-worker-dm'])
+  assert.equal(dmList.result.value.total, 2)
+
+  assert.deepEqual(await preExecute('schedule_view', { id: 't-worker-dm' }, { id: 'm1' }), { kind: 'allow' })
+  assert.deepEqual(await preExecute('schedule_edit', { id: 't-worker-dm', action: 'update', prompt: 'Check DM inbox' }, { id: 'm1' }), { kind: 'allow' })
+  assert.deepEqual(await preExecute('schedule_delete', { id: 't-worker-dm' }, { id: 'm1' }), { kind: 'allow' })
+
+  // Cross-scope isolation holds: DM Router cannot view/edit group Worker task, and Writer cannot touch Chief's Worker task.
+  assert.equal((await preExecute('schedule_edit', { id: 't-worker-group', action: 'update' }, { id: 'm1' })).kind, 'deny')
+  assert.equal((await preExecute('schedule_edit', { id: 't-worker-dm', action: 'update' }, { id: 'w2' })).kind, 'deny')
+
+  // Group member Router sees and owns its legacy group Worker task, isolated from DM.
+  const groupList = await runExecuteChain('schedule_list', {}, { id: 'g-m1' }, { direct: true })
+  assert.deepEqual(groupList.result.value.items.map(item => item.id).sort(), ['t-group-member', 't-worker-group'])
+  assert.deepEqual(await preExecute('schedule_edit', { id: 't-worker-group', action: 'update' }, { id: 'g-m1' }), { kind: 'allow' })
+  assert.equal((await preExecute('schedule_edit', { id: 't-worker-dm', action: 'update' }, { id: 'g-m1' })).kind, 'deny')
+
+  // 2. Editing a legacy Worker-targeted schedule without an explicit target never short-circuits as
+  //    a no-op and passes target:'this_session' downstream so DSH re-homes delivery onto the live Router session.
+  const samePromptArgs = { id: 't-worker-dm', action: 'update', prompt: 'Check DM inbox' }
+  const editRun = await runExecuteChain('schedule_edit', samePromptArgs, { id: 'm1' }, { direct: true })
+  assert.equal(editRun.nextCalls, 1, 'legacy Worker target must bypass no-op cache and hit DSH edit')
+  assert.equal(editRun.asked[0].target, 'this_session')
+  assert.equal(samePromptArgs.target, undefined, 'caller arguments object must not be mutated')
+
+  // 3. Even a new Worker of the same Bot STILL fails closed on both own and historical Worker schedules.
+  for (const id of ['t-chief', 't-worker-dm']) {
+    assert.equal((await preExecute('schedule_edit', { id, action: 'update' }, { id: 'worker-dm-new' })).kind, 'deny')
+    await assert.rejects(
+      () => runExecuteChain('schedule_edit', { id, action: 'update' }, { id: 'worker-dm-new' }, { direct: true }),
+      error => error?.code === 'bot/refused',
+    )
+  }
+
+  // 4. Settings UI sees the legacy Worker tasks, resumes by re-targeting to the owning chat, and can delete them.
+  const view = await rt.scheduleEndpoint('schedules', {})
+  assert.ok(view.tasks.some(task => task.id === 't-worker-dm' && task.botId === 'm1' && task.roomId === undefined))
+  assert.ok(view.tasks.some(task => task.id === 't-worker-group' && task.botId === 'm1' && task.roomId === 'g1'))
+
+  await rt.scheduleEndpoint('schedule-pause', { id: 't-worker-dm', sessionId: 'worker-dm-old', active: true })
+  assert.deepEqual(schedule.tasks.get('t-worker-dm').target, { kind: 'session', sessionId: 'm1' })
+  assert.equal(schedule.tasks.get('t-worker-dm').status, 'active')
+
+  await rt.scheduleEndpoint('schedule-delete', { id: 't-worker-group', sessionId: 'worker-group-old' })
+  assert.equal(schedule.tasks.has('t-worker-group'), false)
+})
+
+test('rehomeWorkerSchedules migrates active and paused legacy Worker tasks to the owning Bot/group chat and skips ended tasks or read-only windows', async (t) => {
+  const schedule = hostSchedule()
+  schedule.edit = async (request) => {
+    schedule.edits.push(request)
+    const entry = schedule.tasks.get(request.id)
+    if (entry === undefined) return { id: request.id, code: 'schedule_not_found' }
+    if (request.patch?.target !== undefined) entry.target = request.patch.target
+    return { ...entry.record, target: entry.target, status: entry.status, updatedAt: entry.updatedAt }
+  }
+  schedule.tasks.set('t-dm-active', {
+    record: { id: 't-dm-active', kind: 'at', title: 'DM active', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-dm-1' },
+    status: 'active',
+  })
+  schedule.tasks.set('t-dm-paused', {
+    record: { id: 't-dm-paused', kind: 'at', title: 'DM paused', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-dm-1' },
+    status: 'paused',
+  })
+  schedule.tasks.set('t-dm-ended', {
+    record: { id: 't-dm-ended', kind: 'at', title: 'DM ended', prompt: 'run', scheduledAt: '2025-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-dm-1' },
+    status: 'ended',
+  })
+  schedule.tasks.set('t-group-active', {
+    record: { id: 't-group-active', kind: 'at', title: 'Group active', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-g-1' },
+    status: 'active',
+  })
+  schedule.tasks.set('t-former-member', {
+    record: { id: 't-former-member', kind: 'at', title: 'Former member', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-former' },
+    status: 'active',
+  })
+
+  const { rt } = await setup(t, schedule)
+  await rt.load()
+  rt.workerOwners.set('ws-dm-1', { id: 'wk-1', botId: 'm1', sessionId: 'ws-dm-1', status: 'completed' })
+  rt.workerOwners.set('ws-g-1', { id: 'wk-2', botId: 'm1', roomId: 'g1', sessionId: 'ws-g-1', status: 'completed' })
+  rt.workerOwners.set('ws-former', { id: 'wk-3', botId: 'p1', roomId: 'g1', sessionId: 'ws-former', status: 'completed' })
+
+  // Read-only windows must never mutate schedules.
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => 'Read-only test window'
+  await rt.rehomeWorkerSchedules()
+  assert.equal(schedule.edits.length, 0)
+  rt.readOnly = origReadOnly
+
+  await rt.rehomeWorkerSchedules()
+  assert.deepEqual(schedule.tasks.get('t-dm-active').target, { kind: 'session', sessionId: 'm1' })
+  assert.deepEqual(schedule.tasks.get('t-dm-paused').target, { kind: 'session', sessionId: 'm1' })
+  assert.deepEqual(schedule.tasks.get('t-dm-ended').target, { kind: 'session', sessionId: 'ws-dm-1' }, 'ended tasks are left alone')
+  assert.deepEqual(schedule.tasks.get('t-group-active').target, { kind: 'session', sessionId: 'g-m1' })
+  assert.deepEqual(schedule.tasks.get('t-former-member').target, { kind: 'session', sessionId: 'ws-former' }, 'former group members are never re-homed into the group')
 })

@@ -1279,3 +1279,48 @@ test('scheduled check script retries danger-full-access only when read-only hits
   assert.match(wsRun.error, /no sandbox backend is usable/i)
   assert.deepEqual(seenModes, ['read-only'])
 })
+
+test('Router-mode Bot can create and run a scheduled check script without exposing worker_* tools inside the sandbox', async (t) => {
+  let seenToolNames = []
+  const fakeRuntime = {
+    programFormat: 'scoped-repl',
+    async run(spec) {
+      const toolsBinding = spec.bindings.find(b => b.global === 'tools')
+      seenToolNames = Object.keys(toolsBinding?.functions ?? {}).sort()
+      return { value: 'router-check-ok', output: [] }
+    },
+  }
+  const routerTeam = structuredClone(TEAM)
+  routerTeam.bots.m1.workMode = 'router'
+  const readTool = {
+    name: 'read',
+    description: 'Read a file',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'file-content',
+  }
+  const workerStartTool = {
+    name: 'worker_start',
+    description: 'Start a Worker',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'should-not-be-exposed',
+  }
+  const env = setupHost(t, { ptcRuntime: fakeRuntime, team: routerTeam, tools: [readTool, workerStartTool] })
+  await env.rt.load()
+  const tool = env.rt.teamTools.find(d => d.name === 'schedule_script')
+  const agent = env.agentsMap.get('m1')
+  assert.equal(env.rt.isRouterPrimarySession('m1'), true)
+  assert.equal(env.rt.workerToolAllowed('m1', 'schedule_script'), true)
+  assert.equal(env.rt.canScriptSchedule('m1'), true)
+
+  const created = await tool.execute({
+    action: 'create',
+    title: 'Router check',
+    script: 'return "router-check-ok";',
+    when: { kind: 'every', minutes: 10 },
+  }, { agent })
+  const run = await tool.execute({ action: 'run', id: created.id, dry_run: true }, { agent })
+  assert.equal(run.outcome, 'triggered')
+  assert.equal(run.prompt, 'router-check-ok')
+  assert.ok(seenToolNames.includes('read'), 'read tool stays available to Router check scripts')
+  assert.ok(!seenToolNames.includes('worker_start'), 'worker_* tools must never be exposed inside read-only check scripts')
+})

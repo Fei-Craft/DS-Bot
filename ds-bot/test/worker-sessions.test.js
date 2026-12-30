@@ -14,7 +14,15 @@ import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-journal.js'
-import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import {
+  RECEIPT_SUMMARY_MAX,
+  compactResult,
+  workerEnvelope,
+  workerFullOutput,
+  workerJobOutcome,
+  workerReceipt,
+  workerTurn,
+} from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 import { isWorkerResultSource } from '../src/shared/worker-source.js'
@@ -1130,7 +1138,150 @@ test('CJK receipts preserve a blocking question inside the byte budget', () => {
     status: 'needs_input', summary: `Which input? ${large}`, verification: large, artifacts: large, gap: large,
   } })
   assert.ok(Buffer.byteLength(envelope) <= 1500)
-  assert.match(JSON.parse(envelope).summary, /^Which input\?/)
+  const parsed = JSON.parse(envelope)
+  assert.match(parsed.summary, /^Which input\?/)
+  assert.equal(parsed.truncated, true)
+  assert.equal(parsed.full_chars, `Which input? ${large}`.length)
+})
+
+test('long Worker output surfaces truncation explicitly and worker_inspect pages full redacted verbatim text', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const ctx = fakeContext()
+    const secret = 'TOP_SECRET_TOKEN_XYZ'
+    const head = `HEAD-${'a'.repeat(5000)}-`
+    const middle = `MID-${secret}-${'b'.repeat(9000)}-`
+    const tail = `TAIL-${'c'.repeat(5000)}-END`
+    const fullOriginal = `${head}${middle}${tail}`
+    const fullRedacted = fullOriginal.replaceAll(secret, '•••')
+
+    const { worker: accepted } = db.workers.accept({ ...brief, delivery: 'synthesize' }, 'verbatim')
+    const w = db.workers.change(accepted, ['queued'], { sessionId: 'ws-verbatim', status: 'running' })
+    const events = [
+      { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: fullOriginal }] } } },
+      { type: 'tool/call', data: { callId: 'rep-1', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Read requested files.' }) } },
+      { type: 'tool/result', seq: 2, data: { message: { toolCallId: 'rep-1', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const redact = value => String(value).replaceAll(secret, '•••')
+    const rt = runtime(ctx, db, {
+      redactSecrets: redact,
+      readSessionEvidence: async sid => (sid === 'ws-verbatim' ? { status: 'ok', events } : { status: 'missing' }),
+    })
+    rt.workerOwners.set('ws-verbatim', w)
+
+    // 1. Receipt marks truncation when full Worker output exceeds report.summary (including
+    //    when verbatim text sits in the Worker's message beside a short worker_report summary).
+    const turn = workerTurn(events, w.runId)
+    const report = workerReceipt(turn, { status: 'completed', summary: 'Read requested files.' }, redact)
+    assert.equal(report.summary, 'Read requested files.')
+    assert.equal(report.truncated, true)
+    assert.equal(report.fullChars, `Read requested files.\n\n${fullRedacted}`.length)
+
+    // 2. When worker_report.summary itself exceeds RECEIPT_SUMMARY_MAX, summary keeps up to
+    //    RECEIPT_SUMMARY_MAX chars while preserving exact fullChars and flagging compactResult.
+    const longReportTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'long-rep' } } },
+      { type: 'tool/call', data: { callId: 'rep-2', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: fullOriginal }) } },
+      { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'rep-2', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const longReport = workerReceipt(longReportTurn, { status: 'completed', summary: fullOriginal }, redact)
+    assert.equal(longReport.summary.length, RECEIPT_SUMMARY_MAX)
+    assert.equal(longReport.truncated, true)
+    assert.equal(longReport.fullChars, fullRedacted.length)
+    assert.equal(workerFullOutput(longReportTurn, undefined, redact), fullRedacted)
+
+    const compact = compactResult({ ...w, status: 'reported', report: longReport })
+    assert.equal(compact.truncated, true)
+    assert.equal(compact.full_chars, fullRedacted.length)
+    assert.ok(Buffer.byteLength(JSON.stringify(compact)) <= 1500)
+
+    // 3. Rejected worker_report arguments are ignored by workerFullOutput, and earlier
+    //    pre-tool narration never leaks into a later step's concise worker_report.
+    const rejectedTurn = [
+      { type: 'tool/call', data: { callId: 'bad', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'BOGUS' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'bad', isError: true } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Real fallback text' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerFullOutput(rejectedTurn, undefined, redact), 'Real fallback text')
+
+    const narrationTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'narr' } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Let me inspect the configuration files before answering.' }] } } },
+      { type: 'tool/call', data: { callId: 'r-1', name: 'read', arguments: '{}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'r-1', isError: false } } },
+      { type: 'tool/call', data: { callId: 'rep-3', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'All ok.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-3', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const narrationReport = workerReceipt(narrationTurn, { status: 'completed', summary: 'All ok.' }, redact)
+    assert.equal(narrationReport.summary, 'All ok.')
+    assert.equal(narrationReport.truncated, undefined)
+    assert.equal(workerFullOutput(narrationTurn, undefined, redact), 'All ok.')
+
+    // 4. Settle through real session/event trackWorkerTurn -> publish() and verify the Router
+    //    wakeup explicitly flags truncation and instructs calling worker_inspect.
+    const track = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+    const reportTool = rt.teamTools.find(t => t.name === 'worker_report')
+    await reportTool.execute({ status: 'completed', summary: 'Read requested files.' }, { agent: { id: 'ws-verbatim' } })
+    track({ id: 'ws-verbatim', snapshotEvents: () => events }, events.at(-1))
+    await settle(() => Boolean(db.workers.get(w.id)?.report))
+    const settled = db.workers.get(w.id)
+    assert.equal(settled.report.truncated, true)
+    const [wakeMsg] = db.listInbox('fg:b', { includeNotes: true })
+    assert.match(wakeMsg.payload.renderedText, /truncated.*worker_inspect/i)
+    assert.match(wakeMsg.payload.renderedText, /"truncated":true/)
+
+    // 5. worker_inspect pages through the entire redacted verbatim output losslessly.
+    const inspectTool = rt.teamTools.find(t => t.name === 'worker_inspect')
+    const exec = { agent: { id: 'dm' }, callId: 'inspect-1' }
+    const expectedFull = `Read requested files.\n\n${fullRedacted}`
+    const page1 = JSON.parse(await inspectTool.execute({ worker_id: w.id, offset: 0, limit: 8000 }, exec))
+    assert.equal(page1.output_length, expectedFull.length)
+    assert.equal(page1.output_offset, 0)
+    assert.equal(page1.has_more, true)
+    assert.equal(page1.next_offset, 8000)
+    assert.equal(page1.output.includes(secret), false, 'worker_inspect must redact secrets')
+
+    let assembled = page1.output
+    let next = page1.next_offset
+    while (next !== undefined) {
+      const page = JSON.parse(await inspectTool.execute({ worker_id: w.id, offset: next, limit: 8000 }, exec))
+      assert.equal(page.output.includes(secret), false)
+      assembled += page.output
+      next = page.has_more ? page.next_offset : undefined
+    }
+    assert.equal(assembled, expectedFull)
+
+    // 6. Invalid pagination inputs are rejected clearly.
+    await assert.rejects(() => inspectTool.execute({ worker_id: w.id, offset: -1 }, exec), /offset/)
+    await assert.rejects(() => inspectTool.execute({ worker_id: w.id, limit: 0 }, exec), /limit/)
+
+    // 7. Router exposes read-only file & schedule tools while still blocking writes/shell/code-mode;
+    //    Worker blocks all schedule tools; ACP bridge instructions reflect Router schedule ownership.
+    for (const name of ['read', 'glob', 'grep', 'read_image', 'read_document', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script']) {
+      assert.equal(rt.workerToolAllowed('dm', name), true, `Router allows ${name}`)
+    }
+    for (const name of ['bash', 'write', 'edit', 'apply_patch', 'run_code']) {
+      assert.equal(rt.workerToolAllowed('dm', name), false, `Router blocks ${name}`)
+    }
+    rt.workerOwners.set('ws-verbatim', settled)
+    for (const name of ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script']) {
+      assert.equal(rt.workerToolAllowed('ws-verbatim', name), false, `Worker blocks ${name}`)
+    }
+    const acpAdapter = new LocalAgentAdapter({ rt, specs: () => [], state: { sessions: {} }, save() {} })
+    const acpLive = { spec: { kind: 'acp', id: 'local-acp-fake' } }
+    const workerPrompt = acpAdapter.scopeSystem(acpLive, 'ws-verbatim', 'Base prompt')
+    const regularPrompt = acpAdapter.scopeSystem(acpLive, 'dm', 'Base prompt')
+    assert.match(workerPrompt, /managed by the main chat Router/i)
+    assert.doesNotMatch(workerPrompt, /schedule_create/)
+    assert.match(regularPrompt, /schedule_create/)
+  } finally {
+    db.close()
+  }
 })
 
 test('PTC receipts count nested operations once and retain failures at either layer', () => {

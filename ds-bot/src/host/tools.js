@@ -25,6 +25,7 @@ import {
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
+  WORKER_HIDDEN_GLOBAL_TOOLS,
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
@@ -2637,7 +2638,8 @@ export function install(rt) {
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
     if (rt.workerOwners?.has(id) || (s.isTask && !s.preserveTaskPrefix)) {
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
+      const taskHidden = rt.workerOwners?.has(id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of taskHidden) hidden.add(name)
     }
     return hidden
   }
@@ -2811,7 +2813,8 @@ export function install(rt) {
           const router = rt.isRouterPrimarySession?.(id)
           if ((router || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
+            const hiddenGlobals = rt.workerOwners?.has(id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : hiddenGlobals.includes(name)))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -3624,7 +3627,7 @@ export function install(rt) {
       // of the prompt schemas. Mask them at the Agent scope, not only in prose.
       const candidates = router
         ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? [])]
-        : TASK_HIDDEN_GLOBAL_TOOLS
+        : (rt.workerOwners?.has(agent.session?.id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS)
       for (const name of candidates) {
         if (router && rt.workerToolAllowed(agent.session.id, name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
@@ -3951,10 +3954,14 @@ export function install(rt) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
     if (rt.taskOwners?.has(exec.agent?.id) || rt.workerOwners?.has(exec.agent?.id)) {
+      const isWorker = rt.workerOwners?.has(exec.agent?.id) === true
       if (exec.name === 'computer_handoff') return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
+      if (isWorker && (SCHEDULE_TARGET_TOOLS.includes(exec.name) || ['schedule_delete', 'schedule_list', 'schedule_view', 'group_schedule_create', 'schedule_script'].includes(exec.name))) {
+        return 'Worker sessions cannot manage scheduled tasks. Report back to the Router so the main chat can create or update schedules directly.'
+      }
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (changesSchedule(exec)) {

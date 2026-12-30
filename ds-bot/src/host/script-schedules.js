@@ -13,7 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
-import { VAULT_SHELL_TOOL } from './constants.js'
+import { VAULT_SHELL_TOOL, WORKER_TOOLS } from './constants.js'
 import { removeFileWithRetry, replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { serviceOf } from './services.js'
@@ -54,6 +54,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
   'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
   'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message', 'session_send_message', 'timeline_reply',
+  ...WORKER_TOOLS,
   'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
