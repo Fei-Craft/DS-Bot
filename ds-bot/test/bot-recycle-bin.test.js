@@ -6089,6 +6089,125 @@ test('restoreBot retains failed pendingCleanup items with memory rollback and gu
   assert.deepEqual(saveCalls[0]?.lease, realLease, 'restoreBot commit save must pass write lease')
 })
 
+test('restoreBot computes restoredName after awaiting pendingCleanupOps so concurrent updateBot cannot create duplicate names', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      bob: { id: 'bob', name: 'Bob', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'alice',
+        name: 'Alice',
+        role: '',
+        instructions: 'Original Alice',
+        deletedAt: Date.now() - 1000,
+      },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  host.rt.state.deletedBots[0].pendingCleanup = { secrets: true }
+
+  let secretsEntered
+  const enteredPromise = new Promise((resolve) => { secretsEntered = resolve })
+  let releaseSecrets
+  const secretsGate = new Promise((resolve) => { releaseSecrets = resolve })
+  const origForget = host.rt.forgetBotSecrets
+  host.rt.forgetBotSecrets = async (botId) => {
+    if (botId === 'alice') {
+      secretsEntered()
+      await secretsGate
+    }
+    return origForget?.(botId)
+  }
+
+  // Start background drain so `pendingCleanupOps` holds an in-flight cleanup for `alice`.
+  const drainPromise = host.rt.purgeExpiredDeletedBots(Date.now())
+  await enteredPromise
+
+  // Start restoring `alice`; it must wait for `pendingCleanupOps` before choosing `restoredName`.
+  const restorePromise = host.rt.restoreBot('alice')
+  await Promise.resolve()
+
+  // While `restoreBot` is awaiting `pendingCleanupOps`, another Bot takes the name "Alice".
+  const renamed = await host.rt.updateBot('bob', { name: 'Alice' })
+  assert.equal(renamed.name, 'Alice')
+
+  // Unblock pending cleanup and finish restore.
+  releaseSecrets()
+  const [res] = await Promise.all([restorePromise, drainPromise])
+  host.rt.forgetBotSecrets = origForget
+
+  assert.equal(res.renamed, true, 'restoreBot must suffix the restored Bot name when taken during pendingCleanupOps wait')
+  assert.equal(res.bot.name, 'Alice 2')
+  const names = Object.values(host.rt.state.bots).map(b => b.name.toLowerCase())
+  assert.equal(new Set(names).size, names.length, 'active Bot names must remain unique')
+})
+
+test('reconcileDeletedBotArchives and rollbackBotMemoryArchive refuse archives referenced by state.pendingPurges', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pending-purge-reconcile-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const archiveDir = join(dir, 'memory', 'archive', 'ghost-2026-01-01T00-00-00-000Z')
+  mkdirSync(archiveDir, { recursive: true })
+  writeFileSync(join(archiveDir, 'MEMORY.md'), '# Should not be rolled back\n')
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      ghost: { id: 'ghost', name: 'Ghost', role: '', instructions: 'Active', capabilities: [], packs: [] },
+    },
+    deletedBots: [],
+    pendingPurges: [
+      { id: 'ghost', archivePath: archiveDir, deletedAt: Date.now() - 10_000 },
+    ],
+  }, null, 2))
+
+  // Startup reconcileDeletedBotArchives runs before sweepRecycleBin/drainPendingPurges;
+  // it must not rename the pendingPurges archive back into memory/bots/ghost.
+  const host = startHost(undefined, { home: dir, memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady?.()
+  assert.equal(
+    existsSync(join(dir, 'memory', 'bots', 'ghost')),
+    false,
+    'startup reconciliation must not restore an archive belonging to state.pendingPurges into active memory/bots/<id>',
+  )
+
+  // Direct rollbackBotMemoryArchive must also reject when state.pendingPurges references the botId
+  // (both in-memory and on-disk).
+  const secondArchive = join(dir, 'memory', 'archive', 'ghost-2026-01-02T00-00-00-000Z')
+  mkdirSync(secondArchive, { recursive: true })
+  writeFileSync(join(secondArchive, 'MEMORY.md'), '# Also blocked\n')
+  host.rt.state.pendingPurges = [{ id: 'ghost', archivePath: secondArchive }]
+  const blockedInMemory = await host.rt.rollbackBotMemoryArchive('ghost', secondArchive)
+  assert.equal(blockedInMemory, false, 'canRollbackBotArchive must reject when in-memory state.pendingPurges has botId')
+  assert.equal(existsSync(join(dir, 'memory', 'bots', 'ghost')), false)
+  assert.equal(existsSync(secondArchive), true)
+
+  // Even if in-memory pendingPurges is cleared, on-disk state.json pendingPurges must still block rollback.
+  delete host.rt.state.pendingPurges
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      ghost: { id: 'ghost', name: 'Ghost', role: '', instructions: 'Active', capabilities: [], packs: [] },
+    },
+    deletedBots: [],
+    pendingPurges: [{ id: 'ghost' }],
+  }, null, 2))
+  const blockedOnDisk = await host.rt.rollbackBotMemoryArchive('ghost', secondArchive)
+  assert.equal(blockedOnDisk, false, 'canRollbackBotArchive must reject when on-disk state.json pendingPurges has botId')
+  assert.equal(existsSync(join(dir, 'memory', 'bots', 'ghost')), false)
+  assert.equal(existsSync(secondArchive), true)
+})
+
+
 
 
 

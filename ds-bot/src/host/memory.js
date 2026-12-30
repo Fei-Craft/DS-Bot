@@ -412,12 +412,13 @@ export function install(rt) {
 
   // Symmetric disk guard for rolling back a pre-commit archive (or reconciling an orphaned
   // archive for a live Bot): confirms both in-memory and on-disk `state.json` still treat
-  // `botId` as an active Bot with no deletedBots or privateArchives archive conflict.
+  // `botId` as an active Bot with no deletedBots, privateArchives, or pendingPurges conflict.
   async function canRollbackBotArchive(botId, targetArchive) {
     if (typeof botId !== 'string' || botId.trim() === '' || targetArchive === undefined) return false
     if (!hasOwnBot(state.bots, botId)) return false
     if ((state.deletedBots ?? []).some(entry => entry?.id === botId)) return false
     if ((state.privateArchives ?? []).some(entry => entry?.id === botId && entry?.archivePath !== undefined)) return false
+    if ((state.pendingPurges ?? []).some(entry => entry?.id === botId)) return false
     if (typeof rt.statePath !== 'string' || rt.statePath === '') return true
     try {
       const raw = await readFile(rt.statePath, 'utf8')
@@ -426,6 +427,7 @@ export function install(rt) {
       if (!hasOwnBot(disk.bots, botId)) return false
       if (Array.isArray(disk.deletedBots) && disk.deletedBots.some(entry => entry?.id === botId)) return false
       if (Array.isArray(disk.privateArchives) && disk.privateArchives.some(entry => entry?.id === botId && entry?.archivePath !== undefined)) return false
+      if (Array.isArray(disk.pendingPurges) && disk.pendingPurges.some(entry => entry?.id === botId)) return false
       return true
     } catch (error) {
       if (error?.code === 'ENOENT') return true
@@ -551,6 +553,10 @@ export function install(rt) {
       if (checked !== undefined) referencedArchives.add(checked)
     }
     for (const item of state.privateArchives ?? []) {
+      const checked = archivedPathInside(item?.archivePath, item?.id)
+      if (checked !== undefined) referencedArchives.add(checked)
+    }
+    for (const item of state.pendingPurges ?? []) {
       const checked = archivedPathInside(item?.archivePath, item?.id)
       if (checked !== undefined) referencedArchives.add(checked)
     }

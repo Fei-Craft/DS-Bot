@@ -3215,24 +3215,24 @@ export function install(rt) {
       throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
     }
     if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
-    const baseName = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot'
-    const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
     restoring.add(targetId)
     try {
       while (pendingCleanupOps.has(targetId)) {
         await pendingCleanupOps.get(targetId).catch(() => {})
       }
       assertWritable()
+      if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
+      if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
+      const lease = captureWriteLease('roster/restore-bot')
+      const stillThere = (state.deletedBots ?? []).find(item => item.id === targetId)
+      if (stillThere === undefined) throw new Error('Deleted Bot not found')
+      if (expectedDeletedAt !== undefined && stillThere.deletedAt !== expectedDeletedAt) {
+        throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+      }
+      if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
+      const baseName = typeof stillThere.name === 'string' && stillThere.name.trim() !== '' ? stillThere.name : 'Bot'
+      const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
       return await holdName('bot', restoredName, async () => {
-        if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
-        if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
-        const lease = captureWriteLease('roster/restore-bot')
-        const stillThere = (state.deletedBots ?? []).find(item => item.id === targetId)
-        if (stillThere === undefined) throw new Error('Deleted Bot not found')
-        if (expectedDeletedAt !== undefined && stillThere.deletedAt !== expectedDeletedAt) {
-          throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
-        }
-        if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
         const sectionExists = stillThere.sectionId !== undefined && (state.sections ?? []).some(sec => sec.id === stillThere.sectionId)
         const {
           deletedAt: _deletedAt,
