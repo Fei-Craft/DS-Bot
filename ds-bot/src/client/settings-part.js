@@ -554,7 +554,7 @@ export function settingsPage(page, id, env) {
       engineDiagnostics: hasSection(dsh, 'engine-diagnostics') ? dsh.renderSlot('settings.section', { close, subTarget: env.diagnostics ?? null, openToken: env.diagnosticsToken ?? 0 }, { only: 'engine-diagnostics' }) : null,
     })
     case 'im': return h(ImPage, { roster, actions, only: env.only })
-    case 'phone': return h(PhonePage, { roster, actions, ...parts })
+    case 'phone': return h(PhonePage, { roster, actions, useUpdate, ...parts })
     case 'api': return h(ApiPage, { roster, actions, ...parts })
     case 'computer': return h(ComputerPage, { roster, actions, run, ...parts, Switch })
     case 'browser': return h(BrowserPage, { roster, actions, run, ...parts })

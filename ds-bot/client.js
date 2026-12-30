@@ -103232,6 +103232,58 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   );
 }
 
+// src/shared/semver.js
+var SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
+function parseSemver(value) {
+  if (typeof value !== "string") return null;
+  const match = SEMVER_RE.exec(value.trim());
+  if (match === null) return null;
+  const pre = match[4] === void 0 ? null : match[4].split(".");
+  if (pre !== null && pre.some((part) => part === "")) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre,
+    clean: `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}${pre ? `-${pre.join(".")}` : ""}`
+  };
+}
+function cleanSemver(value) {
+  return parseSemver(value)?.clean ?? null;
+}
+function compareSemver(a, b2) {
+  const left = parseSemver(a);
+  const right = parseSemver(b2);
+  if (left === null || right === null) return 0;
+  if (left.major !== right.major) return left.major > right.major ? 1 : -1;
+  if (left.minor !== right.minor) return left.minor > right.minor ? 1 : -1;
+  if (left.patch !== right.patch) return left.patch > right.patch ? 1 : -1;
+  if (left.pre === null && right.pre === null) return 0;
+  if (left.pre === null) return 1;
+  if (right.pre === null) return -1;
+  const len2 = Math.max(left.pre.length, right.pre.length);
+  for (let i = 0; i < len2; i += 1) {
+    const l = left.pre[i];
+    const r = right.pre[i];
+    if (l === void 0) return -1;
+    if (r === void 0) return 1;
+    if (l === r) continue;
+    const lNum = /^\d+$/u.test(l);
+    const rNum = /^\d+$/u.test(r);
+    if (lNum && rNum) {
+      const diff = Number(l) - Number(r);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+      continue;
+    }
+    if (lNum !== rNum) return lNum ? -1 : 1;
+    return l > r ? 1 : -1;
+  }
+  return 0;
+}
+function isNewerRelease(candidate, current2) {
+  return parseSemver(candidate) !== null && parseSemver(current2) !== null && compareSemver(candidate, current2) > 0;
+}
+
 // src/client/phone-browser.js
 function browserPairingUrl(server, browserUri) {
   const url = new URL(server);
@@ -103360,8 +103412,13 @@ function tailscaleHint(probe, probing) {
   if (info.dnsName) parts.push(info.dnsName);
   return parts.join(" · ") || t("Connected");
 }
-var APP_DOWNLOAD = "https://github.com/Fei-Craft/DS-Bot/releases/latest";
-function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
+var APP_RELEASES = "https://github.com/Fei-Craft/DS-Bot/releases";
+function appDownloadUrl(version2) {
+  const normalized2 = cleanSemver(version2);
+  return normalized2 === null ? `${APP_RELEASES}/latest` : `${APP_RELEASES}/tag/v${normalized2}`;
+}
+function PhonePage({ roster, actions, useUpdate, Section: Section2, Row: Row4 }) {
+  const currentVersion = useUpdate?.((update) => update?.current);
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const mode = effectiveMode(phone);
@@ -104099,7 +104156,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       (0, import_react100.createElement)(
         Row4,
         { key: "app", label: t("Android beta") },
-        (0, import_react100.createElement)("a", { className: "bt-soft bt-soft-sm", href: APP_DOWNLOAD, target: "_blank", rel: "noopener noreferrer" }, t("Download"))
+        (0, import_react100.createElement)("a", { className: "bt-soft bt-soft-sm", href: appDownloadUrl(roster?.update?.current ?? currentVersion), target: "_blank", rel: "noopener noreferrer" }, t("Download"))
       )
     ),
     (0, import_react100.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react100.createElement)("div", { className: "bt-set-row" }, (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react100.createElement)(Row4, {
@@ -117482,7 +117539,7 @@ function settingsPage(page, id, env) {
     case "im":
       return (0, import_react118.createElement)(ImPage, { roster, actions, only: env.only });
     case "phone":
-      return (0, import_react118.createElement)(PhonePage, { roster, actions, ...parts });
+      return (0, import_react118.createElement)(PhonePage, { roster, actions, useUpdate, ...parts });
     case "api":
       return (0, import_react118.createElement)(ApiPage, { roster, actions, ...parts });
     case "computer":
@@ -122331,58 +122388,6 @@ var RELEASE_NOTES = [
     }
   }
 ];
-
-// src/shared/semver.js
-var SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
-function parseSemver(value) {
-  if (typeof value !== "string") return null;
-  const match = SEMVER_RE.exec(value.trim());
-  if (match === null) return null;
-  const pre = match[4] === void 0 ? null : match[4].split(".");
-  if (pre !== null && pre.some((part) => part === "")) return null;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    pre,
-    clean: `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}${pre ? `-${pre.join(".")}` : ""}`
-  };
-}
-function cleanSemver(value) {
-  return parseSemver(value)?.clean ?? null;
-}
-function compareSemver(a, b2) {
-  const left = parseSemver(a);
-  const right = parseSemver(b2);
-  if (left === null || right === null) return 0;
-  if (left.major !== right.major) return left.major > right.major ? 1 : -1;
-  if (left.minor !== right.minor) return left.minor > right.minor ? 1 : -1;
-  if (left.patch !== right.patch) return left.patch > right.patch ? 1 : -1;
-  if (left.pre === null && right.pre === null) return 0;
-  if (left.pre === null) return 1;
-  if (right.pre === null) return -1;
-  const len2 = Math.max(left.pre.length, right.pre.length);
-  for (let i = 0; i < len2; i += 1) {
-    const l = left.pre[i];
-    const r = right.pre[i];
-    if (l === void 0) return -1;
-    if (r === void 0) return 1;
-    if (l === r) continue;
-    const lNum = /^\d+$/u.test(l);
-    const rNum = /^\d+$/u.test(r);
-    if (lNum && rNum) {
-      const diff = Number(l) - Number(r);
-      if (diff !== 0) return diff > 0 ? 1 : -1;
-      continue;
-    }
-    if (lNum !== rNum) return lNum ? -1 : 1;
-    return l > r ? 1 : -1;
-  }
-  return 0;
-}
-function isNewerRelease(candidate, current2) {
-  return parseSemver(candidate) !== null && parseSemver(current2) !== null && compareSemver(candidate, current2) > 0;
-}
 
 // src/shared/release-notes.js
 var SPONSOR_PROVIDER_ID = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
