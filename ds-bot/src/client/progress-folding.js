@@ -124,8 +124,9 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   const eligible = new WeakMap()
   const checkpoints = new Set()
   const collect = row => {
-    // Keep later updates below visible deliverables, including unmarked posts.
-    if (row.kind === 'relay' && row.reply?.kind === 'done' && row.reply.changes !== undefined) checkpoints.add(row)
+    // Keep later updates below Worker dispatches and visible deliverables, including unmarked posts.
+    if (row.kind === 'relay' && (row.reply?.kind === 'worker'
+      || (row.reply?.kind === 'done' && row.reply.changes !== undefined))) checkpoints.add(row)
     if (row.kind === 'post' && (row.presented?.length || row.files?.length || row.images?.length
       || row.file || row.changes || row.claims || hasLink(row.text))) checkpoints.add(row)
     const key = roomProgressKey(row)
@@ -146,18 +147,22 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   return foldProgress(rows, row => eligible.get(row) ?? null, rowKey, isUnread, checkpoints)
 }
 
-export function progressContainsJump(items, jump, sessionId) {
+export function progressContainsJump(items, jump, sessionId, visibleRows) {
   if (!jump || jump.role === 'prompt') return false
   const match = !jump.messageId && Number.isInteger(jump.turn) && messageSnippetMatcher(jump.snippet)
   if (!jump.messageId && !match) return false
-  return items.some(row => {
+  const matches = row => {
     const part = row.sessionId ?? sessionId
     if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false
     if (!jump.messageId) return row.turn === jump.turn && match(row.texts?.join('') ?? row.text)
     return row.kind === 'assistant'
       ? sessionEventMessageId(row.seq) === jump.messageId
       : postHasMessageId(row, jump.messageId)
-  })
+  }
+  // A turn outline can quote text shared by a step and the visible answer.
+  // Only an explicit event id disambiguates that hit in favor of the step.
+  return items.some(matches) && (Boolean(jump.messageId)
+    || !visibleRows?.some(row => row.kind === 'assistant' && matches(row)))
 }
 
 export function progressAnchorIndex(rows, key) {

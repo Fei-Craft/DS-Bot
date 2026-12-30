@@ -1250,7 +1250,7 @@ export const GroupMessage = createGroupMessage(Bubbles, PresentedFiles)
 const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
 const MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId
-  const poster = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray')
+  const poster = groupSpeaker(row, roster)
   const reactionId = hasUi
     ? postReactionIdentity({
       partSessionId,
@@ -1302,6 +1302,10 @@ const MemoRelayEvent = memo(RelayEvent, undefined, 'RelayEvent')
 // references across appends/prepends and allow `React.memo` to bail out on unchanged rows.
 const fallbackBotCache = new WeakMap()
 const wholeLoaderCache = new WeakMap()
+
+function groupSpeaker(row, roster, source = row) {
+  return roster?.byId?.[source.botId] ?? stableFallbackBot(row, source.botId, source.name ?? t('a Bot'), source.color ?? 'gray')
+}
 
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row)
@@ -1441,8 +1445,8 @@ function chatRow(row, key, context) {
       // live chat draws for it.
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
-      const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      const speaker = groupSpeaker(row, roster, reply)
+      return h(MemoRelayEvent, { key, reply, bot: speaker, roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale })
     }
     case 'event-group':
     case 'progress-group': {
@@ -1462,7 +1466,7 @@ function chatRow(row, key, context) {
           'data-bt-row-key': progress ? key : undefined,
         },
         ...(progress ? {
-          progress: { bot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray') },
+          progress: { bot: groupSpeaker(row, roster) },
           reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId) && messageJump,
         } : {}),
       },
@@ -1622,6 +1626,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     }
   }, [resolveAnchorRef, progressFolding, displayed, sessionId])
   const rowKey = createChatRowKeyer()
+  const context = { sessionId, selfId, roster, actions, useUi, hasUi, openFile, onBtwDelete,
+    renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, messageJump, progressFolding }
   return displayed.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const key = row.kind === 'progress-group' ? row.key : rowKey(row)
@@ -1629,7 +1635,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     if (row.kind === 'divider') {
       before = undefined
       prevBotRun = null
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })]
+      return [chatRow(row, key, context)]
     }
     const pause = clock && Number.isFinite(row.time) && (before === undefined || row.time - before >= SEPARATOR_GAP_MS)
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time
@@ -1642,7 +1648,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, messageJump, progressFolding })
+    const shown = chatRow(row, key, { ...context, claimedPostKeys: rowClaimedKeys, showSpeaker })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
@@ -2324,6 +2330,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
+    case 'worker_start':
+    case 'worker_batch':
+      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)

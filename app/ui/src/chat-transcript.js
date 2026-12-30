@@ -419,6 +419,7 @@ export function adaptRoomItem(item) {
         code: item.code,
         ...(item.status !== undefined ? { status: item.status } : {}),
         ...(item.requestId ? { requestId: item.requestId } : {}),
+        ...(item.workerId ? { workerId: item.workerId } : {}),
         ...(item.changes === undefined ? {} : { changes: item.changes }),
         time: item.time,
       },
