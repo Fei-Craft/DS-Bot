@@ -398,9 +398,9 @@ describe('ScriptSessionStore', () => {
 })
 
 describe('discovery.js', () => {
-  test('buildToolCatalog is deterministic and classifies namespaces accurately', () => {
-    const catalogA = buildToolCatalog(SAMPLE_TOOLS, { mode: 'code-only' })
-    const catalogB = buildToolCatalog(SAMPLE_TOOLS.slice().reverse(), { mode: 'code-only' })
+  test('buildToolCatalog is deterministic, omits control-plane tools, and classifies namespaces accurately', () => {
+    const catalogA = buildToolCatalog(SAMPLE_TOOLS)
+    const catalogB = buildToolCatalog(SAMPLE_TOOLS.slice().reverse())
     assert.deepEqual(catalogA, catalogB)
 
     const byName = new Map(catalogA.map(entry => [entry.name, entry]))
@@ -414,9 +414,9 @@ describe('discovery.js', () => {
     assert.equal(byName.get('computer_screenshot').namespace, 'computer')
     assert.equal(byName.get('cua_click').namespace, 'computer')
     assert.equal(byName.get('mail_search').namespace, 'mail')
-    assert.equal(byName.get('delegate_work').namespace, 'team')
     assert.equal(byName.get('list_connectors').namespace, 'connectors')
-    assert.equal(byName.get('ask_user').namespace, 'other')
+    assert.equal(byName.has('delegate_work'), false, 'control-plane tools stay top-level direct')
+    assert.equal(byName.has('ask_user'), false, 'control-plane tools stay top-level direct')
 
     for (const entry of catalogA) {
       assert.ok(entry.summary.length <= 120)
@@ -425,7 +425,7 @@ describe('discovery.js', () => {
   })
 
   test('buildAllToolsList emits minimal ALL_TOOLS entries capped at 120 chars', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
     const allTools = buildAllToolsList(catalog)
     assert.equal(allTools.length, catalog.length)
     for (const item of allTools) {
@@ -435,7 +435,7 @@ describe('discovery.js', () => {
   })
 
   test('searchToolCatalog ranks exact, leaf, namespace, prefix, and token matches', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
 
     const exact = searchToolCatalog(catalog, 'mcp.github.get_issue')
     assert.equal(exact.matches[0].name, 'mcp__github__get_issue')
@@ -457,7 +457,7 @@ describe('discovery.js', () => {
   })
 
   test('describeToolCatalog resolves raw name, dotPath, namespace, and reports misses', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
 
     const byRaw = describeToolCatalog(catalog, 'mcp__github__list_issues')
     assert.match(byRaw, /list_issues\(/)
