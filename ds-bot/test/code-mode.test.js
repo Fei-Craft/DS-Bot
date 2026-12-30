@@ -1226,6 +1226,13 @@ test('group Worker Code Mode routes store, logs, notices, and outcomes through r
     assert.equal(outcome.output, 'out [secret] [secret]')
     assert.equal(outcome.error, 'err [secret] [secret]')
     assert.equal(notices.length, 1)
+    assert.deepEqual(notices[0].msg.source, {
+      kind: 'code-mode',
+      internal: true,
+      backgroundScriptComplete: true,
+      toolCallId: 'c-bg',
+      scriptStatus: 'failed',
+    })
     assert.doesNotMatch(JSON.stringify(notices[0].msg), /sk-group-secret|GROUP_PRIVATE_KEY|\[secret:NAMED\]/)
 
     // 4. Follow-up on a rotated Worker sessionId still applies group redaction on the reused durable store.

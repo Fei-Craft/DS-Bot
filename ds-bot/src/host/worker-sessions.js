@@ -270,19 +270,23 @@ export function install(rt) {
       jobs = []
     }
     let scripts
-    try { scripts = rt.runningCodeModeScripts?.(w.sessionId) ?? [] } catch { scripts = [] }
+    if (rt.runningCodeModeScripts) {
+      try { scripts = rt.runningCodeModeScripts(w.sessionId) } catch { /* registry unavailable */ }
+    } else {
+      scripts = []
+    }
     const check = jobChecks.get(w.runId) ?? {}
     // Count consecutive polling intervals, not bursts of Session events.
     // Live jobs have no deadline; an unreadable registry cannot prove success.
-    if (jobs !== undefined) check.misses = 0
-    if (jobs?.length === 0 && scripts.length === 0) return
+    if (jobs !== undefined && scripts !== undefined) check.misses = 0
+    if (jobs?.length === 0 && scripts?.length === 0) return
     // Only a stop that already waited for Agent idle can settle on a job
     // event. Earlier events may arrive while cancellation is still in flight.
     if (w.status === 'stopping') check.stopReport = fallback
     if (check.timer) return 'waiting'
-    if (jobs === undefined) {
+    if (jobs === undefined || scripts === undefined) {
       check.misses = (check.misses ?? 0) + 1
-      if (check.misses >= 3 && scripts.length === 0) return 'unavailable'
+      if (check.misses >= 3 && (jobs?.length ?? 0) === 0 && (scripts?.length ?? 0) === 0) return 'unavailable'
     }
     const timer = setTimeout(async () => {
       check.timer = undefined

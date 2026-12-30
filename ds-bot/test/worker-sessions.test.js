@@ -2031,6 +2031,85 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     }
   }
 
+  // 1e. Mid-turn background script completion delivered via `code-mode` completion notice:
+  //     - removed from `detachedScriptsOf(turn)` (so post-turn job outcome does NOT overwrite summary)
+  //     - recovered mid-turn failure settles as `partial` with `errors: 1`, `reported: true`, and intact Worker summary
+  //     - mid-turn success does NOT duplicate raw stdout into the Worker's concise summary
+  {
+    const midFailEvents = makeTurnEvents('r-mid-fail', 'call-mid-fail', [
+      {
+        seq: 11,
+        type: 'user/message',
+        data: {
+          content: [{ type: 'text', text: '[Background script call-mid-fail failed]\nError: transient 502' }],
+          source: { kind: 'code-mode', internal: true, backgroundScriptComplete: true, toolCallId: 'call-mid-fail', scriptStatus: 'failed' },
+        },
+      },
+    ])
+    const midFailTurn = workerTurn(midFailEvents, 'r-mid-fail')
+    assert.deepEqual([...detachedScriptsOf(midFailTurn)], [], 'in-turn completion notice collects detached script')
+    const failOutcome = cid => (cid === 'call-mid-fail' ? { status: 'failed', error: 'transient 502' } : undefined)
+    assert.equal(workerJobOutcome(midFailTurn, midFailEvents, failOutcome), undefined, 'collected mid-turn script must not trigger post-turn job failure')
+    const midFailReceipt = workerReceipt(
+      midFailTurn,
+      { status: 'completed', summary: 'Recovered via fallback API' },
+      v => v,
+      { job: undefined, scriptOutcome: failOutcome },
+    )
+    assert.equal(midFailReceipt.status, 'partial', 'recovered mid-turn script failure settles as partial like wait_for_script')
+    assert.equal(midFailReceipt.errors, 1)
+    assert.equal(midFailReceipt.reported, true)
+    assert.equal(midFailReceipt.summary, 'Recovered via fallback API', 'Worker summary must stay intact')
+
+    const midOkEvents = makeTurnEvents('r-mid-ok', 'call-mid-ok', [
+      {
+        seq: 12,
+        type: 'user/message',
+        data: {
+          content: [{ type: 'text', text: '[Background script call-mid-ok completed]\nRAW_STDOUT_HUGE_DUMP' }],
+          source: { kind: 'code-mode', internal: true, backgroundScriptComplete: true, toolCallId: 'call-mid-ok', scriptStatus: 'completed' },
+        },
+      },
+    ])
+    const midOkTurn = workerTurn(midOkEvents, 'r-mid-ok')
+    assert.deepEqual([...detachedScriptsOf(midOkTurn)], [])
+    const okOutcome = cid => (cid === 'call-mid-ok' ? { status: 'completed', output: 'RAW_STDOUT_HUGE_DUMP' } : undefined)
+    const midOkReceipt = workerReceipt(
+      midOkTurn,
+      { status: 'completed', summary: 'Analyzed 42 rows.' },
+      v => v,
+      { job: undefined, scriptOutcome: okOutcome },
+    )
+    assert.equal(midOkReceipt.status, 'reported')
+    assert.equal(midOkReceipt.reported, true)
+    assert.equal(midOkReceipt.summary, 'Analyzed 42 rows.', 'already-consumed mid-turn stdout must not be duplicated into receipt summary')
+  }
+
+  // 1f. Throwing `runningCodeModeScripts` must NOT silently treat scripts as empty and settle early.
+  {
+    const errCtx = new Context()
+    const errDb = openCoordinationDb({ path: ':memory:' })
+    try {
+      const sid = 'ws-script-err'
+      const w = begin(errDb, 'script-err', sid)
+      errDb.workers.change(w, ['running'], { candidate: done, answerOnly: true })
+      const events = makeTurnEvents(w.runId, 'call-err-probe')
+      runtime(errCtx, errDb, {
+        onAdopted: index => { index() },
+        runningCodeModeScripts: () => { throw new Error('script registry temporarily unavailable') },
+        resolveAgent: async () => ({ status: 'idle', cancel() {}, whenIdle: async () => {} }),
+        readSessionEvidence: async () => ({ status: 'ok', events }),
+      })
+      errCtx.emit('session/event', { id: sid, snapshotEvents: () => events }, events.at(-1))
+      await delay(30)
+      assert.equal(errDb.workers.get(w.id).status, 'running', 'throwing runningCodeModeScripts must keep Worker open instead of settling early')
+      assert.equal(errDb.workers.get(w.id).report, undefined)
+    } finally {
+      await errCtx.fiber.dispose()
+      errDb.close()
+    }
+  }
+
   // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
   for (const mode of ['fail', 'succeed', 'stop']) {
     const ctx = new Context()

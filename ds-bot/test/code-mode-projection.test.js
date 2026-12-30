@@ -1365,13 +1365,17 @@ test('installBotCodeMode enables Code Mode on Model Workers, keeps Router primar
   rt.scopeCodeMode(modelWorkerAgent)
   assert.equal(mounted.size, 1, 'Model Worker mounts Code Mode executor')
 
-  // Legacy Direct-mode chat upgraded to Router primary: both run_code and direct bash calls project to notes.
+  // Legacy Direct-mode chat upgraded to Router primary: both run_code and direct bash/read_image calls project to notes,
+  // and historical direct tool images are labeled `[From prior tool result]` with inline image blocks preserved.
+  const inlineImg = { type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: 'iVBORw0KGgo=' } }
   const routerHistory = [
     makeUser('Fix tests'),
     makeAssistant([{ type: 'tool-call', id: 'rc-old', name: 'run_code', arguments: '{"code":"return 42"}' }]),
     makeToolResult('rc-old', '42\n[Script completed · 0.1 s · 0 calls]'),
     makeAssistant([{ type: 'tool-call', id: 'sh-old', name: 'bash', arguments: '{"command":"npm test"}' }]),
     makeToolResult('sh-old', 'all passed'),
+    makeAssistant([{ type: 'tool-call', id: 'img-old', name: 'read_image', arguments: '{"path":"chart.png"}' }]),
+    createToolResultMessage({ callId: 'img-old', content: [{ type: 'text', text: 'chart' }, inlineImg], isError: false }),
     makeUser('Now check lint'),
   ]
   const chunks = []
@@ -1392,6 +1396,10 @@ test('installBotCodeMode enables Code Mode on Model Workers, keeps Router primar
     sent[0].messages.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'text' && b.text.includes('[Prior tool bash]: all passed'))),
     true,
   )
+  const carriedImageMsg = sent[0].messages.find(m => m.role === 'user' && m.content.some(b => b.type === 'image'))
+  assert.ok(carriedImageMsg, 'inline image from prior direct tool result must be preserved')
+  assert.equal(carriedImageMsg.content[0].text, '[From prior tool result]', 'prior direct tool images must not be labeled as script output')
+  assert.deepEqual(carriedImageMsg.content[1], inlineImg)
 
   await fiber.dispose()
 })

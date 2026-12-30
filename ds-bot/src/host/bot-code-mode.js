@@ -82,7 +82,7 @@ function recordAttemptChunk(attempt, chunk) {
   }
 }
 
-export function deliverCodeModeNotice(agent, text, warn, images = []) {
+export function deliverCodeModeNotice(agent, text, warn, images = [], sourceExtra = undefined) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
   const body = typeof text === 'string' ? text : String(text ?? '')
   if (body === '') return false
@@ -92,7 +92,7 @@ export function deliverCodeModeNotice(agent, text, warn, images = []) {
   if (!hasFollowup && !hasInject && !hasEnqueue) return false
   const message = createUserMessage({
     content: [{ type: 'text', text: body }, ...images],
-    source: { kind: 'code-mode', internal: true },
+    source: { kind: 'code-mode', internal: true, ...sourceExtra },
   })
   try {
     let result
@@ -595,13 +595,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       : undefined
   )
 
-  const deliverBackgroundNotice = (sessionId, text, images) => {
+  const deliverBackgroundNotice = (sessionId, text, images, sourceExtra) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
     // A tool result is masked on its way to the model. A notice does not go that way.
     return deliverCodeModeNotice(agent, redactForSession(sessionId, text), (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
-    }, images)
+    }, images, sourceExtra)
   }
 
   const recordWorkerScriptOutcome = (sessionId, toolCallId, patch) => {
@@ -642,7 +642,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
           closingLine,
           error ? `Error: ${error}` : '',
         ].filter(Boolean)
-        deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'))
+        deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'), {
+          backgroundScriptComplete: true,
+          toolCallId,
+          scriptStatus: status,
+        })
       }
       rt.onWorkerScriptSettled?.(sessionId, { toolCallId, ...saved })
       return

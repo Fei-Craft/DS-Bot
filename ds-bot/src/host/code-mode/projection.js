@@ -93,17 +93,22 @@ function scriptNote(resultMessage, label) {
 // results, from the same internal source as the notices of a background script. An image that is
 // there more than once, also in a tool result of the script, is sent once: the copy that has not
 // been offloaded.
-function scriptImagesMessage(scriptResults, toolResults) {
+function scriptImagesMessage(scriptResults, toolResults, { header = '[Shown by your script]', preserveInline = false } = {}) {
   const imagesOf = messages => messages.flatMap(message => (Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'image') : []))
   const shown = imagesOf(scriptResults)
   const copies = new Map()
   for (const block of [...imagesOf(toolResults), ...shown]) {
     const id = block.attachment?.attachmentId
-    if (!copies.has(id) || (copies.get(id).offloaded && !block.offloaded)) copies.set(id, block)
+    if (id && (!copies.has(id) || (copies.get(id).offloaded && !block.offloaded))) copies.set(id, block)
   }
   const blocks = shown.flatMap((block) => {
     const id = block.attachment?.attachmentId
-    if (!id) return [{ type: 'text', text: '[Image not available: it was not saved]' }]
+    if (!id) {
+      if (preserveInline && (typeof block.data === 'string' || typeof block.url === 'string' || block.source !== undefined)) {
+        return [block]
+      }
+      return [{ type: 'text', text: '[Image not available: it was not saved]' }]
+    }
     if (copies.get(id) !== block) return []
     copies.delete(id) // The ledger gives the same block for each time the script showed this image.
     return [block]
@@ -111,7 +116,7 @@ function scriptImagesMessage(scriptResults, toolResults) {
   if (blocks.length === 0) return undefined
   return createUserMessage({
     content: [
-      { type: 'text', text: '[Shown by your script]' },
+      { type: 'text', text: header },
       ...blocks,
     ],
     source: { kind: 'code-mode', internal: true },
@@ -853,7 +858,10 @@ export function projectUndeclaredToolCallsAsNotes(messages, declaredToolNames) {
       for (const extraTool of trailingExtraTools) projected.push(extraTool)
     }
 
-    const images = scriptImagesMessage(hiddenResults, [...nextToolResults, ...trailingExtraTools])
+    const images = scriptImagesMessage(hiddenResults, [...nextToolResults, ...trailingExtraTools], {
+      header: '[From prior tool result]',
+      preserveInline: true,
+    })
     if (images !== undefined) projected.push(images)
 
     i = nextIndex - 1

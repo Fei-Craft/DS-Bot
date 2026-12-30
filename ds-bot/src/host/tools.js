@@ -2903,7 +2903,7 @@ export function install(rt) {
     held.added?.delete(name)
     held.unlisted?.delete(name)
     held.pluginExactChecked = undefined
-    if (TASK_HIDDEN_GLOBAL_TOOLS.includes(name) || rt.isRouterPrimarySession?.(held.agent?.session?.id)) {
+    if (TASK_HIDDEN_GLOBAL_TOOLS.includes(name) || held.routerTurn === true || rt.isRouterPrimarySession?.(held.agent?.session?.id, { includePeerTurns: true })) {
       held.taskGlobalChecked = undefined
     }
     if (typeof dispose === 'function') {

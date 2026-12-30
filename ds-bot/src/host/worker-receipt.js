@@ -116,14 +116,32 @@ function waitTargetCallId(rawArgs) {
   }
 }
 
+function backgroundScriptNoticeOf(event) {
+  if (event?.type !== 'user/message') return undefined
+  const source = event.data?.source
+  if (source?.kind !== 'code-mode' || source?.backgroundScriptComplete !== true || typeof source?.toolCallId !== 'string') {
+    return undefined
+  }
+  return { toolCallId: source.toolCallId, status: source.scriptStatus }
+}
+
 // Detached Code Mode scripts (`run_code` returning `status: "running"`) that were
-// not collected to a terminal outcome by `wait_for_script` before `turn/end`.
-export function detachedScriptsOf(turn) {
+// neither collected by `wait_for_script` nor delivered via an in-turn completion
+// notice before `turn/end`.
+function scanBackgroundScripts(turn) {
   const callNames = new Map()
   const waitTargets = new Map()
   const detached = new Set()
+  const inTurnNoticeFailures = []
   for (const event of turn) {
     if (replaced(event)) continue
+    const notice = backgroundScriptNoticeOf(event)
+    if (notice !== undefined) {
+      if (detached.delete(notice.toolCallId) && notice.status !== 'completed') {
+        inTurnNoticeFailures.push({ seq: event.seq, name: 'run_code', ok: false })
+      }
+      continue
+    }
     if (event.type === 'tool/call') {
       const id = event.data?.callId
       const name = event.data?.name
@@ -154,8 +172,10 @@ export function detachedScriptsOf(turn) {
       }
     }
   }
-  return detached
+  return { detached, inTurnNoticeFailures }
 }
+
+export const detachedScriptsOf = turn => scanBackgroundScripts(turn).detached
 
 // A successful shell tool result or detached Code Mode script can be just a job
 // handle. Its terminal event may arrive after turn/end, or be absent after a crash.
@@ -273,6 +293,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()
+  const { inTurnNoticeFailures } = scanBackgroundScripts(turn)
   for (const e of turn) {
     if (replaced(e)) continue
     if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
@@ -292,6 +313,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
     if (ok && (name === 'worker_report' || name === 'worker_ask_router')) continue
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
+  for (const failure of inTurnNoticeFailures) results.push(failure)
   const failures = results.filter(r => !r.ok)
   const scriptError = job?.status === 'failed' && scriptInfo?.errors.length
     ? scriptInfo.errors.join('; ').slice(0, 600)
