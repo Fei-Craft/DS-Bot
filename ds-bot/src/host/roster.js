@@ -3986,10 +3986,18 @@ export function install(rt) {
           return sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
         })()
       : []
-    const localAgentSessions = state.localAgents?.sessions
-    if (localAgentSessions && typeof localAgentSessions === 'object' && unreferencedSessionIds.length > 0) {
-      for (const sid of unreferencedSessionIds) {
-        if (Object.hasOwn(localAgentSessions, sid)) delete localAgentSessions[sid]
+    if (unreferencedSessionIds.length > 0) {
+      if (typeof rt.forgetLocalAgentSession === 'function') {
+        for (const sid of unreferencedSessionIds) {
+          rt.forgetLocalAgentSession(sid, { persist: false })
+        }
+      } else {
+        const localAgentSessions = state.localAgents?.sessions
+        if (localAgentSessions && typeof localAgentSessions === 'object') {
+          for (const sid of unreferencedSessionIds) {
+            if (Object.hasOwn(localAgentSessions, sid)) delete localAgentSessions[sid]
+          }
+        }
       }
     }
     await rt.save(lease === undefined ? undefined : { lease })
@@ -4045,14 +4053,23 @@ export function install(rt) {
     if (!isSameLease(lease)) return false
     if (typeof rt.purgeBotMemory === 'function') {
       let purged = false
+      let stagedPurgePending = false
       try {
         purged = await rt.purgeBotMemory(entry.archivePath, targetId)
       } catch (purgeError) {
         rt.warn('ds-bot: purging archived memory for %s threw: %s', entry.name || targetId, purgeError)
+        stagedPurgePending = purgeError?.stagedPurgePending === true
         purged = false
       }
-      if (!purged) {
-        if (rollbackEntry()) {
+      if (purged === 'staged') {
+        stagedPurgePending = true
+        purged = false
+      }
+      if (purged !== true) {
+        // When `targetArchive` was already renamed to `.purging-*` and rollback rename failed,
+        // keep the Phase-1 `pendingPurges` intent on disk and do NOT restore `deletedBots` with
+        // a dangling `archivePath` while background cleanup deletes the staged directory.
+        if (!stagedPurgePending && rollbackEntry()) {
           try {
             await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
           } catch (err) {
@@ -4098,7 +4115,7 @@ export function install(rt) {
       await runTrackedPurge(record.id, async () => {
         if (typeof rt.purgeBotMemory === 'function') {
           const purged = await rt.purgeBotMemory(record.archivePath, record.id).catch(() => false)
-          if (!purged) return
+          if (purged !== true) return
         }
         await finishPurgeCleanup(record, lease)
       }).catch(err => rt.warn('ds-bot: pending purge compensation for %s failed: %s', record.id, err))

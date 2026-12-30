@@ -456,6 +456,7 @@ export function install(rt) {
   }
 
   const hasAnyPrivate = () => Object.values(rt.state?.bots ?? {}).some(bot => bot?.private === true)
+    || (rt.state?.deletedBots ?? []).some(bot => bot?.private === true)
     || (rt.state?.privateArchives?.length ?? 0) > 0
 
   const botOwnsSession = (bot, sessionId) => {
@@ -476,6 +477,16 @@ export function install(rt) {
       if (isPathWithin(cwd, bot.workDir)) return true
       if (isPathWithin(cwd, join(home, 'memory', 'bots', bot.id))) return true
       if (isPathWithin(cwd, join(home, 'browser-profiles', bot.id))) return true
+    }
+    for (const bot of rt.state?.deletedBots ?? []) {
+      if (bot?.private !== true) continue
+      if (isPathWithin(cwd, bot.workDir)) return true
+      if (isPathWithin(cwd, bot.archivePath)) return true
+      if (Array.isArray(bot.extraDirs) && bot.extraDirs.some(dir => isPathWithin(cwd, dir))) return true
+      if (typeof bot.id === 'string' && bot.id !== '') {
+        if (isPathWithin(cwd, join(home, 'memory', 'bots', bot.id))) return true
+        if (isPathWithin(cwd, join(home, 'browser-profiles', bot.id))) return true
+      }
     }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (isPathWithin(cwd, archive?.archivePath)) return true
@@ -513,6 +524,11 @@ export function install(rt) {
     if (owner !== undefined && rt.isPrivate?.(owner)) return true
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       if (bot?.private === true && botOwnsSession(bot, sessionId)) return true
+    }
+    for (const bot of rt.state?.deletedBots ?? []) {
+      if (bot?.private !== true) continue
+      if (botOwnsSession(bot, sessionId)) return true
+      if (Array.isArray(bot.sessionIds) && bot.sessionIds.includes(sessionId)) return true
     }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (archive?.id === sessionId) return true

@@ -6207,6 +6207,145 @@ test('reconcileDeletedBotArchives and rollbackBotMemoryArchive refuse archives r
   assert.equal(existsSync(secondArchive), true)
 })
 
+test('telemetry privacy guards treat private deletedBots as private even if privateArchives is absent', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-telemetry-deleted-private-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const workDir = join(dir, 'secret-work')
+  const extraDir = join(dir, 'secret-extra')
+  const archivePath = join(dir, 'memory', 'archive', 'vault-2026-01-01T00-00-00-000Z')
+  mkdirSync(workDir, { recursive: true })
+  mkdirSync(extraDir, { recursive: true })
+  mkdirSync(archivePath, { recursive: true })
+
+  const host = startHost(undefined, { home: dir, memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Simulate state.deletedBots having a private Bot without a corresponding privateArchives entry.
+  host.rt.state.privateArchives = []
+  host.rt.state.deletedBots = [{
+    id: 'vault',
+    name: 'Vault',
+    private: true,
+    workDir,
+    extraDirs: [extraDir],
+    archivePath,
+    sessionId: 'vault-main',
+    sessionIds: ['vault-main', 'vault-seg-1'],
+    deletedAt: Date.now() - 1000,
+  }]
+
+  assert.equal(host.rt.telemetry.isPrivateSession('vault-main'), true, 'primary session of private deletedBot must be private')
+  assert.equal(host.rt.telemetry.isPrivateSession('vault-seg-1'), true, 'historical sessionId of private deletedBot must be private')
+  assert.equal(host.rt.telemetry.isPrivateSession('unknown-offline', { failClosed: true }), true, 'failClosed must treat host as having private Bot via deletedBots')
+  assert.equal(
+    host.rt.telemetry.isPrivateSession('other', { record: { attributes: { 'session.cwd': join(workDir, 'sub') } } }),
+    true,
+    'workDir of private deletedBot must be treated as private cwd',
+  )
+  assert.equal(
+    host.rt.telemetry.isPrivateSession('other', { record: { attributes: { 'session.cwd': join(extraDir, 'file') } } }),
+    true,
+    'extraDir of private deletedBot must be treated as private cwd',
+  )
+  assert.equal(
+    host.rt.telemetry.isPrivateSession('other', { record: { attributes: { 'session.cwd': archivePath } } }),
+    true,
+    'archivePath of private deletedBot must be treated as private cwd',
+  )
+})
+
+test('finishPurgeCleanup calls rt.forgetLocalAgentSession(sid, { persist: false }) for unreferenced purged sessions', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-purge-forget-local-agent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      localhelper: { id: 'localhelper', name: 'LocalHelper', role: 'Helper', instructions: 'Help', capabilities: [], packs: [] },
+    },
+  }, { home: dir, memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const sid = host.rt.chatOf('localhelper')
+  host.rt.state.localAgents = { sessions: { [sid]: { adapter: 'codex', sessionId: sid } } }
+  await host.rt.deleteBot('localhelper')
+
+  const calls = []
+  const origForget = host.rt.forgetLocalAgentSession
+  host.rt.forgetLocalAgentSession = (sessionId, opts) => {
+    calls.push({ sessionId, opts })
+    return origForget ? origForget(sessionId, opts) : false
+  }
+  await host.rt.purgeDeletedBot('localhelper')
+  host.rt.forgetLocalAgentSession = origForget
+
+  assert.ok(
+    calls.some(c => c.sessionId === sid && c.opts?.persist === false),
+    'finishPurgeCleanup must invoke rt.forgetLocalAgentSession(sid, { persist: false })',
+  )
+  assert.equal(Object.hasOwn(host.rt.state.localAgents?.sessions ?? {}, sid), false, 'purged local-agent session must be removed from state')
+})
+
+test('commitPurgedEntry keeps pendingPurges and avoids dangling deletedBots rollback on staged purge double fault', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-purge-staged-double-fault-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vaulted: { id: 'vaulted', name: 'Vaulted', role: 'Helper', instructions: 'Keep', capabilities: [], packs: [] },
+    },
+  }, { home: dir, memory: true })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady?.()
+
+  const memDir = join(dir, 'memory', 'bots', 'vaulted')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# Notes\n')
+  await host.rt.deleteBot('vaulted')
+  const deletedEntry = host.rt.state.deletedBots.find(item => item.id === 'vaulted')
+  assert.ok(deletedEntry?.archivePath, 'expected archived memory path on deleted Bot')
+
+  // Simulate purgeBotMemory returning 'staged' (rm(stagedArchive) + rollback rename both failed).
+  const origPurge = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async () => 'staged'
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('vaulted'),
+    /Could not permanently delete archived memory/,
+  )
+
+  // Entry must NOT be rolled back into deletedBots with a dangling archivePath,
+  // and pendingPurges must remain on disk for background compensation.
+  assert.equal(
+    host.rt.state.deletedBots.some(item => item.id === 'vaulted'),
+    false,
+    'deletedBots must not be rolled back with a dangling archivePath when archive is already staged for deletion',
+  )
+  assert.equal(
+    host.rt.state.pendingPurges.some(item => item.id === 'vaulted'),
+    true,
+    'state.pendingPurges must remain persisted until staged purge completes',
+  )
+  const disk = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
+  assert.equal((disk.deletedBots ?? []).some(item => item.id === 'vaulted'), false)
+  assert.equal((disk.pendingPurges ?? []).some(item => item.id === 'vaulted'), true)
+
+  // Once purgeBotMemory succeeds on retry, purgeExpiredDeletedBots drains pendingPurges cleanly.
+  host.rt.purgeBotMemory = origPurge
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(
+    (host.rt.state.pendingPurges ?? []).some(item => item.id === 'vaulted'),
+    false,
+    'pendingPurges must drain cleanly once staged purge succeeds',
+  )
+})
+
+
 
 
 

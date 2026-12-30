@@ -357,10 +357,20 @@ export function install(rt) {
       try {
         await rm(stagedArchive, { recursive: true, force: true })
       } catch (rmError) {
+        let rollbackFailed = false
         await rename(stagedArchive, targetArchive).catch((restoreErr) => {
+          rollbackFailed = true
           safeWarn('ds-bot: could not restore staged archive %s after purge failure: %s', stagedArchive, restoreErr)
           scheduleStagedPurgeRetry()
         })
+        if (rollbackFailed) {
+          const stagedError = new Error(
+            `Could not remove staged archive ${stagedArchive} or restore ${targetArchive}: ${rmError?.message ?? rmError}`,
+            { cause: rmError },
+          )
+          stagedError.stagedPurgePending = true
+          throw stagedError
+        }
         throw rmError
       }
     }
@@ -771,7 +781,7 @@ export function install(rt) {
         return true
       }).catch((error) => {
         rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
-        return false
+        return error?.stagedPurgePending === true ? 'staged' : false
       })
     }
 
@@ -2558,7 +2568,7 @@ export function install(rt) {
       return true
     }).catch((error) => {
       rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
-      return false
+      return error?.stagedPurgePending === true ? 'staged' : false
     })
   }
 
