@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { BROWSER_ERROR_CODES } from '../../src/host/browser/cdp/errors.js'
+import { openBotBrowser } from '../../src/host/browser/session.js'
+import { createNativeCdpBrowserFetch } from '../../web-fetch.js'
+
+const browserOptions = process.env.BROWSER_EXECUTABLE_PATH
+  ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH }
+  : {}
+
+async function startFixtureServers(t) {
+  // Cross-origin frame server (distinct localhost port = distinct origin = real Chromium OOPIF!).
+  const oopifServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`<!doctype html><html><head><title>OOPIF Child</title></head><body>
+      <main>
+        <button id="oopif-btn" onclick="document.getElementById('oopif-out').textContent='OOPIF_CLICKED'">Cross Origin Action</button>
+        <span id="oopif-out">idle</span>
+      </main>
+    </body></html>`)
+  })
+  await new Promise(resolve => oopifServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => oopifServer.close(resolve)))
+  const oopifOrigin = `http://127.0.0.1:${oopifServer.address().port}`
+
+  const mainServer = createServer((req, res) => {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    const sendHtml = (html) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(html)
+    }
+
+    if (pathname === '/anti-detect') {
+      // Classic main-world Runtime.enable detection trap: Error.stack getter is ONLY
+      // invoked when CDP Runtime.enable serializes console.debug arguments in the main world.
+      sendHtml(`<!doctype html><html><head><title>Anti-Detect</title></head><body>
+        <div id="probe-status">clean</div>
+        <button id="ok-btn" onclick="document.getElementById('probe-status').textContent='clicked'">Continue</button>
+        <script>
+          window.__runtimeEnabledDetected = false;
+          const trap = new Error('probe');
+          Object.defineProperty(trap, 'stack', {
+            get() {
+              window.__runtimeEnabledDetected = true;
+              document.getElementById('probe-status').textContent = 'DETECTED';
+              return 'trapped';
+            }
+          });
+          console.debug(trap);
+          window.__webdriverFlag = navigator.webdriver;
+        </script>
+      </body></html>`)
+      return
+    }
+
+    if (pathname === '/complex') {
+      sendHtml(`<!doctype html><html><head><title>Complex DOM</title></head><body>
+        <h1>Main Page</h1>
+        <button id="top-btn" onclick="document.getElementById('result').textContent='TOP_OK'">Top Button</button>
+        <button id="disabled-btn" aria-disabled="true" onclick="document.getElementById('result').textContent='SHOULD_NOT_CLICK'">Disabled Action</button>
+        <input id="secret-input" type="password" aria-label="Secret passcode" oninput="document.getElementById('secret-len').textContent=String(this.value.length)">
+        <span id="secret-len">0</span>
+        <div id="shadow-host"><span>Slotted Submit</span></div>
+        <p id="result">none</p>
+        <iframe id="cross-frame" src="${oopifOrigin}/" width="320" height="120" style="border:1px solid #ccc;display:block;margin-top:8px"></iframe>
+        <div style="height:2200px">Spacer</div>
+        <button id="below-fold-btn">Below Fold Action</button>
+        <script>
+          const host = document.getElementById('shadow-host');
+          const root = host.attachShadow({ mode: 'closed' });
+          root.innerHTML = '<button id="inner-shadow-btn"><slot></slot></button>';
+          root.querySelector('#inner-shadow-btn').addEventListener('click', () => {
+            document.getElementById('result').textContent = 'SHADOW_OK';
+          });
+        </script>
+      </body></html>`)
+      return
+    }
+
+    if (pathname === '/dialog') {
+      sendHtml(`<!doctype html><html><head><title>Dialog Page</title></head><body>
+        <button id="trigger-confirm" onclick="setTimeout(() => { document.getElementById('dlg-out').textContent = confirm('Proceed?') ? 'ACCEPTED' : 'DISMISSED'; }, 10)">Open Confirm</button>
+        <p id="dlg-out">waiting</p>
+      </body></html>`)
+      return
+    }
+
+    if (pathname === '/page-b') {
+      sendHtml(`<!doctype html><html><head><title>Page B</title></head><body>
+        <main><h1>Arrived Page B</h1><button id="b-btn">Second Page Button</button></main>
+      </body></html>`)
+      return
+    }
+
+    if (pathname === '/fetch-spa') {
+      sendHtml(`<!doctype html><html><head><title>SPA Fetch</title></head><body>
+        <div id="app">loading</div>
+        <script>
+          setTimeout(() => {
+            document.getElementById('app').innerHTML = '<h1>Hydrated Native CDP Content</h1><p>Zero Playwright runtime dependency.</p>';
+          }, 30);
+        </script>
+      </body></html>`)
+      return
+    }
+
+    res.writeHead(404)
+    res.end('not found')
+  })
+  await new Promise(resolve => mainServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => mainServer.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${mainServer.address().port}`
+  return { baseUrl, oopifOrigin }
+}
+
+test('native CDP engine passes anti-detect probe, viewport vs full/subtree snapshots, stale-ref tombstones, OOPIF + closed Shadow DOM, blindFill, dialogs, ledger finish, and stateful TS script', async (t) => {
+  const { baseUrl } = await startFixtureServers(t)
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-native-cdp-e2e-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const session = await openBotBrowser({
+    botId: 'native-e2e',
+    profileRoot: dir,
+    headless: true,
+    ...browserOptions,
+  })
+  t.after(() => session.close())
+
+  // 1. Zero main-world Runtime.enable + AutomationControlled disabled.
+  await session.open(`${baseUrl}/anti-detect`)
+  const snapAnti = await session.snapshotText()
+  assert.match(snapAnti, /Continue/u)
+  assert.doesNotMatch(snapAnti, /DETECTED/u)
+  const probeRaw = await session.runScript(`
+    const status: string = await snapshot();
+    return JSON.stringify({ hasClean: status.includes('clean'), hasDetected: status.includes('DETECTED') });
+  `)
+  const probe = JSON.parse(probeRaw)
+  assert.equal(probe.hasClean, true)
+  assert.equal(probe.hasDetected, false)
+
+  // 2. Viewport-first default snapshot omits below-the-fold button until full_page or query.
+  await session.open(`${baseUrl}/complex`)
+  const vpSnap = await session.snapshotText()
+  assert.match(vpSnap, /Top Button/u)
+  assert.match(vpSnap, /Cross Origin Action/u, 'OOPIF interactive button should appear in unified snapshot')
+  assert.doesNotMatch(vpSnap, /Below Fold Action/u, 'default viewport snapshot should exclude far below-fold elements')
+
+  const fullSnap = await session.snapshotText({ scope: 'full_page' })
+  assert.match(fullSnap, /Below Fold Action/u, 'full_page scope includes below-fold elements')
+
+  // Invalid subtree without root rejects cleanly.
+  await assert.rejects(
+    () => session.snapshotText({ scope: 'subtree' }),
+    err => err?.code === BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+  )
+
+  // 3. Closed Shadow DOM + <slot> click and OOPIF cross-origin button click via snapshot refs.
+  const shadowRef = /button "Slotted Submit"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(fullSnap)?.[1]
+  assert.ok(shadowRef, `expected ref for closed Shadow DOM button in:\n${fullSnap}`)
+  await session.click(shadowRef)
+  const afterShadow = await session.snapshotText()
+  assert.match(afterShadow, /SHADOW_OK/u)
+
+  const oopifRef = /button "Cross Origin Action"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterShadow)?.[1]
+  assert.ok(oopifRef, `expected ref for OOPIF button in:\n${afterShadow}`)
+  await session.click(oopifRef)
+  const afterOopif = await session.snapshotText()
+  assert.match(afterOopif, /OOPIF_CLICKED/u)
+
+  // aria-disabled button refuses click cleanly.
+  const disabledRef = /button "Disabled Action"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterOopif)?.[1]
+  assert.ok(disabledRef, 'expected ref for disabled button')
+  await assert.rejects(
+    () => session.click(disabledRef),
+    err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED,
+  )
+
+  // 4. blindFill writes password input without echoing plaintext in snapshot.
+  const passRef = /Secret passcode[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterOopif)?.[1]
+  assert.ok(passRef, 'expected ref for password input')
+  await session.blindFill(passRef, 'TopSecret99!')
+  const afterPass = await session.snapshotText()
+  assert.doesNotMatch(afterPass, /TopSecret99!/u, 'password value must never leak in snapshot')
+  assert.match(afterPass, /12/u, 'oninput length confirms 12-char password was entered')
+
+  // 5. Stale ref tombstone after navigation (strictly rejects old ref, never fuzzy-clicks).
+  const oldRef = /button "Top Button"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
+  assert.ok(oldRef)
+  await session.open(`${baseUrl}/page-b`)
+  await assert.rejects(
+    () => session.click(oldRef),
+    err => err?.code === BROWSER_ERROR_CODES.STALE_REF,
+  )
+
+  // 6. Cross-Round JS Dialog fast-fail + explicit dialog('accept').
+  await session.open(`${baseUrl}/dialog`)
+  const dlgSnap = await session.snapshotText()
+  const dlgBtn = /button "Open Confirm"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(dlgSnap)?.[1]
+  assert.ok(dlgBtn)
+  await session.click(dlgBtn)
+  // Wait briefly for the 10ms setTimeout confirm() to open.
+  await new Promise(resolve => setTimeout(resolve, 120))
+  const snapDuringDialog = await session.snapshotText()
+  assert.match(snapDuringDialog, /Open dialog|confirm/i)
+  await assert.rejects(
+    () => session.click(dlgBtn),
+    err => err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN,
+  )
+  await session.dialog('accept')
+  const afterDialog = await session.snapshotText()
+  assert.match(afterDialog, /ACCEPTED/u)
+
+  // 7. PageLedger newTab + finish({ keep: false }) closes task-created tab while keeping initial tab.
+  const tabInfo = await session.newTab(`${baseUrl}/page-b`)
+  assert.ok(tabInfo)
+  const tabsBeforeFinish = await session.tabs()
+  assert.ok(tabsBeforeFinish.some(tab => tab.url.includes('/page-b')))
+  await session.finish({ keep: false })
+  const tabsAfterFinish = await session.tabs()
+  assert.equal(tabsAfterFinish.some(tab => tab.url.includes('/page-b')), false)
+
+  // 8. Stateful persistent named TypeScript script session in browser_exec.
+  const step1 = await session.runScript(
+    'const label: string = "round-1"; globalThis.__memo = label; return label;',
+    undefined,
+    undefined,
+    { session: 'native-vm' },
+  )
+  assert.equal(step1, 'round-1')
+  const step2 = await session.runScript(
+    'return `${globalThis.__memo}->round-2`;',
+    undefined,
+    undefined,
+    { session: 'native-vm' },
+  )
+  assert.equal(step2, 'round-1->round-2')
+})
+
+test('web-fetch Tier 2B uses pure native CDP without playwright-core', async (t) => {
+  const { baseUrl } = await startFixtureServers(t)
+  const fetcher = createNativeCdpBrowserFetch({
+    ...(browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {}),
+  })
+  const res = await fetcher(
+    { url: `${baseUrl}/fetch-spa`, timeoutMs: 20_000, maxBodyChars: 100_000 },
+    AbortSignal.timeout(25_000),
+  )
+  assert.ok(res && res.body, 'expected native CDP web-fetch result')
+  assert.equal(res.statusCode, 200)
+  assert.match(res.body.content, /Hydrated Native CDP Content/u)
+  assert.match(res.body.content, /Zero Playwright runtime dependency/u)
+})

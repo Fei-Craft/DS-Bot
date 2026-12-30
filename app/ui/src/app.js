@@ -833,16 +833,21 @@ export function App({ initialTeam } = {}) {
   const runShortcutRef = useRef(runShortcut)
   runShortcutRef.current = runShortcut
 
-  const closeActiveNow = useCallback(() => {
+  const closeActiveNow = useCallback(({ fromBrowserView = false } = {}) => {
     const uiSnap = team.snapshots?.ui?.() ?? {}
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
     const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
+    const browserControllingSnap = team.snapshots?.browserControlling?.() ?? {}
+    const browserHoldsSnap = team.snapshots?.browserHolds?.() ?? {}
     return closeActiveSurface({
+      fromBrowserView,
       uiSnap,
       rosterSnap,
       surfaceMode,
       browserTabsSnap,
+      browserControllingSnap,
+      browserHoldsSnap,
       actions,
       closeTopOverlay: closeTopCloseLayer,
       closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
@@ -856,6 +861,8 @@ export function App({ initialTeam } = {}) {
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
     const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
+    const browserControllingSnap = team.snapshots?.browserControlling?.() ?? {}
+    const browserHoldsSnap = team.snapshots?.browserHolds?.() ?? {}
     const resolvedFocus = focusEl ?? (typeof document !== 'undefined' ? document.activeElement : null)
     const inRightPanel = Boolean(resolvedFocus && typeof resolvedFocus.closest === 'function' && resolvedFocus.closest('.bt-panel'))
     return reloadActiveSurface({
@@ -866,6 +873,8 @@ export function App({ initialTeam } = {}) {
       rosterSnap,
       surfaceMode,
       browserTabsSnap,
+      browserControllingSnap,
+      browserHoldsSnap,
       actions,
       triggerWorkspaceRefresh: () => setRightPanelRefreshNonce(n => n + 1),
       isRecording: isShortcutRecording,
@@ -946,7 +955,7 @@ export function App({ initialTeam } = {}) {
       if (modal && !(def.allowInModal && def.allowInModal.includes(modal))) return
       runShortcutRef.current(id)
     })
-    const offCloseActive = bridge.onCloseActive?.(() => closeActiveRef.current())
+    const offCloseActive = bridge.onCloseActive?.(payload => closeActiveRef.current({ fromBrowserView: payload?.fromBrowserView === true }))
     const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
     const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {

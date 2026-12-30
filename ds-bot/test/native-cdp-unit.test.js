@@ -1,0 +1,382 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { WebSocketServer } from 'ws'
+import {
+  BROWSER_ERROR_CODES,
+  BrowserEngineError,
+  PERMISSION_REASON_KEYS,
+  PERMISSION_REASON_SET,
+  isBrowserEngineError,
+  isTransientBrowserError,
+  normalizePermissionReason,
+  redactDiagnosticError,
+  redactSensitiveText,
+} from '../src/host/browser/cdp/errors.js'
+import { CdpTransport, MAX_BUFFERED_EVENTS } from '../src/host/browser/cdp/transport.js'
+import { CdpGateway } from '../src/host/browser/cdp/gateway.js'
+import { PageRefRegistry, nodeIdentityOf, parseRefToken } from '../src/host/browser/cdp/ref-registry.js'
+import { PageLedgerStore } from '../src/host/browser/cdp/ledger.js'
+import { compactSemanticTree } from '../src/host/browser/cdp/snapshot.js'
+import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
+
+test('cdp/errors defines all 20 error codes, 18 permission keys, transient classification, and redaction', () => {
+  assert.equal(Object.keys(BROWSER_ERROR_CODES).length, 20)
+  assert.equal(PERMISSION_REASON_KEYS.length, 18)
+  assert.equal(PERMISSION_REASON_SET.size, 18)
+
+  assert.equal(normalizePermissionReason('geolocation'), 'location')
+  assert.equal(normalizePermissionReason('media', { mediaTypes: ['audio'] }), 'microphone')
+  assert.equal(normalizePermissionReason('media', { mediaTypes: ['video'] }), 'camera')
+  assert.equal(normalizePermissionReason('clipboard-read'), 'clipboard')
+  assert.equal(normalizePermissionReason('unknown-future-perm'), 'permission_prompt')
+
+  const transient = new BrowserEngineError(BROWSER_ERROR_CODES.CDP_TIMEOUT, 'timed out', { retryability: 'transient' })
+  const permanent = new BrowserEngineError(BROWSER_ERROR_CODES.STALE_REF, 'stale ref', { retryability: 'permanent' })
+  assert.equal(isBrowserEngineError(transient), true)
+  assert.equal(isBrowserEngineError(new Error('plain')), false)
+  assert.equal(isTransientBrowserError(transient), true)
+  assert.equal(isTransientBrowserError(permanent), false)
+
+  const fakeJwt = ['eyJ', 'hbGciOiJIUzI1NiJ9', '.payload.sig'].join('')
+  const fakeBearer = ['Be', 'arer ', fakeJwt].join('')
+  const redacted = redactSensitiveText(`${fakeBearer} https://a.test/cb?token=supersecret&ok=1`)
+  assert.doesNotMatch(redacted, /supersecret/)
+  assert.doesNotMatch(redacted, new RegExp(fakeJwt.slice(0, 16)))
+  assert.match(redacted, /\(SECRET\)/)
+
+  const fakeApiKey = ['sk', '-', '1234567890abcdef1234567890'].join('')
+  const diag = redactDiagnosticError(new Error(`Authorization: ${['Be', 'arer '].join('')}${fakeApiKey}`))
+  assert.doesNotMatch(diag, new RegExp(fakeApiKey.slice(0, 16)))
+})
+
+test('CdpTransport multiplexes concurrent out-of-order RPCs, enforces timeout, and bounds event ring buffer', async (t) => {
+  const server = createServer((_req, res) => { res.writeHead(404); res.end() })
+  const wss = new WebSocketServer({ server, path: '/cdp' })
+  const pendingSlow = []
+  wss.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString())
+      if (msg.method === 'Test.slow') {
+        pendingSlow.push(() => socket.send(JSON.stringify({ id: msg.id, result: { order: 'slow', echo: msg.params.n } })))
+        return
+      }
+      if (msg.method === 'Test.fast') {
+        socket.send(JSON.stringify({ id: msg.id, result: { order: 'fast', echo: msg.params.n } }))
+        return
+      }
+      if (msg.method === 'Test.hang') return
+      if (msg.method === 'Test.flood') {
+        for (let i = 0; i < 12; i += 1) {
+          socket.send(JSON.stringify({ method: 'Test.tick', params: { i }, sessionId: 's1' }))
+        }
+        socket.send(JSON.stringify({ id: msg.id, result: { sent: 12 } }))
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    for (const c of wss.clients) c.terminate()
+    await new Promise(resolve => wss.close(() => resolve()))
+    await new Promise(resolve => server.close(() => resolve()))
+  })
+
+  const transport = new CdpTransport()
+  await transport.connect(`ws://127.0.0.1:${server.address().port}/cdp`)
+  t.after(() => transport.close())
+
+  // Concurrent RPCs complete out-of-order without head-of-line blocking.
+  const slowP = transport.send('Test.slow', { n: 1 })
+  const fastResult = await transport.send('Test.fast', { n: 2 })
+  assert.deepEqual(fastResult, { order: 'fast', echo: 2 })
+  assert.equal(pendingSlow.length, 1)
+  pendingSlow.shift()()
+  assert.deepEqual(await slowP, { order: 'slow', echo: 1 })
+
+  // Custom timeout raises DSB_BROWSER_CDP_TIMEOUT.
+  await assert.rejects(
+    () => transport.send('Test.hang', {}, { timeoutMs: 80 }),
+    err => err?.code === BROWSER_ERROR_CODES.CDP_TIMEOUT && isTransientBrowserError(err),
+  )
+
+  // Event buffering keeps chronological events within MAX_BUFFERED_EVENTS cap.
+  const seen = []
+  transport.on('event', evt => { if (evt.method === 'Test.tick') seen.push(evt.params.i) })
+  await transport.send('Test.flood', {})
+  assert.equal(seen.length, 12)
+  assert.equal(MAX_BUFFERED_EVENTS, 10_000)
+})
+
+test('CdpGateway enforces zero Runtime.enable, default-deny cookies, extension blocking, OOPIF worker detach, dialog fast-fail, and 4-state ownership', async () => {
+  const sent = []
+  const fakeTransport = Object.assign(new EventEmitter(), {
+    isSessionFresh: () => true,
+    async send(method, params, opts = {}) {
+      sent.push({ method, params, sessionId: opts.sessionId ?? null })
+      if (method === 'Target.getTargets') {
+        return {
+          targetInfos: [
+            { targetId: 't-page', type: 'page', url: 'https://example.test', title: 'Ex' },
+            { targetId: 't-ext', type: 'page', url: 'chrome-extension://abcdef/popup.html', title: 'Ext' },
+          ],
+        }
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://example.test', securityOrigin: 'https://example.test' } } }
+      }
+      return {}
+    },
+  })
+
+  let ownership = 'agent'
+  const gateway = new CdpGateway(fakeTransport, {
+    getOwnership: () => ownership,
+  })
+  await gateway.initialize()
+
+  // Extension target skipped automatically; main page attached WITHOUT Runtime.enable.
+  assert.deepEqual(gateway.listPageRecords().map(r => r.targetId), ['t-page'])
+  assert.equal(sent.some(s => s.method === 'Runtime.enable'), false, 'gateway must never send main-world Runtime.enable')
+
+  // Direct Runtime.enable is rejected.
+  await assert.rejects(
+    () => gateway.send('Runtime.enable', {}, { targetId: 't-page' }),
+    err => err?.code === BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+  )
+
+  // Cookie reads blocked by default for agent callers, allowed only via internal flag.
+  for (const method of ['Network.getCookies', 'Network.getAllCookies', 'Storage.getCookies']) {
+    await assert.rejects(
+      () => gateway.send(method, {}, { targetId: 't-page' }),
+      err => err?.code === BROWSER_ERROR_CODES.COOKIE_READ_BLOCKED,
+    )
+  }
+  await gateway.send('Network.getCookies', {}, { targetId: 't-page', internal: true })
+
+  // Extension target creation and attachment blocked.
+  await assert.rejects(
+    () => gateway.send('Target.createTarget', { url: 'chrome-extension://abc/bg.html' }),
+    err => err?.code === BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
+  )
+  await assert.rejects(
+    () => gateway.attachPage('t-ext', { url: 'chrome-extension://abc/popup.html' }),
+    err => err?.code === BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
+  )
+
+  // Non-iframe worker auto-attach immediately resumes + detaches to prevent page deadlock.
+  fakeTransport.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-t-page',
+    params: {
+      sessionId: 's-worker-1',
+      waitingForDebugger: true,
+      targetInfo: { targetId: 'w-1', type: 'service_worker', url: 'https://example.test/sw.js' },
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(sent.some(s => s.method === 'Runtime.runIfWaitingForDebugger' && s.sessionId === 's-worker-1'))
+  assert.ok(sent.some(s => s.method === 'Target.detachFromTarget' && s.params?.sessionId === 's-worker-1'))
+
+  // Cross-Round JS Dialog: opening a dialog fast-fails normal commands while allowing Page.handleJavaScriptDialog.
+  fakeTransport.emit('event', {
+    method: 'Page.javascriptDialogOpening',
+    sessionId: 's-t-page',
+    params: { type: 'confirm', message: 'Leave page?', url: 'https://example.test', defaultPrompt: '', hasBrowserHandler: true },
+  })
+  assert.equal(gateway.getOpenDialog('t-page')?.type, 'confirm')
+  await assert.rejects(
+    () => gateway.send('Input.dispatchMouseEvent', { type: 'mousePressed' }, { targetId: 't-page' }),
+    err => err?.code === BROWSER_ERROR_CODES.DIALOG_OPEN,
+  )
+  await gateway.send('Page.handleJavaScriptDialog', { accept: true }, { targetId: 't-page' })
+  fakeTransport.emit('event', { method: 'Page.javascriptDialogClosed', sessionId: 's-t-page', params: { result: true } })
+  assert.equal(gateway.getOpenDialog('t-page'), null)
+
+  // 4-state ownership hard gate rejects agent commands under 'user' and 'agentDelegatedToUser'.
+  ownership = 'user'
+  await assert.rejects(
+    () => gateway.send('Page.navigate', { url: 'https://example.test/2' }, { targetId: 't-page' }),
+    err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL,
+  )
+  ownership = 'agentDelegatedToUser'
+  await assert.rejects(
+    () => gateway.send('Page.navigate', { url: 'https://example.test/2' }, { targetId: 't-page' }),
+    err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL,
+  )
+  ownership = 'agent'
+  await gateway.send('Page.navigate', { url: 'https://example.test/2' }, { targetId: 't-page' })
+})
+
+test('PageRefRegistry enforces monotonic IDs, tombstones, merge reuse, document invalidation, and host delete nonce', () => {
+  const reg = new PageRefRegistry()
+  assert.deepEqual(parseRefToken('@12')?.canonical, 'e12')
+  assert.deepEqual(parseRefToken('[ref=e7]')?.canonical, 'e7')
+  assert.equal(nodeIdentityOf({ frameProvenance: 'unknown', backendNodeId: 9 }), null)
+
+  const first = reg.replace('t1', [
+    { backendNodeId: 101, frameId: 'f1', documentId: 'doc1', frameProvenance: 'main', role: 'button', name: 'Save' },
+    { backendNodeId: 102, frameId: 'f1', documentId: 'doc1', frameProvenance: 'main', role: 'button', name: 'Delete' },
+  ])
+  assert.deepEqual(first.map(r => r.canonical), ['e1', 'e2'])
+
+  // Merge preserves existing ref for identical identity and allocates monotonic e3 for new node.
+  const merged = reg.merge('t1', [
+    { backendNodeId: 101, frameId: 'f1', documentId: 'doc1', frameProvenance: 'main', role: 'button', name: 'Save' },
+    { backendNodeId: 103, frameId: 'f2', documentId: 'doc2', frameProvenance: 'oopif', role: 'link', name: 'Docs' },
+  ])
+  assert.deepEqual(merged.map(r => r.canonical), ['e1', 'e3'])
+
+  // Replace on the same live document preserves unchanged live DOM node identity (e1),
+  // tombstones vanished refs (e2, e3), and allocates strictly monotonic e4 for new nodes.
+  const second = reg.replace('t1', [
+    { backendNodeId: 101, frameId: 'f1', documentId: 'doc1', frameProvenance: 'main', role: 'button', name: 'Save' },
+    { backendNodeId: 104, frameId: 'f1', documentId: 'doc1', frameProvenance: 'main', role: 'button', name: 'Publish' },
+  ])
+  assert.deepEqual(second.map(r => r.canonical), ['e1', 'e4'])
+  assert.throws(
+    () => reg.resolve('t1', 'e2'),
+    err => err?.code === BROWSER_ERROR_CODES.STALE_REF && err?.details?.reason === 'replaced',
+  )
+
+  // Main-frame navigation bumps generation into a disjoint f2e* namespace and tombstones all doc1 refs.
+  reg.bumpGeneration('t1')
+  assert.throws(
+    () => reg.resolve('t1', 'e1'),
+    err => err?.code === BROWSER_ERROR_CODES.STALE_REF && err?.details?.reason === 'frame-navigated',
+  )
+  const third = reg.replace('t1', [
+    { backendNodeId: 201, frameId: 'f1', documentId: 'doc2', frameProvenance: 'main', role: 'button', name: 'Next' },
+  ])
+  assert.deepEqual(third.map(r => r.canonical), ['f2e1'])
+
+  // Host-side delete confirmation binds to (targetId, url, nodeIdentity, label) and clears on document change.
+  const entry = reg.resolve('t1', 'f2e1')
+  reg.armDeleteConfirmation({
+    targetId: 't1',
+    url: 'https://example.test/item',
+    nodeIdentity: entry.identity,
+    frameId: 'f1',
+    documentId: 'doc2',
+    label: 'Delete',
+  })
+  assert.equal(reg.matchesDeleteConfirmation({ targetId: 't1', url: 'https://example.test/item', nodeIdentity: entry.identity, label: 'Delete' }), true)
+  assert.equal(reg.matchesDeleteConfirmation({ targetId: 't1', url: 'https://example.test/other', nodeIdentity: entry.identity, label: 'Delete' }), false)
+  assert.equal(reg.invalidateChangedDocuments('t1', new Set(['doc99'])), 1)
+  assert.equal(reg.matchesDeleteConfirmation({ targetId: 't1', url: 'https://example.test/item', nodeIdentity: entry.identity, label: 'Delete' }), false)
+})
+
+test('PageLedgerStore persists stable p1/p2 labels with optimistic locking and preserves user tabs on finish', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ledger-unit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const storeA = new PageLedgerStore({ dir, botId: 'bot-1', browserInstanceId: 'inst-1' })
+  const storeB = new PageLedgerStore({ dir, botId: 'bot-1', browserInstanceId: 'inst-1' })
+
+  await storeA.syncTargets([
+    { targetId: 'user-tab', url: 'https://user.example', openedBy: 'user', createdInTask: false },
+  ])
+  assert.equal(storeA.labelForTarget('user-tab'), 'p1')
+  assert.deepEqual(storeA.taskCreatedTargetIds(), [])
+
+  // Concurrent optimistic updates from two store handles must converge without losing writes.
+  await Promise.all([
+    storeA.syncTargets([
+      { targetId: 'user-tab', url: 'https://user.example', openedBy: 'user', createdInTask: false },
+      { targetId: 'agent-tab', url: 'https://agent.example', openedBy: 'agent', createdInTask: true },
+    ]),
+    storeB.update((draft) => { draft.userControlPending = true }),
+  ])
+
+  const reloaded = new PageLedgerStore({ dir, botId: 'bot-1', browserInstanceId: 'inst-1' })
+  await reloaded.load()
+  assert.equal(reloaded.labelForTarget('user-tab'), 'p1')
+  assert.equal(reloaded.labelForTarget('agent-tab'), 'p2')
+  assert.deepEqual(reloaded.taskCreatedTargetIds(), ['agent-tab'])
+
+  await reloaded.markTaskFinished()
+  assert.deepEqual(reloaded.taskCreatedTargetIds(), [])
+})
+
+test('compactSemanticTree enforces all 5 deterministic compaction rules', () => {
+  const tree = {
+    role: 'document',
+    name: 'Test',
+    states: [],
+    children: [
+      { role: 'text', name: '   \u00A0\u200B  ', states: [], children: [] }, // Rule 1: drop whitespace/ZW
+      { role: 'generic', name: '', states: [], children: [] }, // Rule 2: drop empty anonymous wrapper
+      {
+        role: 'generic',
+        name: '',
+        states: [],
+        children: [
+          {
+            role: 'group',
+            name: '',
+            states: [],
+            children: [
+              {
+                role: 'button',
+                name: 'Submit',
+                ref: 'e1',
+                states: [],
+                children: [{ role: 'text', name: 'Submit', states: [], children: [] }], // Deduplicated child text
+              },
+            ],
+          },
+        ],
+      }, // Rule 3: unwrap nested single-child anonymous containers
+      {
+        role: 'generic',
+        name: '',
+        states: [],
+        children: [
+          { role: 'text', name: 'Left', states: [], children: [] },
+          { role: 'text', name: 'Right', states: [], children: [] },
+        ],
+      }, // Rule 4: keep multi-child grouping
+    ],
+  }
+
+  const out = compactSemanticTree(tree)
+  assert.equal(out.children.length, 2)
+  assert.equal(out.children[0].role, 'button')
+  assert.equal(out.children[0].ref, 'e1')
+  assert.equal(out.children[0].children.length, 0)
+  assert.equal(out.children[1].role, 'generic')
+  assert.equal(out.children[1].children.length, 2)
+})
+
+test('script-runner strips TypeScript syntax and preserves state across persistent named QuickJS sessions with crash rebuild notice', async (t) => {
+  const pool = createScriptSessionPool({ maxSessions: 2, idleMs: 60_000 })
+  t.after(() => pool.dispose())
+
+  // TypeScript types & fenced code block are stripped before QuickJS execution.
+  const tsRes = await runIsolatedScript(
+    '```ts\nconst items: Array<{ label: string; count: number }> = [{ label: "ok", count: 3 }];\nreturn items.map((x: { label: string; count: number }): string => `${x.label}:${x.count}`).join(",");\n```',
+    {},
+    { timeout: 10_000 },
+  )
+  assert.equal(tsRes, 'ok:3')
+
+  // Persistent named session retains globalThis state across rounds.
+  const r1 = await runIsolatedScript('globalThis.__acc = (globalThis.__acc ?? 0) + 10; return globalThis.__acc', {}, { session: 'work', sessionPool: pool, timeout: 10_000 })
+  assert.equal(r1, '10')
+
+  const r2 = await runIsolatedScript('globalThis.__acc += 5; return globalThis.__acc', {}, { session: 'work', sessionPool: pool, timeout: 10_000 })
+  assert.equal(r2, '15')
+
+  // Timeout kills the stuck VM; next call on the same session name transparently rebuilds with an explicit notice.
+  await assert.rejects(
+    () => runIsolatedScript('while (true) {}', {}, { session: 'work', sessionPool: pool, timeout: 250 }),
+    /longer than|time limit|timeout/i,
+  )
+  const r3 = await runIsolatedScript('return JSON.stringify({ fresh: globalThis.__acc === undefined })', {}, { session: 'work', sessionPool: pool, timeout: 10_000 })
+  assert.match(String(r3), /rebuilt/i)
+  assert.match(String(r3), /"fresh":true/)
+})

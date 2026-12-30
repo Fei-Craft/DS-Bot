@@ -24,7 +24,7 @@ export function browserRoutes(rt, ch) {
         if (clientId === '') throw ch.fail('A browser poll needs a clientId', 'bot/invalid')
         await rt.load()
         const requests = await rt.browserChannel.wait(clientId, rt.browserOpen(body.open), signal)
-        return { requests, holds: rt.browserChannel.holdSnapshot() }
+        return { requests, holds: rt.browserChannel.holdSnapshot(), controlling: rt.browserChannel.controllingSnapshot?.() ?? {} }
       },
     },
     'browser-result': {
@@ -41,6 +41,7 @@ export function browserRoutes(rt, ch) {
         const botId = String(body.botId ?? '')
         if (!rt.botOf(botId)) throw ch.fail('Unknown Bot', 'bot/not-found')
         // Taking over a handoff keeps its reason, note, and call, so its card stays up.
+        rt.browserChannel.setControlling?.(botId, false)
         const asked = rt.browserChannel.holdOf(botId)
         rt.browserChannel.setHold(botId, asked?.callId !== undefined
           ? { ...asked, by: 'user' }
@@ -62,7 +63,8 @@ export function browserRoutes(rt, ch) {
         if (body.callId !== undefined && body.callId !== hold.callId) throw ch.fail('This handoff is no longer open', 'bot/stale')
         // A later handoff can have the same call id.
         if (body.holdId !== undefined && hold.id !== undefined && body.holdId !== hold.id) throw ch.fail('This handoff is no longer open', 'bot/stale')
-        // Claim the hold before queueing so a second answer is refused.
+        // Claim the hold before queueing so a second answer is refused. Giving back
+        // restores any still-running tool's controlling lease via subscribeHolds.
         rt.browserChannel.setHold(botId, null)
         if (hold.callId === undefined) return true
         try {
@@ -100,6 +102,7 @@ export function browserRoutes(rt, ch) {
         for (const room of Object.values(rt.state.rooms ?? {})) {
           if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
         }
+        rt.browserChannel?.setControlling?.(botId, false)
         rt.browserChannel?.setHold(botId, { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' })
         return true
       },

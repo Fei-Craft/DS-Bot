@@ -1,0 +1,876 @@
+// Controlled CDP gateway enforcing:
+// 1. Zero main-world `Runtime.enable` (anti-detection) with lazy per-frame isolated worlds.
+// 2. Default-deny Cookie reads and chrome-extension:// target isolation.
+// 3. OOPIF auto-attach with immediate resume+detach for non-iframe workers (anti-deadlock).
+// 4. Cross-Round JS dialog state & dialog-open method allowlist (fast-fail, never hang).
+// 5. 4-state Ownership hard write gate (`idle` | `agent` | `user` | `agentDelegatedToUser`).
+import { EventEmitter } from 'node:events'
+import { BROWSER_ERROR_CODES, BrowserEngineError, redactSensitiveText } from './errors.js'
+import { isSessionClosedCdpError, SESSION_SETUP_WAIT_MS } from './transport.js'
+
+const BLOCKED_COOKIE_READ_METHODS = new Set([
+  'Storage.getCookies',
+  'Network.getCookies',
+  'Network.getAllCookies',
+])
+
+const DIALOG_OPEN_ALLOWED_METHODS = new Set([
+  'Page.handleJavaScriptDialog',
+  'Page.setDownloadBehavior',
+  'Browser.setDownloadBehavior',
+  'Browser.cancelDownload',
+])
+
+function isBrowserLevelMethod(method) {
+  return method.startsWith('Target.') || method.startsWith('Browser.')
+}
+
+function isExtensionUrl(url) {
+  return typeof url === 'string' && /^chrome-extension:\/\//i.test(url.trim())
+}
+
+function isMissingContextError(error) {
+  const msg = String(error?.cdpMessage ?? error?.message ?? '')
+  return /cannot find context|execution context was destroyed|no frame for given id/i.test(msg)
+}
+
+export class CdpGateway extends EventEmitter {
+  #transport
+  #allowCookieReads
+  #allowExtensionTargets
+  #allowDebugRuntimeEnable
+  #getOwnership
+  #pageSessions = new Map() // targetId -> { targetId, sessionId, url, title, openerId, mainFrameId, frames: Map<frameId, frameInfo>, childSessions: Map<childSessionId, childInfo> }
+  #sessionToTarget = new Map() // sessionId -> targetId (both root and child OOPIF sessions)
+  #isolatedWorlds = new Map() // `${sessionId}:${frameId}:${loaderId}` -> executionContextId
+  #openDialogs = new Map() // targetId -> { type, message, url, defaultPrompt, hasBrowserHandler, sessionId, openedAt }
+  #attachingPages = new Map() // targetId -> Promise<record>
+  #browserAutoAttach = false
+  #onNavigationGuard = null
+
+  /**
+   * @param {import('./transport.js').CdpTransport} transport
+   * @param {{ allowCookieReads?: boolean, allowExtensionTargets?: boolean, allowDebugRuntimeEnable?: boolean, getOwnership?: () => ('idle' | 'agent' | 'user' | 'agentDelegatedToUser') }} [options]
+   */
+  constructor(transport, {
+    allowCookieReads = false,
+    allowExtensionTargets = false,
+    allowDebugRuntimeEnable = false,
+    getOwnership = () => 'agent',
+  } = {}) {
+    super()
+    this.setMaxListeners(128)
+    this.#transport = transport
+    this.#allowCookieReads = allowCookieReads
+    this.#allowExtensionTargets = allowExtensionTargets
+    this.#allowDebugRuntimeEnable = allowDebugRuntimeEnable
+    this.#getOwnership = getOwnership
+
+    transport.on('event', evt => this.#onTransportEvent(evt))
+    transport.on('disconnected', err => {
+      this.#isolatedWorlds.clear()
+      this.#openDialogs.clear()
+      this.emit('disconnected', err)
+    })
+  }
+
+  get transport() { return this.#transport }
+  get browserAutoAttachActive() { return this.#browserAutoAttach }
+
+  setNavigationGuard(fn) {
+    this.#onNavigationGuard = fn
+  }
+
+  getOpenDialog(targetId) {
+    return this.#openDialogs.get(targetId) ?? null
+  }
+
+  getPageRecord(targetId) {
+    return this.#pageSessions.get(targetId) ?? null
+  }
+
+  listPageRecords() {
+    return [...this.#pageSessions.values()]
+  }
+
+  targetIdForSession(sessionId) {
+    return this.#sessionToTarget.get(sessionId) ?? null
+  }
+
+  assertAgentControl({ allowWhenIdle = true } = {}) {
+    const owner = this.#getOwnership?.() ?? 'agent'
+    if (owner === 'user' || owner === 'agentDelegatedToUser') {
+      const msg = owner === 'user'
+        ? 'The user has taken over this browser. Wait for them to give it back.'
+        : 'The browser is waiting for the user to complete a handoff. Wait for the user and then call browser_resume.'
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.USER_IN_CONTROL,
+        msg,
+        { retryability: 'permanent', details: { ownership: owner } },
+      )
+    }
+    if (!allowWhenIdle && owner === 'idle') {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.USER_IN_CONTROL,
+        'Browser automation control is currently idle.',
+        { retryability: 'permanent', details: { ownership: owner } },
+      )
+    }
+  }
+
+  /**
+   * Initialize target discovery and attach existing non-extension page targets.
+   */
+  async initialize() {
+    await this.#transport.send('Target.setDiscoverTargets', { discover: true }).catch(() => {})
+    // Auto-attach new page targets (such as target=_blank popups) paused on start so
+    // Page/Network/Fetch domains and write-safety listeners wire up before the first HTTP request.
+    try {
+      await this.#transport.send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: 'page' }],
+      })
+      this.#browserAutoAttach = true
+    } catch {
+      this.#browserAutoAttach = false
+    }
+    const { targetInfos = [] } = await this.#transport.send('Target.getTargets', {})
+    const pages = targetInfos.filter(info => info.type === 'page' && (!isExtensionUrl(info.url) || this.#allowExtensionTargets))
+    for (const info of pages) {
+      const rec = await this.attachPage(info.targetId, info).catch(() => null)
+      if (rec && !rec.mainFrameId) {
+        await this.refreshFrameTree(info.targetId).catch(() => {})
+      }
+    }
+    return this.listPageRecords()
+  }
+
+  /**
+   * Attach to a page target, enable safe domains (NEVER main-world Runtime.enable),
+   * configure OOPIF auto-attach, and index its initial frame tree.
+   */
+  async attachPage(targetId, targetInfo = {}) {
+    if (!this.#allowExtensionTargets && isExtensionUrl(targetInfo.url)) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
+        'Access to browser extension targets is disabled by default.',
+        { retryability: 'permanent', details: { targetId } },
+      )
+    }
+    const existing = this.#pageSessions.get(targetId)
+    if (existing && this.#transport.isSessionFresh(existing.sessionId, 60_000)) {
+      return existing
+    }
+    const inflight = this.#attachingPages.get(targetId)
+    if (inflight) return inflight
+
+    const run = (async () => {
+      const { sessionId } = await this.#transport.send(
+        'Target.attachToTarget',
+        { targetId, flatten: true },
+        { timeoutMs: SESSION_SETUP_WAIT_MS },
+      )
+      const record = {
+        targetId,
+        sessionId,
+        url: targetInfo.url || 'about:blank',
+        isErrorPage: String(targetInfo.url ?? '').startsWith('chrome-error://'),
+        title: targetInfo.title || '',
+        openerId: targetInfo.openerId ?? null,
+        mainFrameId: null,
+        frames: new Map(),
+        childSessions: new Map(),
+      }
+      this.#pageSessions.set(targetId, record)
+      this.#sessionToTarget.set(sessionId, targetId)
+
+      // Enable Page, DOM, Network (for write/popup observation), and OOPIF iframe auto-attach.
+      // Explicitly NEVER send Runtime.enable on the main world!
+      await Promise.all([
+        this.#transport.send('Page.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+        this.#transport.send('DOM.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+        this.#transport.send('Network.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+        this.#transport.send('Target.setAutoAttach', {
+          autoAttach: true,
+          waitForDebuggerOnStart: true,
+          flatten: true,
+          filter: [{}],
+        }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+      ])
+
+      await this.refreshFrameTree(targetId).catch(() => {})
+      if (typeof this.#onNavigationGuard === 'function') {
+        await this.#onNavigationGuard(record, sessionId).catch(() => {})
+      }
+      return record
+    })()
+
+    this.#attachingPages.set(targetId, run)
+    try {
+      return await run
+    } finally {
+      if (this.#attachingPages.get(targetId) === run) {
+        this.#attachingPages.delete(targetId)
+      }
+    }
+  }
+
+  async refreshFrameTree(targetId) {
+    const record = this.#pageSessions.get(targetId)
+    if (!record) return null
+    const { frameTree } = await this.#transport.send('Page.getFrameTree', {}, { sessionId: record.sessionId })
+    if (!frameTree?.frame) return null
+    record.frames.clear()
+    record.mainFrameId = frameTree.frame.id
+    const walk = (node, provenance) => {
+      const f = node.frame
+      record.frames.set(f.id, {
+        frameId: f.id,
+        parentId: f.parentId ?? null,
+        loaderId: f.loaderId ?? '',
+        url: f.url ?? '',
+        name: f.name ?? '',
+        sessionId: record.sessionId,
+        provenance,
+      })
+      for (const child of node.childFrames ?? []) {
+        const sameOrigin = !f.securityOrigin || !child.frame?.securityOrigin
+          || f.securityOrigin === child.frame.securityOrigin
+        walk(child, sameOrigin ? 'same-origin' : 'oopif')
+      }
+    }
+    walk(frameTree, 'main')
+    if (frameTree.frame.url) record.url = frameTree.frame.url
+    return frameTree
+  }
+
+  /**
+   * Gateway-guarded CDP command dispatch.
+   * @param {string} method
+   * @param {Record<string, any>} [params]
+   * @param {{ targetId?: string, sessionId?: string, timeoutMs?: number, signal?: AbortSignal, internal?: boolean, skipOwnershipCheck?: boolean }} [options]
+   */
+  async send(method, params = {}, {
+    targetId,
+    sessionId,
+    timeoutMs,
+    signal,
+    internal = false,
+    skipOwnershipCheck = false,
+  } = {}) {
+    if (!skipOwnershipCheck) this.assertAgentControl()
+
+    // Hard anti-detection rule: never allow main-world Runtime.enable unless explicitly opted in for debugging.
+    if (method === 'Runtime.enable' && !this.#allowDebugRuntimeEnable) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+        'Runtime.enable is blocked by default to avoid anti-bot detection. Use isolated worlds instead.',
+        { retryability: 'permanent' },
+      )
+    }
+
+    // Default-deny Cookie reads over controlled CDP.
+    if (!internal && !this.#allowCookieReads && BLOCKED_COOKIE_READ_METHODS.has(method)) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.COOKIE_READ_BLOCKED,
+        `CDP method ${method} is blocked by default to protect browser cookies.`,
+        { retryability: 'permanent', details: { method } },
+      )
+    }
+
+    // Block explicit extension target attachment.
+    if (!this.#allowExtensionTargets && method === 'Target.createTarget' && isExtensionUrl(params?.url)) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
+        'Opening chrome-extension:// targets is blocked by default.',
+        { retryability: 'permanent' },
+      )
+    }
+
+    let resolvedSessionId = sessionId
+    let resolvedTargetId = targetId ?? (sessionId ? this.#sessionToTarget.get(sessionId) : undefined)
+    if (!resolvedSessionId && resolvedTargetId) {
+      let record = this.#pageSessions.get(resolvedTargetId)
+      if (!record) record = await this.attachPage(resolvedTargetId)
+      resolvedSessionId = record.sessionId
+    }
+
+    // Dialog-open allowlist: never hang renderer commands behind an open JS dialog.
+    if (resolvedTargetId && this.#openDialogs.has(resolvedTargetId)) {
+      if (!isBrowserLevelMethod(method) && !DIALOG_OPEN_ALLOWED_METHODS.has(method)) {
+        const dlg = this.#openDialogs.get(resolvedTargetId)
+        throw new BrowserEngineError(
+          BROWSER_ERROR_CODES.DIALOG_OPEN,
+          `A JavaScript ${dlg.type} dialog is open ("${redactSensitiveText(dlg.message).slice(0, 140)}"). Handle it with browser_dialog or dialog.accept()/dismiss() before sending ${method}.`,
+          { retryability: 'permanent', details: { dialog: dlg, method } },
+        )
+      }
+    }
+
+    try {
+      return await this.#transport.send(method, params, {
+        sessionId: resolvedSessionId,
+        timeoutMs,
+        signal,
+      })
+    } catch (error) {
+      // Auto-reattach once on stale session for root page targets.
+      if (resolvedTargetId && !sessionId && isSessionClosedCdpError(error) && !this.#transport.closed) {
+        const record = this.#pageSessions.get(resolvedTargetId)
+        if (record) {
+          this.#transport.forgetSession(record.sessionId)
+          this.#sessionToTarget.delete(record.sessionId)
+          this.#pageSessions.delete(resolvedTargetId)
+          try {
+            const reattached = await this.attachPage(resolvedTargetId, { url: record.url, title: record.title, openerId: record.openerId })
+            return await this.#transport.send(method, params, {
+              sessionId: reattached.sessionId,
+              timeoutMs,
+              signal,
+            })
+          } catch {
+            throw error
+          }
+        }
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Privileged host-only cookie injection (for one-time migration / authorized import).
+   * Never exposed to QuickJS scripts or external CDP callers.
+   */
+  async importCookiesInternal(cookies) {
+    if (!Array.isArray(cookies) || cookies.length === 0) return
+    await this.#transport.send('Storage.setCookies', { cookies }).catch(async () => {
+      const first = this.listPageRecords()[0]
+      if (!first) return
+      await this.#transport.send('Network.setCookies', { cookies }, { sessionId: first.sessionId })
+    })
+  }
+
+  /**
+   * Privileged host-only cookie export used strictly by standalone session shutdown
+   * to persist session-only login cookies to the Bot's local profile directory.
+   * Never exposed to agent tools, QuickJS scripts, or external CDP callers.
+   */
+  async exportCookiesForPersistenceInternal() {
+    const res = await this.#transport.send('Storage.getCookies', {}).catch(async () => {
+      const first = this.listPageRecords()[0]
+      if (!first) return null
+      return this.#transport.send('Network.getAllCookies', {}, { sessionId: first.sessionId }).catch(() => null)
+    })
+    return Array.isArray(res?.cookies) ? res.cookies : undefined
+  }
+
+  /**
+   * Lazily create (or reuse) an isolated V8 world for `(sessionId, frameId)` WITHOUT calling Runtime.enable.
+   */
+  async ensureIsolatedWorld(targetId, { sessionId, frameId } = {}) {
+    const record = this.#pageSessions.get(targetId) ?? await this.attachPage(targetId)
+    const effectiveSession = sessionId ?? record.sessionId
+    let effectiveFrameId = frameId
+    if (!effectiveFrameId) {
+      if (effectiveSession === record.sessionId) {
+        if (!record.mainFrameId) await this.refreshFrameTree(targetId)
+        effectiveFrameId = record.mainFrameId
+      } else {
+        const child = record.childSessions.get(effectiveSession)
+        effectiveFrameId = child?.frameId
+        if (!effectiveFrameId) {
+          const { frameTree } = await this.send('Page.getFrameTree', {}, { targetId, sessionId: effectiveSession })
+          effectiveFrameId = frameTree?.frame?.id
+          if (child && effectiveFrameId) {
+            child.frameId = effectiveFrameId
+            child.loaderId = frameTree.frame.loaderId ?? ''
+          }
+        }
+      }
+    }
+    if (!effectiveFrameId) {
+      throw new BrowserEngineError(BROWSER_ERROR_CODES.TARGET_CLOSED, 'Unable to resolve frameId for isolated world.', { retryability: 'transient' })
+    }
+    const loaderId = effectiveSession === record.sessionId
+      ? (record.frames.get(effectiveFrameId)?.loaderId ?? '')
+      : (record.childSessions.get(effectiveSession)?.loaderId ?? '')
+    const cacheKey = `${effectiveSession}:${effectiveFrameId}:${loaderId}`
+    const cached = this.#isolatedWorlds.get(cacheKey)
+    if (cached !== undefined) return { executionContextId: cached, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
+
+    const res = await this.send('Page.createIsolatedWorld', {
+      frameId: effectiveFrameId,
+      worldName: '__dsb_iso',
+      grantUniveralAccess: false,
+    }, { targetId, sessionId: effectiveSession })
+    const executionContextId = res?.executionContextId
+    if (!Number.isInteger(executionContextId)) {
+      throw new BrowserEngineError(BROWSER_ERROR_CODES.TARGET_CLOSED, 'Page.createIsolatedWorld did not return executionContextId.', { retryability: 'transient' })
+    }
+    this.#isolatedWorlds.set(cacheKey, executionContextId)
+    return { executionContextId, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
+  }
+
+  /**
+   * Evaluate a JS expression inside the frame's isolated world, self-healing once if the context rotated.
+   */
+  async evaluateInIsolatedWorld(targetId, expression, { sessionId, frameId, awaitPromise = true, timeoutMs } = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const world = await this.ensureIsolatedWorld(targetId, { sessionId, frameId })
+      try {
+        const res = await this.send('Runtime.evaluate', {
+          expression,
+          contextId: world.executionContextId,
+          returnByValue: true,
+          awaitPromise,
+        }, { targetId, sessionId: world.sessionId, timeoutMs })
+        if (res?.exceptionDetails) {
+          const text = res.exceptionDetails.exception?.description
+            || res.exceptionDetails.text
+            || 'Isolated world evaluation failed.'
+          throw new Error(redactSensitiveText(text))
+        }
+        return res?.result?.value
+      } catch (error) {
+        if (attempt === 0 && isMissingContextError(error)) {
+          this.#isolatedWorlds.delete(world.cacheKey)
+          continue
+        }
+        throw error
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Resolve a `backendNodeId` into the frame's isolated world and run `fn(el, ...args)`
+   * without touching the page's main world or invoking Runtime.enable.
+   */
+  async callFunctionOnNode(targetId, backendNodeId, functionDeclaration, args = [], { sessionId, frameId, awaitPromise = false, timeoutMs } = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const world = await this.ensureIsolatedWorld(targetId, { sessionId, frameId })
+      let objectId
+      try {
+        const resolved = await this.send('DOM.resolveNode', {
+          backendNodeId,
+          executionContextId: world.executionContextId,
+        }, { targetId, sessionId: world.sessionId, timeoutMs })
+        objectId = resolved?.object?.objectId
+        if (!objectId) {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.STALE_REF,
+            'Element could not be resolved in the live DOM. Take a new snapshot.',
+            { retryability: 'permanent' },
+          )
+        }
+        const callRes = await this.send('Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration,
+          arguments: args.map(value => ({ value })),
+          returnByValue: true,
+          awaitPromise,
+        }, { targetId, sessionId: world.sessionId, timeoutMs })
+        if (callRes?.exceptionDetails) {
+          const text = callRes.exceptionDetails.exception?.description
+            || callRes.exceptionDetails.text
+            || 'Element function call failed.'
+          throw new Error(redactSensitiveText(text))
+        }
+        return callRes?.result?.value
+      } catch (error) {
+        if (attempt === 0 && isMissingContextError(error)) {
+          this.#isolatedWorlds.delete(world.cacheKey)
+          continue
+        }
+        throw error
+      } finally {
+        if (objectId) {
+          void this.#transport.send('Runtime.releaseObject', { objectId }, { sessionId: world.sessionId }).catch(() => {})
+        }
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Handle an open JS dialog (`alert`/`confirm`/`prompt`/`beforeunload`).
+   */
+  async handleDialog(targetId, { accept = true, promptText } = {}) {
+    const dlg = this.#openDialogs.get(targetId)
+    if (!dlg) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+        'No JavaScript dialog is currently open on this tab.',
+        { retryability: 'permanent' },
+      )
+    }
+    await this.send('Page.handleJavaScriptDialog', {
+      accept: Boolean(accept),
+      ...(promptText !== undefined ? { promptText: String(promptText) } : {}),
+    }, { targetId, sessionId: dlg.sessionId })
+    this.#openDialogs.delete(targetId)
+    return dlg
+  }
+
+  async createTarget(url = 'about:blank') {
+    this.assertAgentControl()
+    if (!this.#allowExtensionTargets && isExtensionUrl(url)) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
+        'Opening chrome-extension:// targets is blocked by default.',
+        { retryability: 'permanent' },
+      )
+    }
+    const { targetId } = await this.send('Target.createTarget', { url })
+    return this.attachPage(targetId, { url, type: 'page' })
+  }
+
+  async closeTarget(targetId) {
+    this.assertAgentControl()
+    const record = this.#pageSessions.get(targetId)
+    await this.send('Target.closeTarget', { targetId }).catch(() => {})
+    if (record) this.#cleanupTarget(targetId)
+  }
+
+  async activateTarget(targetId, { focusWindow = false } = {}) {
+    this.assertAgentControl()
+    // Never steal OS window focus unless explicitly requested (e.g. user takeover).
+    if (focusWindow) {
+      await this.send('Target.activateTarget', { targetId }).catch(() => {})
+    }
+  }
+
+  #invalidateIsolatedWorldsFor(sessionId, frameId) {
+    const prefix = frameId ? `${sessionId}:${frameId}:` : `${sessionId}:`
+    for (const key of Array.from(this.#isolatedWorlds.keys())) {
+      if (key.startsWith(prefix)) this.#isolatedWorlds.delete(key)
+    }
+  }
+
+  #cleanupTarget(targetId) {
+    const record = this.#pageSessions.get(targetId)
+    if (!record) return
+    this.#pageSessions.delete(targetId)
+    this.#openDialogs.delete(targetId)
+    this.#sessionToTarget.delete(record.sessionId)
+    this.#invalidateIsolatedWorldsFor(record.sessionId)
+    this.#transport.forgetSession(record.sessionId)
+    for (const childId of record.childSessions.keys()) {
+      this.#sessionToTarget.delete(childId)
+      this.#invalidateIsolatedWorldsFor(childId)
+      this.#transport.forgetSession(childId)
+    }
+  }
+
+  #onTransportEvent(evt) {
+    const { method, params, sessionId } = evt
+    if (method === 'Target.attachedToTarget') {
+      void this.#handleAttachedToTarget(params, sessionId)
+      return
+    }
+    if (method === 'Target.detachedFromTarget') {
+      const detachedSessionId = params?.sessionId
+      if (detachedSessionId) {
+        const ownerTargetId = this.#sessionToTarget.get(detachedSessionId)
+        this.#sessionToTarget.delete(detachedSessionId)
+        this.#invalidateIsolatedWorldsFor(detachedSessionId)
+        this.#transport.forgetSession(detachedSessionId)
+        if (ownerTargetId) {
+          const record = this.#pageSessions.get(ownerTargetId)
+          if (record?.childSessions.has(detachedSessionId)) {
+            record.childSessions.delete(detachedSessionId)
+          }
+        }
+      }
+      return
+    }
+    if (method === 'Target.targetCreated') {
+      const info = params?.targetInfo
+      if (info?.type === 'page') {
+        if (!this.#allowExtensionTargets && isExtensionUrl(info.url)) return
+        this.emit('targetCreated', info)
+      }
+      return
+    }
+    if (method === 'Target.targetInfoChanged') {
+      const info = params?.targetInfo
+      if (info?.targetId) {
+        const record = this.#pageSessions.get(info.targetId)
+        if (record) {
+          if (typeof info.url === 'string' && (!record.isErrorPage || info.url.startsWith('chrome-error://'))) {
+            record.url = info.url
+          }
+          if (typeof info.title === 'string') record.title = info.title
+        }
+        this.emit('targetInfoChanged', info)
+      }
+      return
+    }
+    if (method === 'Target.targetDestroyed') {
+      const targetId = params?.targetId
+      if (targetId) {
+        this.#cleanupTarget(targetId)
+        this.emit('targetDestroyed', { targetId })
+      }
+      return
+    }
+    if (method === 'Inspector.targetCrashed') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId) this.emit('targetCrashed', { targetId, sessionId })
+      return
+    }
+    if (method === 'Page.frameAttached') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId && params?.frameId) {
+        const record = this.#pageSessions.get(targetId)
+        if (record && !record.frames.has(params.frameId)) {
+          record.frames.set(params.frameId, {
+            frameId: params.frameId,
+            parentId: params.parentFrameId ?? null,
+            loaderId: '',
+            url: '',
+            name: '',
+            sessionId,
+            provenance: params.parentFrameId ? 'same-origin' : 'main',
+          })
+        }
+        this.emit('frameAttached', { targetId, sessionId, frameId: params.frameId, parentFrameId: params.parentFrameId ?? null })
+      }
+      return
+    }
+    if (method === 'Page.frameNavigated') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      const frame = params?.frame
+      if (targetId && frame) {
+        const record = this.#pageSessions.get(targetId)
+        if (record) {
+          const isMain = !frame.parentId && sessionId === record.sessionId
+          if (isMain) {
+            record.mainFrameId = frame.id
+            if (typeof frame.url === 'string') {
+              record.url = frame.url
+              record.isErrorPage = frame.url.startsWith('chrome-error://')
+            }
+          }
+          if (sessionId === record.sessionId) {
+            record.frames.set(frame.id, {
+              frameId: frame.id,
+              parentId: frame.parentId ?? null,
+              loaderId: frame.loaderId ?? '',
+              url: frame.url ?? '',
+              name: frame.name ?? '',
+              sessionId,
+              provenance: isMain ? 'main' : 'same-origin',
+            })
+          } else {
+            const child = record.childSessions.get(sessionId)
+            if (child) {
+              child.frameId = frame.id
+              child.loaderId = frame.loaderId ?? ''
+              child.url = frame.url ?? child.url
+            }
+          }
+          this.#invalidateIsolatedWorldsFor(sessionId, frame.id)
+          this.emit('frameNavigated', { targetId, sessionId, frame, isMain })
+        }
+      }
+      return
+    }
+    if (method === 'Page.navigatedWithinDocument') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId && typeof params?.url === 'string') {
+        const record = this.#pageSessions.get(targetId)
+        if (record && params.frameId === record.mainFrameId) {
+          record.url = params.url
+          record.isErrorPage = params.url.startsWith('chrome-error://')
+        }
+      }
+      return
+    }
+    if (method === 'DOM.documentUpdated') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId) {
+        this.#invalidateIsolatedWorldsFor(sessionId)
+        this.emit('documentUpdated', { targetId, sessionId })
+      }
+      return
+    }
+    if (method === 'Page.javascriptDialogOpening') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId) {
+        const dlg = {
+          type: params?.type || 'alert',
+          message: String(params?.message ?? ''),
+          url: String(params?.url ?? ''),
+          defaultPrompt: String(params?.defaultPrompt ?? ''),
+          hasBrowserHandler: Boolean(params?.hasBrowserHandler),
+          sessionId,
+          openedAt: Date.now(),
+        }
+        this.#openDialogs.set(targetId, dlg)
+        this.emit('dialogOpening', { targetId, dialog: dlg })
+      }
+      return
+    }
+    if (method === 'Page.javascriptDialogClosed') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      if (targetId) {
+        this.#openDialogs.delete(targetId)
+        this.emit('dialogClosed', { targetId, result: Boolean(params?.result), userInput: params?.userInput ?? '' })
+      }
+      return
+    }
+    if (method === 'Browser.downloadWillBegin' || method === 'Browser.downloadProgress') {
+      this.emit(method, params, sessionId)
+      return
+    }
+    if (method === 'Network.requestWillBeSent'
+      || method === 'Network.responseReceived'
+      || method === 'Network.loadingFinished'
+      || method === 'Network.loadingFailed'
+      || method === 'Network.webSocketCreated'
+      || method === 'Fetch.requestPaused'
+      || method === 'Page.loadEventFired'
+      || method === 'Page.domContentEventFired') {
+      const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
+      this.emit(method, { ...params, targetId, sessionId })
+    }
+  }
+
+  async #handleAttachedToTarget(params, parentSessionId) {
+    const childSessionId = params?.sessionId
+    const info = params?.targetInfo
+    const waiting = Boolean(params?.waitingForDebugger)
+    if (!childSessionId || !info) return
+
+    const resumeAndDetach = async () => {
+      if (waiting) {
+        await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {})
+      }
+      await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+        sessionId: parentSessionId ?? undefined,
+        timeoutMs: SESSION_SETUP_WAIT_MS,
+      }).catch(() => {})
+    }
+
+    // Isolate browser extension targets by default.
+    if (!this.#allowExtensionTargets && isExtensionUrl(info.url)) {
+      await resumeAndDetach()
+      return
+    }
+
+    // Immediately resume and detach non-iframe workers so background threads never deadlock.
+    if (info.type !== 'iframe') {
+      if (info.type === 'page') {
+        if (!this.#pageSessions.has(info.targetId)) {
+          const record = {
+            targetId: info.targetId,
+            sessionId: childSessionId,
+            url: info.url || '',
+            isErrorPage: String(info.url ?? '').startsWith('chrome-error://'),
+            title: info.title || '',
+            openerId: info.openerId ?? null,
+            mainFrameId: null,
+            frames: new Map(),
+            childSessions: new Map(),
+          }
+          this.#pageSessions.set(info.targetId, record)
+          this.#sessionToTarget.set(childSessionId, info.targetId)
+
+          // Notify CdpContext synchronously BEFORE resuming the paused popup so write-safety
+          // listeners (request/requestfailed/download) are wired before the first byte leaves.
+          this.emit('pageAttached', { info, record })
+
+          // IMPORTANT: Pipeline all domain enables + navigation guard + Runtime.runIfWaitingForDebugger
+          // in the same synchronous tick (never await renderer-side Page.enable/DOM.enable before
+          // Runtime.runIfWaitingForDebugger, or Chromium's DevToolsThrottle deadlocks waiting for resume!).
+          const setupPromise = (async () => {
+            const cmds = [
+              this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+              this.#transport.send('DOM.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+              this.#transport.send('Network.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+              this.#transport.send('Target.setAutoAttach', {
+                autoAttach: true,
+                waitForDebuggerOnStart: true,
+                flatten: true,
+                filter: [{}],
+              }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+            ]
+            if (typeof this.#onNavigationGuard === 'function') {
+              cmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => {}))
+            }
+            if (waiting) {
+              cmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
+            }
+            await Promise.all(cmds)
+            return record
+          })()
+          this.#attachingPages.set(info.targetId, setupPromise)
+          try {
+            await setupPromise
+          } finally {
+            if (this.#attachingPages.get(info.targetId) === setupPromise) {
+              this.#attachingPages.delete(info.targetId)
+            }
+          }
+          return
+        }
+        if (waiting) {
+          await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {})
+        }
+        return
+      }
+      await resumeAndDetach()
+      return
+    }
+
+    // Register OOPIF iframe child session under its owning root page target.
+    const ownerTargetId = parentSessionId ? this.#sessionToTarget.get(parentSessionId) : null
+    const record = ownerTargetId ? this.#pageSessions.get(ownerTargetId) : null
+    if (!record) {
+      await resumeAndDetach()
+      return
+    }
+
+    const childInfo = {
+      sessionId: childSessionId,
+      targetId: info.targetId,
+      frameId: info.targetId, // In Chromium OOPIFs, iframe targetId equals its frameId
+      url: info.url || '',
+      title: info.title || '',
+      loaderId: '',
+      parentSessionId,
+      provenance: 'oopif',
+    }
+    record.childSessions.set(childSessionId, childInfo)
+    this.#sessionToTarget.set(childSessionId, ownerTargetId)
+
+    // Pipeline setup commands + Runtime.runIfWaitingForDebugger together so paused OOPIFs never deadlock.
+    const oopifCmds = [
+      this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+      this.#transport.send('DOM.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+      this.#transport.send('Network.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+      this.#transport.send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{}],
+      }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+    ]
+    if (typeof this.#onNavigationGuard === 'function') {
+      oopifCmds.push(this.#onNavigationGuard(record, childSessionId).catch(() => {}))
+    }
+    if (waiting) {
+      oopifCmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
+    }
+    await Promise.all(oopifCmds)
+    const tree = await this.#transport.send('Page.getFrameTree', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => null)
+    if (tree?.frame?.id) {
+      childInfo.frameId = tree.frame.id
+      childInfo.loaderId = tree.frame.loaderId ?? ''
+    }
+    this.emit('oopifAttached', { targetId: ownerTargetId, child: childInfo })
+  }
+}

@@ -12,7 +12,8 @@ const KILL_GRACE_MS = 2_000
 const POST_EXIT_DRAIN_MS = 200
 const STDERR_TAIL_MAX = 8 * 1024
 const MAX_RETAINED_GATES = 64
-const REASONS = new Set(['login', 'payment', 'captcha', 'other'])
+import { PERMISSION_REASON_KEYS } from './cdp/errors.js'
+const REASONS = new Set(['login', 'payment', 'captcha', 'other', ...Object.values(PERMISSION_REASON_KEYS)])
 
 function redactDiagnosticText(text) {
   let out = String(text ?? '')
@@ -120,6 +121,9 @@ export async function openIsolatedBotBrowser({
   headless = true,
   playwrightUrl,
   executablePath,
+  preferSystemBrowser = false,
+  allowCookieReads = false,
+  allowExtensionTargets = false,
   actionTimeout,
   downloadGraceMs,
   connect,
@@ -483,6 +487,9 @@ export async function openIsolatedBotBrowser({
           headless,
           playwrightUrl,
           executablePath,
+          preferSystemBrowser,
+          allowCookieReads,
+          allowExtensionTargets,
           actionTimeout,
           downloadGraceMs,
           hasConnect,
@@ -632,6 +639,8 @@ export async function openIsolatedBotBrowser({
     tabs: () => rpc('tabs'),
     selectTab: index => rpc('selectTab', [index]),
     closeTab: index => rpc('closeTab', [index]),
+    newTab: url => rpc('newTab', [url]),
+    selectPage: labelOrIndex => rpc('selectPage', [labelOrIndex]),
     snapshotText: options => rpc('snapshotText', [options]),
     snapshotData: options => rpc('snapshotData', [options]),
     hover: ref => rpc('hover', [ref]),
@@ -639,6 +648,7 @@ export async function openIsolatedBotBrowser({
     clickWithOptions: (ref, options) => rpc('clickWithOptions', [ref, options]),
     type: (ref, text, submit = false) => rpc('type', [ref, text, submit]),
     fill: (ref, text) => rpc('fill', [ref, text]),
+    blindFill: (ref, text) => rpc('blindFill', [ref, text]),
     select: (ref, values) => rpc('select', [ref, values]),
     press: key => rpc('press', [key]),
     upload: (ref, paths) => rpc('upload', [ref, paths]),
@@ -646,6 +656,9 @@ export async function openIsolatedBotBrowser({
     back: () => rpc('back'),
     shot: () => rpc('shot'),
     frame: () => rpc('frame', [], { syncHold: false }),
+    dialog: (action, promptText) => rpc('dialog', [action, promptText]),
+    waitFor: (targetOrText, options) => rpc('waitFor', [targetOrText, options]),
+    finish: options => rpc('finish', [options]),
     handoff: (reason, note, origin) => performHandoff(reason, note, origin),
     resume: origin => performResume(origin),
     runScript: (source, origin, signal, options) => rpc('runScript', options === undefined ? [source, origin] : [source, origin, undefined, options], { signal }),

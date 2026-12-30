@@ -110,6 +110,7 @@
     "koffi": "3.1.1",
     "mafs": "0.21.0",
     "maplibre-gl": "6.18.0",
+    "playwright-core": "1.64.1",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -124,7 +125,6 @@
     "jsonrepair": "3.15.0",
     "mailparser": "3.12.4",
     "nodemailer": "10.2.1",
-    "playwright-core": "1.64.1",
     "pngjs": "7.0.0",
     "quickjs-emscripten-core": "0.32.0",
     "saxes": "6.0.0",

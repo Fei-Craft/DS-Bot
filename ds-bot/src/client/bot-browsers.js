@@ -7,7 +7,9 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
+import { ELEMENT_PICKER_CANCEL_SCRIPT } from './browser-picker-cancel.js'
 import { setEntry, sharedMap } from './shared-map.js'
+import { createSource as createObservable } from './sources.js'
 import { STORAGE } from './storage.js'
 
 let readPageScriptPromise
@@ -60,7 +62,10 @@ const sanitizeErrorSource = (rawSource) => {
 const normalizeViewChange = (change) => {
   if (!change || typeof change !== 'object') return change
   const next = { ...change }
-  if ('url' in next) next.url = normalizeGuestUrl(next.url)
+  if ('url' in next) {
+    const blankContent = next.blankHasContent === true && (next.url === 'about:blank' || String(next.url ?? '').startsWith('about:blank#'))
+    next.url = blankContent ? 'about:blank' : normalizeGuestUrl(next.url)
+  }
   if (typeof next.previewZoom === 'number' && Number.isFinite(next.previewZoom)) {
     next.previewZoom = next.previewZoom <= 10 ? Math.round(next.previewZoom * 100) : Math.round(next.previewZoom)
   }
@@ -144,60 +149,140 @@ export function browserAddress(input) {
 /**
  * @param {{ bridge: any, createSource: (initial:any) => any, storage?: Storage, document?: Document }} options
  */
+const EMPTY_CONTROLLING = {}
+const normalizeRecord = value => (value && typeof value === 'object' ? value : EMPTY_CONTROLLING)
+/** Window-level Bot browser control map (`{ [botId]: true }`), fed by `browser-wait`. */
+export const sharedControlling = createObservable(EMPTY_CONTROLLING)
+let sharedOwner = null
+
+/** Set the window-level control map; React views subscribe to `sharedControlling`. */
+export function setControlling(value) {
+  sharedControlling.set(normalizeRecord(value))
+}
+
+export function getControllingSnapshot() {
+  return sharedControlling.getSnapshot()
+}
+
 export function createBotBrowsers({ bridge, createSource, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   /** @type {Map<string, any>} tabId -> guest entry */
   const views = new Map()
   /** @type {Map<string, string>} tabId -> owning Bot id */
   const owner = new Map()
+  const MAX_CLOSED_IDS = 512
+  const closedIds = new Set()
+  const rememberClosed = (tabId) => {
+    closedIds.delete(tabId)
+    closedIds.add(tabId)
+    if (closedIds.size > MAX_CLOSED_IDS) {
+      const oldest = closedIds.values().next().value
+      if (oldest !== undefined) closedIds.delete(oldest)
+    }
+  }
   const previewing = new Set()
-  // Per Bot: { ids: [tabId...], active: tabId | null }.
   const tabs = createSource({})
-  // Per tab: { url, title, favicon, loading, canGoBack, canGoForward, error, live, readAt?, excerpt }
   const pages = createSource({})
   const holds = createSource({})
-  // Per Bot, what survives a reload: { tabs: [{id,url,title}], active }. Another window
-  // saves its own Bots' tabs into the same object.
+  const controlling = createSource({})
   const store = sharedMap(STORE_KEY, storage)
   let saved = store.read()
-  // Bots this window has seen on the team: one deleted later is forgotten even if it never had a tab.
   const seen = new Set()
   let layer
   let shown = null
-  // The last panel rectangle sizes every guest, shown or not; `visible` says whether the
-  // shown tab's guest is on screen.
   let rect = null
   let visible = false
   let resizeLater = 0
   let disposed = false
   let serial = 0
+  const MAX_LOCAL_ACTIVE_CLOSED = 128
+  const localActiveClosed = new Map()
+  const rememberLocalActiveClosed = (tabId, record) => {
+    localActiveClosed.delete(tabId)
+    localActiveClosed.set(tabId, record)
+    if (localActiveClosed.size > MAX_LOCAL_ACTIVE_CLOSED) {
+      const oldest = localActiveClosed.keys().next().value
+      if (oldest !== undefined) localActiveClosed.delete(oldest)
+    }
+  }
+  const instanceToken = {}
+  const sentLocks = new Map()
+  const lockSeq = new Map()
+  const sendLock = (botId, locked, force = false) => {
+    if (!botId || (!force && sentLocks.get(botId) === locked)) return
+    const seq = (lockSeq.get(botId) ?? 0) + 1
+    lockSeq.set(botId, seq)
+    sentLocks.set(botId, locked)
+    const failed = () => { if (lockSeq.get(botId) === seq) sentLocks.delete(botId) }
+    const settled = (result) => { if (result === false) failed() }
+    try {
+      const pending = bridge.setLocked?.(botId, locked)
+      if (pending && typeof pending.then === 'function') pending.then(settled, failed)
+      else settled(pending)
+    } catch { failed() }
+  }
+  const lockFor = botId => Boolean(controlling.getSnapshot()[botId] && !holds.getSnapshot()[botId]?.by)
+  const syncLocks = () => {
+    if (disposed) return
+    const holdMap = holds.getSnapshot()
+    const ctrlMap = controlling.getSnapshot()
+    for (const botId of new Set([...Object.keys(ctrlMap), ...Object.keys(holdMap), ...sentLocks.keys()])) {
+      sendLock(botId, Boolean(ctrlMap[botId] && !holdMap[botId]?.by))
+    }
+  }
+  const releaseLocks = () => {
+    for (const botId of new Set([...sentLocks.keys(), ...Object.keys(controlling.getSnapshot())])) sendLock(botId, false, true)
+  }
+  const offHoldLocks = holds.subscribe(syncLocks)
+  const offControllingLocks = controlling.subscribe(syncLocks)
+  globalThis.window?.addEventListener?.('pagehide', releaseLocks)
+  const publishControlling = (next) => {
+    if (disposed) return
+    const map = normalizeRecord(next)
+    controlling.set(map)
+    sharedOwner = instanceToken
+    if (sharedControlling.getSnapshot() !== map) sharedControlling.set(map)
+  }
+  const usesAppViews = guestFactory === undefined && Boolean(bridge.views)
   const makeGuest = guestFactory ?? (bridge.views
     ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge, botId, tabId), appView: true })
     : ({ document }) => ({ element: document.createElement('webview'), appView: false }))
   const appViewEvents = bridge.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {}
-    if (!botId || !tabId) return
+    if (typeof botId !== 'string' || botId === '' || typeof tabId !== 'string' || tabId === '') return
     if (change.type === 'closed') {
+      rememberClosed(tabId)
       const entry = views.get(tabId)
       entry?.stop()
       views.delete(tabId)
       owner.delete(tabId)
       const hadLiveStrip = tabs.getSnapshot()[botId] !== undefined
+      const localClosed = localActiveClosed.get(tabId)
+      localActiveClosed.delete(tabId)
       tabs.set(snapshot => {
         const current = snapshot[botId]
         if (!current) return snapshot
+        const at = current.ids.indexOf(tabId)
         const ids = current.ids.filter(id => id !== tabId)
         if (ids.length === 0) { const next = { ...snapshot }; delete next[botId]; return next }
-        return { ...snapshot, [botId]: { ids, active: current.active === tabId ? ids.at(-1) : current.active } }
+        const openerTarget = typeof change.openerId === 'string' && ids.includes(change.openerId) ? change.openerId : null
+        let active
+        if (current.active === tabId) {
+          const remoteActive = !closing.has(tabId) && typeof change.activeTabId === 'string' && ids.includes(change.activeTabId)
+            ? change.activeTabId
+            : null
+          const adjacent = at >= 0 ? (ids[Math.min(at, ids.length - 1)] ?? ids.at(-1)) : ids.at(-1)
+          active = openerTarget ?? remoteActive ?? adjacent
+        } else if (localClosed && localClosed.botId === botId && current.active === localClosed.fallbackActive && openerTarget !== null) {
+          active = openerTarget
+        } else {
+          active = current.active
+        }
+        return { ...snapshot, [botId]: { ids, active } }
       })
       pages.set(snapshot => { const { [tabId]: _, ...rest } = snapshot; return rest })
       if (hadLiveStrip) {
         persist(botId)
       } else if (saved[botId]?.tabs?.some(item => item.id === tabId)) {
-        // The strip was never restored into this window (a close arriving during the
-        // lazy chunk's cold load, replayed before any ensureTabs): writing the empty
-        // live state here would erase every saved tab of the Bot, and doing nothing
-        // would resurrect the closed tab on the next restore. Remove exactly this tab
-        // from the persisted strip instead.
         const strip = saved[botId]
         const at = strip.tabs.findIndex(item => item.id === tabId)
         const rest = strip.tabs.filter(item => item.id !== tabId)
@@ -209,6 +294,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       }
       return
     }
+    if (closedIds.has(tabId)) return
     if (!owner.has(tabId)) owner.set(tabId, botId)
     if (change.type === 'created') {
       ensureTabs(botId)
@@ -217,9 +303,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         if (own.ids.includes(tabId)) return snapshot
         return { ...snapshot, [botId]: { ids: [...own.ids, tabId], active: tabId } }
       })
-      publish(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? '', live: true })
+      const blankContent = change.blankHasContent === true && (change.url === 'about:blank' || String(change.url ?? '').startsWith('about:blank#'))
+      publish(tabId, { url: blankContent ? 'about:blank' : normalizeGuestUrl(change.url), title: change.title ?? '', live: true, blankHasContent: blankContent })
       persist(botId)
-      void open(tabId)
+      void open(tabId, { adopt: true })
     }
     const cleanChange = normalizeViewChange(change)
     const entry = views.get(tabId)
@@ -227,6 +314,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       const wasLoading = entry.element.isLoading()
       const prevUrl = entry.element.getURL()
       entry.botAttached = cleanChange.botAttached === true
+      entry.blankHasContent = cleanChange.blankHasContent === true
       entry.ready = cleanChange.live !== false && cleanChange.loading !== true
       entry.element.update(cleanChange, { silent: true })
       if (entry.ready) {
@@ -338,30 +426,66 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     const { element } = entry
     if (!entry.ready) return
     const rawUrl = element.getURL()
-    if (rawUrl === 'about:blank' || rawUrl.startsWith('about:blank#')) return
-    const url = normalizeGuestUrl(rawUrl)
-    if (entry.fresh) {
-      // The lease-bearing bootstrap document is not a history entry.
+    const blankContent = extra?.blankHasContent === true || (entry.blankHasContent === true && extra?.blankHasContent !== false)
+    const isBlank = rawUrl === 'about:blank' || rawUrl.startsWith('about:blank#')
+    if (isBlank && !blankContent) {
+      if (pages.getSnapshot()[entry.tabId]?.blankHasContent === true) {
+        const safeExtra = extra && 'url' in extra ? { ...extra, url: '' } : extra
+        publish(entry.tabId, {
+          ...safeExtra,
+          url: '',
+          title: element.getTitle(),
+          loading: element.isLoading(),
+          canGoBack: element.canGoBack(),
+          canGoForward: element.canGoForward(),
+          live: extra?.live ?? true,
+          blankHasContent: false,
+        })
+        persist(entry.botId)
+      }
+      return
+    }
+    const url = isBlank ? 'about:blank' : normalizeGuestUrl(rawUrl)
+    if (entry.fresh && !isBlank) {
       element.clearHistory()
       entry.fresh = false
     }
     const title = element.getTitle()
-    const safeExtra = extra && 'url' in extra ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra
-    publish(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true })
+    const safeExtra = extra && 'url' in extra && !isBlank ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra
+    publish(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true, blankHasContent: isBlank && blankContent })
     persist(entry.botId)
   }
 
-  async function create(tabId) {
+  async function create(tabId, { adopt = false } = {}) {
     const botId = owner.get(tabId)
+    if (disposed || typeof tabId !== 'string' || tabId === '' || typeof botId !== 'string' || botId === '') return undefined
     const guest = await makeGuest({ bridge, document: doc, botId, tabId })
     const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || undefined
+    if (disposed || owner.get(tabId) !== botId) return undefined
     const reservation = guest.appView ? undefined : await bridge.acquire(`bot:${botId}`)
-    if (disposed) {
+    if (disposed || owner.get(tabId) !== botId) {
       if (reservation) await bridge.release(reservation.lease).catch(() => {})
-      else await bridge.views.close(botId, tabId).catch(() => {})
+      else if (!adopt && !disposed) await bridge.views.close(botId, tabId).catch(() => {})
       return undefined
     }
-    if (guest.appView) await bridge.views.create(botId, tabId, pending ?? '')
+    if (guest.appView) {
+      if (owner.get(tabId) !== botId) return undefined
+      const result = await bridge.views.create(botId, tabId, pending ?? '', adopt ? { adopt: true } : undefined)
+      if (adopt && result === null) {
+        rememberClosed(tabId)
+        return undefined
+      }
+      if (disposed || botId === undefined || owner.get(tabId) !== botId) {
+        // Never close an adopted main-owned popup when this renderer disposes (reload/close):
+        // hide via place() instead; only close when !adopt && !disposed.
+        if (disposed && result !== null) {
+          await bridge.views.place(tabId, null, false).catch(() => {})
+        } else if (!adopt && !disposed) {
+          await bridge.views.close(botId, tabId).catch(() => {})
+        }
+        return undefined
+      }
+    }
     const element = guest.element
     // The shell forwards app shortcuts from a focused webview that carries these
     // attributes, as it does for its own Sidebar browser.
@@ -437,10 +561,13 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
     publish(tabId, { live: true, loading: Boolean(entry.pending) })
     if (guest.appView) {
-      const state = (await bridge.views.sync(botId)).find(view => view.tabId === tabId)
+      const synced = await bridge.views.sync(botId)
+      if (disposed || botId === undefined || owner.get(tabId) !== botId || views.get(tabId) !== entry) return undefined
+      const state = synced.find(view => view.tabId === tabId)
       if (state) {
         const cleanState = normalizeViewChange(state)
         entry.botAttached = cleanState.botAttached === true
+        entry.blankHasContent = cleanState.blankHasContent === true
         if (cleanState.live === false) {
           entry.ready = false
           element.update(cleanState, { silent: true })
@@ -462,16 +589,15 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
 
   // One acquisition at a time per tab.
   const opening = new Map()
-  function open(tabId) {
+  function open(tabId, { adopt = false } = {}) {
     const entry = views.get(tabId)
     if (entry) return Promise.resolve(entry)
     let job = opening.get(tabId)
     if (job === undefined) {
-      // A refused lease (the Desktop's browser service is not up yet, or the
-      // acquire failed) leaves the tab with an error it can retry from; the
-      // job resolves undefined instead of rejecting, so no caller drops one.
-      job = create(tabId)
+      const botId = owner.get(tabId)
+      job = create(tabId, { adopt })
         .catch((error) => {
+          if (disposed || botId === undefined || owner.get(tabId) !== botId) return undefined
           console.warn('[ds-bot] browser acquire', error)
           publish(tabId, { loading: false, error: String(error?.message ?? error) })
           return undefined
@@ -517,37 +643,66 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return tabId
   }
 
-  async function closeTab(botId, tabId) {
-    const state = tabs.getSnapshot()[botId]
-    if (state === undefined || !state.ids.includes(tabId)) return
-    await opening.get(tabId)?.catch(() => {})
-    if (shown === tabId) await show(null)
-    if (views.get(tabId)?.appView) {
+  async function closeNativeView(botId, tabId) {
+    try {
       await bridge.views.close(botId, tabId)
-      views.get(tabId)?.stop()
-      views.delete(tabId)
-    } else await release(tabId)
-    // The waits above can overlap a new tab or an active-tab switch; drop the
-    // target from the latest state, not the snapshot taken before them.
-    tabs.set((snapshot) => {
-      const current = snapshot[botId]
-      if (current === undefined || !current.ids.includes(tabId)) return snapshot
-      const at = current.ids.indexOf(tabId)
-      const ids = current.ids.filter(id => id !== tabId)
-      // The tab after the closed one takes over; closing the last picks the new last.
-      const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
-      const next = { ...snapshot }
-      if (ids.length === 0) delete next[botId]
-      else next[botId] = { ids, active }
-      return next
-    })
-    owner.delete(tabId)
-    pages.set((snapshot) => {
-      if (snapshot[tabId] === undefined) return snapshot
-      const { [tabId]: _, ...rest } = snapshot
-      return rest
-    })
-    persist(botId)
+      return 'closed'
+    } catch {
+      try {
+        const synced = await bridge.views.sync(botId)
+        return Array.isArray(synced) && !synced.some(view => view?.tabId === tabId) ? 'missing' : false
+      } catch {
+        return false
+      }
+    }
+  }
+
+  const closing = new Map()
+  function closeTab(botId, tabId) {
+    const state = tabs.getSnapshot()[botId]
+    if (state === undefined || !state.ids.includes(tabId)) return Promise.resolve()
+    if (closing.has(tabId)) return closing.get(tabId)
+    const job = (async () => {
+      await opening.get(tabId)?.catch(() => {})
+      const wasShown = shown === tabId
+      if (wasShown) await show(null)
+      const hadNativeView = views.get(tabId)?.appView === true
+      let expectMainClosed = hadNativeView
+      if (hadNativeView || (!views.has(tabId) && usesAppViews)) {
+        const closeResult = await closeNativeView(botId, tabId)
+        if (!closeResult) {
+          if (wasShown && owner.get(tabId) === botId) await show(tabId, rect)
+          return false
+        }
+        expectMainClosed = hadNativeView || closeResult === 'closed'
+        views.get(tabId)?.stop()
+        views.delete(tabId)
+      } else await release(tabId)
+      tabs.set((snapshot) => {
+        const current = snapshot[botId]
+        if (current === undefined || !current.ids.includes(tabId)) return snapshot
+        const at = current.ids.indexOf(tabId)
+        const ids = current.ids.filter(id => id !== tabId)
+        const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
+        if (expectMainClosed && current.active === tabId && active !== null && !closedIds.has(tabId)) {
+          rememberLocalActiveClosed(tabId, { botId, fallbackActive: active })
+        }
+        const next = { ...snapshot }
+        if (ids.length === 0) delete next[botId]
+        else next[botId] = { ids, active }
+        return next
+      })
+      owner.delete(tabId)
+      pages.set((snapshot) => {
+        if (snapshot[tabId] === undefined) return snapshot
+        const { [tabId]: _, ...rest } = snapshot
+        return rest
+      })
+      persist(botId)
+      return true
+    })().finally(() => closing.delete(tabId))
+    closing.set(tabId, job)
+    return job
   }
 
   function activate(botId, tabId) {
@@ -602,7 +757,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
   }
 
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, { fromUser = false } = {}) {
+    const navBotId = typeof tabId === 'string' ? owner.get(tabId) : undefined
+    if (typeof tabId !== 'string' || tabId === '' || typeof navBotId !== 'string' || navBotId === '') return false
+    if (fromUser && lockFor(navBotId)) return false
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -656,14 +814,19 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return true
   }
 
-  /** A deleted Bot: close its tabs and drop its saved strip. */
   async function forget(botId) {
     ensureTabs(botId)
-    for (const tabId of tabs.getSnapshot()[botId]?.ids ?? []) {
+    for (const [id, item] of localActiveClosed) if (item.botId === botId) localActiveClosed.delete(id)
+    const previous = tabs.getSnapshot()[botId]
+    const unclosed = []
+    for (const tabId of previous?.ids ?? []) {
       await opening.get(tabId)?.catch(() => {})
       if (shown === tabId) await show(null)
-      if (views.get(tabId)?.appView) {
-        await bridge.views.close(botId, tabId)
+      if (views.get(tabId)?.appView || (!views.has(tabId) && usesAppViews)) {
+        if (!(await closeNativeView(botId, tabId))) {
+          unclosed.push(tabId)
+          continue
+        }
         views.get(tabId)?.stop()
         views.delete(tabId)
       } else await release(tabId)
@@ -675,13 +838,22 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       })
     }
     tabs.set((snapshot) => {
-      if (snapshot[botId] === undefined) return snapshot
-      const { [botId]: _, ...rest } = snapshot
-      return rest
+      if (unclosed.length === 0) {
+        if (snapshot[botId] === undefined) return snapshot
+        const { [botId]: _, ...rest } = snapshot
+        return rest
+      }
+      return { ...snapshot, [botId]: { ids: unclosed, active: unclosed.includes(previous?.active) ? previous.active : unclosed[0] } }
     })
-    save(botId, undefined)
+    if (unclosed.length === 0) save(botId, undefined)
+    else persist(botId)
     seen.delete(botId)
-    // The desktop app keeps a Bot's logins on disk; they go with the Bot.
+    sendLock(botId, false)
+    if (controlling.getSnapshot()[botId]) {
+      const next = { ...controlling.getSnapshot() }
+      delete next[botId]
+      publishControlling(next)
+    }
     await bridge.forget?.(`bot:${botId}`)?.catch(error => console.warn('[ds-bot] browser forget', error))
   }
 
@@ -689,8 +861,46 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     tabs,
     pages,
     holds,
-    setHolds(value) { holds.set(value && typeof value === 'object' ? value : {}) },
-    /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
+    controlling,
+    setHolds(value, syncNative = true) {
+      if (disposed) return
+      const prev = holds.getSnapshot()
+      const next = normalizeRecord(value)
+      holds.set(next)
+      if (syncNative !== false && typeof bridge.views?.hold === 'function') {
+        for (const botId of Object.keys(prev)) {
+          if (prev[botId]?.by && !next[botId]?.by) {
+            void Promise.resolve(bridge.views.hold(botId, false))
+              .then(() => { if (!disposed) sendLock(botId, lockFor(botId)) })
+              .catch(() => {})
+          }
+        }
+      }
+    },
+    setControlling: publishControlling,
+    setLocked(botId, locked) { if (!disposed) sendLock(botId, Boolean(locked), true) },
+    reconcileLocks(botId) {
+      if (disposed) return
+      if (botId) sendLock(botId, lockFor(botId))
+      else syncLocks()
+    },
+    unlockBot(botId) {
+      if (disposed) return
+      sendLock(botId, false, true)
+      const current = holds.getSnapshot()
+      if (current[botId]?.by !== 'user') holds.set({ ...current, [botId]: { by: 'user' } })
+    },
+    clearControlling(botId) {
+      if (disposed) return
+      sendLock(botId, false, true)
+      const current = controlling.getSnapshot()
+      if (current[botId]) {
+        const { [botId]: _drop, ...rest } = current
+        publishControlling(rest)
+      }
+    },
+    releaseLocks,
+    botIdOfTab: tabId => owner.get(tabId),
     ensureTabs,
     openTab,
     closeTab,
@@ -699,6 +909,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     show,
     navigate,
     command(tabId, name) {
+      if (lockFor(owner.get(tabId))) return
       const entry = views.get(tabId)
       if (!entry?.ready) return
       if (name === 'back' && entry.element.canGoBack()) entry.element.goBack()
@@ -707,15 +918,18 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       else if (name === 'stop') entry.element.stop()
     },
     focus(tabId) { views.get(tabId)?.element.focus() },
-    /** Execute a script in a specific live tab (used by the in-page element picker). */
     async execute(tabId, script, { allowWhileLoading = false } = {}) {
+      if (lockFor(owner.get(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) return null
       const entry = views.get(tabId)
       if (!entry || (!entry.ready && !allowWhileLoading)) return null
       return await entry.element.executeJavaScript(String(script))
     },
-    /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
     async setPreview(tabId, options = {}) {
       if (!tabId || !options || typeof options !== 'object') return false
+      if (lockFor(owner.get(tabId))) {
+        const keys = Object.keys(options)
+        if (!(keys.length === 1 && keys[0] === 'picking' && options.picking === false)) return false
+      }
       const patch = {}
       if (options.clearErrors === true) patch.consoleErrors = []
       if (typeof options.viewport === 'string') patch.previewViewport = options.viewport
@@ -746,6 +960,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       return true
     },
     clearConsoleErrors(tabId) {
+      if (lockFor(owner.get(tabId))) return
       publish(tabId, { consoleErrors: [] })
       const entry = views.get(tabId)
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {})
@@ -794,12 +1009,22 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     },
     dispose() {
       disposed = true
+      offHoldLocks()
+      offControllingLocks()
+      releaseLocks()
+      globalThis.window?.removeEventListener?.('pagehide', releaseLocks)
+      if (sharedOwner === instanceToken) {
+        sharedOwner = null
+        if (Object.keys(sharedControlling.getSnapshot()).length > 0) sharedControlling.set(EMPTY_CONTROLLING)
+      }
       clearTimeout(resizeLater)
       for (const entry of views.values()) {
         if (entry.appView) void bridge.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false)
         else void release(entry.tabId)
       }
       appViewEvents?.()
+      closedIds.clear()
+      localActiveClosed.clear()
       layer?.remove()
     },
   }
@@ -864,17 +1089,19 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
       }, POLL_TIMEOUT_MS)
       try {
         const response = await post('browser-wait', { clientId, open }, current.signal)
+        if (stopped) return
         browsers.setHolds?.(response?.holds)
+        browsers.setControlling?.(response?.controlling)
         failures = 0
         const requests = Array.isArray(response) ? response : response?.requests
         for (const request of Array.isArray(requests) ? requests : []) void answer(request)
         continue
       } catch (error) {
         if (stopped) return
-        // Page changes can re-poll at once. A lock refusal or a timed-out
-        // request should still back off even if the signal was aborted.
         if (current.signal.aborted && !expired && error?.code !== 'HTTP_503') continue
         failures += 1
+        browsers.setControlling?.({})
+        browsers.releaseLocks?.()
       } finally {
         clearTimeout(timeout)
       }
@@ -901,5 +1128,6 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
     offTabs()
     poll?.abort()
     stopBackoff?.()
+    browsers.releaseLocks?.()
   }
 }

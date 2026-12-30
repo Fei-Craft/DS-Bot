@@ -15,7 +15,7 @@ import { STORAGE } from './storage.js'
 export const DETAILS_KEY = 'details'
 
 const EMPTY_PAGE = { url: '', title: '', favicon: null }
-const isBlankUrl = url => !url || url === 'about:blank' || String(url).startsWith('about:blank#')
+export const isBlankUrl = url => !url || url === 'about:blank' || String(url).startsWith('about:blank#')
 export const visibleUrl = url => (isBlankUrl(url) ? '' : String(url))
 export const shortAddress = url => visibleUrl(url).replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const pageLabel = page => page.title || shortAddress(page.url) || t('New tab')

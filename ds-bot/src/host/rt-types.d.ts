@@ -200,6 +200,8 @@ export interface HostRuntime {
   browseOwnChat: any
   /** @owner src/host/browser.js */
   browserChannel: any
+  /** @owner src/host/browser-plugins.js */
+  browserDriverChanged: any
   /** @owner src/host/browser.js */
   browserEnabled: any
   /** @owner src/host/browser-plugins.js */

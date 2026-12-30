@@ -1158,6 +1158,7 @@ export function install(rt) {
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+    if (before.browserDriver !== state.prefs.browserDriver) await rt.browserDriverChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
@@ -1193,6 +1194,11 @@ export function install(rt) {
   modelRequests.defaultBotPreset = 0
 
   function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
+    if (body.browserDriver !== undefined) {
+      if (body.browserDriver === null || body.browserDriver === '' || body.browserDriver === 'desktop-pane') delete state.prefs.browserDriver
+      else if (body.browserDriver === 'system-browser') state.prefs.browserDriver = 'system-browser'
+      else throw invalid('Unknown browser driver')
+    }
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme

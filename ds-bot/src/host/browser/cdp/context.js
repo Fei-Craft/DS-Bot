@@ -1,0 +1,902 @@
+// Unified Native CDP Browser Context & Page abstraction combining:
+// CdpGateway + PageRefRegistry + SnapshotEngine + ElementResolver + ActionDispatcher + PageLedgerStore.
+// Exposes full native CDP capabilities AND native write-safety event streams
+// (Network request lifecycle, Browser downloads, Target popups, crashes, JS dialogs)
+// with zero playwright-core dependency.
+import { EventEmitter } from 'node:events'
+import { copyFile, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { replaceFile } from '../../files.js'
+import { BROWSER_ERROR_CODES, BrowserEngineError } from './errors.js'
+import { PageRefRegistry } from './ref-registry.js'
+import { SnapshotEngine } from './snapshot.js'
+import { ElementResolver } from './resolver.js'
+import { ActionDispatcher } from './actions.js'
+import { PageLedgerStore } from './ledger.js'
+
+const ACTIVE_WRITE_TARGET_FN = `function(fnSource, arg) {
+  const fn = eval('(' + fnSource + ')');
+  return fn(this, arg);
+}`
+
+function buildCdpRequestObject(entry, { frameFor }) {
+  const reqObj = {
+    requestId: entry.requestId,
+    method: () => entry.method,
+    url: () => entry.url,
+    resourceType: () => entry.resourceType,
+    isNavigationRequest: () => entry.isNavigation,
+    frame: () => frameFor(entry.frameId, entry.documentURL),
+    redirectedFrom: () => entry.redirectedFrom ?? null,
+    redirectedTo: () => entry.redirectedTo ?? null,
+    failure: () => (entry.errorText ? { errorText: entry.errorText } : null),
+    response: async () => (entry.status !== null
+      ? {
+          status: () => entry.status,
+          url: () => entry.responseUrl || entry.url,
+          serverAddr: async () => (entry.remoteIPAddress ? { ipAddress: entry.remoteIPAddress, port: entry.remotePort ?? 0 } : null),
+        }
+      : null),
+  }
+  return reqObj
+}
+
+export class CdpPage extends EventEmitter {
+  #context
+  #targetId
+  #closed = false
+  #crashed = false
+  #lastNavServerAddr = null
+  #requests = new Map() // requestId -> entry
+  #framesById = new Map()
+  #mainNavState = 'idle' // 'idle' | 'loading' | 'domcontentloaded' | 'load' | 'failed'
+  #mainNavRequestId = null
+  #mainNavError = null
+  #loadWaiters = new Set()
+
+  constructor(context, targetId) {
+    super()
+    this.setMaxListeners(64)
+    this.#context = context
+    this.#targetId = targetId
+  }
+
+  get isNativeCdp() { return true }
+  get targetId() { return this.#targetId }
+  get context() { return this.#context }
+  get label() { return this.#context.ledger.labelForTarget(this.#targetId) }
+
+  setDefaultTimeout() {}
+  setDefaultNavigationTimeout() {}
+
+  isClosed() {
+    return this.#closed || this.#crashed || !this.#context.gateway.getPageRecord(this.#targetId)
+  }
+
+  url() {
+    return this.#context.gateway.getPageRecord(this.#targetId)?.url ?? 'about:blank'
+  }
+
+  async opener() {
+    const openerId = this.#context.gateway.getPageRecord(this.#targetId)?.openerId
+    return openerId ? (this.#context.pageByTargetId(openerId) ?? null) : null
+  }
+
+  async title() {
+    const record = this.#context.gateway.getPageRecord(this.#targetId)
+    if (!record) return ''
+    if (this.#context.gateway.getOpenDialog(this.#targetId)) return record.title || ''
+    try {
+      const live = await this.#context.gateway.evaluateInIsolatedWorld(
+        this.#targetId,
+        'document.title || ""',
+        { awaitPromise: false, timeoutMs: 2_000 },
+      )
+      if (typeof live === 'string') {
+        record.title = live
+        return live
+      }
+    } catch {}
+    return record.title || ''
+  }
+
+  #frameFor(frameId, fallbackUrl = '') {
+    const record = this.#context.gateway.getPageRecord(this.#targetId)
+    const mainId = record?.mainFrameId ?? this.#targetId
+    const id = frameId || mainId
+    let f = this.#framesById.get(id)
+    if (!f) {
+      f = {
+        id,
+        url: () => {
+          const rec = this.#context.gateway.getPageRecord(this.#targetId)
+          if (id === (rec?.mainFrameId ?? this.#targetId)) return this.url()
+          return rec?.frames.get(id)?.url ?? fallbackUrl ?? ''
+        },
+        name: () => this.#context.gateway.getPageRecord(this.#targetId)?.frames.get(id)?.name ?? '',
+        page: () => this,
+        parentFrame: () => {
+          const rec = this.#context.gateway.getPageRecord(this.#targetId)
+          const curMain = rec?.mainFrameId ?? this.#targetId
+          if (id === curMain) return null
+          const parentId = rec?.frames.get(id)?.parentId
+          if (parentId) return this.#frameFor(parentId)
+          return this.mainFrame()
+        },
+        isDetached: () => {
+          if (this.isClosed()) return true
+          const rec = this.#context.gateway.getPageRecord(this.#targetId)
+          const curMain = rec?.mainFrameId ?? this.#targetId
+          if (id === curMain) return false
+          return Boolean(rec && rec.frames.size > 0 && !rec.frames.has(id))
+        },
+      }
+      this.#framesById.set(id, f)
+    }
+    return f
+  }
+
+  mainFrame() {
+    const record = this.#context.gateway.getPageRecord(this.#targetId)
+    return this.#frameFor(record?.mainFrameId ?? this.#targetId)
+  }
+
+  frames() {
+    const record = this.#context.gateway.getPageRecord(this.#targetId)
+    if (!record || record.frames.size === 0) return [this.mainFrame()]
+    const out = []
+    for (const info of record.frames.values()) {
+      out.push(this.#frameFor(info.frameId, info.url))
+    }
+    return out.length > 0 ? out : [this.mainFrame()]
+  }
+
+  async goto(url, options = {}) {
+    this.#lastNavServerAddr = null
+    await this.#context.actions.navigate(this.#targetId, url, {
+      timeoutMs: options.timeout ?? 30_000,
+      waitUntil: options.waitUntil ?? 'domcontentloaded',
+    })
+    const addr = this.#lastNavServerAddr
+    return {
+      url: () => this.url(),
+      serverAddr: async () => addr,
+    }
+  }
+
+  #notifyLoadWaiters() {
+    for (const check of Array.from(this.#loadWaiters)) check()
+  }
+
+  async waitForLoadState(state = 'domcontentloaded', { timeout = 5_000 } = {}) {
+    if (this.isClosed() || this.#context.gateway.getOpenDialog(this.#targetId)) return
+    const wantLoad = state === 'load'
+    const makeTimeoutError = (msg) => {
+      const err = new Error(msg)
+      err.name = 'TimeoutError'
+      return err
+    }
+    if (this.#mainNavState === 'failed') {
+      throw makeTimeoutError(this.#mainNavError || 'Navigation did not finish')
+    }
+    if (this.#mainNavState === 'load' || (!wantLoad && this.#mainNavState === 'domcontentloaded')) {
+      return
+    }
+    if (this.#mainNavState === 'loading') {
+      await new Promise((resolve, reject) => {
+        let timer = null
+        const cleanup = () => {
+          if (timer !== null) clearTimeout(timer)
+          this.#loadWaiters.delete(check)
+        }
+        const check = () => {
+          if (this.isClosed() || this.#context.gateway.getOpenDialog(this.#targetId)) {
+            cleanup(); resolve(); return
+          }
+          if (this.#mainNavState === 'failed') {
+            cleanup(); reject(makeTimeoutError(this.#mainNavError || 'Navigation did not finish')); return
+          }
+          if (this.#mainNavState === 'load' || (!wantLoad && this.#mainNavState === 'domcontentloaded')) {
+            cleanup(); resolve()
+          }
+        }
+        timer = setTimeout(() => {
+          cleanup()
+          reject(makeTimeoutError(`Timed out waiting ${timeout}ms for page ${state}`))
+        }, Math.min(timeout, 15_000))
+        timer.unref?.()
+        this.#loadWaiters.add(check)
+        check()
+      })
+      return
+    }
+    const want = wantLoad ? 'complete' : 'interactive'
+    const deadline = Date.now() + Math.min(timeout, 15_000)
+    while (Date.now() <= deadline) {
+      if (this.isClosed() || this.#context.gateway.getOpenDialog(this.#targetId)) return
+      const rs = await this.#context.gateway.evaluateInIsolatedWorld(
+        this.#targetId,
+        'document.readyState',
+        { awaitPromise: false, timeoutMs: Math.min(1_500, Math.max(200, deadline - Date.now())) },
+      ).catch(() => null)
+      if (rs === 'complete' || (want === 'interactive' && rs === 'interactive')) return
+      await new Promise(r => setTimeout(r, 40))
+    }
+    throw makeTimeoutError(`Timed out waiting ${timeout}ms for page ${state}`)
+  }
+
+  async snapshot(options = {}) {
+    return this.#context.snapshotEngine.capture(this.#targetId, options)
+  }
+
+  async ariaSnapshot(options = {}) {
+    const snap = await this.snapshot(options)
+    return snap.content
+  }
+
+  async resolveTarget(targetInput) {
+    return this.#context.resolver.resolve(this.#targetId, targetInput)
+  }
+
+  async resolveInnerTarget(resolved, selector) {
+    return this.#context.resolver.resolveInner(resolved, selector)
+  }
+
+  async evaluateIsolated(fn, arg) {
+    const expr = `(${fn.toString()})(${JSON.stringify(arg)})`
+    return this.#context.gateway.evaluateInIsolatedWorld(this.#targetId, expr, { awaitPromise: true })
+  }
+
+  async evaluateOnNode(resolved, fn, arg) {
+    return this.#context.gateway.callFunctionOnNode(
+      this.#targetId,
+      resolved.backendNodeId,
+      ACTIVE_WRITE_TARGET_FN,
+      [fn.toString(), arg],
+      { sessionId: resolved.sessionId, frameId: resolved.frameId, awaitPromise: false },
+    )
+  }
+
+  async evaluateOnBody(fn, arg) {
+    const expr = `(${fn.toString()})(document.body, ${JSON.stringify(arg)})`
+    return this.#context.gateway.evaluateInIsolatedWorld(this.#targetId, expr, { awaitPromise: false })
+  }
+
+  async clickTarget(resolved) {
+    return this.#context.actions.click(this.#targetId, resolved)
+  }
+
+  async hoverTarget(resolved) {
+    return this.#context.actions.hover(this.#targetId, resolved)
+  }
+
+  async fillTarget(resolved, text) {
+    return this.#context.actions.fill(this.#targetId, resolved, text)
+  }
+
+  async blindFillTarget(resolved, secretText) {
+    return this.#context.actions.blindFill(this.#targetId, resolved, secretText)
+  }
+
+  async selectTarget(resolved, values) {
+    return this.#context.actions.select(this.#targetId, resolved, values)
+  }
+
+  async uploadTarget(resolved, files) {
+    return this.#context.actions.upload(this.#targetId, resolved, files)
+  }
+
+  async pressKey(keyName, opts) {
+    return this.#context.actions.pressKey(this.#targetId, keyName, opts)
+  }
+
+  async pressKeyOnNode(resolved, keyName) {
+    return this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName)
+  }
+
+  async scroll(direction) {
+    return this.#context.actions.scroll(this.#targetId, direction)
+  }
+
+  async back() {
+    return this.#context.actions.back(this.#targetId)
+  }
+
+  async screenshot(options = {}) {
+    return this.#context.actions.screenshot(this.#targetId, {
+      format: options.type ?? 'jpeg',
+      quality: options.quality ?? 32,
+    })
+  }
+
+  async settle(options) {
+    return this.#context.actions.settle(this.#targetId, options)
+  }
+
+  async waitFor(targetOrFn, options) {
+    return this.#context.actions.waitFor(this.#targetId, targetOrFn, options)
+  }
+
+  openDialog() {
+    return this.#context.gateway.getOpenDialog(this.#targetId)
+  }
+
+  async handleDialog(options) {
+    return this.#context.gateway.handleDialog(this.#targetId, options)
+  }
+
+  async close() {
+    if (this.#closed) return
+    this.#closed = true
+    await this.#context.gateway.closeTarget(this.#targetId)
+    this.#context._onPageClosed(this.#targetId)
+    this.emit('close')
+  }
+
+  // Internal event hooks called by CdpContext
+  _handleNetworkRequest(evt) {
+    const requestId = evt.requestId
+    if (!requestId) return
+    const req = evt.request ?? {}
+    const record = this.#context.gateway.getPageRecord(this.#targetId)
+    const isMainFrame = !evt.frameId || !record?.mainFrameId || evt.frameId === record.mainFrameId || evt.frameId === this.#targetId
+    const isNavigation = evt.type === 'Document'
+    const entry = {
+      requestId,
+      method: String(req.method ?? 'GET').toUpperCase(),
+      url: String(req.url ?? ''),
+      resourceType: String(evt.type ?? 'Other'),
+      isNavigation,
+      isMainFrame,
+      frameId: evt.frameId ?? this.mainFrame().id,
+      documentURL: evt.documentURL ?? '',
+      status: null,
+      responseUrl: null,
+      remoteIPAddress: null,
+      remotePort: null,
+      errorText: null,
+      redirectedFrom: null,
+      redirectedTo: null,
+      obj: null,
+    }
+    if (isNavigation && isMainFrame) {
+      this.#mainNavState = 'loading'
+      this.#mainNavRequestId = requestId
+      this.#mainNavError = null
+    }
+    const prev = this.#requests.get(requestId)
+    const frameFor = (fid, fallback) => this.#frameFor(fid, fallback)
+    if (prev && evt.redirectResponse) {
+      prev.status = evt.redirectResponse.status ?? prev.status
+      prev.responseUrl = evt.redirectResponse.url ?? prev.responseUrl
+      prev.remoteIPAddress = evt.redirectResponse.remoteIPAddress ?? prev.remoteIPAddress
+      prev.remotePort = evt.redirectResponse.remotePort ?? prev.remotePort
+      entry.redirectedFrom = prev.obj
+      const nextObj = buildCdpRequestObject(entry, { frameFor })
+      prev.redirectedTo = nextObj
+      entry.obj = nextObj
+      this.#requests.set(requestId, entry)
+      this.emit('requestfinished', prev.obj)
+      this.emit('request', nextObj)
+      return
+    }
+    entry.obj = buildCdpRequestObject(entry, { frameFor })
+    this.#requests.set(requestId, entry)
+    this.emit('request', entry.obj)
+  }
+
+  _handleNetworkResponse(evt) {
+    const entry = this.#requests.get(evt.requestId)
+    if (!entry) return
+    const res = evt.response ?? {}
+    entry.status = typeof res.status === 'number' ? res.status : entry.status
+    entry.responseUrl = res.url ?? entry.responseUrl
+    entry.remoteIPAddress = res.remoteIPAddress ?? entry.remoteIPAddress
+    entry.remotePort = res.remotePort ?? entry.remotePort
+    if (entry.isNavigation && entry.remoteIPAddress) {
+      this.#lastNavServerAddr = { ipAddress: entry.remoteIPAddress, port: entry.remotePort ?? 0 }
+    }
+    // 204 No Content and 205 Reset Content navigations commit no document and often omit
+    // Network.loadingFinished in Chromium; the HTTP transaction is already complete at headers.
+    if (entry.isNavigation && (entry.status === 204 || entry.status === 205)) {
+      if (this.#mainNavRequestId === evt.requestId) {
+        this.#mainNavState = 'domcontentloaded'
+        this.#notifyLoadWaiters()
+      }
+      this.#requests.delete(evt.requestId)
+      this.emit('requestfinished', entry.obj)
+    }
+  }
+
+  _handleNetworkFinished(evt) {
+    const entry = this.#requests.get(evt.requestId)
+    if (!entry) return
+    this.#requests.delete(evt.requestId)
+    this.emit('requestfinished', entry.obj)
+  }
+
+  _handleNetworkFailed(evt) {
+    const entry = this.#requests.get(evt.requestId)
+    if (this.#mainNavRequestId === evt.requestId && evt.errorText !== 'net::ERR_ABORTED') {
+      this.#mainNavState = 'failed'
+      this.#mainNavError = evt.errorText || 'net::ERR_FAILED'
+      this.#notifyLoadWaiters()
+    }
+    if (!entry) return
+    entry.errorText = evt.errorText || 'net::ERR_FAILED'
+    this.#requests.delete(evt.requestId)
+    this.emit('requestfailed', entry.obj)
+  }
+
+  _handleDomContentLoaded() {
+    if (this.#mainNavState !== 'failed') {
+      this.#mainNavState = 'domcontentloaded'
+      this.#notifyLoadWaiters()
+    }
+  }
+
+  _handleLoadEvent() {
+    if (this.#mainNavState !== 'failed') {
+      this.#mainNavState = 'load'
+      this.#notifyLoadWaiters()
+    }
+  }
+
+  _handleMainFrameErrorPage() {
+    this.#mainNavState = 'domcontentloaded'
+    this.#notifyLoadWaiters()
+  }
+
+  _settleDownloadNavigation(downloadUrl) {
+    for (const [reqId, entry] of this.#requests.entries()) {
+      if (entry.isNavigation && entry.url === downloadUrl) {
+        entry.errorText = 'net::ERR_ABORTED'
+        this.#requests.delete(reqId)
+        if (this.#mainNavRequestId === reqId) {
+          this.#mainNavState = 'domcontentloaded'
+          this.#notifyLoadWaiters()
+        }
+        this.emit('requestfailed', entry.obj)
+      }
+    }
+  }
+
+  _markClosed() {
+    if (this.#closed) return
+    this.#closed = true
+    this.#requests.clear()
+    this.#notifyLoadWaiters()
+    this.emit('close')
+  }
+
+  _markCrashed() {
+    if (this.#crashed) return
+    this.#crashed = true
+    this.#requests.clear()
+    this.#notifyLoadWaiters()
+    this.emit('crash')
+  }
+}
+
+export class CdpContext extends EventEmitter {
+  #gateway
+  #closeBackend
+  #refRegistry
+  #snapshotEngine
+  #resolver
+  #actions
+  #ledger
+  #downloadDir
+  #pages = new Map() // targetId -> CdpPage (committed / surfaced tabs)
+  #pendingPopups = new Map() // targetId -> { page, openerId, info, commitPromise, resolveCommit }
+  #downloads = new Map() // guid -> { guid, url, suggestedFilename, savePath, donePromise, resolveDone, rejectDone, state, targetId }
+  #closed = false
+  #closingPromise = null
+
+  constructor({
+    gateway,
+    closeBackend,
+    botId,
+    ledgerDir,
+    browserInstanceId,
+    downloadDir,
+  }) {
+    super()
+    this.setMaxListeners(64)
+    this.#gateway = gateway
+    this.#closeBackend = closeBackend
+    this.#downloadDir = downloadDir
+    this.#refRegistry = new PageRefRegistry()
+    this.#snapshotEngine = new SnapshotEngine(gateway, this.#refRegistry)
+    this.#resolver = new ElementResolver(gateway, this.#refRegistry)
+    this.#actions = new ActionDispatcher(gateway, this.#resolver)
+    this.#ledger = new PageLedgerStore({ dir: ledgerDir, botId, browserInstanceId })
+
+    for (const record of gateway.listPageRecords()) {
+      this.#ensurePage(record.targetId)
+    }
+    this.#wireGatewayEvents()
+  }
+
+  get isNativeCdp() { return true }
+  get gateway() { return this.#gateway }
+  get refRegistry() { return this.#refRegistry }
+  get snapshotEngine() { return this.#snapshotEngine }
+  get resolver() { return this.#resolver }
+  get actions() { return this.#actions }
+  get ledger() { return this.#ledger }
+
+  async initializeLedger() {
+    await this.#ledger.load().catch(() => {})
+    const initialTargets = this.pages().map(p => ({
+      targetId: p.targetId,
+      url: p.url(),
+      openedBy: 'unknown',
+      createdInTask: false,
+    }))
+    if (initialTargets.length > 0) {
+      await this.#ledger.syncTargets(initialTargets).catch(() => {})
+    }
+  }
+
+  pages() {
+    return [...this.#pages.values()].filter(p => !p.isClosed())
+  }
+
+  pageByTargetId(targetId) {
+    return this.#pages.get(targetId)
+  }
+
+  pageByLabel(label) {
+    const tid = this.#ledger.targetForLabel(label)
+    return tid ? this.#pages.get(tid) : undefined
+  }
+
+  labelOf(targetId) {
+    return this.#ledger.labelForTarget(targetId)
+  }
+
+  async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
+    const record = await this.#gateway.createTarget(url)
+    const page = this.#ensurePage(record.targetId)
+    await this.#syncLedgerSingle(record.targetId, { url, openedBy, createdInTask }).catch(() => {})
+    return page
+  }
+
+  async finishTask({ keep = false } = {}) {
+    const closedLabels = []
+    if (!keep) {
+      const taskIds = new Set(this.#ledger.taskCreatedTargetIds())
+      const live = this.pages()
+      // Never close the last remaining browser tab so the Bot browser remains usable.
+      let remaining = live.length
+      for (const page of live) {
+        if (!taskIds.has(page.targetId)) continue
+        if (remaining <= 1) break
+        const lbl = this.labelOf(page.targetId)
+        await page.close().catch(() => {})
+        if (lbl) closedLabels.push(lbl)
+        remaining -= 1
+      }
+    }
+    await this.#ledger.markTaskFinished().catch(() => {})
+    return { closedLabels, remaining: this.pages().length }
+  }
+
+  async importCookiesInternal(cookies) {
+    await this.#gateway.importCookiesInternal(cookies)
+  }
+
+  async exportCookiesForPersistenceInternal() {
+    return this.#gateway.exportCookiesForPersistenceInternal()
+  }
+
+  async close() {
+    if (this.#closingPromise) return this.#closingPromise
+    this.#closingPromise = (async () => {
+      this.#closed = true
+      for (const page of Array.from(this.#pages.values())) page._markClosed()
+      for (const entry of Array.from(this.#pendingPopups.values())) {
+        entry.page._markClosed()
+        entry.resolveCommit(null)
+      }
+      this.#pages.clear()
+      this.#pendingPopups.clear()
+      await this.#closeBackend?.().catch(() => {})
+      this.emit('close')
+    })()
+    return this.#closingPromise
+  }
+
+  async waitForPendingPopups(openerTargetId, { timeoutMs = 1_500 } = {}) {
+    const matching = [...this.#pendingPopups.values()].filter(e => !openerTargetId || e.openerId === openerTargetId)
+    if (matching.length === 0) return
+    await Promise.race([
+      Promise.all(matching.map(e => e.commitPromise)),
+      new Promise(resolve => {
+        const t = setTimeout(resolve, Math.max(50, timeoutMs))
+        t.unref?.()
+      }),
+    ])
+  }
+
+  _onPageClosed(targetId) {
+    this.#pages.delete(targetId)
+    this.#refRegistry.forgetTarget(targetId)
+    void this.#syncLedgerAll().catch(() => {})
+  }
+
+  #ensurePage(targetId) {
+    let page = this.#pages.get(targetId)
+    if (!page) {
+      page = new CdpPage(this, targetId)
+      this.#pages.set(targetId, page)
+    }
+    return page
+  }
+
+  async #syncLedgerSingle(targetId, meta) {
+    const live = this.pages().map(p => (p.targetId === targetId
+      ? { targetId: p.targetId, url: meta.url ?? p.url(), openedBy: meta.openedBy, createdInTask: meta.createdInTask }
+      : { targetId: p.targetId, url: p.url() }))
+    await this.#ledger.syncTargets(live)
+  }
+
+  async #syncLedgerAll() {
+    const live = this.pages().map(p => ({ targetId: p.targetId, url: p.url() }))
+    await this.#ledger.syncTargets(live)
+  }
+
+  #wireGatewayEvents() {
+    const gw = this.#gateway
+    const lookupPage = (targetId) => this.#pages.get(targetId) ?? this.#pendingPopups.get(targetId)?.page
+
+    const surfacePage = (info, existingPage = null) => {
+      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId)) return
+      const pending = this.#pendingPopups.get(info.targetId)
+      if (pending) this.#pendingPopups.delete(info.targetId)
+      const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
+      this.#pages.set(info.targetId, page)
+      void this.#syncLedgerSingle(info.targetId, { url: info.url || page.url(), openedBy: 'agent', createdInTask: true }).catch(() => {})
+      this.emit('page', page)
+      const openerId = info.openerId ?? pending?.openerId
+      if (openerId) {
+        const opener = this.#pages.get(openerId)
+        if (opener) opener.emit('popup', page)
+      }
+      pending?.resolveCommit(page)
+    }
+
+    const promotePendingPopup = (targetId, url) => {
+      const pending = this.#pendingPopups.get(targetId)
+      if (!pending || !url) return
+      surfacePage({ ...pending.info, targetId, url }, pending.page)
+    }
+
+    gw.on('pageAttached', ({ info }) => {
+      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId) || this.#pendingPopups.has(info.targetId)) return
+      // Hold uncommitted navigation popups (empty url with an openerId) until their
+      // response/document commits so hanging target=_blank POSTs never hijack active tab focus,
+      // while still exposing them via `pendingPopup` for byte-0 network/download observation.
+      if (info.openerId && !info.url) {
+        const page = new CdpPage(this, info.targetId)
+        let resolveCommit
+        const commitPromise = new Promise(resolve => { resolveCommit = resolve })
+        this.#pendingPopups.set(info.targetId, { page, openerId: info.openerId, info, commitPromise, resolveCommit })
+        this.emit('pendingPopup', page)
+        return
+      }
+      surfacePage(info)
+    })
+
+    gw.on('targetCreated', async (info) => {
+      if (this.#closed || !info?.targetId || this.#pages.has(info.targetId) || this.#pendingPopups.has(info.targetId)) return
+      if (gw.browserAutoAttachActive) return
+      try {
+        await gw.attachPage(info.targetId, info)
+      } catch {
+        return
+      }
+      surfacePage(info)
+    })
+
+    gw.on('targetInfoChanged', (info) => {
+      if (info?.targetId && info.url && this.#pendingPopups.has(info.targetId)) {
+        promotePendingPopup(info.targetId, info.url)
+      }
+    })
+
+    gw.on('targetDestroyed', ({ targetId }) => {
+      const pending = this.#pendingPopups.get(targetId)
+      if (pending) {
+        this.#pendingPopups.delete(targetId)
+        this.#refRegistry.forgetTarget(targetId)
+        pending.page._markClosed()
+        pending.resolveCommit(null)
+      }
+      const page = this.#pages.get(targetId)
+      if (page) {
+        this.#pages.delete(targetId)
+        this.#refRegistry.forgetTarget(targetId)
+        page._markClosed()
+        void this.#syncLedgerAll().catch(() => {})
+      }
+    })
+
+    gw.on('targetCrashed', ({ targetId }) => {
+      const page = lookupPage(targetId)
+      if (page) {
+        this.#refRegistry.forgetTarget(targetId)
+        page._markCrashed()
+      }
+    })
+
+    gw.on('frameNavigated', ({ targetId, frame, isMain }) => {
+      if (isMain) {
+        this.#refRegistry.bumpGeneration(targetId)
+        if (frame?.url && this.#pendingPopups.has(targetId)) {
+          promotePendingPopup(targetId, frame.url)
+        }
+        if (frame?.url?.startsWith('chrome-error://')) {
+          lookupPage(targetId)?._handleMainFrameErrorPage()
+        }
+      } else if (frame?.id) {
+        this.#refRegistry.invalidateFrame(targetId, frame.id)
+      }
+    })
+
+    gw.on('documentUpdated', ({ targetId }) => {
+      this.#refRegistry.invalidateChangedDocuments(targetId, new Set())
+    })
+
+    gw.on('Page.domContentEventFired', evt => {
+      const rec = evt.targetId ? gw.getPageRecord(evt.targetId) : null
+      if (rec && evt.sessionId === rec.sessionId) {
+        lookupPage(evt.targetId)?._handleDomContentLoaded()
+      }
+    })
+
+    gw.on('Page.loadEventFired', evt => {
+      const rec = evt.targetId ? gw.getPageRecord(evt.targetId) : null
+      if (rec && evt.sessionId === rec.sessionId) {
+        lookupPage(evt.targetId)?._handleLoadEvent()
+      }
+    })
+
+    gw.on('dialogOpening', ({ targetId, dialog }) => {
+      const page = lookupPage(targetId)
+      if (!page) return
+      page.emit('dialog', {
+        type: () => dialog.type,
+        message: () => dialog.message,
+        defaultValue: () => dialog.defaultPrompt,
+        accept: async (promptText) => gw.handleDialog(targetId, { accept: true, promptText }),
+        dismiss: async () => gw.handleDialog(targetId, { accept: false }),
+      })
+    })
+
+    gw.on('Network.requestWillBeSent', evt => {
+      lookupPage(evt.targetId)?._handleNetworkRequest(evt)
+    })
+    gw.on('Network.responseReceived', evt => {
+      const page = lookupPage(evt.targetId)
+      page?._handleNetworkResponse(evt)
+      if (evt.targetId && this.#pendingPopups.has(evt.targetId) && evt.type === 'Document') {
+        const status = evt.response?.status
+        const url = evt.response?.url
+        if (url && typeof status === 'number' && (status < 300 || status >= 400)) {
+          promotePendingPopup(evt.targetId, url)
+        }
+      }
+    })
+    gw.on('Network.loadingFinished', evt => {
+      lookupPage(evt.targetId)?._handleNetworkFinished(evt)
+    })
+    gw.on('Network.loadingFailed', evt => {
+      lookupPage(evt.targetId)?._handleNetworkFailed(evt)
+    })
+
+    gw.on('Browser.downloadWillBegin', (params) => {
+      const guid = params?.guid
+      if (!guid) return
+      let targetId = params.frameId && lookupPage(params.frameId) ? params.frameId : null
+      if (!targetId && params.frameId) {
+        for (const rec of gw.listPageRecords()) {
+          if (rec.targetId === params.frameId || rec.mainFrameId === params.frameId || rec.frames.has(params.frameId)) {
+            targetId = rec.targetId
+            break
+          }
+          for (const child of rec.childSessions.values()) {
+            if (child.frameId === params.frameId || child.targetId === params.frameId) {
+              targetId = rec.targetId
+              break
+            }
+          }
+          if (targetId) break
+        }
+      }
+      if (!targetId) targetId = this.pages()[0]?.targetId
+      const page = targetId ? lookupPage(targetId) : undefined
+      if (!page) return
+
+      let resolveDone
+      let rejectDone
+      const donePromise = new Promise((resolve, reject) => {
+        resolveDone = resolve
+        rejectDone = reject
+      })
+      donePromise.catch(() => {})
+      const savePath = this.#downloadDir ? join(this.#downloadDir, guid) : null
+      const state = {
+        guid,
+        url: String(params.url ?? ''),
+        suggestedFilename: String(params.suggestedFilename || 'download'),
+        savePath,
+        state: 'inProgress',
+        donePromise,
+        resolveDone,
+        rejectDone,
+        targetId,
+      }
+      this.#downloads.set(guid, state)
+
+      const downloadObj = {
+        guid,
+        url: () => state.url,
+        suggestedFilename: () => state.suggestedFilename,
+        saveAs: async (destPath) => {
+          await donePromise
+          if (!state.savePath) {
+            throw new BrowserEngineError(BROWSER_ERROR_CODES.INVALID_ARGUMENT, 'Download staging directory is not configured.', { retryability: 'permanent' })
+          }
+          try {
+            await replaceFile(state.savePath, destPath)
+          } catch {
+            await copyFile(state.savePath, destPath)
+            await unlink(state.savePath).catch(() => {})
+          }
+        },
+        cancel: async () => {
+          state.state = 'canceled'
+          await gw.transport.send('Browser.cancelDownload', { guid }).catch(() => {})
+          if (state.savePath) await unlink(state.savePath).catch(() => {})
+          rejectDone(new Error('Download was cancelled.'))
+        },
+        delete: async () => {
+          if (state.savePath) await unlink(state.savePath).catch(() => {})
+        },
+      }
+      page.emit('download', downloadObj)
+      // Settle any in-flight navigation request handed off to the DownloadManager (Chromium
+      // often omits Network.loadingFailed/loadingFinished once Browser.downloadWillBegin fires).
+      page._settleDownloadNavigation(state.url)
+    })
+
+    gw.on('Browser.downloadProgress', (params) => {
+      const state = this.#downloads.get(params?.guid)
+      if (!state) return
+      if (params.state === 'completed') {
+        state.state = 'completed'
+        this.#downloads.delete(state.guid)
+        state.resolveDone()
+      } else if (params.state === 'canceled' || params.state === 'interrupted') {
+        state.state = 'canceled'
+        this.#downloads.delete(state.guid)
+        state.rejectDone(new Error(`Download ${params.state}.`))
+      }
+    })
+
+    gw.on('disconnected', () => {
+      if (!this.#closed) {
+        this.#closed = true
+        for (const page of Array.from(this.#pages.values())) page._markClosed()
+        this.#pages.clear()
+        this.emit('close')
+      }
+    })
+  }
+}
+
+export function createCdpContext(options) {
+  return new CdpContext(options)
+}

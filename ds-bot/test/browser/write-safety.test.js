@@ -127,7 +127,7 @@ async function fixtureServer() {
       response.write('<!doctype html><html><body>stream')
     } else if (path === '/bigform') {
       const pad = Number.parseInt(new URL(request.url ?? '/', `http://${request.headers.host}`).searchParams.get('pad') ?? '10', 10)
-      html('Big form', `<div>${'A'.repeat(pad)}</div><a href="/link">Read more</a>`)
+      html('Big form', `<button type="button">Visible action</button><div>${'A'.repeat(pad)}</div><a href="/link">Read more</a>`)
     } else if (path === '/same-tab-truncate-form') {
       html('Truncate form', `<form method="post" action="/drop-before-headers">
         <button type="submit">Publish broken same tab</button>
@@ -1075,9 +1075,9 @@ test('a truncated snapshot only resolves refs the model can see', { timeout: 15_
   await assert.rejects(session.click(bare), /No element e\d+\./)
   // The page itself is unaffected: a ref visible inside the cut still resolves
   // through the same bare-number fallback.
-  const visible = truncated.match(/\[ref=((?:f\d+)?e2)\]/)?.[1]
-  assert.ok(visible, `no visible ref e2 in:\n${truncated.slice(0, 400)}`)
-  await session.click('2')
+  const visibleMatch = truncated.match(/\[ref=((?:f\d+)?e(\d+))\]/)
+  assert.ok(visibleMatch, `no visible ref in:\n${truncated.slice(0, 400)}`)
+  await session.click(visibleMatch[2])
 })
 
 test('a fast target=_blank POST form completes with a normal snapshot', { timeout: 15_000 }, async (t) => {

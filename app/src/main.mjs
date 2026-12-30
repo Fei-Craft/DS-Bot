@@ -76,6 +76,9 @@ import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, O
 
 const { rm } = disk.promises
 
+// Prevent navigator.webdriver=true and Chromium automation detection flags in Bot browser views.
+try { app.commandLine?.appendSwitch?.('disable-blink-features', 'AutomationControlled') } catch {}
+
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
@@ -88,6 +91,7 @@ const IPC = {
   browserViewFocus: 'ds-bot:browser-view-focus', browserViewRead: 'ds-bot:browser-view-read',
   browserViewPreview: 'ds-bot:browser-view-preview',
   browserViewClose: 'ds-bot:browser-view-close', browserViewHold: 'ds-bot:browser-view-hold',
+  browserLock: 'ds-bot:browser-lock',
   browserImportSources: 'ds-bot:browser-import-sources', browserImportProbe: 'ds-bot:browser-import-probe',
   browserImportPick: 'ds-bot:browser-import-pick',
   browserImportPaste: 'ds-bot:browser-import-paste', browserImportLaunch: 'ds-bot:browser-import-launch',
@@ -865,6 +869,16 @@ async function loadModules() {
     devTools: !app.isPackaged,
     configureSession: applyGuestSessionProxy,
     onProxyLogin: resolveProxyLogin,
+    onPermissionRequest: ({ botId, permission, origin: reqOrigin }) => {
+      try {
+        host?.send?.({
+          type: 'ds-bot:browser-permission-handoff',
+          botId,
+          permission,
+          origin: reqOrigin,
+        })
+      } catch {}
+    },
   })
   botViews = new BotViews({
     window: () => mainWindow, WebContentsView, guests: browserGuests, origin: () => origin, devTools: !app.isPackaged,
@@ -928,6 +942,7 @@ function forgetHost() {
   clearRecoveryState?.()
   stopReloadWatch?.()
   stopReloadWatch = undefined
+  botViews?.resetLocks?.({ clearHolds: true })
   hostReady = false
   bootstrap = undefined
 }
@@ -1513,22 +1528,28 @@ function handleIpc() {
     const botId = typeof key === 'string' && key.startsWith('bot:') ? key.slice(4) : ''
     return Promise.resolve(botId === '' ? undefined : botViews.forget(botId)).then(() => browserGuests.forget(event.sender, key))
   })
-  ipcMain.handle(IPC.browserViewCreate, (event, botId, tabId, url) => {
+  ipcMain.handle(IPC.browserViewCreate, (event, botId, tabId, url, options) => {
     assertWindow(event)
-    return botViews.create(String(botId), { tabId: String(tabId), ...(typeof url === 'string' && url !== '' ? { url } : {}) }).tabId
+    const entry = botViews.create(botId, {
+      ...(typeof tabId === 'string' && tabId !== '' ? { tabId } : {}),
+      adopt: options?.adopt === true,
+      ...(typeof url === 'string' && url !== '' ? { url } : {}),
+    })
+    return entry?.tabId ?? null
   })
   ipcMain.handle(IPC.browserViewSync, (event, botId) => {
     assertWindow(event)
     return botViews.sync(String(botId))
   })
   ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => { assertWindow(event); return botViews.place(String(tabId), rect, visible === true) })
-  ipcMain.handle(IPC.browserViewNavigate, (event, botId, tabId, url) => { assertWindow(event); return botViews.operate(String(botId), 'navigate', { tabId: String(tabId), url }) })
+  ipcMain.handle(IPC.browserViewNavigate, (event, botId, tabId, url) => { assertWindow(event); return botViews.operate(botId, 'navigate', { tabId, url }) })
   ipcMain.handle(IPC.browserViewCommand, (event, botId, tabId, command) => { assertWindow(event); return botViews.operate(String(botId), 'command', { tabId: String(tabId), command }) })
   ipcMain.handle(IPC.browserViewFocus, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'focus', { tabId: String(tabId) }) })
   ipcMain.handle(IPC.browserViewRead, (event, botId, tabId, script) => { assertWindow(event); return botViews.operate(String(botId), 'read', { tabId: String(tabId), script }) })
   ipcMain.handle(IPC.browserViewPreview, (event, botId, tabId, options) => { assertWindow(event); return botViews.operate(String(botId), 'preview', { tabId: String(tabId), options }) })
-  ipcMain.handle(IPC.browserViewClose, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'close', { tabId: String(tabId) }) })
+  ipcMain.handle(IPC.browserViewClose, (event, botId, tabId) => { assertWindow(event); return botViews.operate(botId, 'close', { tabId }) })
   ipcMain.handle(IPC.browserViewHold, (event, botId, held) => { assertWindow(event); return botViews.hold(String(botId), held === true) })
+  ipcMain.handle(IPC.browserLock, (event, botId, locked) => { assertWindow(event); return botViews.setLocked(String(botId), locked === true) })
   // Cookie imports: a file, pasted payload, or installed browser profile is parsed or
   // harvested into a pending set first; only apply (the user's confirm) writes into the
   // Bot's partition.
@@ -2713,6 +2734,9 @@ function createWindow() {
     mainReady = false
     clearPendingMenuActions(win)
     dropTrayReloadAsk()
+    // Unconditionally clear stale renderer locks at old-renderer navigation boundary
+    // (never inside IPC.ready, where the new renderer may already have synced locks).
+    botViews?.resetLocks?.()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)
       console.log('DS Bot: main renderer navigation started')
@@ -2791,6 +2815,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    botViews?.resetLocks?.()
     const wasReady = mainReady
     const uptimeMs = recovery.uptimeMs(wasReady)
     if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }

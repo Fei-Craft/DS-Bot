@@ -120,7 +120,7 @@ export function defineBrowserProvider(spec) {
     category: 'browser',
     slot: 'browser',
     supportsGrants: spec.supportsGrants ?? usesDefaultMount,
-    controlsPane: spec.controlsPane ?? usesDefaultMount,
+    controlsPane: spec.controlsPane ?? (usesDefaultMount && !spec.openSession && spec.windowMode !== 'external' && spec.windowMode !== 'readonly'),
     toolPrefixes: spec.toolPrefixes ?? (hasTools ? spec.toolDefs.map(t => t.name) : ['browser_']),
     mount,
   })

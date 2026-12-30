@@ -1,0 +1,408 @@
+// Native CDP ActionDispatcher:
+// Dispatches clicks, hovers, typing, Account Vault blind fills, selects, key presses,
+// file uploads, scrolling, navigation, screenshots, adaptive rAF settle, and waitFor loops
+// purely over CDP without Playwright or main-world Runtime.enable.
+import { BROWSER_ERROR_CODES, BrowserEngineError, isTransientBrowserError } from './errors.js'
+
+const KEY_DEFINITIONS = Object.freeze({
+  Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
+  Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+  Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+  Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
+  Delete: { key: 'Delete', code: 'Delete', keyCode: 46 },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+  Home: { key: 'Home', code: 'Home', keyCode: 36 },
+  End: { key: 'End', code: 'End', keyCode: 35 },
+  PageUp: { key: 'PageUp', code: 'PageUp', keyCode: 33 },
+  PageDown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
+  Space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+  ' ': { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+})
+
+const CLEAR_AND_FOCUS_FN = `function() {
+  const el = this;
+  if (!el || !el.isConnected) return { ok: false, reason: 'detached' };
+  const tag = (el.tagName || '').toLowerCase();
+  const isTextInput = tag === 'textarea' || (tag === 'input' && !['checkbox','radio','file','submit','button','reset','image','range','color'].includes((el.type || 'text').toLowerCase()));
+  const isEditable = isTextInput || Boolean(el.isContentEditable);
+  if (!isEditable) return { ok: false, reason: 'not-editable', tag };
+  el.focus();
+  if (isTextInput) {
+    const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, '');
+    else el.value = '';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  } else if (el.isContentEditable) {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    try { document.execCommand('delete', false); } catch { el.textContent = ''; }
+  }
+  return { ok: true, isTextInput, tag };
+}`
+
+const TRIGGER_CHANGE_FN = `function() {
+  const el = this;
+  if (!el || !el.isConnected) return;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}`
+
+const SELECT_OPTIONS_FN = `function(wantedValues) {
+  const el = this;
+  if (!el || (el.tagName || '').toLowerCase() !== 'select') {
+    return { ok: false, reason: 'not-select' };
+  }
+  const wanted = new Set((Array.isArray(wantedValues) ? wantedValues : [wantedValues]).map(v => String(v)));
+  let matched = 0;
+  for (const opt of Array.from(el.options || [])) {
+    const hit = wanted.has(opt.value) || wanted.has((opt.textContent || '').trim());
+    if (el.multiple) {
+      opt.selected = hit;
+      if (hit) matched += 1;
+    } else if (hit && matched === 0) {
+      opt.selected = true;
+      matched = 1;
+    }
+  }
+  if (matched === 0) return { ok: false, reason: 'no-matching-option' };
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true, matched };
+}`
+
+const SCROLL_PAGE_FN = (direction) => `(() => {
+  const mode = String(${JSON.stringify(direction)} || 'down').toLowerCase();
+  const docEl = document.scrollingElement || document.documentElement || document.body;
+  const step = Math.max(400, Math.round((window.innerHeight || 860) * 0.8));
+  const applyScroll = (el, isDoc) => {
+    const before = isDoc ? window.scrollY : el.scrollTop;
+    if (mode === 'top') {
+      if (isDoc) window.scrollTo({ top: 0, behavior: 'instant' });
+      else el.scrollTop = 0;
+    } else if (mode === 'bottom') {
+      const max = el.scrollHeight;
+      if (isDoc) window.scrollTo({ top: max, behavior: 'instant' });
+      else el.scrollTop = max;
+    } else {
+      const delta = mode === 'up' ? -step : step;
+      if (isDoc) window.scrollBy({ top: delta, behavior: 'instant' });
+      else el.scrollTop += delta;
+    }
+    const after = isDoc ? window.scrollY : el.scrollTop;
+    return after !== before;
+  };
+  if (!(docEl && applyScroll(docEl, true))) {
+    let best = null;
+    let bestRange = 0;
+    for (const el of document.querySelectorAll('*')) {
+      const range = el.scrollHeight - el.clientHeight;
+      if (range <= 20) continue;
+      const style = getComputedStyle(el);
+      if (!/(auto|scroll|overlay)/.test(style.overflowY)) continue;
+      if (range > bestRange) { best = el; bestRange = range; }
+    }
+    if (best) applyScroll(best, false);
+  }
+  return { y: Math.round(window.scrollY || 0), max: Math.max(0, Math.round((document.documentElement?.scrollHeight || 0) - (window.innerHeight || 0))) };
+})()`
+
+const ADAPTIVE_RAF_SETTLE_EXPR = `new Promise(resolve => {
+  let done = false;
+  const finish = () => { if (!done) { done = true; resolve(true); } };
+  const timer = setTimeout(finish, 220);
+  requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); finish(); }));
+})`
+
+function sleep(ms) {
+  return new Promise(resolve => {
+    const t = setTimeout(resolve, ms)
+    t.unref?.()
+  })
+}
+
+export class ActionDispatcher {
+  #gateway
+  #resolver
+
+  /**
+   * @param {import('./gateway.js').CdpGateway} gateway
+   * @param {import('./resolver.js').ElementResolver} resolver
+   */
+  constructor(gateway, resolver) {
+    this.#gateway = gateway
+    this.#resolver = resolver
+  }
+
+  /**
+   * Adaptive settle using two animation frames (bounded to 250ms so hidden/throttled pages never hang).
+   */
+  async settle(targetId, { timeoutMs = 350 } = {}) {
+    if (this.#gateway.getOpenDialog(targetId)) return
+    await this.#gateway.evaluateInIsolatedWorld(targetId, ADAPTIVE_RAF_SETTLE_EXPR, {
+      awaitPromise: true,
+      timeoutMs,
+    }).catch(() => {})
+  }
+
+  async hover(targetId, resolved) {
+    const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: false })
+    await this.#gateway.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+    }, { targetId })
+  }
+
+  async click(targetId, resolved) {
+    const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: true })
+    await this.#gateway.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+    }, { targetId })
+    await this.#gateway.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    }, { targetId })
+    await this.#gateway.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    }, { targetId })
+  }
+
+  /**
+   * Fill a native input / textarea / contenteditable element via CDP `Input.insertText`
+   * (supports CJK, IME, emoji cleanly). Returns `{ ok, reason }` if element is not directly editable.
+   */
+  async fill(targetId, resolved, text) {
+    await this.#gateway.send('DOM.scrollIntoViewIfNeeded', {
+      backendNodeId: resolved.backendNodeId,
+    }, { targetId, sessionId: resolved.sessionId }).catch(() => {})
+
+    const prep = await this.#gateway.callFunctionOnNode(
+      targetId,
+      resolved.backendNodeId,
+      CLEAR_AND_FOCUS_FN,
+      [],
+      { sessionId: resolved.sessionId, frameId: resolved.frameId },
+    )
+    if (!prep?.ok) return prep ?? { ok: false, reason: 'not-editable' }
+
+    const str = String(text ?? '')
+    if (str.length > 0) {
+      await this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId })
+    }
+    await this.#gateway.callFunctionOnNode(
+      targetId,
+      resolved.backendNodeId,
+      TRIGGER_CHANGE_FN,
+      [],
+      { sessionId: resolved.sessionId, frameId: resolved.frameId },
+    ).catch(() => {})
+    return { ok: true }
+  }
+
+  /**
+   * Blind fill for Account Vault secrets: identical CDP insertion path without returning or logging text.
+   */
+  async blindFill(targetId, resolved, secretText) {
+    const res = await this.fill(targetId, resolved, secretText)
+    if (!res?.ok) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+        `Target ${resolved.ref ?? ''} is not an editable input field.`,
+        { retryability: 'permanent' },
+      )
+    }
+    return { ok: true }
+  }
+
+  async select(targetId, resolved, values) {
+    const res = await this.#gateway.callFunctionOnNode(
+      targetId,
+      resolved.backendNodeId,
+      SELECT_OPTIONS_FN,
+      [Array.isArray(values) ? values : [values]],
+      { sessionId: resolved.sessionId, frameId: resolved.frameId },
+    )
+    if (!res?.ok) {
+      throw new BrowserEngineError(
+        BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+        res?.reason === 'not-select'
+          ? `Element ${resolved.ref ?? ''} is not a <select> element.`
+          : `No matching option found in ${resolved.ref ?? ''}.`,
+        { retryability: 'permanent' },
+      )
+    }
+    return res
+  }
+
+  async upload(targetId, resolved, files) {
+    await this.#gateway.send('DOM.setFileInputFiles', {
+      backendNodeId: resolved.backendNodeId,
+      files,
+    }, { targetId, sessionId: resolved.sessionId })
+  }
+
+  async pressKey(targetId, keyName, { sessionId } = {}) {
+    const raw = String(keyName ?? '')
+    const parts = raw.split('+').map(s => s.trim()).filter(Boolean)
+    let modifiers = 0
+    let mainKey = raw
+    if (parts.length > 1) {
+      mainKey = parts[parts.length - 1]
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        const mod = parts[i].toLowerCase()
+        if (mod === 'alt' || mod === 'option') modifiers |= 1
+        else if (mod === 'control' || mod === 'ctrl') modifiers |= 2
+        else if (mod === 'meta' || mod === 'cmd' || mod === 'command') modifiers |= 4
+        else if (mod === 'shift') modifiers |= 8
+      }
+    }
+    const def = KEY_DEFINITIONS[mainKey] ?? (mainKey.length === 1
+      ? { key: mainKey, code: `Key${mainKey.toUpperCase()}`, keyCode: mainKey.toUpperCase().charCodeAt(0), text: mainKey }
+      : { key: mainKey, code: mainKey, keyCode: 0 })
+
+    const targetOpts = { targetId, ...(sessionId ? { sessionId } : {}) }
+    await this.#gateway.send('Input.dispatchKeyEvent', {
+      type: def.text && modifiers === 0 ? 'keyDown' : 'rawKeyDown',
+      key: def.key,
+      code: def.code,
+      windowsVirtualKeyCode: def.keyCode,
+      nativeVirtualKeyCode: def.keyCode,
+      modifiers,
+      ...(def.text && modifiers === 0 ? { text: def.text, unmodifiedText: def.text } : {}),
+    }, targetOpts)
+    await this.#gateway.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: def.key,
+      code: def.code,
+      windowsVirtualKeyCode: def.keyCode,
+      nativeVirtualKeyCode: def.keyCode,
+      modifiers,
+    }, targetOpts)
+  }
+
+  async pressKeyOnNode(targetId, resolved, keyName) {
+    try {
+      await this.#gateway.send('DOM.focus', {
+        backendNodeId: resolved.backendNodeId,
+      }, { targetId, sessionId: resolved.sessionId })
+    } catch {
+      await this.#gateway.callFunctionOnNode(
+        targetId,
+        resolved.backendNodeId,
+        'function() { if (this && typeof this.focus === "function") this.focus(); }',
+        [],
+        { sessionId: resolved.sessionId, frameId: resolved.frameId },
+      ).catch(() => {})
+    }
+    await this.pressKey(targetId, keyName, { sessionId: resolved.sessionId })
+  }
+
+  async scroll(targetId, direction = 'down') {
+    return this.#gateway.evaluateInIsolatedWorld(targetId, SCROLL_PAGE_FN(direction), { awaitPromise: false })
+  }
+
+  async navigate(targetId, url, { timeoutMs = 30_000, waitUntil = 'domcontentloaded' } = {}) {
+    const record = this.#gateway.getPageRecord(targetId) ?? await this.#gateway.attachPage(targetId)
+    const targetEvent = waitUntil === 'load' ? 'Page.loadEventFired' : 'Page.domContentEventFired'
+
+    let loadedResolve
+    const loadedPromise = new Promise(resolve => { loadedResolve = resolve })
+    const onLoaded = evt => {
+      if (evt.targetId === targetId && evt.sessionId === record.sessionId) loadedResolve(true)
+    }
+    const onNavigated = evt => {
+      if (evt.targetId === targetId && evt.isMain) {
+        if (evt.frame?.url?.startsWith('chrome-error://')) loadedResolve('error')
+      }
+    }
+    this.#gateway.on(targetEvent, onLoaded)
+    this.#gateway.on('frameNavigated', onNavigated)
+    try {
+      const nav = await this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs })
+      if (nav?.errorText) {
+        const navErr = new Error(`Navigation to ${url} failed: ${nav.errorText}`)
+        navErr.errorText = nav.errorText
+        throw navErr
+      }
+      await Promise.race([
+        loadedPromise,
+        sleep(Math.min(timeoutMs, 15_000)),
+      ])
+      await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      return nav
+    } finally {
+      this.#gateway.off(targetEvent, onLoaded)
+      this.#gateway.off('frameNavigated', onNavigated)
+    }
+  }
+
+  async back(targetId) {
+    const history = await this.#gateway.send('Page.getNavigationHistory', {}, { targetId })
+    const idx = history?.currentIndex ?? 0
+    if (idx > 0 && Array.isArray(history?.entries) && history.entries[idx - 1]) {
+      await this.#gateway.send('Page.navigateToHistoryEntry', { entryId: history.entries[idx - 1].id }, { targetId })
+      await sleep(120)
+      await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      return true
+    }
+    return false
+  }
+
+  async screenshot(targetId, { format = 'jpeg', quality = 32 } = {}) {
+    const res = await this.#gateway.send('Page.captureScreenshot', { format, quality }, { targetId })
+    return Buffer.from(res?.data ?? '', 'base64')
+  }
+
+  /**
+   * Retry an action or element resolution while errors are classified as `transient`;
+   * immediately abort on any `permanent` error (`StaleRef`, `AmbiguousTarget`, `Disabled`, `DialogOpen`, `UserInControl`).
+   */
+  async waitFor(targetId, targetOrFn, { timeoutMs = 5_000, intervalMs = 120, signal } = {}) {
+    const deadline = Date.now() + Math.max(100, Math.min(timeoutMs, 30_000))
+    let lastError = null
+    while (Date.now() <= deadline) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'Aborted'))
+      }
+      try {
+        if (typeof targetOrFn === 'function') {
+          const val = await targetOrFn()
+          if (val) return val
+        } else {
+          const resolved = await this.#resolver.resolve(targetId, targetOrFn)
+          await this.#resolver.computeActionPoint(resolved, { checkClickability: false })
+          return resolved
+        }
+      } catch (error) {
+        if (!isTransientBrowserError(error)) throw error
+        lastError = error
+      }
+      if (Date.now() + intervalMs > deadline) break
+      await sleep(intervalMs)
+    }
+    throw lastError ?? new BrowserEngineError(
+      BROWSER_ERROR_CODES.ELEMENT_NOT_FOUND,
+      `Timed out waiting ${timeoutMs}ms for target.`,
+      { retryability: 'transient' },
+    )
+  }
+}

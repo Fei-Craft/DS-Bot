@@ -202,7 +202,7 @@ export function createTeam({ onPluginsChange } = {}) {
       })
     },
   })
-  const { hasBrowser, browserHolds, browserPages, browserTabs } = browserCtrl
+  const { hasBrowser, browserHolds, browserControlling, browserPages, browserTabs } = browserCtrl
 
   const updateCtrl = createUpdateController({ call, update })
 
@@ -222,7 +222,10 @@ export function createTeam({ onPluginsChange } = {}) {
     onLiveValue: (value) => {
       if (value.userQuestions !== undefined) setUserQuestions(value.userQuestions)
       if (value.sessionQueues !== undefined) mergeSessionQueues(value.sessionQueues)
-      if (value.browserHolds !== undefined) setChanged(browserHolds, value.browserHolds)
+      if (value.browserHolds !== undefined) {
+        if (browserCtrl.browsers?.setHolds) browserCtrl.browsers.setHolds(value.browserHolds)
+        else setChanged(browserHolds, value.browserHolds)
+      }
     },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts)
@@ -1492,6 +1495,7 @@ export function createTeam({ onPluginsChange } = {}) {
     useRegistry: bindSelect(registry),
     useComputer: bindSelect(computer),
     useBrowserHolds: bindSelect(browserHolds),
+    useBrowserControlling: bindSelect(browserControlling),
     useBrowserPages: bindSelect(browserPages),
     useBrowserTabs: bindSelect(browserTabs),
     useBotCompletions: bindSelect(botCompletions),
@@ -1533,6 +1537,8 @@ export function createTeam({ onPluginsChange } = {}) {
     status: () => status.getSnapshot(),
     connection: () => connection.getSnapshot(),
     browserTabs: () => browserTabs.getSnapshot(),
+    browserHolds: () => browserHolds.getSnapshot(),
+    browserControlling: () => browserControlling.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
   return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }

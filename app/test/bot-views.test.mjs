@@ -20,11 +20,14 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
       super()
       this.url = 'about:blank'
       this.loadedUrls = []
+      this.loadedOptions = []
       this.reloadCount = 0
       this.zoomFactor = 1
       this.zoomMode = null
       this.closedCount = 0
       this.closedOptions = []
+      this.destroyCount = 0
+      this.destroyed = false
       this.audioMuted = undefined
       this.cdpCalls = []
       this.debugger = Object.assign(new EventEmitter(), {
@@ -47,21 +50,22 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     isLoading() { return false }
     canGoBack() { return false }
     canGoForward() { return false }
-    isDestroyed() { return false }
+    isDestroyed() { return this.destroyed }
     setZoomFactor(factor) { this.zoomFactor = factor }
     setZoomMode(mode) { this.zoomMode = mode }
     setAudioMuted(muted) { this.audioMuted = muted }
-    async loadURL(url) { this.url = url; this.loadedUrls.push(url) }
+    async loadURL(url, options) { this.url = url; this.loadedUrls.push(url); this.loadedOptions.push(options); return undefined }
     reload() { this.reloadCount += 1 }
     async executeJavaScript(script) { return script }
     setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
     close(options) { this.closedCount += 1; this.closedOptions.push(options) }
+    destroy() { this.destroyCount += 1; this.destroyed = true }
     focus() {}
   }
   class WebContentsView {
     constructor(options) {
       this.options = options
-      this.webContents = new WebContents()
+      this.webContents = options?.webContents ?? new WebContents()
       views.push(this)
     }
     setBounds(bounds) { this.bounds = bounds }
@@ -464,17 +468,24 @@ test('user hold closes relay sockets, rejects endpoints, and allows a new endpoi
   assert.equal((await request(resumedSocket, 3, 'Target.getTargets')).result.targetInfos.length, 1)
 })
 
-test('navigation guard rejects the app origin and popup tabs work before relay attachment', async t => {
+test('navigation guard rejects the app origin and popup tabs work before relay attachment', t => {
   const { manager, views } = fixture()
   t.after(() => manager.dispose())
   const entry = manager.create('a')
   let prevented = false
   entry.view.webContents.emit('will-frame-navigate', { url: 'http://127.0.0.1:43117/settings', isMainFrame: true, preventDefault() { prevented = true } })
   assert.equal(prevented, true)
+  assert.deepEqual(entry.view.webContents.windowOpenHandler({ url: 'http://127.0.0.1:43117/popup' }), { action: 'deny' })
+  assert.equal(views.length, 1, 'denied app-origin popup never creates a tab')
+
   const popup = entry.view.webContents.windowOpenHandler({ url: 'http://127.0.0.1:43118/popup', postBody: undefined })
-  assert.deepEqual(popup, { action: 'deny' })
-  assert.equal(views.length, 2)
+  assert.equal(popup.action, 'allow')
+  assert.equal(typeof popup.createWindow, 'function')
+  assert.equal(views.length, 1, 'allow handler alone does not create a tab before createWindow')
+  const contents = popup.createWindow()
+  assert.equal(manager.sync('a').length, 2)
   assert.equal(manager.sync('a')[1].url, 'http://127.0.0.1:43118/popup')
+  assert.deepEqual(contents.loadedUrls, ['http://127.0.0.1:43118/popup'])
 })
 
 test('saved active tabs restore their tab id and URL', async t => {
@@ -782,7 +793,8 @@ test('BotViews idle timer evicts idle hidden views, mutes hidden views, composes
 
   // Popup cap enforces maxTabsPerBot = 3.
   for (let i = 0; i < 5; i += 1) {
-    entry.view.webContents.windowOpenHandler({ url: `http://127.0.0.1:43118/p${i}`, postBody: undefined })
+    const popup = entry.view.webContents.windowOpenHandler({ url: `http://127.0.0.1:43118/p${i}`, postBody: undefined })
+    if (popup.action === 'allow') popup.createWindow()
   }
   assert.equal(manager.sync('a').length, 3, 'popups are capped at maxTabsPerBot')
 
@@ -2276,4 +2288,73 @@ test('session-scoped Target.attachToTarget passes through to native debugger and
   // Top-level Target.attachToTarget (without sessionId) still enforces Bot tab ownership.
   const foreignAttach = await request(socket, 4, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true })
   assert.equal(foreignAttach.error?.message, 'Browser tab does not belong to this Bot')
+})
+
+test('BotViews dispatches CDP commands concurrently without head-of-line blocking during open JS dialogs', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-CONC' })
+  const wc = views[0].webContents
+  const dbg = wc.debugger
+  const slowDone = Promise.withResolvers()
+  const callOrder = []
+
+  dbg.sendCommand = async (method, params) => {
+    callOrder.push(`start:${method}`)
+    if (method === 'Input.dispatchMouseEvent') {
+      await slowDone.promise
+      callOrder.push(`end:${method}`)
+      return { ok: true }
+    }
+    if (method === 'Page.handleJavaScriptDialog') {
+      callOrder.push(`end:${method}`)
+      slowDone.resolve()
+      return { handled: params?.accept === true }
+    }
+    return {}
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const root = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const sid = root.result.sessionId
+
+  // Send a blocking command (simulating click opening a sync alert/confirm), then immediately
+  // send Page.handleJavaScriptDialog on the same socket. Under concurrent dispatch, the dialog
+  // handler MUST execute immediately instead of deadlocking behind the first command!
+  const clickPromise = request(socket, 2, 'Input.dispatchMouseEvent', { type: 'mousePressed' }, sid)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const dialogRes = await request(socket, 3, 'Page.handleJavaScriptDialog', { accept: true }, sid)
+  const clickRes = await clickPromise
+
+  assert.equal(dialogRes.error, undefined)
+  assert.equal(clickRes.error, undefined)
+  assert.deepEqual(callOrder, [
+    'start:Input.dispatchMouseEvent',
+    'start:Page.handleJavaScriptDialog',
+    'end:Page.handleJavaScriptDialog',
+    'end:Input.dispatchMouseEvent',
+  ])
+})
+
+test('BotViews lock shield tracks setLocked, clears on release(), and avoids recreate storms via crash circuit breaker', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-LOCK', url: 'https://example.com/' })
+  manager.place(entry.tabId, { left: 10, top: 20, width: 640, height: 480 }, true)
+
+  assert.equal(manager.setLocked('a', true), true)
+  // Shield view is created when locked + visible.
+  assert.ok(views.length >= 2, 'locking a visible Bot view mounts a transparent shield view')
+  const shield = views.at(-1)
+  // Simulate 4 rapid shield crashes within window: bounded circuit breaker stops infinite recreation.
+  for (let i = 0; i < 4; i += 1) {
+    shield.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  }
+  const viewsAfterCrashes = views.length
+  assert.ok(viewsAfterCrashes <= 6, `shield crash circuit breaker must bound recreations (got ${viewsAfterCrashes})`)
+
+  // Releasing window clears locks unconditionally so subsequent windows never inherit stale locks.
+  manager.release()
+  assert.equal(manager.setLocked('a', false), true)
 })

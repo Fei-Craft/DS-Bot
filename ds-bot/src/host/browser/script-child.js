@@ -150,12 +150,134 @@ const PRELUDE = `'use strict';
   )
 })`
 
+const PERSISTENT_PRELUDE = `'use strict';
+(function (bridge) {
+  for (const name of ['SharedArrayBuffer', 'process', 'fs', 'fetch', 'Bun', 'Deno', 'WebAssembly']) {
+    try { delete globalThis[name] } catch {}
+  }
+  const { call, finish, scheduleTimer, cancelTimer } = bridge
+  const { parse, stringify } = JSON
+  const toText = String
+  const PromiseOf = Promise
+  const PromiseThen = PromiseOf.prototype.then
+  const ErrorOf = Error
+  const SetOf = Set
+  const ArrayPush = Array.prototype.push
+  const ArrayJoin = Array.prototype.join
+  const StringSlice = String.prototype.slice
+  const SetAdd = SetOf.prototype.add
+  const SetDelete = SetOf.prototype.delete
+  Object.defineProperty(ErrorOf, 'prepareStackTrace', { value: undefined, writable: false, configurable: false })
+  Object.defineProperty(ErrorOf, 'stackTraceLimit', { value: 0, writable: false, configurable: false })
+  const state = {}
+  const describe = error => {
+    try {
+      if (error !== null && typeof error === 'object' && 'message' in error) {
+        const msg = toText(error.message)
+        if (error.name === 'SyntaxError' && StringSlice.call(msg, 0, 11) !== 'SyntaxError') return msg ? 'SyntaxError: ' + msg : 'SyntaxError'
+        return msg
+      }
+      return toText(error)
+    } catch { return 'Script failed.' }
+  }
+  const serialize = value => {
+    if (typeof value === 'string') return value
+    if (value !== null && typeof value === 'object') {
+      try {
+        const encoded = stringify(value)
+        if (typeof encoded === 'string') return encoded
+      } catch {}
+    }
+    return toText(value)
+  }
+  const MAX_ANSWER_CHARS = 45_000
+  const MAX_ERROR_CHARS = 8_000
+  const LOG_LIMIT = 16_000
+  const boundText = (value, limit, isAnswer) => {
+    if (typeof value !== 'string' || value.length <= limit) return value
+    const suffix = isAnswer
+      ? '\\n[truncated: browser_exec returned ' + value.length + ' chars; capped at ' + limit + '. Narrow your script output.]'
+      : '... [truncated]'
+    const keep = limit > suffix.length ? limit - suffix.length : 0
+    return StringSlice.call(value, 0, keep) + suffix
+  }
+  const noop = () => {}
+  let lastTimer = 0
+  return function execRound(namesJson, body) {
+    const names = parse(namesJson)
+    const ask = name => (...args) => new PromiseOf((resolve, reject) => {
+      while (args.length > 0 && args[args.length - 1] === undefined) args.length -= 1
+      const json = stringify(args)
+      if (typeof json === 'string' && json.length > 4_000_000) {
+        reject(new ErrorOf('Helper arguments are larger than 4 MB.'))
+        return
+      }
+      call(name, json, value => {
+        try { resolve(value === null ? undefined : parse(value)) } catch (error) { reject(error) }
+      }, message => reject(new ErrorOf(message)))
+    })
+    const helpers = []
+    for (let index = 0; index < names.length; index += 1) helpers[index] = ask(names[index])
+    let answer
+    const done = value => { answer = value }
+    const timers = new SetOf()
+    const setTimeout = (fn, ms, ...rest) => {
+      const id = ++lastTimer
+      SetAdd.call(timers, id)
+      scheduleTimer(stringify([+ms || 0, id]), () => { if (SetDelete.call(timers, id) && typeof fn === 'function') fn(...rest) })
+      return id
+    }
+    const clearTimeout = id => {
+      if (SetDelete.call(timers, id)) cancelTimer(stringify([id]))
+    }
+    const logs = []
+    let logChars = 0
+    const recordLog = (...args) => {
+      if (logChars >= LOG_LIMIT) return
+      const parts = []
+      for (let i = 0; i < args.length; i += 1) {
+        try { ArrayPush.call(parts, serialize(args[i])) } catch { ArrayPush.call(parts, '[unprintable]') }
+      }
+      const line = StringSlice.call(ArrayJoin.call(parts, ' '), 0, LOG_LIMIT - logChars)
+      if (line.length > 0) {
+        ArrayPush.call(logs, line)
+        logChars += line.length + 1
+      }
+    }
+    const console = { log: recordLog, info: recordLog, warn: recordLog, error: recordLog, debug: noop }
+    const settle = value => {
+      let text = null
+      try {
+        const resolved = value === undefined ? (logs.length > 0 ? ArrayJoin.call(logs, '\\n') : undefined) : value
+        text = resolved === undefined ? null : boundText(serialize(resolved), MAX_ANSWER_CHARS, true)
+      } catch (error) { finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)); return }
+      finish(text, null)
+    }
+    let run
+    try {
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+      run = new AsyncFunction(...names, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)
+    } catch (error) {
+      finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      return
+    }
+    PromiseThen.call(
+      run(...helpers, done, setTimeout, clearTimeout, console, state),
+      value => settle(answer ?? value),
+      error => finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
+    )
+  }
+})`
+
 const waiting = new Map()
 const activeTimers = new Map()
 let lastCall = 0
 let waitLimit = 0
 let qjsRuntime = null
 let ctx = null
+let persistentMode = false
+let persistentExecFn = null
+let activeRunId = null
 let ended = false
 let disposed = false
 let oomTriggered = false
@@ -210,6 +332,10 @@ function disposeRuntime() {
     if (entry.reject?.alive) entry.reject.dispose()
   }
   waiting.clear()
+  if (persistentExecFn?.alive) {
+    try { persistentExecFn.dispose() } catch {}
+    persistentExecFn = null
+  }
   if (qjsRuntime) {
     try { qjsRuntime.removeInterruptHandler() } catch {}
     try { qjsRuntime.setMemoryLimit(-1) } catch {}
@@ -228,14 +354,25 @@ function scheduleDispose() {
   setImmediate(disposeRuntime)
 }
 
-function sendDone(answer, error) {
+function clearPendingCalls() {
+  for (const entry of waiting.values()) {
+    if (entry.resolve?.alive) entry.resolve.dispose()
+    if (entry.reject?.alive) entry.reject.dispose()
+  }
+  waiting.clear()
+}
+
+function sendDone(answer, error, { fatal = false } = {}) {
   if (ended) return
   ended = true
   clearAllTimers()
+  if (persistentMode && !fatal) clearPendingCalls()
   const valid = (typeof answer === 'string' || answer === null) && (typeof error === 'string' || error === null)
-  send(valid
-    ? { type: 'done', answer: boundAnswer(answer), error: boundError(error) }
-    : { type: 'done', answer: null, error: 'Script produced an answer that is not text.' })
+  const payload = valid
+    ? { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), answer: boundAnswer(answer), error: boundError(error) }
+    : { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), answer: null, error: 'Script produced an answer that is not text.' }
+  activeRunId = null
+  send(payload)
 }
 
 function readStringOrNull(handle) {
@@ -273,7 +410,7 @@ function readGuestError(errHandle) {
 
 function pumpJobs() {
   if (ended || !qjsRuntime) {
-    if (ended) disposeRuntime()
+    if (ended && !persistentMode) disposeRuntime()
     return
   }
   const jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
@@ -281,22 +418,23 @@ function pumpJobs() {
     const errH = jobRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
-    sendDone(null, msg)
-    disposeRuntime()
+    const isFatal = oomTriggered || cpuLimitTriggered
+    sendDone(null, msg, { fatal: isFatal })
+    if (!persistentMode || isFatal) disposeRuntime()
     return
   }
   if (cpuLimitTriggered && !ended) {
-    sendDone(null, readGuestError(null))
+    sendDone(null, readGuestError(null), { fatal: true })
     disposeRuntime()
     return
   }
   if ((oomTriggered || readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) && !ended) {
     oomTriggered = true
-    sendDone(null, 'out of memory')
+    sendDone(null, 'out of memory', { fatal: true })
     disposeRuntime()
     return
   }
-  if (ended) disposeRuntime()
+  if (ended && !persistentMode) disposeRuntime()
 }
 
 function invokeGuestCallback(fnHandle, value) {
@@ -406,7 +544,7 @@ const start = async ({ body, names, wait }) => {
       const error = readStringOrNull(errorH)
       sendDone(answer, error)
       // Defer disposal until QuickJS returns from the current host callback frame.
-      scheduleDispose()
+      if (!persistentMode) scheduleDispose()
       return ctx.undefined
     })
     ctx.setProp(bridgeObj, 'finish', finishFn)
@@ -467,6 +605,39 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
     cancelTimerFn.dispose()
 
+    if (persistentMode) {
+      const evalRes = withGuestCpu(() => ctx.evalCode(PERSISTENT_PRELUDE, 'browser_exec_session'))
+      if (evalRes.error) {
+        bridgeObj.dispose()
+        const errH = evalRes.error
+        const msg = readGuestError(errH)
+        if (errH.alive) errH.dispose()
+        sendDone(null, msg, { fatal: true })
+        disposeRuntime()
+        return
+      }
+      const factoryFn = evalRes.value
+      let initRes
+      try {
+        initRes = withGuestCpu(() => ctx.callFunction(factoryFn, ctx.undefined, bridgeObj))
+      } finally {
+        factoryFn.dispose()
+        bridgeObj.dispose()
+      }
+      if (initRes.error) {
+        const errH = initRes.error
+        const msg = readGuestError(errH)
+        if (errH.alive) errH.dispose()
+        sendDone(null, msg, { fatal: true })
+        disposeRuntime()
+        return
+      }
+      persistentExecFn = initRes.value
+      ended = true
+      send({ type: 'ready' })
+      return
+    }
+
     const evalRes = withGuestCpu(() => ctx.evalCode(PRELUDE, 'browser_exec'))
     if (evalRes.error) {
       bridgeObj.dispose()
@@ -503,20 +674,69 @@ const start = async ({ body, names, wait }) => {
 
     pumpJobs()
   } catch (error) {
-    if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
+    if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'), { fatal: true })
     disposeRuntime()
   }
+}
+
+function runPersistentRound({ runId, body, names, wait }) {
+  if (disposed || !ctx || !persistentExecFn?.alive) {
+    send({ type: 'done', runId, answer: null, error: 'Script session runtime is closed.' })
+    return
+  }
+  activeRunId = runId
+  waitLimit = wait
+  guestCpuMs = 0
+  activeSliceStart = null
+  ended = false
+  clearAllTimers()
+  clearPendingCalls()
+  const namesH = ctx.newString(JSON.stringify(names))
+  const bodyH = ctx.newString(body)
+  let callRes
+  try {
+    callRes = withGuestCpu(() => ctx.callFunction(persistentExecFn, ctx.undefined, namesH, bodyH))
+  } finally {
+    namesH.dispose()
+    bodyH.dispose()
+  }
+  if (callRes.error) {
+    const errH = callRes.error
+    const msg = readGuestError(errH)
+    if (errH.alive) errH.dispose()
+    const isFatal = oomTriggered || cpuLimitTriggered
+    sendDone(null, msg, { fatal: isFatal })
+    if (isFatal) disposeRuntime()
+    return
+  }
+  if (callRes.value?.alive) callRes.value.dispose()
+  pumpJobs()
 }
 
 let started = false
 process.on('message', message => {
   if (message?.type === 'start') {
-    if (started || typeof message.body !== 'string' || !Array.isArray(message.names)) return
+    if (started) return
+    if (message.persistent === true) {
+      started = true
+      persistentMode = true
+      void start({ body: '', names: [], wait: message.wait ?? 45_000 }).catch((error) => {
+        send({ type: 'done', answer: null, error: String(error?.message ?? error ?? 'Failed to start script session.') })
+        disposeRuntime()
+      })
+      return
+    }
+    if (typeof message.body !== 'string' || !Array.isArray(message.names)) return
     started = true
     void start(message).catch((error) => {
       if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
       disposeRuntime()
     })
+    return
+  }
+  if (message?.type === 'exec' && persistentMode) {
+    if (typeof message.body !== 'string' || !Array.isArray(message.names)) return
+    runPersistentRound(message)
     return
   }
   if (ended) return

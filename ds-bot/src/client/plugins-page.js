@@ -45,6 +45,11 @@ const SLOT_CHOICES = [
   ['browser', 'Browser slot'],
 ]
 
+const BROWSER_DRIVER_CHOICES = [
+  ['desktop-pane', 'Built-in sidebar'],
+  ['system-browser', 'Chrome / Edge'],
+]
+
 // Allow only safe npm / GitHub / plain path specs without spaces or shell metacharacters
 // (safe across POSIX shells, PowerShell, and Windows Command Prompt). Pinned GitHub
 // subpath specs (`github:owner/repo#<sha>&path:...`) allow `&` strictly in the `&path:`
@@ -187,13 +192,15 @@ function PluginIcon({ plugin, size = 36 }) {
   }, h(PluginMark, { plugin }))
 }
 
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, browserDriver = null, onBrowserDriver = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? 'off' : (plugin?.id ?? ''))
   if (!plugin) return null
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
   const meta = browserMetaFor(plugin)
-  const modeTrait = meta.traits[0] ? t(meta.traits[0]) : ''
+  const modeTrait = plugin.id === 'builtin:bot-browser' && browserDriver === 'system-browser'
+    ? t('Chrome / Edge')
+    : (meta.traits[0] ? t(meta.traits[0]) : '')
   const unsupportedBlocked = isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active
   const showConsent = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== 'unverifiable' && !unsupportedBlocked && !isReservedCuaPlugin(plugin))
   const needsInstall = Boolean(!plugin.installed && (plugin.kind === 'dsh' || plugin.kind === 'mcp') && !plugin.killed && plugin.status !== 'unverifiable' && !unsupportedBlocked && !isReservedCuaPlugin(plugin))
@@ -258,6 +265,16 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       (modeTrait || desc) ? h('span', { className: 'bt-plg-stage-traits' },
         [modeTrait, desc].filter(Boolean).join(' · ')) : null)),
     stageEnd ? h('div', { className: 'bt-plg-stage-end' }, stageEnd) : null),
+  plugin.id === 'builtin:bot-browser' && !isOff && onBrowserDriver ? h('div', { className: 'bt-plg-stage-foot' },
+    h('span', { className: 'bt-plg-stage-foot-label' }, t('Browser window')),
+    h(Segmented, { label: t('Browser window'), value: browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane' },
+      BROWSER_DRIVER_CHOICES.map(([id, label]) => h('button', {
+        key: id,
+        type: 'button',
+        'aria-pressed': (browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane') === id,
+        disabled: toggleDisabled,
+        onClick: () => { if ((browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane') !== id) onBrowserDriver(id) },
+      }, t(label))))) : null,
   slotError ? h('div', { className: 'bt-plg-stage-alert', role: 'alert' },
     h('span', { className: 'bt-plg-stage-alert-text' }, slotError),
     (onUseBotBrowser || onRetry) ? h('div', { className: 'bt-plg-banner-actions' },
@@ -472,7 +489,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
   cardDesc ? h('p', { className: 'bt-plg-desc' }, cardDesc) : null)
 }
 
-function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section, Row }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, browserDriver = null, onBrowserDriver = null, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section, Row }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
@@ -563,7 +580,19 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
       ? h(Section, { title: t('Details') },
         plugin.slot === 'browser'
           ? h(Row, { label: t('Browser window') },
-            h('span', { className: 'bt-chip' }, isExternalBrowserPlugin(plugin) ? t('External window') : t('Sidebar browser')))
+            plugin.id === 'builtin:bot-browser' && onBrowserDriver
+              ? h(Segmented, { label: t('Browser window'), value: browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane' },
+                BROWSER_DRIVER_CHOICES.map(([id, label]) => h('button', {
+                  key: id,
+                  type: 'button',
+                  'aria-pressed': (browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane') === id,
+                  disabled,
+                  onClick: () => { if ((browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane') !== id) onBrowserDriver(id) },
+                }, t(label))))
+              : h('span', { className: 'bt-chip' },
+                isExternalBrowserPlugin(plugin) ? t('External window')
+                  : plugin.id === 'builtin:bot-browser' && browserDriver === 'system-browser' ? t('Chrome / Edge')
+                    : t('Sidebar browser')))
           : null,
         plugin.packageName ? h(Row, { label: t('Package') }, h('code', { className: 'bt-plg-code' }, plugin.packageName)) : null,
         plugin.installSpec && plugin.installSpec !== plugin.packageName ? h(Row, { label: t('Source') }, h('code', { className: 'bt-plg-code' }, plugin.installSpec)) : null,
@@ -976,6 +1005,11 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }
   const handleBotToggle = (id, botId, enabled) => { void exec(id, actions.pluginsBotToggle(id, botId, enabled)).catch(() => {}) }
   const handleRetry = () => { void exec('retry', actions.pluginsRetry()).catch(() => {}) }
+  const browserDriver = roster?.prefs?.browserDriver === 'system-browser' ? 'system-browser' : 'desktop-pane'
+  const canSwitchBrowserDriver = Boolean(ownWindow && typeof actions.setPrefs === 'function')
+  const handleBrowserDriver = canSwitchBrowserDriver
+    ? (next) => { void exec('browser-driver', actions.setPrefs({ browserDriver: next })).catch(() => {}) }
+    : null
   const handleCopy = (cmd) => {
     const copy = typeof writeClipboard === 'function'
       ? writeClipboard(cmd)
@@ -1197,6 +1231,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         bots,
         singleBrowser: singleBrowserMode,
         suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
+        browserDriver,
+        onBrowserDriver: handleBrowserDriver,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -1369,6 +1405,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             slotStatus: stageSlotStatus,
             slotError: browserSlotError,
             isOff: stageIsOff,
+            browserDriver,
+            onBrowserDriver: handleBrowserDriver,
             onToggle: !stagePlugin.killed
               && stagePlugin.status !== 'unverifiable'
               && !stagePlugin.consentRequired

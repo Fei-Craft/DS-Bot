@@ -690,6 +690,7 @@ test('refs exposes the ARIA snapshot tool contract', () => {
     'browser_type',
     'browser_select',
     'browser_press',
+    'browser_dialog',
     'browser_tabs',
     'browser_back',
     'browser_screenshot',
