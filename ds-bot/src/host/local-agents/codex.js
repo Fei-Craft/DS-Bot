@@ -121,33 +121,35 @@ export class CodexEngine {
     if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
   }
 
-  clearActiveTools(thread, turnId, { reason = 'Interrupted before completion' } = {}) {
+  clearActiveTools(thread, turnId, { reason = 'Interrupted before completion', flushNative = true } = {}) {
     if (thread === undefined) return false
     const hadActive = this.hasActiveTools(thread)
-    const hadNative = (thread.nativeToolItems?.size ?? 0) > 0
+    const hadNative = flushNative && (thread.nativeToolItems?.size ?? 0) > 0
     if (!hadActive && !hadNative) return false
-    if (turnId === undefined || thread.turnId === undefined || thread.turnId === turnId) {
+    if (turnId === undefined) {
       thread.activeTools.clear()
-      if (thread.nativeToolItems !== undefined) {
+      if (flushNative && thread.nativeToolItems !== undefined) {
         const pending = [...thread.nativeToolItems.values()]
         thread.nativeToolItems.clear()
         for (const entry of pending) this.flushNativeToolItem(thread, entry?.item ?? entry, reason)
       }
       thread.anonymousTools = 0
     } else {
+      const clearUnassigned = thread.turnId === undefined || thread.turnId === turnId
       for (const [id, itemTurnId] of thread.activeTools) {
-        if (itemTurnId === turnId) thread.activeTools.delete(id)
+        if (itemTurnId === turnId || (itemTurnId === undefined && clearUnassigned)) thread.activeTools.delete(id)
       }
-      if (thread.nativeToolItems !== undefined) {
+      if (flushNative && thread.nativeToolItems !== undefined) {
         const toFlush = []
         for (const [id, entry] of thread.nativeToolItems) {
-          if (entry?.turnId === turnId) {
+          if (entry?.turnId === turnId || (entry?.turnId === undefined && clearUnassigned)) {
             thread.nativeToolItems.delete(id)
             toFlush.push(entry.item ?? entry)
           }
         }
         for (const item of toFlush) this.flushNativeToolItem(thread, item, reason)
       }
+      if (clearUnassigned) thread.anonymousTools = 0
     }
     return hadActive && !this.hasActiveTools(thread)
   }
@@ -384,7 +386,8 @@ export class CodexEngine {
           }
           // Once the last open tool completes, restore the normal idle window and
           // clear any stale tool indicator (same contract as AcpEngine/ClaudeEngine).
-          if (this.noteToolCompleted(thread, item)) thread.push({ type: 'idle', turnId })
+          const ownerCancelled = cancelling || (owner !== undefined && thread.cancelledTurns?.has(owner))
+          if (!ownerCancelled && this.noteToolCompleted(thread, item)) thread.push({ type: 'idle', turnId })
         }
         break
       }
@@ -974,10 +977,12 @@ export class CodexEngine {
   cancelTurnId(thread, turnId) {
     if (turnId === undefined) return thread.pendingInterrupt?.promise
     if (thread.cancelledTurns?.has(turnId)) return thread.pendingInterrupt?.promise
-    // Keep pending items until the interrupt settles. An in-flight success
-    // remains authoritative even after the user has requested cancellation.
+    // Clear activeTools immediately so toolRunning() drops to false on cancel,
+    // while keeping nativeToolItems pending until interrupt settlement so an
+    // in-flight completion can still record its real result.
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
+    this.clearActiveTools(thread, turnId, { flushNative: false })
     if (thread.turnId === turnId) thread.turnId = undefined
     for (const event of thread.drainQueue?.() ?? []) {
       if (event?.turnId === turnId || event?.type === 'permission') {
@@ -986,7 +991,7 @@ export class CodexEngine {
         thread.push(event)
       }
     }
-    thread.pendingInterrupt?.settle?.('completed')
+    thread.pendingInterrupt?.settle?.('superseded')
     const barrier = Promise.withResolvers()
     let settled = false
     let timer
@@ -995,7 +1000,7 @@ export class CodexEngine {
       settled = true
       clearTimeout(timer)
       if (outcome !== 'completed') {
-        thread.interruptFailed = true
+        if (outcome !== 'superseded') thread.interruptFailed = true
         this.clearActiveTools(thread, turnId, { reason: 'Cancelled before completion' })
       }
       if (thread.pendingInterrupt?.turnId === turnId) thread.pendingInterrupt = undefined

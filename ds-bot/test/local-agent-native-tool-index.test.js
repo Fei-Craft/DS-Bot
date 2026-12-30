@@ -2246,3 +2246,186 @@ test('#3821 Claude records real top-level and nested results until interrupt set
   assert.doesNotMatch(await read({ view: 'tools', only_errors: true }), /cli-run/)
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 3)
 })
+
+test('#3821 Codex cancel drops toolRunning immediately, suppresses cancelled idle events, and flushes superseded interrupts', async () => {
+  const rows = []
+  const interrupts = []
+  const engine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI', kind: 'codex', cmd: 'codex' }, {
+    onToolRecord: (_, rec) => rows.push(rec),
+    cancelAckTimeoutMs: 60_000,
+  })
+  engine.peer = {
+    request(method, params) {
+      if (method === 'turn/interrupt') {
+        interrupts.push(params.turnId)
+        return Promise.resolve({})
+      }
+      return Promise.resolve({})
+    },
+  }
+  const thread = engine.threadFor('cx-cancel-r6')
+  thread.threadId = 'thr-r6'
+
+  // 1) Active tool on t1 -> cancel clears toolRunning() immediately and suppresses cancelled-turn idle event
+  engine.onNotice('turn/started', { threadId: 'thr-r6', turn: { id: 't1' } })
+  engine.onNotice('item/started', {
+    threadId: 'thr-r6',
+    turnId: 't1',
+    item: { id: 'cmd-1', type: 'commandExecution', command: ['/bin/bash', '-lc', 'echo ok'], cwd: '/repo' },
+  })
+  assert.equal(engine.toolRunning(thread), true)
+  engine.cancel(thread)
+  assert.equal(engine.toolRunning(thread), false, 'cancel must clear toolRunning() immediately before turn/completed')
+
+  // Real item/completed arriving before turn/completed records the result without leaking an idle event
+  engine.onNotice('item/completed', {
+    threadId: 'thr-r6',
+    turnId: 't1',
+    item: { id: 'cmd-1', type: 'commandExecution', command: ['/bin/bash', '-lc', 'echo ok'], status: 'completed', exitCode: 0, aggregatedOutput: 'finished' },
+  })
+  const queuedAfterCancel = thread.drainQueue()
+  assert.equal(queuedAfterCancel.some(ev => ev.type === 'idle'), false, 'cancelled turn must not leak idle event')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].callId, 'cmd-1')
+  assert.equal(rows[0].ok, true)
+  assert.match(rows[0].output, /finished/)
+  engine.onNotice('turn/completed', { threadId: 'thr-r6', turn: { id: 't1', status: 'interrupted' } })
+
+  // 2) Pending interrupt on t2 superseded by cancelTurnId(thread, 't3') flushes t2's tool cleanly without interruptFailed
+  engine.onNotice('turn/started', { threadId: 'thr-r6', turn: { id: 't2' } })
+  engine.onNotice('item/started', {
+    threadId: 'thr-r6',
+    turnId: 't2',
+    item: { id: 'cmd-2', type: 'commandExecution', command: ['/bin/bash', '-lc', 'sleep 60'], cwd: '/repo' },
+  })
+  assert.equal(engine.toolRunning(thread), true)
+  engine.cancel(thread)
+  assert.equal(engine.toolRunning(thread), false)
+  thread.pendingStart = { aborted: true }
+  engine.activateTurn(thread, 't3')
+  assert.equal(thread.nativeToolItems.has('cmd-2'), false, 'superseded interrupt must flush previous turn nativeToolItems')
+  assert.equal(engine.toolRunning(thread), false)
+  assert.equal(thread.interruptFailed, false, 'superseded interrupt must not mark interruptFailed')
+  assert.equal(rows.length, 2)
+  assert.equal(rows[1].callId, 'cmd-2')
+  assert.equal(rows[1].ok, false)
+  assert.match(rows[1].output, /Cancelled before completion/)
+  assert.deepEqual(interrupts, ['t1', 't2', 't3'])
+  // Clean up pending t3 timer
+  engine.onNotice('turn/completed', { threadId: 'thr-r6', turn: { id: 't3', status: 'interrupted' } })
+})
+
+test('#3821 unanchored native tool records without live seq stay excluded from throughSeq task snapshots and ordered at tail', async (t) => {
+  const sidParent = 'dm-r6-parent'
+  const sidCurrent = 'dm-r6-current'
+  const sessionEvents = new Map([
+    [sidParent, [
+      { seq: 0, time: 99, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 100, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'before branch msg' }] } },
+      { seq: 2, time: 200, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'after branch msg' }] } },
+    ]],
+    [sidCurrent, []],
+    ['task-r6-snap', []],
+  ])
+  const bots = {
+    bSnap: {
+      id: 'bSnap',
+      name: 'SnapBot',
+      sessionId: sidCurrent,
+      createdAt: 1,
+      segments: [{ sessionId: sidParent, endedAt: 250 }],
+      tasks: [{
+        id: 't-snap',
+        label: 'snapshot',
+        status: 'done',
+        startedAt: 150,
+        endedAt: 250,
+        sessionId: 'task-r6-snap',
+        segments: [{ sessionId: sidParent, throughSeq: 1 }],
+      }],
+    },
+  }
+
+  for (const blockSqlite of [false, true]) {
+    const liveSessions = new Map([[sidParent, { session: { seq: 2 } }]])
+    const env = await makeArchiveEnv(t, { bots, sessionEvents, liveSessions, blockSqlite })
+    const exec = { agent: { id: sidCurrent } }
+
+    // Pre-branch tool recorded while liveSeq=2 -> seq=1 (<= throughSeq 1)
+    env.rt.recordLocalAgentTool(sidParent, {
+      callId: 'pre-branch-ok',
+      time: 110,
+      name: 'read_file',
+      arguments: { Path: '/repo/before.js' },
+      ok: true,
+      output: 'PRE_BRANCH_OK',
+    })
+
+    // Post-branch tool flushed after disconnect when live session is absent
+    liveSessions.delete(sidParent)
+    env.rt.recordLocalAgentTool(sidParent, {
+      callId: 'post-disconnect-1',
+      time: 300,
+      name: 'run_command',
+      arguments: { CommandLine: 'echo secret-after-branch' },
+      ok: true,
+      output: 'POST_DISCONNECT_SECRET',
+    })
+
+    // Post-branch tool flushed when live session reports seq=0
+    liveSessions.set(sidParent, { session: { seq: 0 } })
+    env.rt.recordLocalAgentTool(sidParent, {
+      callId: 'post-zero-seq-2',
+      time: 310,
+      name: 'run_command',
+      arguments: { CommandLine: 'echo zero-seq-after-branch' },
+      ok: false,
+      output: 'POST_ZERO_SEQ_ERR',
+    })
+    liveSessions.delete(sidParent)
+
+    // Task snapshot (throughSeq: 1) MUST see pre-branch-ok and EXCLUDE both unanchored post-branch tools
+    if (!blockSqlite) {
+      const snapOverview = await env.readOwnChat.execute({ view: 'overview', task: 't-snap' }, exec)
+      assert.match(snapOverview, /1 msg, 1 tool\b/)
+      assert.doesNotMatch(snapOverview, /3 tools/)
+    }
+    const snapBrowse = await env.readOwnChat.execute({ view: 'browse', task: 't-snap', part: 1, include_tools: true }, exec)
+    assert.match(snapBrowse, /before branch msg/)
+    assert.doesNotMatch(snapBrowse, /after branch msg/)
+    assert.match(snapBrowse, /cli-pre-branch-ok/)
+    assert.doesNotMatch(snapBrowse, /cli-post-disconnect-1/)
+    assert.doesNotMatch(snapBrowse, /cli-post-zero-seq-2/)
+
+    const snapTools = await env.readOwnChat.execute({ view: 'tools', task: 't-snap' }, exec)
+    assert.match(snapTools, /cli-pre-branch-ok/)
+    assert.doesNotMatch(snapTools, /cli-post-disconnect-1/)
+    assert.doesNotMatch(snapTools, /cli-post-zero-seq-2/)
+
+    const snapQuery = await env.readOwnChat.execute({ query: 'POST_DISCONNECT_SECRET', scope: 'tools', task: 't-snap' }, exec)
+    assert.doesNotMatch(snapQuery, /cli-post-disconnect-1/)
+
+    const snapRecall = await env.readOwnChat.execute({ call_id: 'cli-post-disconnect-1', task: 't-snap' }, exec)
+    assert.doesNotMatch(snapRecall, /POST_DISCONNECT_SECRET/)
+
+    // Unbounded parent part MUST still see both unanchored tools, ordered AFTER #2 (never at #0)
+    const parentBrowse = await env.readOwnChat.execute({ view: 'browse', part: 1, include_tools: true }, exec)
+    assert.match(parentBrowse, /cli-pre-branch-ok/)
+    assert.match(parentBrowse, /cli-post-disconnect-1/)
+    assert.match(parentBrowse, /cli-post-zero-seq-2/)
+    assert.doesNotMatch(parentBrowse, /#0\b/)
+    assert.doesNotMatch(parentBrowse, /#9007199254740990/)
+    assert.match(parentBrowse, /\[part 1 unanchored · /)
+    assert.ok(
+      parentBrowse.indexOf('after branch msg') < parentBrowse.indexOf('cli-post-disconnect-1'),
+      `unanchored tool must appear after #2 message (blockSqlite=${blockSqlite}):\n${parentBrowse}`
+    )
+
+    const parentTools = await env.readOwnChat.execute({ view: 'tools' }, exec)
+    assert.match(parentTools, /cli-post-disconnect-1/)
+    assert.match(parentTools, /cli-post-zero-seq-2/)
+
+    const parentRecall = await env.readOwnChat.execute({ call_id: 'cli-post-disconnect-1' }, exec)
+    assert.match(parentRecall, /POST_DISCONNECT_SECRET/)
+  }
+})

@@ -27,6 +27,11 @@ const NATIVE_TOOL_REDACT_SLACK = 1_024
 const NATIVE_TOOL_PRE_REDACT_MAX = NATIVE_TOOL_TEXT_MAX + NATIVE_TOOL_REDACT_SLACK
 const NATIVE_TOOL_HEAD_HASH_MAX = 256
 const NATIVE_TOOL_FALLBACK_MAX_BYTES = 4 * 1024 * 1024
+// Sentinel stored in SQLite/replay for native tool records written without a known
+// session seq (e.g., disconnect flush): strictly greater than any throughSeq snapshot
+// bound so post-branch calls never leak, yet strictly less than Number.MAX_SAFE_INTEGER
+// so unbounded views still list them at the tail.
+const UNANCHORED_NATIVE_SEQ = Number.MAX_SAFE_INTEGER - 1
 const SAFE_SIDECAR_ID = /^[a-z0-9_-]{1,120}$/
 const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const VIA_SCANS_MAX = 100
@@ -893,9 +898,9 @@ export function install(rt) {
     const filePath = nativeToolLogPath(sessionId)
     if (filePath === undefined) return
     const liveSeq = rt.ctx?.get?.('agents')?.get?.(sessionId)?.session?.seq ?? rt.ctx?.get?.('sessions')?.get?.(sessionId)?.seq
-    const seq = Number.isInteger(record.seq) && record.seq >= 0
+    const seq = Number.isInteger(record.seq) && record.seq >= 0 && record.seq < UNANCHORED_NATIVE_SEQ
       ? record.seq
-      : (Number.isInteger(liveSeq) && liveSeq > 0 ? liveSeq - 1 : 0)
+      : (Number.isInteger(liveSeq) && liveSeq > 0 ? liveSeq - 1 : null)
     const isVault = vaultTool(rawName) || vaultTool(name)
     const meta = isVault ? { args: '', files: '' } : extractToolCallMeta(record.arguments, redact)
     let files = name === ARCHIVE_LOOKUP_TOOL || isVault ? '' : meta.files
@@ -1016,9 +1021,10 @@ export function install(rt) {
           if (typeof item.callId !== 'string' || typeof item.name !== 'string') continue
           const callId = normalizeNativeCallId(item.callId, null, redact)
           const name = normalizeNativeName(item.name, redact)
-          const seq = Number.isInteger(item.seq) && item.seq >= 0 ? item.seq : 0
+          const hasSeq = Number.isInteger(item.seq) && item.seq >= 0 && item.seq < UNANCHORED_NATIVE_SEQ
           if (callId === null || name === '') continue
-          if (Number.isInteger(throughSeq) && seq > throughSeq) continue
+          if (Number.isInteger(throughSeq) && (!hasSeq || item.seq > throughSeq)) continue
+          const seq = hasSeq ? item.seq : UNANCHORED_NATIVE_SEQ
           const isVault = vaultTool(item.name) || vaultTool(name)
           parsed.push({
             callId,
@@ -1368,7 +1374,10 @@ export function install(rt) {
   // A message's anchor: its part (once there are several) and its seq in that part.
   const anchorOf = (parts, row) => {
     const part = parts.find(item => item.sessionId === row.session)
-    return `${parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''}#${row.seq}`
+    const prefix = parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''
+    return Number.isInteger(row.seq) && row.seq >= 0 && row.seq < UNANCHORED_NATIVE_SEQ
+      ? `${prefix}#${row.seq}`
+      : `${prefix}unanchored`
   }
   // Older v7 rows carry no `via` column value. Scan their Session events once per
   // part and fill both the content table and FTS shadow row, so history that already
@@ -1818,8 +1827,8 @@ export function install(rt) {
       part,
       totalParts: parts.length,
       lines: page.map(item => item.kind === 'message' ? rowLine(parts, item.row) : toolLine(parts, item.row, [], { inline: true })),
-      firstSeq,
-      lastSeq,
+      firstSeq: page.find(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
+      lastSeq: page.findLast(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
       hasEarlier,
       hasLater,
       failedParts,
@@ -1986,8 +1995,8 @@ export function install(rt) {
     return {
       part,
       lines: page.map(item => item.line),
-      firstSeq,
-      lastSeq,
+      firstSeq: page.find(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
+      lastSeq: page.findLast(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
       hasEarlier,
       hasLater,
       capped: logCapped || nativeCapped,
@@ -2367,7 +2376,9 @@ export function install(rt) {
     const formatHit = (parts, row) => {
       const part = parts.find(item => item.sessionId === row.session)
       const partNumber = part?.number ?? 1
-      const anchor = `part ${partNumber} #${row.seq}`
+      const anchored = Number.isInteger(row.seq) && row.seq >= 0 && row.seq < UNANCHORED_NATIVE_SEQ
+      const publicSeq = anchored ? row.seq : null
+      const aroundHint = anchored ? `, around: ${JSON.stringify(`part ${partNumber} #${row.seq}`)}` : ''
       const redact = redactForSession(row.session)
       const raw = redact(String(row.text ?? ''))
       const args = vaultTool(row.name) ? '' : redact(row.args ?? '')
@@ -2377,7 +2388,7 @@ export function install(rt) {
           callId: row.call_id,
           session: row.session,
           partNumber,
-          seq: row.seq,
+          seq: publicSeq,
           time: row.time,
           name: row.name,
           args,
@@ -2392,7 +2403,7 @@ export function install(rt) {
       const end = start + slice.length
       const hasMore = end < raw.length
       const text = hasMore
-        ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length}; pass call_id: ${JSON.stringify(row.call_id)}, around: ${JSON.stringify(anchor)}, offset: ${end}${hintSuffix} to read more)`
+        ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length}; pass call_id: ${JSON.stringify(row.call_id)}${aroundHint}, offset: ${end}${hintSuffix} to read more)`
         : start > 0
           ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length})`
           : slice
@@ -2401,7 +2412,7 @@ export function install(rt) {
         callId: row.call_id,
         session: row.session,
         partNumber,
-        seq: row.seq,
+        seq: publicSeq,
         time: row.time,
         name: row.name,
         args,
