@@ -17,7 +17,6 @@ import {
   classifyToolTier,
 } from '../src/host/code-mode/catalog-lock.js'
 import {
-  TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
   renderScriptSdk,
 } from '../src/host/code-mode/sdk-gen.js'
@@ -89,7 +88,7 @@ function collectDefinedRealToolNames() {
   return names
 }
 
-test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
+test('contract: every CONTROL_PLANE_TOOLS and HOT_DATA_PLANE_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
   const realTools = collectDefinedRealToolNames()
   // The Worker registrar supplies names to defineTool dynamically. Exercise
   // the real registration rather than assuming the constant list is correct.
@@ -109,11 +108,9 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
 
   const ghostControl = [...CONTROL_PLANE_TOOLS].filter(name => !realTools.has(name))
   const ghostHot = [...HOT_DATA_PLANE_TOOLS].filter(name => !realTools.has(name))
-  const ghostTopLevel = [...TOP_LEVEL_ONLY_TOOLS].filter(name => !realTools.has(name))
 
   assert.deepEqual(ghostControl, [], `CONTROL_PLANE_TOOLS contains nonexistent ghost tools: ${ghostControl.join(', ')}`)
   assert.deepEqual(ghostHot, [], `HOT_DATA_PLANE_TOOLS contains nonexistent ghost tools: ${ghostHot.join(', ')}`)
-  assert.deepEqual(ghostTopLevel, [], `TOP_LEVEL_ONLY_TOOLS contains nonexistent ghost tools: ${ghostTopLevel.join(', ')}`)
 
   // A team tool leaves the prompt only by decision: these follow an explicit request from the user.
   const allowedLongTailTeamTools = new Set([
@@ -303,16 +300,16 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
     { name: 'mcp', description: 'Custom mcp tool', parameters: { type: 'object', properties: {} } },
     { name: 'mcp__github__list_issues', description: 'List GitHub issues', parameters: { type: 'object', properties: { repo: { type: 'string' } }, required: ['repo'] } },
   ]
-  const bindings = buildBindings(collidingTools, 'code-only')
+  const bindings = buildBindings(collidingTools)
   assert.ok(bindings.some(b => b.toolName === 'mcp' && b.dotPath !== 'mcp'), 'custom mcp tool disambiguated from mcp namespace')
-  const sdk = renderScriptSdk(collidingTools, { mode: 'code-only' })
-  assert.match(sdk, /list_issues\(/)
+  const sdk = renderScriptSdk(collidingTools)
+  assert.match(sdk, /mcp\.github.*list_issues/)
 
   // 2. Chinese multi-word search ("客户 订单") matches "查询客户和订单信息"
   const cjkCatalog = buildToolCatalog([
     { name: 'mcp__crm__query_orders', description: '查询客户和订单信息与状态', parameters: { type: 'object', properties: {} } },
     { name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } },
-  ], { mode: 'code-only' })
+  ])
   const cjkSearch = searchToolCatalog(cjkCatalog, '客户 订单')
   assert.equal(cjkSearch.matches.length, 1, 'space-separated Chinese tokens must match')
   assert.equal(cjkSearch.matches[0].name, 'mcp__crm__query_orders')
