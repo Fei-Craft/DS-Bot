@@ -829,7 +829,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
   }
   const apply = () => {
-    if (proposals.length === 0 || readOnly || phase !== 'plan' || isSaving()) return
+    if (proposals.length === 0 || readOnly || phase !== 'plan' || isSaving() || latest.current.leaving) return
     latest.current.phase = 'saving'
     setPhase('saving')
     void commit(proposals, ({ failed, undo: saved }) => {
@@ -852,7 +852,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
   const undo = () => {
     const changes = done?.undo ?? []
-    if ((phase !== 'done' && phase !== 'plan') || changes.length === 0 || isSaving()) return
+    if ((phase !== 'done' && phase !== 'plan') || changes.length === 0 || isSaving() || latest.current.leaving) return
     latest.current.phase = 'saving'
     setPhase('saving')
     void commit(changes, ({ failed }) => {
@@ -871,7 +871,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     })
   }
   const setValue = (row, control, value) => {
-    if (readOnly || isSaving() || (value === control.value && !('proposed' in row))) return
+    if (readOnly || isSaving() || latest.current.leaving || (value === control.value && !('proposed' in row))) return
     if ('proposed' in row) { setRows(list => list.map(item => (item.id === row.id ? { ...item, proposed: value } : item))); return }
     const implied = impliedChange({ control, value }, catalog)
     void commit(implied ? [{ control, value }, implied] : [{ control, value }], () => {})

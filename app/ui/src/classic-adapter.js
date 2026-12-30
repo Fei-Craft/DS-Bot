@@ -158,6 +158,7 @@ export function createClassicAdapter({
   }
 
   const setSurface = async (mode) => {
+    if (ui.getSnapshot().settingsSaving) return
     const actions = getActions()
     const nextMode = mode === 'agent' ? 'agent' : 'bot'
     const prevShown = shown.getSnapshot()
@@ -186,7 +187,7 @@ export function createClassicAdapter({
       palette: null,
       groupSearch: null,
       groupActivity: null,
-      settings: null,
+      settings: state.settingsSaving ? state.settings : null,
       releaseNotes: null,
       announcements: null,
       shortcuts: false,

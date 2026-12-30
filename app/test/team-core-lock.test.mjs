@@ -848,3 +848,39 @@ test('behavior lock: desktop navigateHistory is blocked while settingsSaving is 
     stop()
   }
 })
+
+test('behavior lock: desktop setSurface is blocked while settingsSaving is true and preserves settings', async () => {
+  const callHandler = async (endpoint) => (endpoint === 'state' ? makeRealHostState({ revision: 1 }) : {})
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    const initialShown = d.team.snapshots.shown()
+
+    // Open Settings and mark save in flight.
+    d.team.actions.openSettings('general')
+    d.team.actions.setSettingsSaving(true)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.ui().settingsSaving, true)
+
+    // Switching surface must be ignored while saving, keeping Settings open and surface on 'bot'.
+    await d.team.actions.setSurface('agent')
+    await tick()
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.shown(), initialShown)
+
+    // Once save settles, switching surface works normally and clears Settings.
+    d.team.actions.setSettingsSaving(false)
+    await d.team.actions.setSurface('agent')
+    await tick()
+    assert.equal(d.team.snapshots.surface().mode, 'agent')
+    assert.equal(d.team.snapshots.ui().settings, null)
+  } finally {
+    stop()
+  }
+})
+

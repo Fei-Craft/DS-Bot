@@ -525,6 +525,10 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
 
 /**
  * One page. `id` is what the page was asked for: a schedule, a model preset, one app.
+ * Pages wired with `run` / `trackSave` participate in the Settings save-in-progress close lock.
+ * Pages that do not take `run` (`CloudAccountPage`, `ShortcutsPage`, `ProvidersPage`/`ProviderPage`,
+ * `SchedulesPage`, `ConnectorsPage`, `PluginsPage`, `ImPage`, `PhonePage`, `ApiPage`, `CreateBot`)
+ * intentionally own independent async flows (wizards, OAuth/pairing, installs, local error UI).
  * @param {string} page
  * @param {string | null} id
  * @param {any} env - roster, actions, run, dsh, useUpdate, close and the page requests that go with a search hit

@@ -1625,12 +1625,16 @@ test('onboarding step appearing mid-save defers auto-dismiss and onboarding slot
   assert.equal(closeCalls, 0, 'must not call closeSettings while settingsSaving is true')
   assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), false, 'must not overlap onboarding slot over saving Settings')
 
-  // 3. Save settles: auto-dismisses Settings once and renders onboarding slot.
+  // 3. Save settles: auto-dismisses Settings without rendering onboarding on the same frame
+  //    while settings is still truthy, then renders onboarding cleanly once settings is null.
   uiState = { ...uiState, settingsSaving: false }
   renderOnce()
   assert.equal(closeCalls, 1, 'auto-dismisses Settings once save settles')
   assert.equal(uiState.settings, null)
-  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), true)
+  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), false, 'must not overlap onboarding for one frame before settings clears')
+
+  renderOnce()
+  assert.equal(renderedSlots.some(s => s.name === 'settings.onboarding'), true, 'renders onboarding once settings is cleared')
 
   // 4. Subsequent re-render with Settings reopened does not re-trigger auto-dismiss for the same step.
   uiState = { ...uiState, settings: { page: 'general', id: null, session: 2 } }

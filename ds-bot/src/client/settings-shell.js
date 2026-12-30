@@ -251,7 +251,7 @@ export function SettingsShell(props) {
   // A step that appears takes over from an open Settings dialog once any in-flight save
   // settles without leaving error alerts or Undo controls behind.
   const seen = useRef(step)
-  const deferOnboarding = seen.current === undefined && step !== undefined && Boolean(settings) && (settingsSaving || settingsSaveFeedback)
+  const deferOnboarding = seen.current === undefined && step !== undefined && Boolean(settings)
   useEffect(() => {
     const appeared = seen.current === undefined && step !== undefined
     if (appeared && settings && (settingsSaving || settingsSaveFeedback)) return

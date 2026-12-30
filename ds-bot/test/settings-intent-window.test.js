@@ -2651,4 +2651,88 @@ test('concurrent trackSave keeps settingsSaveFeedback=true when an earlier save 
   host.remove()
 })
 
+test('apply() and undo() are ignored while leaving=true and never set settingsSaving', async () => {
+  let savingCalls = []
+  let setPrefsCalls = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  let state = makeRoster()
+  let currentLeaving = false
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSurface() {},
+    folders: async () => ({ team: '/work' }),
+    setSettingsSaving(saving, feedback) {
+      savingCalls.push([Boolean(saving), feedback])
+    },
+    isSettingsSaving() { return false },
+    planSettings: async () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    setPrefs: async (patch) => {
+      setPrefsCalls += 1
+      state = { ...state, prefs: mergeParts([state.prefs, patch]) }
+      await act(async () => draw())
+      return { ok: true }
+    },
+  }
+  const draw = () => root.render(React.createElement(SettingsDialog, {
+    page: 'appearance',
+    id: null,
+    roster: state,
+    actions,
+    leaving: currentLeaving,
+  }))
+  const renderIntent = async (leaving) => {
+    currentLeaving = leaving
+    await act(async () => draw())
+  }
+
+  await renderIntent(false)
+  const $ = sel => window.document.querySelector(sel)
+  const phase = () => $('.bt-intent')?.dataset.phase
+  const input = $('.bt-intent-input')
+  assert.ok(input)
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    set.call(input, 'dark mode')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    $('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    await new Promise(done => setTimeout(done, 400))
+  })
+  assert.equal(phase(), 'plan')
+
+  // Transition to leaving=true during exit animation; clicking Apply must be a no-op.
+  await renderIntent(true)
+  savingCalls = []
+  const applyBtn = $('.bt-intent-apply')
+  assert.ok(applyBtn, 'Apply button is present in plan phase')
+  await act(async () => { applyBtn.click() })
+  assert.equal(setPrefsCalls, 0, 'apply() must not persist changes while leaving')
+  assert.equal(phase(), 'plan')
+  assert.equal(savingCalls.some(([saving]) => saving === true), false, 'apply() while leaving must never set settingsSaving=true')
+
+  // Re-open (leaving=false), apply cleanly so Undo appears, then set leaving=true and click Undo.
+  await renderIntent(false)
+  await act(async () => { $('.bt-intent-apply').click() })
+  assert.equal(setPrefsCalls, 1)
+  assert.equal(phase(), 'done')
+
+  await renderIntent(true)
+  savingCalls = []
+  const undoBtn = $('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button is present in done phase')
+  await act(async () => { undoBtn.click() })
+  assert.equal(setPrefsCalls, 1, 'undo() must not persist changes while leaving')
+  assert.equal(phase(), 'done')
+  assert.equal(savingCalls.some(([saving]) => saving === true), false, 'undo() while leaving must never set settingsSaving=true')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
 

@@ -120985,7 +120985,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
   };
   const apply2 = () => {
-    if (proposals.length === 0 || readOnly || phase !== "plan" || isSaving()) return;
+    if (proposals.length === 0 || readOnly || phase !== "plan" || isSaving() || latest.current.leaving) return;
     latest.current.phase = "saving";
     setPhase("saving");
     void commit(proposals, ({ failed, undo: saved }) => {
@@ -121006,7 +121006,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const undo = () => {
     const changes = done?.undo ?? [];
-    if (phase !== "done" && phase !== "plan" || changes.length === 0 || isSaving()) return;
+    if (phase !== "done" && phase !== "plan" || changes.length === 0 || isSaving() || latest.current.leaving) return;
     latest.current.phase = "saving";
     setPhase("saving");
     void commit(changes, ({ failed }) => {
@@ -121024,7 +121024,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const setValue = (row, control, value) => {
-    if (readOnly || isSaving() || value === control.value && !("proposed" in row)) return;
+    if (readOnly || isSaving() || latest.current.leaving || value === control.value && !("proposed" in row)) return;
     if ("proposed" in row) {
       setRows((list2) => list2.map((item) => item.id === row.id ? { ...item, proposed: value } : item));
       return;
@@ -124949,7 +124949,7 @@ function SettingsShell(props) {
   }, [active]);
   const step = pickStep({ steps, requested, active, completed });
   const seen = (0, import_react131.useRef)(step);
-  const deferOnboarding = seen.current === void 0 && step !== void 0 && Boolean(settings) && (settingsSaving || settingsSaveFeedback);
+  const deferOnboarding = seen.current === void 0 && step !== void 0 && Boolean(settings);
   (0, import_react131.useEffect)(() => {
     const appeared = seen.current === void 0 && step !== void 0;
     if (appeared && settings && (settingsSaving || settingsSaveFeedback)) return;
