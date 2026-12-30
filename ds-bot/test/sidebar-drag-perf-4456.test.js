@@ -603,3 +603,37 @@ test('Issue #4456 R5: useListGlide dedupes rAF-first resumeFrame then trailing R
     assert.equal(offsetTopReads - beforeLaterRo, oneMeasureReads, 'later non-recovery ResizeObserver outside recovery window must still measure baseline')
   })
 })
+
+for (const endType of ['pointercancel', 'lostpointercapture']) {
+  test(`Issue #4456 R5 Fei2411 P1: ${endType} after mid-drag switch to rail restores declarative rail width, not startWidthCss closure`, async (t) => {
+    await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, widthCalls, prefCalls, pref }) => {
+      const grip = document.querySelector('.bt-leftcol-grip')
+      const column = grip?.parentElement
+      assert.ok(grip && column)
+      assert.equal(column.dataset.left, 'open')
+      assert.equal(column.style.width, '280px', 'initial declarative width is 280px')
+
+      await act(async () => {
+        grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+        grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 340, bubbles: true }))
+        flushRaf(16)
+      })
+      assert.equal(column.style.width, '340px', 'live drag track wrote inline 340px within open range')
+
+      // External layout switch to rail mid-drag: drag state is null so mode follows layout.left.
+      await act(async () => { pref.set('rail') })
+      assert.equal(column.dataset.left, 'rail', 'declarative mode switched to rail (proves drag state / dragRef stayed null)')
+      assert.equal(column.style.width, '88px', 'React committed declarative rail width 88px before cancel')
+
+      await act(async () => {
+        grip.dispatchEvent(new win.MouseEvent(endType, { clientX: 340, bubbles: true }))
+        for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(32 + i)
+      })
+      assert.equal(column.style.width, '88px', `${endType} must not overwrite current declarative rail width with stale 280px startWidthCss`)
+      assert.equal(column.dataset.left, 'rail')
+      assert.equal(pref.getSnapshot(), 'rail')
+      assert.deepEqual(widthCalls, [], `${endType} must not persist drag width via actions.setSidebarWidth`)
+      assert.deepEqual(prefCalls, [], `${endType} must not write sidebar pref via actions.setSidebarPref`)
+    })
+  })
+}

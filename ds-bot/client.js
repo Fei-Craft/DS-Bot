@@ -92513,6 +92513,8 @@ function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth;
   const modeRef = (0, import_react79.useRef)(mode);
   modeRef.current = mode;
+  const baseWidthRef = (0, import_react79.useRef)(ourWidth);
+  baseWidthRef.current = ourWidth;
   const correctRoom = () => {
     const m = modeRef.current;
     const state = slideRef.current;
@@ -92755,7 +92757,6 @@ function TeamSidebar(props) {
     activeDrag.current?.cancel(false);
     const grip = event.currentTarget;
     const column = grip.parentElement;
-    const startWidthCss = `${ourWidth}px`;
     const startLcVar = column.style.getPropertyValue("--bt-lc-w");
     delete column.dataset.folding;
     grip.setPointerCapture?.(event.pointerId);
@@ -92859,7 +92860,7 @@ function TeamSidebar(props) {
         chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded });
         column.style.removeProperty("--bt-lc-w");
         if (restoreWidth && !commitLanded && column.isConnected) {
-          column.style.width = startWidthCss;
+          column.style.width = `${baseWidthRef.current}px`;
           if (startLcVar) column.style.setProperty("--bt-lc-w", startLcVar);
         }
         delete column.dataset.folding;

@@ -1114,6 +1114,8 @@ export function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
+  const baseWidthRef = useRef(ourWidth)
+  baseWidthRef.current = ourWidth
   // The host can fold its own sidebar track after this commit has painted. Follow
   // the rendered overlap instead of the collapsed-width snapshot (#936): adding the
   // visible overlap to the inset already applied converges without overshooting.
@@ -1392,7 +1394,6 @@ export function TeamSidebar(props) {
     activeDrag.current?.cancel(false)
     const grip = event.currentTarget
     const column = grip.parentElement
-    const startWidthCss = `${ourWidth}px`
     const startLcVar = column.style.getPropertyValue('--bt-lc-w')
     // A re-grab can land while a previous spring still stands: the new drag owns
     // the column from here, so its fold state starts clean.
@@ -1494,7 +1495,7 @@ export function TeamSidebar(props) {
         chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded })
         column.style.removeProperty('--bt-lc-w')
         if (restoreWidth && !commitLanded && column.isConnected) {
-          column.style.width = startWidthCss
+          column.style.width = `${baseWidthRef.current}px`
           if (startLcVar) column.style.setProperty('--bt-lc-w', startLcVar)
         }
         delete column.dataset.folding
