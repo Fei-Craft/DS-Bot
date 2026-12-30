@@ -162,6 +162,7 @@ const EAGER_IMPORTERS = new Set([
 ])
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
+  ['activity-row.js', toVitePath(resolve(here, '../ds-bot/src/client/activity-row-lazy.js'))],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
