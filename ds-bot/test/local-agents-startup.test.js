@@ -565,7 +565,7 @@ test('saved symlinked Antigravity profile folder stays routable for chat while q
   const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+  const { QuotaCooldownTracker } = await import('../src/host/local-agents/cooldown.js')
   const { probeAntigravityQuota } = await import('../src/host/local-agents/quota.js')
 
   const sandbox = mkdtempSync(join(tmpdir(), 'dsbot-agy-linked-route-'))
@@ -620,45 +620,28 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
   assert.equal(added.signedIn, true, 'signed-in linked profile folder must not be marked signed out')
 
   // Chat routing with a signed-out global sibling must pick the requested linked account
-  // directly (never switching away or failing with allExhausted).
+  // directly (never switching away or spuriously cooling it down).
   const agents = await rt.localAgentsEndpoint('local-agents', {})
   const globalSignedIn = agents.detected.find(entry => entry.route === route)?.signedIn ?? null
   const workSignedIn = agents.profiles.find(entry => entry.route === profileRouteName)?.signedIn ?? null
   assert.equal(globalSignedIn, false)
   assert.equal(workSignedIn, true)
 
-  const pool = new QuotaFailoverPool()
-  const signInState = candidate => (candidate === profileRouteName ? workSignedIn : globalSignedIn)
-  const routed = pool.selectRoute(profileRouteName, {
-    candidates: [profileRouteName, route],
-    signInState,
-  })
-  assert.equal(routed.route, profileRouteName, 'selectRoute must keep the signed-in linked account eligible for chat')
-  assert.equal(routed.switched, false)
-  assert.equal(routed.allExhausted, false)
-
-  // Even when the global account IS signed in and eligible, requesting Work must stay on Work.
-  const routedWithGlobal = pool.selectRoute(profileRouteName, {
-    candidates: [profileRouteName, route],
-    signInState: candidate => (candidate === profileRouteName ? workSignedIn : true),
-  })
-  assert.equal(routedWithGlobal.route, profileRouteName, 'chat must not silently fall back to global when Work is a linked folder')
-  assert.equal(routedWithGlobal.switched, false)
+  const tracker = new QuotaCooldownTracker()
+  assert.equal(tracker.statusOf(profileRouteName), null, 'healthy linked account has no cooldown')
 
   // Quota probing still enforces its strict non-symlink path guard without spawning agy,
-  // and does not flip sign-in state or block subsequent chat routing.
+  // and does not flip sign-in state or arm a passive cooldown on subsequent chat routing.
   const quotaView = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName, refresh: true })
   assert.equal(quotaView.status, 'unsupported')
   assert.equal(quotaView.unsupportedReason, 'not-signed-in')
   assert.equal(spawnCount(), 0, 'quota staging must still refuse symlinked profileDir without spawning agy')
 
-  const routedAfterQuota = pool.selectRoute(profileRouteName, {
-    candidates: [profileRouteName, route],
-    signInState,
-    peekQuota: candidate => (candidate === profileRouteName ? quotaView : null),
-  })
-  assert.equal(routedAfterQuota.route, profileRouteName, 'unsupported quota on a linked folder must not block chat routing')
-  assert.equal(routedAfterQuota.allExhausted, false)
+  assert.equal(
+    tracker.statusOf(profileRouteName, { quotaView }),
+    null,
+    'unsupported quota on a linked folder must not arm a passive cooldown',
+  )
 
   // Verify LocalAgentAdapter.stream routes directly onto the linked Work account
   // instead of switching to global or throwing LOCAL_AGENT_QUOTA.
@@ -699,11 +682,9 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
         abortSession() {},
       }
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+    checkQuotaCooldown: (requestedRoute, opts) => tracker.statusOf(requestedRoute, {
       ...opts,
-      candidates: [profileRouteName, route],
-      signInState,
-      peekQuota: candidate => (candidate === profileRouteName ? quotaView : null),
+      quotaView: requestedRoute === profileRouteName ? quotaView : null,
     }),
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
@@ -737,12 +718,8 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
     configDir: internalLinkDir,
   })
   assert.equal(addedInternal.signedIn, null, 'symlinked antigravity-acp must report unknown, not signed out')
-  const routedInner = pool.selectRoute('local-antigravity@work-inner', {
-    candidates: ['local-antigravity@work-inner', route],
-    signInState: candidate => (candidate === 'local-antigravity@work-inner' ? addedInternal.signedIn : false),
-  })
-  assert.equal(routedInner.route, 'local-antigravity@work-inner', 'unknown sign-in on internal symlink must not block chat')
-  assert.equal(routedInner.allExhausted, false)
+  const routedInner = tracker.statusOf('local-antigravity@work-inner')
+  assert.equal(routedInner, null, 'unknown sign-in on internal symlink must not block chat')
   const innerQuota = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-antigravity@work-inner', refresh: true })
   assert.equal(innerQuota.status, 'unsupported')
   assert.equal(spawnCount(), 0)
