@@ -373,6 +373,7 @@ export async function openLink(
       }
       return client
     } catch (failure) {
+      if (signal?.aborted) throwIfAborted()
       if ((failure as { code?: unknown })?.code === 'ACCOUNT_AUTH_INVALID') {
         await clearDshSession(serverUrl, dshIdentity.deviceId, credSessionEpoch).catch(() => {})
       }

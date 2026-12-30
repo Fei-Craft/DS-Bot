@@ -45,7 +45,7 @@ export const areSystemNotificationsEnabled = async () => false
 export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
 export const postNativeNotification = async (_payload: NativeNoticePayload) => false
 export const cancelNotificationTag = async (_tag: string) => {}
-export const openNotificationChannelSettings = async (_channel?: 'needs_you' | 'replies' | 'background' | 'live' | null) => {}
+export const openNotificationChannelSettings = async (_channel?: 'needs_you' | 'replies' | 'background' | 'live' | null) => false
 export const requestIgnoreBatteryOptimizations = async () => {}
 export const setBackgroundDeliveryConfig = async () => ({ serviceStarted: false, jobScheduled: false })
 export const updateBackgroundStatusText = async () => {}

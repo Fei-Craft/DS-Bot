@@ -20,7 +20,7 @@ export interface PermissionRequestDeps {
   setGranted: (granted: boolean) => void
   applyBackgroundDeliveryPrefs: (computerName?: string) => Promise<unknown>
   refreshStatus: (syncIfGranted: boolean, freshLive: boolean) => void
-  openNotificationChannelSettings: (channel: null) => Promise<unknown>
+  openNotificationChannelSettings: (channel: null) => Promise<boolean>
   openSystemSettings: () => Promise<unknown>
   requestIosNotificationPermission: () => Promise<unknown>
 }
@@ -30,6 +30,12 @@ export async function requestOrOpenNotificationPermission(
   deps: PermissionRequestDeps,
 ): Promise<'android-granted' | 'android-never-ask-again' | 'android-denied' | 'android-channel-settings' | 'ios-requested' | 'ios-settings' | 'noop'> {
   if (state.isAndroid) {
+    const openChannelOrSystemSettings = async () => {
+      const opened = await deps.openNotificationChannelSettings(null).catch(() => false)
+      if (!opened) {
+        await deps.openSystemSettings().catch(() => {})
+      }
+    }
     if (state.androidSdk >= 33 && state.granted !== true) {
       const result = await deps.requestAndroidPostNotifications().catch(() => null)
       if (result === deps.grantedResult) {
@@ -39,13 +45,13 @@ export async function requestOrOpenNotificationPermission(
         return 'android-granted'
       }
       if (result === deps.neverAskAgainResult) {
-        await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings().catch(() => {}))
+        await openChannelOrSystemSettings()
         return 'android-never-ask-again'
       }
       deps.refreshStatus(false, true)
       return 'android-denied'
     }
-    await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings().catch(() => {}))
+    await openChannelOrSystemSettings()
     return 'android-channel-settings'
   }
   if (state.isIos) {

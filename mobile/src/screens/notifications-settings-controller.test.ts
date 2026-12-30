@@ -22,7 +22,10 @@ function makePermissionDeps(events: string[], result: string | null = 'granted')
     setGranted: value => events.push(`setGranted:${value}`),
     applyBackgroundDeliveryPrefs: async name => { events.push(`applyBg:${name ?? ''}`) },
     refreshStatus: (sync, fresh) => events.push(`refresh:${sync}:${fresh}`),
-    openNotificationChannelSettings: async channel => { events.push(`channel:${channel ?? 'root'}`) },
+    openNotificationChannelSettings: async channel => {
+      events.push(`channel:${channel ?? 'root'}`)
+      return true
+    },
     openSystemSettings: async () => { events.push('system-settings') },
     requestIosNotificationPermission: async () => { events.push('request-ios') },
   }
@@ -51,7 +54,7 @@ test('requestOrOpenNotificationPermission handles Android SDK 33+ GRANTED, NEVER
 
   const neverAskFallbackEvents: string[] = []
   const neverAskFallbackDeps = makePermissionDeps(neverAskFallbackEvents, 'never_ask_again')
-  neverAskFallbackDeps.openNotificationChannelSettings = async () => { throw new Error('channel settings unavailable') }
+  neverAskFallbackDeps.openNotificationChannelSettings = async () => false
   assert.equal(
     await requestOrOpenNotificationPermission(
       { isAndroid: true, isIos: false, androidSdk: 33, granted: false, iosPerm: null, computerName: 'Mac' },
@@ -71,18 +74,30 @@ test('requestOrOpenNotificationPermission handles Android SDK 33+ GRANTED, NEVER
   )
   assert.deepEqual(deniedEvents, ['request-android', 'refresh:false:true'])
 
-  // SDK < 33 or already granted opens channel settings and falls back to Linking.openSettings if channel settings reject.
-  const fallbackEvents: string[] = []
-  const deps = makePermissionDeps(fallbackEvents)
-  deps.openNotificationChannelSettings = async () => { throw new Error('unavailable') }
+  // SDK < 33 or already granted opens channel settings and falls back to Linking.openSettings if channel settings return false or reject.
+  const fallbackFalseEvents: string[] = []
+  const fallbackFalseDeps = makePermissionDeps(fallbackFalseEvents)
+  fallbackFalseDeps.openNotificationChannelSettings = async () => false
   assert.equal(
     await requestOrOpenNotificationPermission(
       { isAndroid: true, isIos: false, androidSdk: 31, granted: true, iosPerm: null, computerName: 'Mac' },
-      deps,
+      fallbackFalseDeps,
     ),
     'android-channel-settings',
   )
-  assert.deepEqual(fallbackEvents, ['system-settings'])
+  assert.deepEqual(fallbackFalseEvents, ['system-settings'])
+
+  const fallbackRejectEvents: string[] = []
+  const fallbackRejectDeps = makePermissionDeps(fallbackRejectEvents)
+  fallbackRejectDeps.openNotificationChannelSettings = async () => { throw new Error('unavailable') }
+  assert.equal(
+    await requestOrOpenNotificationPermission(
+      { isAndroid: true, isIos: false, androidSdk: 31, granted: true, iosPerm: null, computerName: 'Mac' },
+      fallbackRejectDeps,
+    ),
+    'android-channel-settings',
+  )
+  assert.deepEqual(fallbackRejectEvents, ['system-settings'])
 
   // Both channel settings and system settings rejecting must still resolve cleanly on Android.
   const doubleRejectEvents: string[] = []

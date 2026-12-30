@@ -144,7 +144,10 @@ export function NotificationsSettings({ navigation }: any) {
 
   const openLiveSettings = async () => {
     if (isAndroid && liveStatus?.channelBlocked === true) {
-      await openNotificationChannelSettings('live').catch(() => openNativeLiveActivitySettings())
+      const opened = await openNotificationChannelSettings('live')
+      if (!opened) {
+        await openNativeLiveActivitySettings()
+      }
       return
     }
     const opened = await openNativeLiveActivitySettings()

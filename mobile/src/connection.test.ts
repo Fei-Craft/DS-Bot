@@ -15,6 +15,9 @@ interface CloudAuthHarness {
   nextTokens: string[]
   invalidatedServers: string[]
   accountAuthErrorCodes: Set<string>
+  dshSession: { deviceId: string; identityKey: string; accessToken: string } | null
+  dshAccessTokenHook: ((server: string, options?: { forceRefresh?: boolean; signal?: AbortSignal }) => Promise<string | null>) | null
+  clearedDshSessions: string[]
   reset(): void
 }
 
@@ -34,6 +37,9 @@ function getHarness(): CloudAuthHarness {
     nextTokens: [],
     invalidatedServers: [],
     accountAuthErrorCodes: new Set(['ACCOUNT_AUTH_EXPIRED', 'ACCOUNT_AUTH_REQUIRED']),
+    dshSession: null,
+    dshAccessTokenHook: null,
+    clearedDshSessions: [],
     reset() {
       this.platformOs = 'android'
       this.canSendCloudToken = false
@@ -45,6 +51,9 @@ function getHarness(): CloudAuthHarness {
       this.nextTokens.length = 0
       this.invalidatedServers.length = 0
       this.accountAuthErrorCodes = new Set(['ACCOUNT_AUTH_EXPIRED', 'ACCOUNT_AUTH_REQUIRED'])
+      this.dshSession = null
+      this.dshAccessTokenHook = null
+      this.clearedDshSessions.length = 0
     },
   }
   ;(globalThis as Record<string, unknown>)[HARNESS_KEY] = harness
@@ -155,11 +164,15 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: `
+            const harness = globalThis['${HARNESS_KEY}']
             export function isDshComputer(computer) { return computer?.protocol === 'dsh-remote' }
-            export async function loadDshSession() { return null }
+            export async function loadDshSession() { return harness.dshSession }
             export async function resolveDshClientIdentity(_server, identity) { return identity }
-            export async function clearDshSession() {}
-            export async function getDshAccessToken() { return null }
+            export async function clearDshSession(server) { harness.clearedDshSessions.push(server) }
+            export async function getDshAccessToken(server, options) {
+              if (harness.dshAccessTokenHook) return harness.dshAccessTokenHook(server, options)
+              return harness.dshSession?.accessToken ?? null
+            }
             export function getDshSessionEpoch() { return 0 }
           `,
         }
@@ -376,6 +389,30 @@ test('openLink aborts cleanly before connecting, during auth resolution, and dur
   assert.equal(sockets.length, 2)
   assert.equal(sockets[1].closed, true)
   assert.deepEqual(harness.invalidatedServers, [computer.server])
+
+  // 5. Aborted during DshRemoteTransport client.connect() normalizes to LINK_ABORTED without clearing the DSH session.
+  harness.reset()
+  const duringDshConnect = new AbortController()
+  const dshComputer: SavedComputer = {
+    ...computer,
+    protocol: 'dsh-remote',
+    server: 'https://dsh.example',
+  }
+  harness.dshSession = {
+    deviceId: identity.deviceId,
+    identityKey: identity.publicKey,
+    accessToken: 'dsh-token',
+  }
+  harness.dshAccessTokenHook = async () => {
+    duringDshConnect.abort()
+    return 'dsh-token'
+  }
+  await assert.rejects(
+    connection.openLink(dshComputer, identity, undefined, { signal: duringDshConnect.signal }),
+    { code: 'LINK_ABORTED' },
+  )
+  assert.equal(duringDshConnect.signal.aborted, true)
+  assert.deepEqual(harness.clearedDshSessions, [])
 })
 
 test('callBot, callBotBinary, and callBotState unwrap payloads, forward signals, and throw structured errors', async () => {
