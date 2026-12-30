@@ -2873,3 +2873,112 @@ test('R29 regression: #teardownEntry aborts hung sendCommand immediately, uncomm
   assert.deepEqual(orderB, ['M2-first', 'M3-second'], 'M3(tabB) must NEVER overtake earlier M2(tabB) queued in pending[]')
   assert.equal(maxConcurrentB, 1, 'same-tab root commands must never execute concurrently')
 })
+
+test('R30 regression: release() tears down destroyed views with CDP Target.targetDestroyed + command abort, render-process-gone aborts hung commands immediately, and stalled root command yields drain() so Target.attachToTarget/Target.createTarget never time out', async t => {
+  const { manager, views, changes } = fixture({ cdpCommandTimeoutMs: 15_000 })
+  t.after(() => manager.dispose())
+
+  // 1. P1 #2: Stalled root command on Tab A yields drain() (~250ms) to Tab A's sessionQueue so
+  // Target.attachToTarget(Tab B) (2s client timeout) & Target.createTarget (15s timeout) succeed promptly,
+  // while Tab A's own follow-up command still stays strictly queued behind Tab A's stalled command.
+  const tabA = manager.create('a', { url: 'https://stall.example/' })
+  const tabB = manager.create('a', { url: 'https://peer.example/' })
+  const endpoint = await manager.endpoint('a')
+  const socket = await openSocket(endpoint)
+  t.after(() => socket.close())
+
+  await request(socket, 1, 'Target.setDiscoverTargets', { discover: true })
+  const attA = await request(socket, 2, 'Target.attachToTarget', { targetId: tabA.tabId, flatten: true })
+  const sidA = attA.result.sessionId
+
+  let stallStarted
+  let releaseStall
+  const stallStartedP = new Promise(resolve => { stallStarted = resolve })
+  const tabAOrder = []
+  const origSendA = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate' && params?.expression === 'stall()') {
+      tabAOrder.push('stall')
+      stallStarted()
+      return new Promise(resolve => { releaseStall = () => resolve({ result: { value: 'unblocked' } }) })
+    }
+    if (method === 'Runtime.evaluate' && params?.expression === 'after-stall') {
+      tabAOrder.push('after-stall')
+      return Promise.resolve({ result: { value: 'after-stall' } })
+    }
+    return origSendA(method, params, childSid)
+  }
+
+  const replies = new Map()
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+    else events.push(msg)
+  })
+
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'stall()' }, sessionId: sidA }))
+  await stallStartedP
+  const tStart = Date.now()
+  socket.send(JSON.stringify({ id: 11, method: 'Target.attachToTarget', params: { targetId: tabB.tabId, flatten: true } }))
+  socket.send(JSON.stringify({ id: 12, method: 'Target.createTarget', params: { url: 'https://created.example/' } }))
+  socket.send(JSON.stringify({ id: 13, method: 'Runtime.evaluate', params: { expression: 'after-stall' }, sessionId: sidA }))
+  await waitUntil(() => replies.has(11) && replies.has(12), 'Target.attachToTarget and Target.createTarget must succeed promptly without waiting 15s behind stalled Tab A')
+  assert.ok(Date.now() - tStart < 1_500, 'browser-level attach/create must complete well under 2s client timeout')
+  assert.equal(replies.get(11).error, undefined)
+  assert.equal(replies.get(12).error, undefined)
+  assert.equal(replies.has(13), false, 'Tab A follow-up command must remain strictly queued behind stalled Tab A command')
+  releaseStall()
+  await waitUntil(() => replies.has(13), 'Tab A follow-up command must run once stall resolves')
+  assert.deepEqual(tabAOrder, ['stall', 'after-stall'])
+
+  // 2. P2 #1: render-process-gone aborts hung CDP command immediately instead of waiting 15s.
+  const sidB = replies.get(11).result.sessionId
+  let crashCmdEntered
+  const crashCmdEnteredP = new Promise(resolve => { crashCmdEntered = resolve })
+  const origSendB = views[1].webContents.debugger.sendCommand.bind(views[1].webContents.debugger)
+  views[1].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      crashCmdEntered()
+      return new Promise(() => {})
+    }
+    return origSendB(method, params, childSid)
+  }
+  socket.send(JSON.stringify({ id: 20, method: 'Runtime.evaluate', params: { expression: 'crash()' }, sessionId: sidB }))
+  await crashCmdEnteredP
+  const tCrash = Date.now()
+  views[1].webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  await waitUntil(() => replies.has(20), 'render-process-gone must abort in-flight CDP command immediately')
+  assert.ok(Date.now() - tCrash < 1_500)
+  assert.match(replies.get(20).error?.message ?? '', /crashed/i)
+
+  // 3. P1 #1: BotViews.release() tears down destroyed views with abort + Target.detachedFromTarget + Target.targetDestroyed + onChange closed.
+  let releaseCmdEntered
+  const releaseCmdEnteredP = new Promise(resolve => { releaseCmdEntered = resolve })
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      releaseCmdEntered()
+      return new Promise(() => {})
+    }
+    return origSendA(method, params, childSid)
+  }
+  socket.send(JSON.stringify({ id: 30, method: 'Runtime.evaluate', params: { expression: 'before-release()' }, sessionId: sidA }))
+  await releaseCmdEnteredP
+  const tRelease = Date.now()
+  views[0].webContents.isDestroyed = () => true
+  manager.release()
+  await waitUntil(() => replies.has(30), 'release() on destroyed view must abort in-flight CDP command immediately')
+  assert.ok(Date.now() - tRelease < 1_500)
+  assert.ok(
+    events.some(e => e.method === 'Target.detachedFromTarget' && e.params?.targetId === tabA.tabId),
+    'release() on destroyed view must emit Target.detachedFromTarget',
+  )
+  assert.ok(
+    events.some(e => e.method === 'Target.targetDestroyed' && e.params?.targetId === tabA.tabId),
+    'release() on destroyed view must emit Target.targetDestroyed so CdpContext closes zombie CdpPage',
+  )
+  assert.ok(
+    changes.some(c => c.type === 'closed' && c.tabId === tabA.tabId),
+    'release() on destroyed view must notify onChange closed',
+  )
+})

@@ -4715,3 +4715,60 @@ test('R29 regression: ensureIsolatedWorld returns live sessionId after Page.crea
   assert.equal(popupsOnMain.length, 1, 'opener page must still emit popup event for write-safety observation')
   assert.equal(await popPage.opener(), null, 'noopener popup page.opener() must return null when canAccessOpener === false')
 })
+
+test('R30 regression: CdpGateway.send() auto-reattaches root session even when Target.detachedFromTarget evicts record before send() begins', async () => {
+  let attachSeq = 0
+  let detachedDuringFrameTree = false
+  const tr = new EventEmitter()
+  tr.closed = false
+  tr.isSessionFresh = () => true
+  tr.forgetSession = () => {}
+  tr.rejectSessionPending = () => {}
+  const gw = new CdpGateway(tr)
+  tr.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      attachSeq += 1
+      return { sessionId: `s-r30-${attachSeq}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      if (!detachedDuringFrameTree && opts?.sessionId === 's-r30-1') {
+        detachedDuringFrameTree = true
+        // Transient root detach arrives while ensureIsolatedWorld is awaiting refreshFrameTree():
+        setTimeout(() => {
+          tr.emit('event', {
+            method: 'Target.detachedFromTarget',
+            params: { sessionId: 's-r30-1' },
+          })
+        }, 0)
+        return { frameTree: { frame: { id: 'f-r30', loaderId: 'L1', url: 'https://r30.example/' }, childFrames: [] } }
+      }
+      return { frameTree: { frame: { id: 'f-r30', loaderId: 'L1', url: 'https://r30.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (opts?.sessionId === 's-r30-1') {
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        throw err
+      }
+      return { executionContextId: 606 }
+    }
+    return {}
+  }
+  await gw.attachPage('t-r30', { url: 'https://r30.example/' })
+  // Force ensureIsolatedWorld to call refreshFrameTree() by clearing mainFrameId, then let
+  // Target.detachedFromTarget evict record BEFORE Page.createIsolatedWorld calls gw.send():
+  gw.getPageRecord('t-r30').mainFrameId = null
+  const origSend = gw.send.bind(gw)
+  let delayedOnce = false
+  gw.send = async (method, params, opts) => {
+    if (method === 'Page.createIsolatedWorld' && !delayedOnce) {
+      delayedOnce = true
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(gw.getPageRecord('t-r30'), null, 'record must already be evicted before send() begins')
+    }
+    return origSend(method, params, opts)
+  }
+  const world = await gw.ensureIsolatedWorld('t-r30')
+  assert.equal(world.executionContextId, 606)
+  assert.equal(world.sessionId, 's-r30-2', 'must transparently auto-reattach to live root session S2')
+})

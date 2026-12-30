@@ -477,6 +477,7 @@ export class CdpGateway extends EventEmitter {
     signal,
     internal = false,
     skipOwnershipCheck = false,
+    isRootSession: explicitRoot,
   } = {}) {
     if (!skipOwnershipCheck) this.assertAgentControl()
 
@@ -545,8 +546,26 @@ export class CdpGateway extends EventEmitter {
       }
     }
 
-    const isRootSession = Boolean(resolvedTargetId)
-      && (!sessionId || sessionId === this.#pageSessions.get(resolvedTargetId)?.sessionId)
+    const currentRec = resolvedTargetId ? this.#pageSessions.get(resolvedTargetId) : null
+    const isRootSession = typeof explicitRoot === 'boolean'
+      ? explicitRoot
+      : (Boolean(resolvedTargetId)
+        && (!sessionId
+          || sessionId === currentRec?.sessionId
+          || (!currentRec && !this.#workerSessions.has(sessionId))))
+
+    if (
+      isRootSession
+      && resolvedTargetId
+      && !currentRec
+      && !isBrowserLevelMethod(method)
+      && IDEMPOTENT_REATTACH_METHODS.has(method)
+      && !this.#destroyedTargets.has(resolvedTargetId)
+      && !this.#transport.closed
+    ) {
+      const reattached = await this.attachPage(resolvedTargetId)
+      resolvedSessionId = reattached.sessionId
+    }
 
     try {
       return await this.#transport.send(method, params, {
@@ -678,7 +697,7 @@ export class CdpGateway extends EventEmitter {
       frameId: effectiveFrameId,
       worldName: '__dsb_iso',
       grantUniveralAccess: false,
-    }, { targetId, sessionId: effectiveSession })
+    }, { targetId, sessionId: effectiveSession, isRootSession: targetedRoot })
     const executionContextId = res?.executionContextId
     if (!Number.isInteger(executionContextId)) {
       throw new BrowserEngineError(BROWSER_ERROR_CODES.TARGET_CLOSED, 'Page.createIsolatedWorld did not return executionContextId.', { retryability: 'transient' })
