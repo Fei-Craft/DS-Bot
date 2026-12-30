@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
-import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
 
@@ -16,16 +16,11 @@ import {
   searchToolCatalog,
 } from './code-mode/discovery.js'
 import {
-  CONTROL_PLANE_TOOLS,
   SessionCatalogLock,
-  buildSoftDirectCallNudge,
   classifyToolTier,
 } from './code-mode/catalog-lock.js'
 import {
-  TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
-  dotPathForToolName,
-  formatBindingAccess,
   isDirectTool,
   isProgramTool,
   renderAddedTools,
@@ -56,7 +51,7 @@ import { codeModeRegistries } from './code-mode/registry-view.js'
 
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
-export const VALID_CODE_MODES = new Set(['off', 'layered', 'hybrid', 'script', 'code-only'])
+export const VALID_CODE_MODES = new Set(['on', 'off'])
 
 // Tracks the chain of active `run_code` execution hooks along the current async call
 // stack (including nested subagent runs spawned inside a `run_code` call) so approval
@@ -64,18 +59,15 @@ export const VALID_CODE_MODES = new Set(['off', 'layered', 'hybrid', 'script', '
 const activeRunApprovalScope = new AsyncLocalStorage()
 
 export const Config = z.object({
-  mode: z.union([z.const('layered'), z.const('hybrid'), z.const('script'), z.const('code-only')]).default('layered'),
   maxResultChars: z.natural().min(256),
   sharedTextBudget: z.natural().min(256).default(DEFAULT_SHARED_TEXT_BUDGET),
   toolEchoBudget: z.natural().min(256).default(DEFAULT_TOOL_ECHO_BUDGET),
   foregroundWaitMs: z.natural().min(1000).default(DEFAULT_FOREGROUND_WAIT_MS),
-  foldMcpInHybrid: z.boolean().default(true),
   dryRunPreflight: z.boolean().default(true),
   dryRunTimeoutMs: z.natural().min(50).default(500),
-  strictScriptDirectCalls: z.boolean().default(false),
   // For an executor that serves one Session, as DS Bot mounts it: DSH renders the prompt section
   // from the tools alone, so the lock cannot tell Sessions apart. Turn it off for a shared one.
-  lockPrefixInLayered: z.boolean().default(true),
+  lockPrefix: z.boolean().default(true),
   heapBytes: z.natural().min(8 * 1024 * 1024).default(DEFAULT_HEAP_BYTES),
   cpuMs: z.natural().min(50).default(DEFAULT_CPU_MS),
   maxConcurrentTools: z.natural().min(1).default(MAX_CONCURRENT_DISPATCH),
@@ -111,8 +103,8 @@ export function capResultText(text, maxChars) {
   return chars.slice(0, head).join('') + marker + (tail > 0 ? chars.slice(-tail).join('') : '')
 }
 
-export function renderCompactSdk(tools, mode = 'hybrid') {
-  return renderScriptSdk(tools, { mode, includeGuidance: true })
+export function renderCompactSdk(tools) {
+  return renderScriptSdk(tools, { includeGuidance: true })
 }
 
 function formatFailureMessage(err, statementAt) {
@@ -199,7 +191,10 @@ export class CodeModeRegistry extends NativeToolRegistry {
   constructor(ctx, config = {}, options = {}) {
     super()
     this.ctx = ctx
-    const parsed = Config(config)
+    const normalizedConfig = config && typeof config === 'object' && config.lockPrefix === undefined && config.lockPrefixInLayered !== undefined
+      ? { ...config, lockPrefix: config.lockPrefixInLayered }
+      : config
+    const parsed = Config(normalizedConfig)
     // `maxResultChars` caps the whole result, so the text leaves room for the closing line: 512, or
     // half of a small cap. A larger cap never gives the text less.
     this.config = {
@@ -445,9 +440,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     const captured = step === undefined ? undefined : this.stepBindings.get(step)
     if (captured !== undefined) return captured
     const entries = this.visibleTools(this.registrations(scope))
-      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search'
-        && tool.name !== 'browser_exec'
-        && (this.config.mode === 'code-only' || isProgramTool(tool, this.config.mode)))
+      .filter(tool => isProgramTool(tool))
     const bindings = new Map(entries.map(tool => [tool.name, tool]))
     if (step !== undefined) this.stepBindings.set(step, bindings)
     return bindings
@@ -459,71 +452,63 @@ export class CodeModeRegistry extends NativeToolRegistry {
       .filter(Boolean)
   }
 
-  // Under DSH 0.4, ToolsService.execute() checks toolStep.declares(entry) against
-  // the definitions captured from getAll(), so a tool cannot be called directly unless
-  // declared here. Default `layered` mode and `strictScriptDirectCalls: true` stay
-  // strictly slim; non-strict `script` mode includes program tools to keep soft-direct
-  // nudges working without patching DSH.
-  #allowsDirectTool(tool) {
-    return (this.config.mode === 'script' && !this.config.strictScriptDirectCalls)
-      || isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid })
-  }
-
   getAll(scope) {
-    // DSH admits model calls only for definitions captured from this list.
-    const direct = this.config.mode === 'code-only' ? [] : this.visibleTools(this.registrations(scope)).filter(tool =>
-      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search' && this.#allowsDirectTool(tool))
+    // DSH admits model calls only for definitions captured from this list:
+    // control-plane tools stay top-level direct, plus Code Mode meta-tools.
+    // (`browser_exec` stays suppressed on both direct and nested surfaces under Code Mode;
+    // `run_code` + `tools.browser_*` replaces it, while turning Code Mode off exposes it directly.)
+    const direct = this.visibleTools(this.registrations(scope)).filter(tool =>
+      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search' && isDirectTool(tool))
     return [
       ...direct,
       this.runCodeTool,
       this.waitForScriptTool,
-      ...(this.config.mode === 'layered' ? [this.toolSearchTool] : []),
+      this.toolSearchTool,
     ]
   }
 
   get(name, scope) {
     if (name === 'run_code') return this.runCodeTool
     if (name === 'wait_for_script') return this.waitForScriptTool
-    // Omitted from getAll() outside `layered` mode (so model turns governed by DSH 0.4's
-    // `toolStep.declares()` reject it as undeclared), while retained on get() so stepless
-    // `tools.execute()` callers still receive mode-specific `searchTools()` guidance.
     if (name === 'tool_search') return this.toolSearchTool
     const tool = super.get(name, scope)
-    if (tool === undefined || this.config.mode === 'code-only' || this.visibleTools([tool]).length === 0) return undefined
-    return this.#allowsDirectTool(tool) ? tool : undefined
+    if (tool === undefined || this.visibleTools([tool]).length === 0) return undefined
+    return isDirectTool(tool) ? tool : undefined
   }
 
   renderSdk({ toolStep, scope }) {
     if (toolStep === undefined
       ? this.ctx.tools.get('run_code', scope) !== this.runCodeTool
       : !toolStep.declares(this.runCodeTool)) return ''
-    const visible = [...this.bindings(toolStep?.agent ?? scope, toolStep).values()]
-    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
-      const policyFp = this.#computeSectionPolicyFingerprint(visible)
+    const effectiveScope = toolStep?.agent ?? scope
+    const programVisible = [...this.bindings(effectiveScope, toolStep).values()]
+    const directVisible = this.visibleTools(this.registrations(effectiveScope)).filter(tool =>
+      tool.name !== 'run_code'
+      && tool.name !== 'wait_for_script'
+      && tool.name !== 'tool_search'
+      && isDirectTool(tool)
+      && (toolStep === undefined || toolStep.declares(tool)))
+    const allVisible = [...directVisible, ...programVisible]
+    if (this.config.lockPrefix && allVisible.length > 0) {
+      const policyFp = this.#computeSectionPolicyFingerprint(allVisible)
       if (this._lockedPolicyFingerprint !== null && this._lockedPolicyFingerprint !== policyFp) {
         this.catalogLock.invalidateOnBoundary('section', 'policy')
       }
       const locked = this.catalogLock.lockOrGet('section', () => {
-        const staticSdkText = renderScriptSdk(visible, {
-          mode: this.config.mode,
-          includeGuidance: true,
-          foldMcpInHybrid: this.config.foldMcpInHybrid,
-        })
-        const topLevelNames = visible
-          .filter(tool => isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
-          .map(tool => tool?.name)
-          .filter(Boolean)
-        this._lockedToolNames = new Set(visible.map(tool => tool?.name))
-        return { mode: this.config.mode, topLevelNames, staticSdkText }
+        const staticSdkText = renderScriptSdk(allVisible, { includeGuidance: true })
+        const topLevelNames = [
+          ...directVisible.map(tool => tool?.name).filter(Boolean),
+          'run_code',
+          'wait_for_script',
+          'tool_search',
+        ]
+        this._lockedToolNames = new Set(programVisible.map(tool => tool?.name))
+        return { topLevelNames, staticSdkText }
       })
       this._lockedPolicyFingerprint = policyFp
       return locked.staticSdkText
     }
-    return renderScriptSdk(visible, {
-      mode: this.config.mode,
-      includeGuidance: true,
-      foldMcpInHybrid: this.config.foldMcpInHybrid,
-    })
+    return renderScriptSdk(allVisible, { includeGuidance: true })
   }
 
   install() {
@@ -537,7 +522,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
       interpolate: false,
       text: context => this.renderSdk(context),
     })
-    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
+    if (this.config.lockPrefix) {
       // Without this a Bot would not hear of an MCP server attached or lost mid-chat until the
       // next summary. The text is empty at first. createSystemPromptPinner() keeps `mcp:` sections as
       // they were and sends a later change after the history, so the cached prompt stays valid.
@@ -561,43 +546,6 @@ export class CodeModeRegistry extends NativeToolRegistry {
         },
       })
     }
-    this._disposeResult = ctx.on('tools/post-execute', async (exec, result, next) => {
-      const decision = await next()
-      if (decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
-      // The bus is shared. Only the registry that owns this step may annotate it,
-      // the same check renderSdk uses, or a script-mode Bot would note every sibling's tools.
-      const ownsStep = exec.toolStep !== undefined
-        ? exec.toolStep.declares(this.runCodeTool)
-        : exec.agent !== undefined && ctx.tools.get('run_code', exec.agent) === this.runCodeTool
-      if (!ownsStep) return decision
-      const definition = exec.definition
-      const mode = this.config.mode
-      if ((mode !== 'script' && mode !== 'layered') || this.config.strictScriptDirectCalls || exec.parent
-        || result.isError || this.get(exec.name, exec.agent) !== definition) return decision
-      const programTools = this.bindings(exec.agent, exec.toolStep)
-      if (programTools.get(exec.name) !== definition) return decision
-      const topSet = mode === 'layered' ? CONTROL_PLANE_TOOLS : TOP_LEVEL_ONLY_TOOLS
-      if (topSet.has(exec.name)) return decision
-      const dotPath = dotPathForToolName(exec.name)
-      let text
-      if (mode === 'layered') {
-        text = buildSoftDirectCallNudge(exec.name, dotPath)
-      } else {
-        const binding = buildBindings([...programTools.values()], mode).find(entry => entry.toolName === exec.name)
-        if (binding === undefined) return decision
-        text = `[code-mode] Note: "${exec.name}" is bound inside run_code as ${formatBindingAccess(binding)}(args). Next time, call it inside run_code to batch related steps in one turn.`
-      }
-      return {
-        ...decision,
-        additionalContexts: [...(decision.additionalContexts ?? []), createUserMessage({
-          content: [{
-            type: 'text',
-            text,
-          }],
-          source: { kind: 'code-mode', internal: true },
-        })],
-      }
-    })
   }
 
   finalizeContent(result) {
@@ -712,9 +660,6 @@ export class CodeModeRegistry extends NativeToolRegistry {
         render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
       },
       async execute(args, exec) {
-        if (self.config.mode !== 'layered') {
-          throw new Error(`Tool "tool_search" is only available in layered mode. In ${self.config.mode} mode, use searchTools(query), describeTool(name), or ALL_TOOLS inside run_code.`)
-        }
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id
         self.#noteSessionAgent(sessionId, exec.agent)
         const admittedDefs = [...self.bindings(exec.agent, exec.toolStep).values()]
@@ -723,7 +668,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
           description: def.description,
           parameters: def.parameters,
         }))
-        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode })
+        const catalog = buildToolCatalog(admittedSchemas)
         const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
         const query = typeof args?.query === 'string' ? args.query.trim() : ''
         const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
@@ -800,15 +745,18 @@ export class CodeModeRegistry extends NativeToolRegistry {
         const admittedMap = self.bindings(exec.agent, exec.toolStep)
         const admittedSchemas = [...admittedMap.values()]
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas, self.config.mode)
+        const bindings = buildBindings(admittedSchemas)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
-        const topLevelTools = self.config.mode === 'code-only'
-          ? new Set(['run_code', 'wait_for_script'])
-          : self.config.mode === 'layered'
-            ? CONTROL_PLANE_TOOLS
-            : TOP_LEVEL_ONLY_TOOLS
+        const topLevelTools = new Set([
+          ...self.visibleTools(self.registrations(exec.agent))
+            .filter(tool => isDirectTool(tool) && (exec.toolStep === undefined || exec.toolStep.declares(tool)))
+            .map(tool => tool.name),
+          'run_code',
+          'wait_for_script',
+          'tool_search',
+        ])
         const erased = stripTypeScriptSyntax(parsed.code)
         const execCode = erased.code
         const check = preflightScript({
@@ -822,7 +770,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (!check.ok) {
           throw new Error(check.message)
         }
-        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode, bindings })
+        const catalog = buildToolCatalog(admittedSchemas, { bindings })
         const allTools = buildAllToolsList(catalog)
         const toolDocs = self.#buildToolDocsMap(catalog)
         const sessionStore = self.#storeFor(sessionId)
@@ -1391,20 +1339,14 @@ export class CodeModeRegistry extends NativeToolRegistry {
   }
 
   describe(tools) {
-    // Compatibility surface matching the earlier executor API. DSH 0.3 calls the root's
+    // Compatibility surface matching the earlier executor API. DSH 0.4 calls the root's
     // getAll()/get() entries directly; this projection stays for callers and tests that
     // inspect the model-facing surface from a list of visible tool definitions.
     const visible = this.visibleTools(Array.isArray(tools) ? tools : [])
-    const programSchemas = this.config.mode === 'layered'
-      ? [runCodeSchema(), waitForScriptSchema(), toolSearchSchema()]
-      : [runCodeSchema(), waitForScriptSchema()]
-    const programNames = this.config.mode === 'layered'
-      ? ['run_code', 'wait_for_script', 'tool_search']
-      : ['run_code', 'wait_for_script']
-    if (this.config.mode === 'code-only') return { schemas: programSchemas }
-    const direct = visible.filter(tool => isDirectTool(tool, this.config.mode, {
-      foldMcpInHybrid: this.config.foldMcpInHybrid,
-    }))
+    const programSchemas = [runCodeSchema(), waitForScriptSchema(), toolSearchSchema()]
+    const programNames = ['run_code', 'wait_for_script', 'tool_search']
+    const direct = visible.filter(tool =>
+      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search' && isDirectTool(tool))
     const directSchemas = direct.map(tool => ({
       name: tool.name,
       description: tool.description,
@@ -1486,39 +1428,6 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (exec.name === 'run_code' || exec.name === 'wait_for_script' || exec.name === 'tool_search') {
           return capResultContent(result, outerCap)
         }
-        if (
-          !registry._disposeResult
-          && (registry.config.mode === 'script' || registry.config.mode === 'layered')
-          && !registry.config.strictScriptDirectCalls
-          && !exec.parent
-          && !result.isError
-          && !result.additionalContexts?.some(m => m?.source?.kind === 'code-mode')
-          && !(registry.config.mode === 'layered' ? CONTROL_PLANE_TOOLS : TOP_LEVEL_ONLY_TOOLS).has(exec.name)
-        ) {
-          const programTools = registry.bindings(exec.agent, exec.toolStep)
-          let reminderText
-          if (registry.config.mode === 'layered') {
-            reminderText = buildSoftDirectCallNudge(exec.name, dotPathForToolName(exec.name))
-          } else {
-            const binding = buildBindings([...programTools.values()], registry.config.mode).find(entry => entry.toolName === exec.name)
-            if (binding !== undefined) {
-              reminderText = `[code-mode] Note: "${exec.name}" is bound inside run_code as ${formatBindingAccess(binding)}(args). Next time, call it inside run_code to batch related steps in one turn.`
-            }
-          }
-          if (reminderText !== undefined) {
-            const reminder = createUserMessage({
-              content: [{
-                type: 'text',
-                text: reminderText,
-              }],
-              source: { kind: 'code-mode', internal: true },
-            })
-            return {
-              ...result,
-              additionalContexts: [...(result.additionalContexts ?? []), reminder],
-            }
-          }
-        }
         return result
       },
     }
@@ -1561,11 +1470,9 @@ export class CodeModeRegistry extends NativeToolRegistry {
     this._disposePrompt = undefined
     this._disposeAddedTools?.()
     this._disposeAddedTools = undefined
-    this._disposeResult?.()
-    this._disposeResult = undefined
     this._disposeAgentDisposed?.()
     this._disposeAgentDisposed = undefined
-    // If active runs survive a hot mode switch (because the session's ScriptRunManager is
+    // If active runs survive an agent replacement (because the session's ScriptRunManager is
     // preserved), keep approval listeners attached until the last live or dry-running script
     // settles; live tool revocation is enforced directly by this.pipeline's get() callback.
     // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
