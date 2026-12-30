@@ -1197,4 +1197,94 @@ describe('Quick Assistant renderer real contracts', () => {
 
     app.unmount()
   })
+
+  test('awaits async OS content protection IPC before rendering a private Bot and cancels superseded switches', async () => {
+    const { mod, mount } = createHarness()
+    let resolveProtect = null
+    const protectionCalls = []
+    let stateHandler = null
+
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: (enabled) => {
+          protectionCalls.push(enabled)
+          if (enabled) {
+            return new Promise((resolve) => {
+              resolveProtect = () => resolve({ contentProtected: true })
+            })
+          }
+          return Promise.resolve({ contentProtected: false })
+        },
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: (fn) => { stateHandler = fn; return () => {} },
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const roster = {
+      mainBotId: 'bot-main',
+      bots: [
+        { id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main' },
+        { id: 'bot-secret', name: 'Vault Bot', private: true, sessionId: 'sess-secret' },
+      ],
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async () => roster,
+      followFeed: () => () => {},
+      followSession: () => ({ close: () => {}, reopen: () => {} }),
+      applyMode: () => {},
+    })
+
+    let tree = app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    // Open menu and pick Vault Bot (private)
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0].props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const secretItem = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault Bot'))[0]
+    secretItem.props.onClick()
+    tree = app.render()
+
+    // While setContentProtection(true) IPC is still in flight, Vault Bot MUST NOT render yet
+    assert.equal(protectionCalls.at(-1), true)
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+
+    // Once OS content protection resolves, Vault Bot renders safely
+    resolveProtect?.()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Vault Bot/)
+
+    // Hide resets back to Main Bot; if a new private switch is superseded by hide before resolving, it stays on Main Bot
+    stateHandler?.({ pinned: false, visible: false })
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0].props.onClick()
+    tree = app.render()
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault Bot'))[0].props.onClick()
+    tree = app.render()
+    stateHandler?.({ pinned: false, visible: false })
+    resolveProtect?.()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+    assert.equal(protectionCalls.at(-1), false)
+
+    app.unmount()
+  })
 })

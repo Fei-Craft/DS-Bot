@@ -1322,6 +1322,17 @@ test('ShortcutsPage suspends global shortcuts during recording, checks bidirecti
     resetAllBtn.props.onClick()
     await new Promise(r => setImmediate(r))
     assert.deepEqual(resetCalls, ['quick-assistant'])
+
+    // Window blur while recording cancels recording and immediately unsuspends global shortcuts.
+    const qaRowAfterReset = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    all(qaRowAfterReset, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0].props.onClick()
+    tree = pageInst.render()
+    assert.equal(suspendCalls.at(-1), true)
+    for (const fn of [...(winListeners.get('blur') ?? [])]) {
+      fn()
+    }
+    tree = pageInst.render()
+    assert.equal(suspendCalls.at(-1), false)
   } finally {
     pageInst.unmount()
   }

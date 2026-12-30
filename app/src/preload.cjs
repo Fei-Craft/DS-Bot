@@ -34,7 +34,7 @@ if (startPage !== undefined) {
       isQuickAssistant: true,
       hide: () => { ipcRenderer.send('ds-bot:quick-assistant-hide') },
       setPinned: (pinned) => ipcRenderer.invoke('ds-bot:quick-assistant-pin', pinned === true),
-      setContentProtection: (enabled) => { ipcRenderer.send('ds-bot:quick-assistant-content-protection', enabled === true) },
+      setContentProtection: (enabled) => ipcRenderer.invoke('ds-bot:quick-assistant-content-protection', enabled === true),
       setTheme: (mode) => { ipcRenderer.send('ds-bot:quick-assistant-theme', mode === 'dark' || mode === 'light' ? mode : 'system') },
       getState: () => ipcRenderer.invoke('ds-bot:quick-assistant-state'),
       openInMain: (sessionId) => { ipcRenderer.send('ds-bot:quick-assistant-open-main', typeof sessionId === 'string' ? sessionId.slice(0, 160) : '') },

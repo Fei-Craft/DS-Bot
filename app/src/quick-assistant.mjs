@@ -326,6 +326,7 @@ export function createGlobalShortcutManager({
   }
 
   const set = (id, rawBinding) => {
+    if (disposed) return { ok: false, reason: 'disposed', state: snapshot() }
     if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
     const nextBinding = normalizeGlobalBinding(rawBinding)
     if (nextBinding === undefined) return { ok: false, reason: 'invalid', state: snapshot() }
@@ -392,6 +393,7 @@ export function createGlobalShortcutManager({
   }
 
   const reset = (id) => {
+    if (disposed) return { ok: false, reason: 'disposed', state: snapshot() }
     if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
     return set(id, { ...DEFAULT_QUICK_ASSISTANT_BINDING })
   }
@@ -603,7 +605,8 @@ export function createQuickAssistant({
     })
 
     // Closing the floating window hides it; it never triggers the tray close notice or quits DS Bot.
-    // Allow close to proceed when destroying or when the app is quitting so quit/relaunch is never blocked.
+    // Allow close to proceed when destroying or when the app is quitting / OS session is ending
+    // so quit, relaunch, and OS shutdown/logout are never blocked.
     created.on('close', (event) => {
       if (destroying || isQuitting()) return
       event?.preventDefault?.()
@@ -678,14 +681,15 @@ export function createQuickAssistant({
     return true
   }
 
-  const hide = () => {
+  const hide = (options) => {
+    const skipAppHide = options?.skipAppHide === true
     if (!win || win.isDestroyed?.()) return false
     if (typeof win.isVisible === 'function' && !win.isVisible()) return false
     win.hide?.()
     notifyState(false)
     // On macOS, only hide the app to return OS focus to the previous app when neither the
     // main window nor any other auxiliary window (e.g. screenshot/indicator overlay) is visible.
-    if (platform === 'darwin' && !isMainVisible() && !hasOtherVisibleWindow()) {
+    if (!skipAppHide && platform === 'darwin' && !isMainVisible() && !hasOtherVisibleWindow()) {
       try { app?.hide?.() } catch { /* ignore */ }
     }
     return true
@@ -724,9 +728,7 @@ export function createQuickAssistant({
   }
 
   const openInMain = (sessionId) => {
-    if (win && !win.isDestroyed?.() && win.isVisible?.()) {
-      win.hide?.()
-    }
+    hide({ skipAppHide: true })
     openMain(typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : undefined)
   }
 

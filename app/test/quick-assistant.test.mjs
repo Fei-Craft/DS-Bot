@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -132,10 +132,22 @@ describe('global shortcut manager', () => {
 
       // Register an unrelated shortcut from another module and verify dispose() only unregisters its own.
       gs2.register('Control+Alt+Other', () => {})
+      const persistedBeforeDispose = readFileSync(storageFile, 'utf8')
       mgr2.dispose()
       assert.equal(gs2.unregisterAllCount, 0)
       assert.equal(gs2.handlers.has('Alt+Shift+Space'), false)
       assert.equal(gs2.handlers.has('Control+Alt+Other'), true)
+
+      // Late set() / reset() calls after dispose() must not re-register or overwrite persisted config.
+      const lateSet = mgr2.set('quick-assistant', { code: 'KeyM', mod: true, ctrl: false, alt: false, shift: true })
+      assert.equal(lateSet.ok, false)
+      assert.equal(lateSet.reason, 'disposed')
+      const lateReset = mgr2.reset('quick-assistant')
+      assert.equal(lateReset.ok, false)
+      assert.equal(lateReset.reason, 'disposed')
+      assert.equal(gs2.handlers.has('Shift+Command+M'), false)
+      assert.equal(gs2.handlers.has('Alt+Shift+Space'), false)
+      assert.equal(readFileSync(storageFile, 'utf8'), persistedBeforeDispose)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -373,11 +385,16 @@ describe('floating Quick Assistant window', () => {
     assert.equal(win.isDestroyed(), false)
     assert.equal(win.isVisible(), false)
 
-    // Open in DS Bot hides floating window and hands off active session
-    mainVisible = true
+    // Open in DS Bot hides floating window, notifies renderer (visible: false) so private Bots reset,
+    // skips macOS app.hide() since the main window is about to be revealed, and hands off active session.
+    mainVisible = false
+    const appHideBeforeOpen = appHidden
     qa.show()
+    win.sent.length = 0
     qa.openInMain('session-bot-1')
     assert.equal(win.isVisible(), false)
+    assert.equal(appHidden, appHideBeforeOpen)
+    assert.ok(win.sent.some(m => m.channel === 'ds-bot:quick-assistant-state' && m.args[0]?.visible === false))
     assert.deepEqual(openedMain, ['session-bot-1'])
 
     // Destroy cleans up the floating window on quit

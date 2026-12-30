@@ -185,6 +185,8 @@ export function QuickAssistantApp({
   const resyncRef = useRef(false)
   const streamTerminalRef = useRef(false)
   const sendSeqRef = useRef(0)
+  const selectSeqRef = useRef(0)
+  const isPrivateBotRef = useRef(false)
   const pendingRetryRef = useRef(null)
   const copyTimerRef = useRef(null)
   const mountedRef = useRef(true)
@@ -336,6 +338,7 @@ export function QuickAssistantApp({
       const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
       if (!isPinned) {
+        selectSeqRef.current += 1
         setAllowPrivateSelection(false)
         setSelectedBotId(readSavedBotId())
       }
@@ -348,6 +351,7 @@ export function QuickAssistantApp({
       if (s?.visible === false) {
         pendingRetryRef.current = null
         if (!isPinned) {
+          selectSeqRef.current += 1
           setAllowPrivateSelection(false)
           setSelectedBotId(readSavedBotId())
         }
@@ -387,10 +391,11 @@ export function QuickAssistantApp({
   }, [bots, selectedBotId, allowPrivateSelection, roster?.mainBotId])
 
   const isPrivateBot = activeBot?.private === true
+  isPrivateBotRef.current = isPrivateBot
 
   // Enable OS screen-capture protection while viewing a private Bot in the floating window.
   useEffect(() => {
-    bridge?.quickAssistant?.setContentProtection?.(isPrivateBot)
+    void Promise.resolve(bridge?.quickAssistant?.setContentProtection?.(isPrivateBot)).catch(() => {})
   }, [bridge, isPrivateBot])
 
   const activeSessionId = useMemo(() => (activeBot ? currentPart(activeBot) : ''), [activeBot])
@@ -492,12 +497,31 @@ export function QuickAssistantApp({
   const selectBot = (bot) => {
     const botId = typeof bot === 'string' ? bot : bot?.id
     if (!botId) return
-    setAllowPrivateSelection(bot?.private === true)
-    setSelectedBotId(botId)
-    // Never persist private Bots to localStorage so global hotkey never auto-exposes them.
-    if (bot?.private !== true) saveBotId(botId)
+    const isPrivate = bot?.private === true
+    const seq = ++selectSeqRef.current
     botMenu.close()
-    focusInput()
+    const commit = () => {
+      if (!mountedRef.current || selectSeqRef.current !== seq) {
+        if (isPrivate && mountedRef.current && !isPrivateBotRef.current) {
+          void Promise.resolve(bridge?.quickAssistant?.setContentProtection?.(false)).catch(() => {})
+        }
+        return
+      }
+      setAllowPrivateSelection(isPrivate)
+      setSelectedBotId(botId)
+      // Never persist private Bots to localStorage so global hotkey never auto-exposes them.
+      if (!isPrivate) saveBotId(botId)
+      focusInput()
+    }
+    if (isPrivate && typeof bridge?.quickAssistant?.setContentProtection === 'function') {
+      // Wait for OS screen-capture protection to take effect before rendering the private Bot.
+      const pending = bridge.quickAssistant.setContentProtection(true)
+      if (pending && typeof pending.then === 'function') {
+        pending.then(commit, commit)
+        return
+      }
+    }
+    commit()
   }
 
   const togglePin = () => {

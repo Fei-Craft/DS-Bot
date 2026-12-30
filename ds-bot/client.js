@@ -113329,10 +113329,23 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
     };
     const onMouseUp = (event) => handleMouseSideRecord(event, "mouseup");
     const onAuxClick = (event) => handleMouseSideRecord(event, "auxclick");
+    const cancelRecordingOnLeave = () => {
+      setRecordingId(null);
+      setNotice(null);
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        cancelRecordingOnLeave();
+      }
+    };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("mouseup", onMouseUp, true);
     window.addEventListener("auxclick", onAuxClick, true);
+    window.addEventListener("blur", cancelRecordingOnLeave);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     return () => {
       offMouseRecorder();
       setShortcutRecording(false);
@@ -113341,6 +113354,10 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("mouseup", onMouseUp, true);
       window.removeEventListener("auxclick", onAuxClick, true);
+      window.removeEventListener("blur", cancelRecordingOnLeave);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [recordingId, mac, store, globalShortcuts]);
   useEscape(() => setNotice(null), Boolean(notice && !recordingId), { priority: ESCAPE_PRIORITY.RECORDING });

@@ -600,7 +600,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
       preload: join(here, 'preload.cjs'),
       windowIcon,
       ready: () => places !== undefined && origin !== undefined && hostReady,
-      isQuitting: () => shell.isQuitting(),
+      isQuitting: () => shell.isQuitting() || shell.isSessionEnding(),
       getSystemLanguage: preferredSystemLanguage,
       isMainVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
       openMain: (sessionId) => {
@@ -1515,9 +1515,9 @@ function handleIpc() {
     if (!fromQuickAssistant(event)) return { pinned: false }
     return quickAssistant?.setPinned(pinned === true) ?? { pinned: false }
   })
-  ipcMain.on(IPC.quickAssistantContentProtection, (event, enabled) => {
-    if (!fromQuickAssistant(event)) return
-    quickAssistant?.setContentProtection(enabled === true)
+  ipcMain.handle(IPC.quickAssistantContentProtection, (event, enabled) => {
+    if (!fromQuickAssistant(event)) return { contentProtected: false }
+    return quickAssistant?.setContentProtection(enabled === true) ?? { contentProtected: false }
   })
   ipcMain.on(IPC.quickAssistantTheme, (event, mode) => {
     if (!fromQuickAssistant(event)) return
