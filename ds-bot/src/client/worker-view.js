@@ -6,7 +6,8 @@ import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { ApprovalCard } from './member-status.js'
 import { ModelMenu } from './model-menu.js'
-import { workerModelLabel } from './work-mode.js'
+import { workerEffort } from '../shared/worker-effort.js'
+import { workerEffortLabel, workerModelLabel } from './work-mode.js'
 import { keepDraftText, readDraftText } from './draft-keep.js'
 import { newSendRequestId } from './send-request.js'
 import { NEW_WORKER } from './side-model.js'
@@ -18,7 +19,8 @@ import { DeepViewFileRows } from './ui/file-rows.js'
 import { useCardAction } from './ui/deep-view-blocks.js'
 import { isWorkerPending } from './transcript-compaction.js'
 import { plainMarkdownText } from '../shared/text-count.js'
-import { approvalOf, asksUser, endedSteps, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from './worker-model.js'
+import { WorkerFace } from './work-source.js'
+import { approvalOf, asksUser, endedSteps, faceState, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from './worker-model.js'
 
 const NO_WORK = {}
 const NO_HOOK = select => select(NO_WORK)
@@ -64,21 +66,23 @@ export function WorkerFiles({ artifacts, workDir, bot, sessionId, actions }) {
   })
 }
 
-function WorkerListRow({ worker, approval, doing, owner, onOpen }) {
+function WorkerListRow({ worker, approval, doing, owner, model, onOpen }) {
   const { tone } = workerState(worker, approval)
   const pending = isWorkerPending(worker)
   return h('li', { 'data-worker-row': worker.status },
     h('button', { type: 'button', className: 'bt-wk-row', 'data-worker-id': worker.id, onClick: () => onOpen(worker) },
-      h(WorkerMark, { tone }),
+      worker.look ? h(WorkerFace, { id: worker.id, look: worker.look, size: 32, state: faceState(tone), badge: true }) : h(WorkerMark, { tone }),
       h('span', { className: 'bt-wk-text' },
         h('span', { className: 'bt-wk-head' },
           h('span', { className: 'bt-wk-title' }, worker.title),
           pending
             ? Number.isFinite(worker.startedAt) && tone === 'live' ? h(Elapsed, { at: worker.startedAt, className: 'bt-wk-time', dot: false }) : null
             : Number.isFinite(worker.finishedAt) ? h('span', { className: 'bt-wk-time' }, relativeShort(worker.finishedAt)) : null),
-        h('span', { className: 'bt-wk-line' },
-          owner ? `${owner.name} · ` : null,
-          h(WorkerLine, { worker, approval, doing })))))
+        h('span', { className: 'bt-wk-foot' },
+          h('span', { className: 'bt-wk-line' },
+            owner ? `${owner.name} · ` : null,
+            h(WorkerLine, { worker, approval, doing })),
+          model ? h('span', { className: 'bt-wk-time', title: model }, model) : null))))
 }
 
 export function WorkerInspectorView({ bot, roster, actions, useWork = NO_HOOK, onOpen, pages }) {
@@ -106,7 +110,7 @@ export function WorkerInspectorView({ bot, roster, actions, useWork = NO_HOOK, o
       h('div', { className: 'bt-section-title' }, t(group.label)),
       h('ul', { className: 'bt-wk-list' }, group.workers.map(worker => h(WorkerListRow, {
         key: worker.id, worker, approval: approvalOf(approvals, worker), doing: doing[worker.id],
-        owner: roomId ? roster.byId[worker.botId] : null, onOpen,
+        owner: roomId ? roster.byId[worker.botId] : null, model: worker.model && workerModelLabel(worker.model, roster), onOpen,
       }))))),
     cursor ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-wk-more', disabled: busy, onClick: () => void load() }, t('Load more')) : null,
     error ? h('div', { role: 'alert', className: 'bt-error' }, error) : null)
@@ -223,12 +227,12 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
   }
   // Holds only what the user chose; `effort: null` is the model's own level.
   const [choice, setChoice] = useState({})
-  const { defaultModel, defaultEffort, profiles = [] } = roster.prefs?.workerConfig ?? {}
+  const config = roster.prefs?.workerConfig
+  const { defaultModel, profiles = [] } = config ?? {}
   const profile = profiles.find(({ id }) => id === choice.profile)
   const primary = bot.model ?? bot.appliedModel
   const model = profile?.model ?? choice.model ?? bot.workerModel ?? defaultModel ?? primary
-  const effort = choice.effort !== undefined ? choice.effort
-    : profile?.effort ?? (model === defaultModel ? defaultEffort : undefined) ?? (model === primary ? bot.effort : undefined)
+  const effort = choice.effort !== undefined ? choice.effort : workerEffort({ profile, model, primary, bot, config })
   // A repeat after a lost answer must find the Worker it already started.
   const request = useRef({})
   const { busy, error, run } = useCardAction(async () => {
@@ -253,8 +257,9 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
     }))
 }
 
-const PaneHead = ({ title, onBack, children }) => h('div', { className: 'bt-subhead' },
+const PaneHead = ({ title, onBack, face, children }) => h('div', { className: 'bt-subhead' },
   h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to details'), onClick: onBack }, h(ChevronLeftIcon)),
+  face,
   h('span', { className: 'bt-subhead-title bt-wk-title', title }, title),
   children)
 
@@ -293,7 +298,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
     if (body.current && pinned.current) body.current.scrollTop = body.current.scrollHeight
   }, [lines, worker.updatedAt, doing, approval, visible])
   const profile = roster.prefs?.workerConfig?.profiles?.find(entry => entry.id === worker.profile)?.name
-  const effort = worker.effort && (roster.models?.find(({ ref }) => ref === worker.model)?.reasoning?.efforts?.find(({ id }) => id === worker.effort)?.name ?? worker.effort)
+  const effort = workerEffortLabel(worker.model, worker.effort, roster)
   const time = pending
     ? tone === 'live' && Number.isFinite(worker.startedAt) ? h(Elapsed, { at: worker.startedAt }) : null
     : Number.isFinite(worker.startedAt) && Number.isFinite(worker.finishedAt)
@@ -302,7 +307,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
   const settled = tone === 'live' && lines ? endedSteps(lines) : lines
   const story = worker.report && settled?.at(-1)?.role === 'answer' && worker.report.summary?.includes(settled.at(-1).text) ? settled.slice(0, -1) : settled
   return h(Fragment, null,
-    h(PaneHead, { title: worker.title, onBack }, pending && !roster.readOnly ? h(StopWorker, { worker, actions }) : null),
+    h(PaneHead, { title: worker.title, onBack, face: worker.look && h(WorkerFace, { id: worker.id, look: worker.look, size: 24, state: faceState(tone) }) }, pending && !roster.readOnly ? h(StopWorker, { worker, actions }) : null),
     h('div', { className: 'bt-wk-meta' },
       h(WorkerMark, { tone }),
       h('span', { className: 'bt-wk-line bt-wk-state', 'data-tone': tone, role: 'status' }, t(label)),
@@ -319,7 +324,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
           : h(MarkdownText, { key: index, text: item.text, labels: mdLabels(), variant: 'compact' })),
     tone === 'live' ? h('div', { className: 'bt-wk-line' }, h(Shimmer, null, `${workPhrase(doing)}…`)) : null,
     approval ? // The view already names the Worker.
-      h(ApprovalCard, { approval: { ...approval, workerTitle: undefined }, bot, actions, readOnly: Boolean(roster.readOnly) }) : null,
+      h(ApprovalCard, { approval: { ...approval, workerTitle: undefined, workerLook: undefined }, bot, actions, readOnly: Boolean(roster.readOnly) }) : null,
     worker.report ? h(Result, { worker, bot, sessionId: owner?.sessionId ?? owner?.id, actions }) : null,
     worker.pending ? h('div', { className: 'bt-wk-note' }, `${t('Queued')} · ${worker.pending}`) : null),
     !roster.readOnly && bot?.workMode === 'router' && worker.status !== 'stopping' ? h(Continue, { key: worker.id, worker, roster, actions }) : null)
@@ -332,6 +337,12 @@ export const WORKER_CSS = `
 .bt-wk-mark:is([data-tone=ask],[data-tone=warn])::before{background:var(--bt-star)}
 .bt-wk-mark[data-tone=fail]::before{background:var(--bt-danger)}
 .bt-wk-mark svg{width:14px;height:14px}
+.bt-wk-face{position:relative;flex:none;display:inline-grid;place-items:center;border-radius:6px;background:color-mix(in srgb,var(--bt-wk-ink) 15%,transparent)}
+.bt-wk-face .bt-badge{right:-6px;bottom:-6px}
+.bt-wk-foot{display:flex;align-items:baseline;gap:8px;min-width:0}
+.bt-wk-foot>.bt-wk-line{flex:1}
+.bt-wk-foot .bt-shimmer{display:block;overflow:hidden;text-overflow:ellipsis}
+.bt-wk-foot>.bt-wk-time{max-width:60%;overflow:hidden;text-overflow:ellipsis}
 .bt-wk-groups{display:flex;flex-direction:column;gap:20px}
 .bt-wk-groups .bt-section-title{margin:0 0 4px}
 .bt-wk-list{list-style:none;display:flex;flex-direction:column;gap:2px;margin:0 -8px;padding:0}
