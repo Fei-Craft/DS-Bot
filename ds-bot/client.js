@@ -17654,11 +17654,14 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
 // src/client/styles.js
 init_text();
 var BOT_BASE_TOKENS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#f1f1f3;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#158d57;--bt-ok:var(--bt-green);--bt-star:#f29d1f;--bt-user:#ccdbff;--bt-user-ink:#141414;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#334272;--bt-user-ink:#f2f2f2;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-green:#57cb8d;--bt-star:#f1b047;--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#f1f1f3;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#158d57;--bt-ok:var(--bt-green);--bt-star:#f29d1f;--bt-user:#ccdbff;--bt-user-ink:#141414;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-tour-scrim:rgba(15,18,26,.22);--bt-tour-spot-rim:color-mix(in srgb,var(--bt-accent) 44%,rgba(20,20,20,.1));--bt-tour-spot-glow:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-tour-card-bg:var(--bt-card);--bt-tour-card-shadow:0 0 0 .5px rgba(20,20,20,.1),0 12px 28px -8px rgba(0,0,0,.13),0 2px 6px -1px rgba(0,0,0,.05);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#334272;--bt-user-ink:#f2f2f2;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-tour-scrim:rgba(0,0,0,.54);--bt-tour-spot-rim:color-mix(in srgb,var(--bt-accent) 56%,rgba(255,255,255,.16));--bt-tour-spot-glow:color-mix(in srgb,var(--bt-accent) 26%,transparent);--bt-tour-card-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-card));--bt-tour-card-shadow:0 0 0 .5px rgba(255,255,255,.11),inset 0 .5px 0 rgba(255,255,255,.07),0 16px 36px -8px rgba(0,0,0,.56),0 4px 10px -2px rgba(0,0,0,.28);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-green:#57cb8d;--bt-star:#f1b047;--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 `;
+var MOTION_TOKENS = `--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")};--bt-spring-tap:${SPRING_TAP.duration}ms ${SPRING_TAP.easing};--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing};--bt-spring-shape:${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing};--bt-press-icon:.9;--bt-press:.96;--bt-press-wide:.988`;
 var SHELL_CSS = `${BOT_BASE_TOKENS}
-body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
+body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;${MOTION_TOKENS}}
+/* Form controls do not inherit the interface font by themselves. */
+:where(.bt-newchat,.bt-panel,.bt-menu,.bt-ui-dialog-mask) :where(button,input,textarea,select),:where(.bt-soft,.bt-send){font-family:inherit}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
@@ -17708,9 +17711,9 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
 .bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap}
 .bt-brand-whale{display:inline-flex;color:var(--bt-accent)}
-.bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,transform .12s ease}
+.bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-round:hover{background:var(--bt-hover)}
-.bt-round:active{transform:scale(.94)}
+.bt-round:active{scale:var(--bt-press-icon)}
 .bt-side-top .bt-round{width:30px;height:30px;border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
@@ -17880,7 +17883,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 
 /* Card frame & block rules (.bt-q*) now live canonically in DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS (ui/deep-view*.js). */
 
-.bt-newchat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
+.bt-newchat{font-family:var(--bt-font);flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
 .bt-to-wrap{position:relative;flex:none}
 .bt-to{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:48px;padding:6px calc(100% - 32px - min(550px,100% - 64px)) 6px 12px;border-bottom:1px solid var(--bt-line);font-size:14px;box-sizing:border-box}
 .bt-to-label{color:var(--bt-ink-2)}
@@ -18013,11 +18016,13 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-soft:hover{background:var(--bt-active)}
 .bt-time{display:block;text-align:center;font-size:12px;line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
-.bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
-.bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
+.bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;transition:${spring(SPRING_SLIDE, "width", "transform")}}
+/* A transition, not keyframes, and the same spring as the conversation's margin below: the two
+   edges move as one, and closing mid-open turns around where the panel stands. */
+@starting-style{.bt-panel{transform:translateX(100%)}}
+.bt-panel[data-leaving]{transform:translateX(100%);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
-@keyframes bt-pane-in{from{transform:translateX(100%)}}
-@media (prefers-reduced-motion:reduce){.bt-panel{animation:none;transition:none}.bt-panel[data-leaving]{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-panel{transition:none}}
 /* The conversation's right margin glides with the Bot panel on a critically damped
    spring (zero overshoot, issue 2412); the left margin is driven atomically with
    .bt-leftcol by TeamSidebar's spring so both stay locked. */
@@ -18184,7 +18189,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-back-in{from{translate:6px 0;scale:.8}}
 .bt-settings-scroll{flex:1;min-height:0;overflow-x:clip;overflow-y:auto;overflow-anchor:none;box-sizing:border-box;padding:4px 32px 32px;display:flex;flex-direction:column;gap:24px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--bt-ink) 18%,transparent) transparent}
 @media (prefers-reduced-motion:no-preference){
-  .bt-settings-page[data-move=in]>:not(.bt-us){animation:bt-page-in .16s ease-out backwards}
+  .bt-settings-page[data-move=in]>:not(.bt-us){animation:bt-page-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
   .bt-settings-page[data-move=out]>:not(.bt-us){animation:bt-page-out .16s ease-out backwards}
 }
 @keyframes bt-page-in{from{transform:translateX(12px)}}
@@ -18258,9 +18263,9 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>.bt-la-sec-head>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-la-sec-head:first-child>h3{font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
 .bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-20px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
 .bt-main-bots{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px}
-.bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),transform .14s cubic-bezier(.22,1,.36,1)}
+.bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),var(--bt-tap-scale-transition)}
 .bt-main-pill:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
-.bt-main-pill:active:not(:disabled){transform:scale(.96)}
+.bt-main-pill:active:not(:disabled){scale:var(--bt-press)}
 .bt-main-pill[aria-pressed=true]{border-color:color-mix(in srgb,var(--bt-accent) 65%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent);color:var(--bt-ink);font-weight:600}
 body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 20%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line-2))}
 .bt-main-pill[data-confirm]{animation:bt-main-confirm ${SPRING_POP.duration}ms ${SPRING_POP.easing},bt-main-confirm-ring .34s ease-out}
@@ -18358,32 +18363,19 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-look-send{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-look-send svg{width:14px;height:14px}
 .bt-bm-offer{background:var(--bt-accent-soft)}
-/* Interactive step-by-step spotlight walkthrough inside Settings. */
+/* Interactive step-by-step spotlight walkthrough inside Settings (card rules lazy-load in settings-tour.js). */
+.bt-tour-trigger{height:28px;padding:0 10px 0 8px;gap:5px;border-radius:999px;background:transparent;color:var(--bt-ink-2);font-size:12px;line-height:16px;font-weight:500}
+.bt-tour-trigger:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-tour-trigger svg{width:14px;height:14px;flex:none;opacity:.82}
 .bt-tour-layer{position:absolute;inset:0;z-index:var(--bt-z-coach);pointer-events:none;border-radius:inherit;overflow:hidden}
 .bt-tour-backdrop{position:absolute;inset:0;pointer-events:auto;background:transparent}
-.bt-tour-backdrop-dim{background:rgba(0,0,0,.36)}
-body[data-ds-dark-theme] .bt-tour-backdrop-dim{background:rgba(0,0,0,.56)}
-.bt-tour-spot{position:absolute;border-radius:12px;border:2px solid var(--bt-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent),0 0 0 9999px rgba(0,0,0,.38);pointer-events:none;box-sizing:border-box;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")},${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")};animation:bt-veil-in .18s ease-out}
-body[data-ds-dark-theme] .bt-tour-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent),0 0 0 9999px rgba(0,0,0,.58)}
-.bt-search-spot{z-index:var(--bt-z-coach);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent);transition:opacity .32s ease-out}
-body[data-ds-dark-theme] .bt-search-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-tour-backdrop-dim{background:var(--bt-tour-scrim)}
+.bt-tour-spot{position:absolute;border-radius:18px;border:0;box-shadow:inset 0 0 0 1px var(--bt-tour-spot-rim),0 0 0 9999px var(--bt-tour-scrim);pointer-events:none;box-sizing:border-box;transition:${spring(SPRING_SLIDE, "left")},${spring(SPRING_SLIDE, "top")},${spring(SPRING_SLIDE, "width")},${spring(SPRING_SLIDE, "height")},border-radius .2s ease;animation:bt-veil-in .18s ease-out}
+.bt-tour-spot[data-shape=bar]{border-radius:0;box-shadow:inset 0 -1px 0 var(--bt-tour-spot-rim),0 0 0 9999px var(--bt-tour-scrim)}
+.bt-tour-spot[data-shape=compact]{border-radius:12px}
+.bt-search-spot{z-index:var(--bt-z-coach);border-radius:12px;box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 0 0 3px var(--bt-tour-spot-glow);transition:opacity .32s ease-out}
 .bt-search-spot[data-leaving]{opacity:0}
 body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
-.bt-tour-card{position:absolute;width:304px;max-width:calc(100% - 24px);padding:14px 16px;border-radius:16px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;outline:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")};animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .18s ease-out}
-.bt-tour-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bt-tour-head-end{flex:none;display:flex;align-items:center;gap:6px}
-.bt-tour-title{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
-.bt-tour-count{flex:none;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;padding:1px 7px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2)}
-.bt-tour-close{width:24px;height:24px;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-tour-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-tour-close:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-tour-close svg{width:13px;height:13px}
-.bt-tour-cue{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
-.bt-tour-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px}
-.bt-tour-skip{border:0;background:none;padding:4px 6px;margin-left:-6px;border-radius:8px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-tour-skip:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-tour-nav{display:flex;align-items:center;gap:6px}
-.bt-tour-nav .bt-send{height:28px;font-size:12px}
 /* Settings → Appearance visual theme cards. */
 .bt-theme-row{padding:14px 16px}
 .bt-theme-grid{width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
@@ -18643,7 +18635,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 @media (prefers-reduced-motion:reduce){.bt-plg-tile[data-fresh]::after,.bt-plg-tile[data-fresh] .bt-plg-icon,.bt-plg-tile[data-fresh] .bt-plg-btn-done,.bt-plg-stage[data-fresh]::after,.bt-plg-stage[data-fresh] .bt-plg-icon,.bt-plg-refresh[data-spinning] svg{animation:none}}
 @media(max-width:700px){.bt-browser-grant{flex-wrap:wrap}.bt-browser-grant-who{flex:1}.bt-browser-grant-meta{order:3;flex:1 0 100%}}
 .bt-set-paste{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
-.bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform .16s ease,color .16s ease}
+.bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform var(--bt-spring-tap),color .16s ease}
 .bt-collapse-chevron{transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
 .bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
@@ -18961,7 +18953,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-react-strip button:nth-child(4){animation-delay:60ms}
 .bt-react-strip button:nth-child(n+5){animation-delay:80ms}
 .bt-react-strip button:hover{background:var(--bt-hover)}
-.bt-react-strip button:active{transform:scale(.92)}
+.bt-react-strip button:active{transform:scale(var(--bt-press-icon))}
 .bt-reacts{display:flex;gap:4px;margin-top:4px}
 .bt-react{height:22px;min-width:30px;padding:0 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);font-size:13px;line-height:20px;cursor:pointer;animation:bt-react-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing};transition:background-color .12s ease,${spring(SPRING_TAP, "scale")}}
 .bt-react:hover{background:var(--bt-hover)}
@@ -19242,7 +19234,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-mem-input::placeholder{color:var(--bt-ink-3)}
 .bt-mem-send{flex:none;width:36px;height:36px;border-radius:50%;border:0;background:var(--bt-ink);color:var(--bt-main);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:opacity .15s ease,${spring(SPRING_TAP, "scale")}}
 .bt-mem-send:disabled{opacity:.22;cursor:default}
-.bt-mem-send:not(:disabled):active{scale:.92}
+.bt-mem-send:not(:disabled):active{scale:var(--bt-press-icon)}
 .bt-mem-send>*{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-mem-spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;box-sizing:border-box;animation:bt-mem-spin .7s linear infinite}
 @keyframes bt-mem-spin{to{transform:rotate(360deg)}}
@@ -19277,8 +19269,8 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:no
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 :is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,var(--bt-tap-scale-transition)}
-:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
-:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
+:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:var(--bt-press-icon)}
+:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:var(--bt-press)}
 @media (prefers-reduced-motion:reduce){.bt-thumb,.bt-tour-spot,.bt-tour-card{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*,.bt-tour-spot,.bt-tour-card,.bt-main-pill[data-confirm],.bt-main-pill[aria-pressed=true] .bt-main-pill-mark{animation:none}}
 /* Safe-area padding where full-screen layers and bottom regions meet the device's own bars. */
 .bt-ui-dialog-mask{padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px))}
@@ -19349,6 +19341,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-set-row:has(>.bt-set-control>.bt-svc-actions>.bt-switch:only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
   .bt-settings-head h2{font-size:20px;line-height:28px}
   .bt-settings-scroll{overflow-x:clip;padding:4px 16px calc(24px + env(safe-area-inset-bottom,0px))}
+  .bt-tour-trigger{width:28px;padding:0;justify-content:center}
+  .bt-tour-trigger-label{display:none}
   .bt-tour-card{width:auto;max-width:calc(100% - 24px)}
   .bt-theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bt-set-row{flex-direction:column;align-items:stretch;gap:8px}
@@ -19846,7 +19840,7 @@ function botOwnCss(css) {
   return out;
 }
 var RETURN_TOKENS = `
-body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14);--bt-ink-deepseek:${INKS.deepseek[0]}}
+body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14);--bt-ink-deepseek:${INKS.deepseek[0]};${MOTION_TOKENS}}
 body[data-ds-dark-theme]{--bt-ink-deepseek:${INKS.deepseek[1]}}
 `;
 
@@ -23346,7 +23340,7 @@ var ISLAND_CSS = `
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
-:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
+:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate var(--bt-spring-tap)}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
@@ -23355,7 +23349,7 @@ var ISLAND_CSS = `
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 :where(.bt-island-page-btn:hover){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-island-page-btn:active){scale:.92}
+:where(.bt-island-page-btn:active){scale:var(--bt-press-icon)}
 :where(.bt-island-page-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:4px;padding:0 2px}
 :where(.bt-island-page-dot){width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, "width")}}
@@ -23401,7 +23395,7 @@ var ISLAND_CSS = `
 :where(.bt-live-acts){flex:none;display:inline-flex;align-items:center;gap:2px;margin-left:auto}
 :where(.bt-live-act){width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 :where(.bt-live-act:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-live-act:active:not(:disabled)){scale:.92}
+:where(.bt-live-act:active:not(:disabled)){scale:var(--bt-press-icon)}
 :where(.bt-live-act:disabled){opacity:.4;cursor:default}
 :where(.bt-live-act:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-live-act[data-active]){background:var(--bt-hover);color:var(--bt-ink)}
@@ -28285,10 +28279,12 @@ var PHRASES = [
   ["为准", "為準"],
   ["关系", "關係"],
   ["配置文件", "設定檔"],
-  ["折叠", "摺疊"]
+  ["折叠", "摺疊"],
+  ["注册", "註冊"],
+  ["周期", "週期"]
 ];
-var HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-var HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
+var HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅严习净厂抢拥挥携监积绍职脱觉赋遥驱";
+var HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢嚴習淨廠搶擁揮攜監積紹職脫覺賦遙驅";
 var CHAR_MAP = /* @__PURE__ */ new Map();
 for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
 var DICT_OVERRIDES = {
@@ -29708,7 +29704,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 .bt-crun-sep{flex:none;color:var(--bt-ink-3);opacity:.65}
 .bt-crun-meta{flex:none;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bt-crun-warn-dot{flex:none;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-danger);opacity:.85}
-.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform .14s ease,color .14s ease}
+.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform var(--bt-spring-slide),color .14s ease}
 .bt-crun-chev svg{width:12px;height:12px}
 .bt-crun[open] .bt-crun-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
 .bt-crun-body{border-top:.5px solid var(--bt-line);padding:8px 12px 10px;max-height:360px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
@@ -46175,14 +46171,22 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
     ) : null
   );
 }
-function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
+function SecretsPage({ roster, actions, run: run2, Section: Section2, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const [open, setOpen] = (0, import_react51.useState)(null);
   const [adding, setAdding] = (0, import_react51.useState)(false);
+  (0, import_react51.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("secrets", adding);
+    return () => onLocalSubview("secrets", false);
+  }, [onLocalSubview, adding]);
   const secrets = roster.secrets ?? [];
   const hasExternal = secrets.some((secret) => secret.kind === "external");
   const addBtn = adding ? null : (0, import_react51.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "secret-add", disabled: readOnly, onClick: () => {
-    if (!readOnly) setAdding(true);
+    if (!readOnly) {
+      onDismissTour?.();
+      setAdding(true);
+    }
   } }, (0, import_react51.createElement)(PlusIcon), t("Add a key"));
   return [
     (0, import_react51.createElement)(SecretStoreCard, { key: "store", store: roster.secretStore, actions, run: run2, Section: Section2, readOnly }),
@@ -46236,7 +46240,7 @@ var SECRET_CSS = `
 .bt-secret-seg{position:relative;z-index:1;height:28px;padding:0 14px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:color .16s ease}
 .bt-secret-seg[aria-checked=true]{color:var(--bt-ink);font-weight:500}
 .bt-secret-seg:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-secret-ok{display:flex;align-items:center;gap:4px;margin-top:6px;animation:bt-secret-in .22s cubic-bezier(.22,1,.36,1)}
+.bt-secret-ok{display:flex;align-items:center;gap:4px;margin-top:6px;animation:bt-secret-in var(--bt-spring-tap)}
 .bt-secret-ok svg{width:13px;height:13px;color:var(--bt-green)}
 @keyframes bt-secret-in{from{opacity:0;transform:translateY(-2px)}}
 .bt-secret-saved{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
@@ -46254,7 +46258,7 @@ var SECRET_CSS = `
 .bt-secret-done .bt-q-title{font-size:13px;line-height:18px;color:var(--bt-ink-2);font-weight:500}
 .bt-secret-scope-tag{font-weight:400;color:var(--bt-ink-3)}
 .bt-secret-check{color:var(--bt-green);animation:bt-secret-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-secret-done{animation:bt-secret-settle .32s cubic-bezier(.22,1,.36,1) backwards}
+.bt-secret-done{animation:bt-secret-settle var(--bt-spring-shape) backwards}
 @keyframes bt-secret-pop{from{opacity:0;transform:scale(.4)}}
 @keyframes bt-secret-settle{from{opacity:.4;transform:scale(.985)}}
 .bt-secret-event{display:inline-flex;align-items:center;gap:5px}
@@ -49481,12 +49485,17 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
     (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "data-tour": "open-plugins", onClick: () => actions.openSettings("dsh", "plugins") }, t("Open Plugins"))
   );
 }
-function SchedulesPage({ roster, actions, start }) {
+function SchedulesPage({ roster, actions, start, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const { view, error: loadError, retry } = useSchedulesState(actions);
   const [owner, setOwner] = (0, import_react56.useState)(() => start?.startsWith("bot:") ? start.slice(4) : start?.startsWith("room:") ? start.slice(5) : null);
   const filter = start?.startsWith("bot:") || start?.startsWith("room:");
   const [adding, setAdding] = (0, import_react56.useState)(Boolean(start) && !filter && !readOnly);
+  (0, import_react56.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("schedules", adding);
+    return () => onLocalSubview("schedules", false);
+  }, [onLocalSubview, adding]);
   if (view === null) {
     if (loadError) {
       return (0, import_react56.createElement)(
@@ -49517,7 +49526,10 @@ function SchedulesPage({ roster, actions, start }) {
     "div",
     { className: "bt-actions" },
     canCreate ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-task", disabled: readOnly, onClick: () => {
-      if (!readOnly) setAdding(true);
+      if (!readOnly) {
+        onDismissTour?.();
+        setAdding(true);
+      }
     } }, (0, import_react56.createElement)(PlusIcon), t("New task")) : null,
     owner !== null ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
   );
@@ -49638,7 +49650,7 @@ var SCHEDULE_CSS = `
 .bt-task-remove svg{width:14px;height:14px}
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
-.bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-task-form{animation:bt-q-in var(--bt-spring-shape),bt-veil-in .2s ease-out}
 .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
 .bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
@@ -49842,10 +49854,16 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
     )
   );
 }
-function CapabilitiesPage({ roster, actions, run: run2 }) {
+function CapabilitiesPage({ roster, actions, run: run2, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const items = [...roster.capabilities ?? []].sort((a, b2) => a.name.localeCompare(b2.name));
   const [draft, setDraft] = (0, import_react57.useState)(null);
+  const inDraft = draft !== null;
+  (0, import_react57.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("capabilities", inDraft);
+    return () => onLocalSubview("capabilities", false);
+  }, [onLocalSubview, inDraft]);
   const [confirming, setConfirming] = (0, import_react57.useState)("");
   (0, import_react57.useEffect)(() => {
     if (!confirming) return void 0;
@@ -49853,10 +49871,14 @@ function CapabilitiesPage({ roster, actions, run: run2 }) {
     return () => clearTimeout(timer3);
   }, [confirming]);
   const startNew = () => {
-    if (!readOnly) setDraft(blank());
+    if (!readOnly) {
+      onDismissTour?.();
+      setDraft(blank());
+    }
   };
   const edit = (item) => {
     if (readOnly) return;
+    onDismissTour?.();
     setDraft({
       ...blank(),
       ...item,
@@ -51123,9 +51145,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-look-swatch span:last-child::before{content:"";position:absolute;left:8px;top:9px;width:44%;height:10px;border-radius:999px;background:var(--b)}
 .bt-look-swatch span:last-child::after{content:"";position:absolute;right:8px;bottom:9px;width:28%;height:10px;border-radius:999px;background:var(--a)}
 .bt-look-tname{display:flex;flex-direction:column;gap:2px;padding:6px 8px;font-size:12px;line-height:16px;color:var(--bt-ink)}
-.bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
-.bt-swatch:hover{transform:scale(1.12)}
-.bt-swatch:active{transform:scale(.92)}
+.bt-swatch{transition:${spring(SPRING_TAP, "scale")},box-shadow .18s ease,border-color .18s ease}
+.bt-swatch:hover{scale:1.12}
 @keyframes bt-swatch-pop{from{transform:scale(.84)}}
 .bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
@@ -64563,9 +64584,10 @@ function BotReturn({ wide, useSurface, useRoster, actions }) {
   );
 }
 var RETURN_CSS = `
-.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
+.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
-.bt-return:active{transform:scale(.96)}
+.bt-return:active{scale:var(--bt-press)}
+@media (prefers-reduced-motion:reduce){.bt-return{transition:none}}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -64612,9 +64634,9 @@ var SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,var(--bt-tap-scale-transition)}
 .bt-update-go:hover:not(:disabled){opacity:.9}
-.bt-update-go:active:not(:disabled){transform:scale(.96)}
+.bt-update-go:active:not(:disabled){scale:var(--bt-press)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}
@@ -64984,7 +65006,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   return [
     (0, import_react82.createElement)(
       Section2,
-      { key: "report", title: t("Report a problem") },
+      { key: "report", title: t("Report a problem"), tour: "feedback-report" },
       (0, import_react82.createElement)(
         "div",
         { className: "bt-set-row bt-set-paste bt-fb-what" },
@@ -65010,6 +65032,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       {
         key: "errors",
         title: report ? t("Recent errors · {count}", { count: total }) : t("Recent errors"),
+        tour: "feedback-errors",
         settingId: "feedback-error-log",
         action: (0, import_react82.createElement)(
           "div",
@@ -65087,111 +65110,749 @@ function markTourSeen() {
   }
 }
 var SECTION_TOURS = {
+  overview: [
+    {
+      target: "search",
+      title: "Say what to change",
+      cue: "Describe a change in plain words, or type any setting, Bot, or model to jump straight there.",
+      points: [
+        "Review proposed edits before applying, with one-click undo.",
+        "Adjust pages, Bots, plugins, or connectors right from search results."
+      ],
+      examples: ["Dark mode", "Larger text", "Add a provider"]
+    },
+    {
+      target: "ov-team",
+      title: "Team snapshot",
+      cue: "Inspect your Bots at a glance and spot any missing API keys.",
+      points: [
+        "Open any Bot card to edit its model, instructions, workspace, and permissions.",
+        'Use "+ New Bot" to add a specialist or open the full Team page.'
+      ]
+    },
+    {
+      target: "ov-tiles",
+      title: "Status cards",
+      cue: "Live counts and health across models, extensions, connections, tools, schedules, appearance, and usage.",
+      points: [
+        "Click any card to jump straight there — amber badges flag items needing attention.",
+        "The 7-day usage card opens detailed token charts by Bot and model."
+      ],
+      fallback: {
+        target: "ov-list",
+        title: "Settings pages",
+        cue: "Jump to any Settings section with live counts and status badges.",
+        points: [
+          "Tap a row to open Models, Team, Extensions, Connect, Tools, Appearance, or Usage.",
+          "Amber dots mark missing API keys or pending restarts."
+        ]
+      }
+    }
+  ],
+  account: [
+    {
+      target: "account-cloud",
+      title: "DS Bot account",
+      cue: "Sign in for Official relay phone pairing and synced cloud services.",
+      points: [
+        "Sign in through your browser, or paste the callback link manually if needed.",
+        "Manage linked providers or sign out from this card."
+      ],
+      fallback: {
+        target: "account-dsh",
+        title: "Engine account",
+        cue: "Manage your connected DeepSeek Harness account here.",
+        points: [
+          "Check sign-in status, switch accounts, or open Models to use API keys directly."
+        ]
+      }
+    }
+  ],
   general: [
-    { target: "default-model", title: "Default model", cue: "Pick the default model new Bots start with." },
-    { target: "locations", title: "Locations", cue: "Click the folder menu to change the default team workspace." },
-    { target: "advanced", title: "Advanced", cue: "Click here to expand memory limits and background timeouts." }
+    {
+      target: "default-model",
+      title: "Default model",
+      cue: "Choose the default model, agent preset, and worker routing for new Bots.",
+      points: [
+        "Pick any configured cloud model, or reset to follow the engine default.",
+        "Use Worker routing below to set which model or local agent handles delegated work."
+      ]
+    },
+    {
+      target: "general-basics",
+      title: "Language & behavior",
+      cue: "Set interface language, Enter key behavior, and how Settings opens.",
+      points: [
+        "Control whether Enter sends messages and whether mid-run messages queue or steer.",
+        "Choose between opening full Settings pages or the compact command bar first."
+      ]
+    },
+    {
+      target: "locations",
+      title: "Locations",
+      cue: "Set the default team workspace folder and check where local data lives.",
+      points: [
+        "Change the shared default folder used by new Bots and group chats.",
+        "Inspect or relocate your local DS Bot data directory below."
+      ]
+    },
+    {
+      target: "advanced",
+      title: "Advanced",
+      cue: "Tune memory budgets, approval models, learning, and command timeouts.",
+      points: [
+        "Adjust team, Bot, and group memory limits to balance recall against prompt size.",
+        "Set when long-running commands move to the background and optional approval models."
+      ]
+    }
+  ],
+  voice: [
+    {
+      target: "voice-mic",
+      title: "Microphone",
+      cue: "Select your input device, check permission, and verify live levels.",
+      points: [
+        "Pick a specific microphone or follow the system default.",
+        'Use "Test" to check the live level meter before dictating.'
+      ]
+    },
+    {
+      target: "voice-asr",
+      title: "Speech recognition",
+      cue: "Choose which engine transcribes spoken dictation into text.",
+      points: [
+        "Use Auto, Local for private on-device dictation, or DeepSeek / OpenAI cloud APIs.",
+        "Download and set up local speech models directly from this row."
+      ]
+    },
+    {
+      target: "voice-tts",
+      title: "Read aloud",
+      cue: "Choose the speech engine, voice, and playback speed for Bot replies.",
+      points: [
+        "Switch between System voices, DeepSeek, or OpenAI and adjust speed.",
+        'Use "Voice preview" to audition changes right away.'
+      ]
+    },
+    {
+      target: "voice-live",
+      title: "Live voice",
+      cue: "Configure real-time two-way voice conversations with your Bots.",
+      points: [
+        "Pick Standard cascade or low-latency OpenAI Live / Gemini Live.",
+        "Switch between Hands-free voice detection and Push to talk."
+      ]
+    }
+  ],
+  shortcuts: [
+    {
+      target: "sc-search",
+      title: "Find & reset shortcuts",
+      cue: "Search bindings by action or key, or reset all customizations at once.",
+      points: [
+        "Filter by action name or key combination to locate any shortcut fast.",
+        'Use "Reset all" to restore every binding to its default.'
+      ]
+    },
+    {
+      target: "sc-list",
+      title: "Record custom keys",
+      cue: "Click any key badge to bind a new shortcut or side mouse button.",
+      points: [
+        "Conflicts are flagged automatically so you can replace or cancel.",
+        "Customized shortcuts show a dot and an individual Reset button."
+      ],
+      fallback: {
+        target: "sc-search",
+        title: "Clear filter to view shortcuts",
+        cue: "No editable shortcuts match this filter. Clear the search box to rebind shortcuts."
+      }
+    }
   ],
   appearance: [
-    { target: "theme-grid", title: "Theme", cue: "Click a preview card to switch the visual theme." },
-    { target: "accent", title: "Accent", cue: "Pick a preset color or click the last swatch for a custom color." },
-    { target: "layout", title: "Messages", cue: "Switch between Bubble and Flat layout, or adjust width below." },
-    { target: "motion", title: "Motion", cue: "Tune interface motion and Bot animation intensity here." }
+    {
+      target: "theme-grid",
+      title: "Theme",
+      cue: "Switch built-in or custom themes with live chat preview above.",
+      points: [
+        "Pick a preset card or toggle Light, Dark, and System mode.",
+        'Use "New theme" or "Import…" to create a palette or bring in a VS Code theme.'
+      ]
+    },
+    {
+      target: "accent",
+      title: "Accent & colors",
+      cue: "Pick a highlight swatch or open the last swatch for a custom color.",
+      points: [
+        "Updates buttons, active indicators, and focus rings across the app.",
+        "Expand Colors below to fine-tune background, sidebar, bubble, and text shades."
+      ]
+    },
+    {
+      target: "layout",
+      title: "Messages & typography",
+      cue: "Adjust message layout, reading width, thinking blocks, and fonts.",
+      points: [
+        "Switch between Bubble and Flat layouts and drag the width slider to fit your screen.",
+        "Toggle Bot reasoning visibility and tune font family, size, line height, and density."
+      ]
+    },
+    {
+      target: "motion",
+      title: "Motion",
+      cue: "Tune interface transitions and Bot avatar animations independently.",
+      points: [
+        "Set interface effects to Full, Reduced, or Off for calmer visuals or lower GPU use.",
+        "Choose Lively, Subtle, or Quiet for Bot avatar motion."
+      ]
+    }
   ],
   models: [
-    { target: "provider-list", title: "Providers", cue: "Click a provider to set its API key, endpoint, and models." },
-    { target: "provider-add", title: "Add a provider", cue: "Click here to add a known provider or a custom OpenAI, Anthropic, or Gemini endpoint." }
+    {
+      target: "provider-list",
+      title: "Providers",
+      cue: "Manage every cloud model provider connected to DS Bot.",
+      points: [
+        "Open a provider to set its API key, base URL, and enabled models.",
+        "Avatars show which Bots use each provider; amber text flags missing keys."
+      ]
+    },
+    {
+      target: "provider-add",
+      title: "Add a provider",
+      cue: "Connect another vendor or your own compatible API gateway.",
+      points: [
+        "Choose a preset or add a custom OpenAI, Anthropic, or Gemini-compatible endpoint.",
+        "Saved models appear immediately across every Bot model picker."
+      ]
+    }
   ],
   "bot-models": [
-    { target: "bm-list", title: "Select Bots", cue: "Check the Bots whose model you want to switch together." },
-    { target: "bm-bar", title: "Choose a model", cue: 'Click "Select all" or pick a model here to apply it in one click.' }
+    {
+      target: "bm-list",
+      title: "Select Bots",
+      cue: "Check the Bots whose model you want to switch together.",
+      points: [
+        'Pick individual Bots or use "Select all" for the whole team.',
+        "Each row displays its current model for easy comparison."
+      ]
+    },
+    {
+      target: "bm-bar",
+      title: "Choose a model",
+      cue: "Apply one cloud model or local agent to every checked Bot.",
+      points: [
+        "Open the picker to select any configured model or local agent.",
+        "Takes effect on each Bot’s next turn without interrupting active chats."
+      ]
+    }
   ],
   "local-agents": [
-    { target: "la-detected", title: "Local agents", cue: 'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.' },
-    { target: "la-add", title: "Add agent", cue: 'Click "+ Add agent" to register an ACP-compatible command.' }
+    {
+      target: "la-detected",
+      title: "Local agents",
+      cue: "Run Bots via local CLI agents like Claude Code, Codex, Antigravity, or Gemini CLI.",
+      points: [
+        "Re-scan installed CLIs at the bottom, or sign in through each agent’s official flow.",
+        "Add multiple accounts per agent and hover rows to view live usage quotas."
+      ]
+    },
+    {
+      target: "la-add",
+      title: "Add agent",
+      cue: "Register any custom ACP-compatible CLI command as a local agent.",
+      points: [
+        "Configure its name, command, arguments, and optional environment variables.",
+        "Registered agents can power any Bot or handle delegated worker tasks."
+      ]
+    }
   ],
   "deepseek-services": [
-    { target: "svc-key", title: "DeepSeek API", cue: 'Confirm the API key is ready, or click "Manage models" to set it up.' },
-    { target: "svc-ocr", title: "Image and document reading", cue: "Turn on this switch to read images and documents with DeepSeek." },
-    { target: "svc-tts", title: "Text to speech", cue: "Switch to DeepSeek here for voice replies, or enable dictation below." }
+    {
+      target: "svc-key",
+      title: "DeepSeek API",
+      cue: "Check that your DeepSeek API key is ready for built-in OCR and voice.",
+      points: [
+        "Green confirms authentication is ready; otherwise open Providers to enter a key.",
+        "All service toggles below share this single credential."
+      ]
+    },
+    {
+      target: "svc-ocr",
+      title: "Image and document reading",
+      cue: "Let Bots extract text and layout from images, screenshots, and documents via DeepSeek OCR.",
+      points: [
+        "Helps when a Bot model lacks native vision or needs crisp document extraction.",
+        "Turn off anytime to rely solely on each Bot’s multimodal model."
+      ]
+    },
+    {
+      target: "svc-tts",
+      title: "Voice & dictation services",
+      cue: "Enable DeepSeek read-aloud synthesis and speech-to-text dictation.",
+      points: [
+        "Pick a voice for reading replies aloud or enable dictation below.",
+        "Adjust microphones, playback speed, and Live voice under General → Voice."
+      ]
+    }
   ],
   bots: [
-    { target: "main-bot", title: "Main Bot", cue: "Pick your primary Main Bot from this dropdown." },
-    { target: "new-bot", title: "New Bot", cue: 'Click "+ New Bot" to create a new team member.' },
-    { target: "bot-list", title: "Bots", cue: "Click any Bot row to edit its role, model, folder, and permissions." }
+    {
+      target: "main-bot",
+      title: "Main Bots",
+      cue: "Toggle which Bots hold Main Bot permissions.",
+      points: [
+        "Main Bots can create or edit other Bots and coordinate group chats.",
+        "At least one is required; with multiple, pick which appears first in the sidebar."
+      ]
+    },
+    {
+      target: "new-bot",
+      title: "New Bot",
+      cue: "Create a long-lived teammate with its own role, model, and workspace.",
+      points: [
+        "Set its name, instructions, avatar, and cloud model or local agent.",
+        "Each Bot maintains separate memory, permissions, and chat history."
+      ]
+    },
+    {
+      target: "bot-list",
+      title: "Bots",
+      cue: "Open any Bot to edit its profile, work mode, and safety settings.",
+      points: [
+        "Configure instructions, model, thinking level, work mode, workspace, and tools.",
+        "Mark a Bot as Private to isolate its folder, memory, and chats from the team."
+      ]
+    }
   ],
   groups: [
-    { target: "new-group", title: "Create group chat", cue: 'Click "+ Create group chat" to put multiple Bots in one room.' },
-    { target: "group-list", title: "Group chats", cue: "Click a group row to change its members, admin, or shared folder." }
+    {
+      target: "new-group",
+      title: "Create group chat",
+      cue: "Bring multiple Bots into one room to collaborate with shared context.",
+      points: [
+        "Choose member Bots, assign an admin, and pick a shared workspace folder.",
+        "Use @mentions to direct specific Bots while everyone sees the thread."
+      ]
+    },
+    {
+      target: "group-list",
+      title: "Group chats",
+      cue: "Edit members, admin role, workspace, or sidebar visibility for any room.",
+      points: [
+        "Add or remove Bots anytime without losing conversation history.",
+        "Hide quiet rooms from the sidebar or transfer admin permissions."
+      ]
+    }
   ],
   schedules: [
     {
       target: "new-task",
-      title: "New task",
-      cue: 'Click "+ New task" to pick a Bot, schedule, and prompt.',
+      title: "Scheduled tasks",
+      cue: "Run recurring or one-time Bot prompts automatically on schedule.",
+      points: [
+        "Pick a Bot, cadence, and prompt to automate checks, digests, or workflows.",
+        "Pause, run manually, or inspect recent runs from the list below."
+      ],
       fallback: {
         target: "open-plugins",
         title: "Turn on scheduled tasks",
-        cue: "Turn on scheduled tasks to run prompts automatically on a schedule."
+        cue: "Enable the scheduler plugin to run Bot prompts automatically.",
+        points: [
+          "Turn on scheduled tasks here or manage it under Engine plugins.",
+          "Once enabled, create recurring reminders, digests, and automated checks."
+        ]
+      }
+    }
+  ],
+  plugins: [
+    {
+      target: "plugins-bar",
+      title: "Filter & manage plugins",
+      cue: "Filter by category, review installed plugins, or add custom packages.",
+      points: [
+        "Click Installed to inspect active plugins, updates, and removals.",
+        'Use "+ Custom" to install from npm, a repository URL, or a custom registry.'
+      ]
+    },
+    {
+      target: "plugins-browser",
+      title: "Browser control",
+      cue: "Toggle the browser plugin that lets Bots open pages, click, and inspect web apps.",
+      points: [
+        "Toggle Bot Browser directly or click the card to manage per-Bot access.",
+        "Switch active browser slots here when multiple browser plugins are installed."
+      ],
+      fallback: {
+        target: "plugins-bar",
+        title: "Plugin controls",
+        cue: "Filter categories, inspect installed plugins, or install custom sources."
+      }
+    },
+    {
+      target: "plugins-catalog",
+      title: "Discover plugins",
+      cue: "Install recommended browser, memory, and tool plugins from the catalog.",
+      points: [
+        "Open any card to inspect its security tier and per-Bot access controls.",
+        "Third-party or updated plugins require explicit approval before running."
+      ],
+      fallback: {
+        target: "plugins-custom",
+        title: "Add custom plugins",
+        cue: "Install community packages or register a custom plugin feed.",
+        points: [
+          "Paste a package name, repository URL, or registry JSON feed.",
+          "Manage updates and removals anytime from Installed plugins."
+        ]
       }
     }
   ],
   connectors: [
-    { target: "conn-grid", title: "Connectors", cue: "Click + on any app to sign in or paste credentials." },
-    { target: "conn-custom", title: "Custom", cue: 'Click "+ Custom" to add your own MCP server.' }
+    {
+      target: "conn-grid",
+      title: "Connectors",
+      cue: "Connect Mail, GitHub, Slack, Notion, and other everyday apps to your Bots.",
+      points: [
+        "Click + to sign in with OAuth or enter credentials — status updates on return.",
+        "Filter by category above, or open a connected app to set per-Bot access."
+      ],
+      fallback: {
+        target: "conn-custom",
+        title: "Add a custom connector",
+        cue: "All recommended apps are connected — add your own MCP server here."
+      }
+    },
+    {
+      target: "conn-custom",
+      title: "Custom MCP server",
+      cue: "Connect any remote or local MCP server outside the built-in catalog.",
+      points: [
+        "Enter the server address — OAuth requirements are detected automatically.",
+        "Each server connects independently without affecting existing connectors."
+      ]
+    }
   ],
   im: [
-    { target: "im-platforms", title: "Add an IM bot", cue: "Click a platform below and follow its steps to bind a Bot." }
+    {
+      target: "im-platforms",
+      title: "Add an IM bot",
+      cue: "Bind Bots or groups to your everyday messaging platforms.",
+      points: [
+        "Pick Telegram, Discord, Slack, Feishu, DingTalk, WeCom, QQ, or others for guided setup.",
+        "Assign a target Bot or group chat per channel and manage bindings below."
+      ]
+    }
   ],
   phone: [
-    { target: "phone-pair", title: "Pair a phone", cue: 'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.' },
-    { target: "phone-server", title: "Connection mode", cue: "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel." }
+    {
+      target: "phone-server",
+      title: "Connection mode",
+      cue: "Choose how your phone reaches this computer — end-to-end encrypted.",
+      points: [
+        "Official relay works with your DS Bot account; Custom relay supports self-hosting.",
+        "Pick Tailscale or SSH tunnel for direct private routing without a relay."
+      ]
+    },
+    {
+      target: "phone-pair",
+      title: "Pair a phone",
+      cue: "Show a one-time QR code to pair the DS Bot mobile app.",
+      points: [
+        'Click "Turn on & pair" or "Show QR code" and scan from the mobile app.',
+        "Review or revoke paired devices below anytime."
+      ]
+    }
   ],
   api: [
-    { target: "api-switch", title: "Enable local API server", cue: "Turn on this switch so other local agents can reach your Bots." },
-    { target: "api-add", title: "Access tokens", cue: 'Click "New token", then choose the allowed targets and scopes before creating it.' }
+    {
+      target: "api-switch",
+      title: "Local API server",
+      cue: "Let local scripts, editors, and other agents call your Bots.",
+      points: [
+        "Enable the local server and optional OpenAI-compatible routing.",
+        "Listens locally only and requires scoped tokens on every request."
+      ]
+    },
+    {
+      target: "api-add",
+      title: "Access tokens",
+      cue: "Issue least-privilege tokens bound to specific Bots and scopes.",
+      points: [
+        "Select allowed Bots and scopes, then copy the secret once created.",
+        "Audit recent calls in the activity log below and revoke tokens anytime."
+      ]
+    }
   ],
   computer: [
-    { target: "comp-switch", title: "Computer use", cue: "Turn on this switch and grant system permissions when prompted." },
-    { target: "comp-bots", title: "Bots", cue: "Pick how each Bot may control the computer from its dropdown." }
+    {
+      target: "comp-switch",
+      title: "Computer use",
+      cue: "Let selected Bots see your screen and operate desktop apps when asked.",
+      points: [
+        "Grant OS Screen Recording and Accessibility permissions when prompted.",
+        "Stop active computer control immediately at any time."
+      ]
+    },
+    {
+      target: "comp-bots",
+      title: "Per-Bot permissions",
+      cue: "Decide individually which Bots can observe or control your desktop.",
+      points: [
+        "Set each Bot’s permission level so only trusted Bots drive mouse and keyboard.",
+        "Unapproved Bots stay blocked even while the global switch is on."
+      ]
+    }
   ],
   browser: [
-    { target: "browser-allow", title: "Allowed actions", cue: 'Click "+ Allow action" to pre-approve posting, uploads, downloads, or deletes.' }
+    {
+      target: "browser-allow",
+      title: "Browser permissions & cookies",
+      cue: "Pre-approve trusted site actions and share signed-in sessions safely.",
+      points: [
+        'Use "+ Allow action" to pre-approve posting, uploads, downloads, or deletes per Bot and site.',
+        "Import browser cookies above when a Bot needs access to signed-in websites."
+      ]
+    }
+  ],
+  "web-search": [
+    {
+      target: "web-search-pane",
+      title: "Web search & fetch",
+      cue: "Configure how Bots search the web and read live pages.",
+      points: [
+        "Choose a search provider or keep Auto to route across available providers.",
+        "Add provider keys or tune fetch behavior when Bots need up-to-date facts."
+      ],
+      fallback: {
+        target: "search"
+      }
+    }
   ],
   capabilities: [
-    { target: "cap-add", title: "Shared capabilities", cue: 'Click "+ Add capability" to add a shared MCP server, skill, or pack.' }
+    {
+      target: "cap-add",
+      title: "Shared capabilities",
+      cue: "Define reusable MCP servers, skills, or packs shared across Bots.",
+      points: [
+        "Configure a skill or MCP bundle once instead of repeating setup per Bot.",
+        "Toggle shared capabilities inside each Bot’s own settings."
+      ]
+    }
   ],
   secrets: [
-    { target: "secret-encrypt", title: "Encryption at rest", cue: "Click here to protect saved keys on disk with a passphrase." },
-    { target: "secret-add", title: "Secrets", cue: 'Click "+ Add a key" to save a key and choose which Bots can use it.' }
+    {
+      target: "secret-encrypt",
+      title: "Encryption at rest",
+      cue: "Encrypt saved secrets on disk with a passphrase so keys never sit in plain text.",
+      points: [
+        "Lock the local vault with a passphrase or connect external vault providers below.",
+        "Secrets inject only into authorized actions and stay redacted in diagnostics."
+      ]
+    },
+    {
+      target: "secret-add",
+      title: "Secrets",
+      cue: "Save API keys and credentials once and scope access to specific Bots.",
+      points: [
+        "Grant a secret to all Bots or restrict it to selected teammates.",
+        "Bots can also request missing keys via a confirmation card in chat."
+      ]
+    }
   ],
   usage: [
-    { target: "usage-tabs", title: "Time range", cue: "Switch time ranges here or pick custom dates from the calendar." }
+    {
+      target: "usage-tabs",
+      title: "Usage analytics",
+      cue: "Track token consumption by team, Bot, model, and purpose.",
+      points: [
+        "Switch between Today, 7 days, 30 days, or a custom date range.",
+        "Click any Bot or model row below to inspect its dedicated timeline."
+      ]
+    }
+  ],
+  about: [
+    {
+      target: "about-updates",
+      title: "Version & updates",
+      cue: "Check for updates, pick Stable or Alpha channels, or roll back.",
+      points: [
+        "Toggle automatic updates or switch to Alpha to test upcoming builds early.",
+        'Use "Roll back version" to return safely to a previous compatible release.'
+      ]
+    },
+    {
+      target: "about-guide",
+      title: "Settings guide",
+      cue: "Replay the full Settings walkthrough anytime from here.",
+      points: [
+        'Click "Start" to walk through every core area from the beginning.',
+        "Use the Guide button on any page for focused help on that section."
+      ]
+    }
+  ],
+  privacy: [
+    {
+      target: "privacy-dsbot",
+      title: "DS Bot telemetry",
+      cue: "Control optional anonymous usage counts and error reports.",
+      points: [
+        "Toggle either switch off anytime — no private content is ever included.",
+        'Open "Recently sent data" to inspect exact JSON payloads or rotate your ID.'
+      ]
+    },
+    {
+      target: "privacy-dsh",
+      title: "DeepSeek Harness logs",
+      cue: "Manage upstream session-log and feedback-session preferences.",
+      points: [
+        "Private Bots and saved secrets are always excluded regardless of these switches.",
+        'Use "Reset" to restore the engine default if previously overridden.'
+      ]
+    }
+  ],
+  feedback: [
+    {
+      target: "feedback-report",
+      title: "Report a problem",
+      cue: "Open a pre-filled GitHub issue with sanitized diagnostics.",
+      points: [
+        "Describe the issue, preview or copy the diagnostic bundle, and report on GitHub.",
+        "API keys, tokens, and home folder paths are redacted automatically."
+      ]
+    },
+    {
+      target: "feedback-errors",
+      title: "Recent errors",
+      cue: "Inspect recent model, host, and window errors or export the log.",
+      points: [
+        "Download ds-bot-diagnostics.log to troubleshoot or attach to a bug report.",
+        "Clear the log once an issue is resolved."
+      ]
+    }
   ]
 };
 var hasSectionTour = (page) => Object.hasOwn(SECTION_TOURS, page);
-function stepsForTour(mode, { hasProviders = true } = {}) {
+function stepsForTour(mode, { hasProviders = true, hasVoice = false } = {}) {
   if (mode === "full") {
     return [
-      { page: "overview", target: "search", title: "Say what to change", cue: "Type what you want to change in your own words, or the name of any setting, Bot, or model." },
-      hasProviders ? { page: "models", target: "provider-list", title: "Models", cue: 'Click a provider to enter your API key, or click "+ Add a provider".' } : { page: "bot-models", target: "bm-bar", title: "Bot models", cue: "Select Bots below and pick a model here to switch them together." },
-      { page: "bots", target: "new-bot", title: "Team", cue: 'Click "+ New Bot" to add a member, or click any Bot row to edit it.' },
-      { page: "phone", target: "phone-pair", title: "Connect", cue: 'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.' },
-      { page: "appearance", target: "theme-grid", title: "Appearance", cue: "Pick a theme, accent color, and layout here. Replay this guide anytime in About DS Bot." }
+      {
+        page: "overview",
+        target: "search",
+        title: "Say what to change",
+        cue: "Describe a change in plain words, or type any setting, Bot, or model to jump straight there.",
+        points: [
+          "Review proposed edits before applying, with one-click undo.",
+          "Adjust pages, Bots, plugins, or connectors right from search results."
+        ],
+        examples: ["Dark mode", "Larger text", "Add a provider"]
+      },
+      hasProviders ? {
+        page: "models",
+        target: "provider-list",
+        title: "Models & providers",
+        cue: "Connect DeepSeek, OpenAI, Anthropic, Gemini, or custom APIs to power your Bots.",
+        points: [
+          "Open any provider to set its API key, endpoint, and enabled models.",
+          "Also here: Local agents (Claude Code, Codex, Antigravity), batch Bot models, and DeepSeek OCR / voice."
+        ]
+      } : {
+        page: "bot-models",
+        target: "bm-bar",
+        title: "Bot models",
+        cue: "Switch the model across multiple Bots at once.",
+        points: [
+          "Check specific Bots or select all below.",
+          "Pick a cloud model or local agent — takes effect on the next turn."
+        ]
+      },
+      {
+        page: "bots",
+        target: "bot-list",
+        title: "Your Bot team",
+        cue: "Each Bot keeps its own role, model, workspace, memory, and permissions.",
+        points: [
+          "Main Bots can create or edit other Bots and run group chats; Private Bots stay isolated.",
+          "Also here: multi-Bot Group chats and automated Scheduled tasks."
+        ]
+      },
+      {
+        page: "plugins",
+        target: "plugins-browser",
+        title: "Plugins & Connectors",
+        cue: "Add browser control, memory plugins, or external apps and MCP servers.",
+        points: [
+          "Toggle Bot Browser here, browse the catalog, or install custom packages with per-Bot access controls.",
+          "Under Connectors, sign in to Mail, GitHub, Slack, Notion, or your own MCP server."
+        ],
+        fallback: {
+          target: "plugins-bar",
+          title: "Plugins & Connectors",
+          cue: "Filter installed plugins, add custom packages, or connect external apps and MCP servers.",
+          points: [
+            "Review active plugins, security tiers, and per-Bot access from this toolbar.",
+            "Under Connectors, connect Mail, GitHub, Slack, Notion, or a custom MCP server."
+          ]
+        }
+      },
+      {
+        page: "im",
+        target: "im-platforms",
+        title: "IM, phone & local API",
+        cue: "Reach your Bots from messaging apps, the mobile app, or local scripts.",
+        points: [
+          "Bind Bots or groups to Telegram, Discord, Slack, Feishu, DingTalk, WeCom, or QQ.",
+          "Under Phone, pair via QR (relay, Tailscale, or SSH); under API, issue scoped local tokens."
+        ]
+      },
+      {
+        page: "computer",
+        target: "comp-switch",
+        title: "Tools & safety",
+        cue: "Grant desktop control, browser actions, shared capabilities, and encrypted secrets per Bot.",
+        points: [
+          "Set per-Bot permissions for Computer use and pre-approve specific Browser actions per site.",
+          "Share MCP/skill packs in Capabilities, and encrypt keys at rest with a passphrase in Secrets."
+        ]
+      },
+      {
+        page: "general",
+        target: "default-model",
+        title: hasVoice ? "Defaults, workspace & voice" : "Defaults & workspace",
+        cue: hasVoice ? "Set defaults for new Bots, team workspace, input behavior, voice, and shortcuts." : "Set defaults for new Bots, team workspace, input behavior, and advanced limits.",
+        points: hasVoice ? [
+          "Choose the default model, worker routing, Enter behavior, and shared workspace folder.",
+          "Also here: Voice (mic, dictation, read-aloud, live voice), Shortcuts, and Advanced memory limits."
+        ] : [
+          "Choose the default model, worker routing, Enter behavior, and shared workspace folder.",
+          "Expand Advanced below for memory budgets, approval models, and command timeouts."
+        ]
+      },
+      {
+        page: "appearance",
+        target: "theme-grid",
+        title: "Appearance & usage",
+        cue: "Customize themes, accent colors, fonts, layout, and motion — with live chat preview.",
+        points: [
+          "Switch themes, tweak Bubble vs Flat layout, or inspect token charts in Usage.",
+          "Replay this tour anytime from About DS Bot, or use Guide on any page."
+        ]
+      }
     ];
   }
   return SECTION_TOURS[mode] ?? [];
 }
 var PAD = 6;
-var EDGE2 = 16;
-var GAP2 = 14;
+var PAD_COMPACT = 4;
+var EDGE2 = 12;
+var GAP2 = 12;
 function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 function sameSpot(a, b2) {
   if (a === b2) return true;
   if (!a || !b2) return false;
-  return a.left === b2.left && a.top === b2.top && a.width === b2.width && a.height === b2.height && a.dialogW === b2.dialogW && a.dialogH === b2.dialogH;
+  return a.left === b2.left && a.top === b2.top && a.width === b2.width && a.height === b2.height && a.dialogW === b2.dialogW && a.dialogH === b2.dialogH && a.shape === b2.shape;
 }
 function findTourTarget(dialogEl, targetKey) {
   if (!dialogEl || !targetKey || typeof dialogEl.querySelector !== "function") return null;
@@ -65202,22 +65863,78 @@ function findTourTarget(dialogEl, targetKey) {
     return rect.width > 0 && rect.height > 0;
   }) ?? null;
 }
+var MERGED_FALLBACKS = /* @__PURE__ */ new WeakMap();
+function mergedFallbackStep(step) {
+  let merged = MERGED_FALLBACKS.get(step);
+  if (!merged) {
+    merged = {
+      ...step,
+      points: void 0,
+      examples: void 0,
+      ...step.fallback
+    };
+    MERGED_FALLBACKS.set(step, merged);
+  }
+  return merged;
+}
 function resolveStep(dialogEl, step) {
   if (!step) return { step: null, targetEl: null };
   const primary = findTourTarget(dialogEl, step.target);
   if (primary || !step.fallback) return { step, targetEl: primary };
   const fallback = findTourTarget(dialogEl, step.fallback.target);
-  return fallback ? { step: step.fallback, targetEl: fallback } : { step, targetEl: null };
+  return fallback ? { step: mergedFallbackStep(step), targetEl: fallback } : { step, targetEl: null };
+}
+function isTopAskBar(el, rect, dialogRect) {
+  if (el.classList?.contains?.("bt-intent-ask")) return true;
+  if (el.matches?.(".bt-intent-ask")) return true;
+  return el.getAttribute?.("data-tour") === "search" && Math.abs(rect.top - dialogRect.top) <= 2 && rect.width >= dialogRect.width - 16 && rect.height <= 76;
 }
 function measureSpotlightElement(dialogEl, el) {
   if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
   const dialogRect = dialogEl.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
   if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 || rect.height <= 0) return null;
-  let left = rect.left - dialogRect.left - PAD;
-  let top = rect.top - dialogRect.top - PAD;
-  let right = rect.right - dialogRect.left + PAD;
-  let bottom = rect.bottom - dialogRect.top + PAD;
+  if (isTopAskBar(el, rect, dialogRect)) {
+    const top2 = Math.max(0, Math.round(rect.top - dialogRect.top));
+    const bottom2 = Math.min(Math.round(dialogRect.height), Math.round(rect.bottom - dialogRect.top));
+    const height2 = bottom2 - top2;
+    if (dialogRect.width <= 8 || height2 <= 8) return null;
+    return {
+      left: 0,
+      top: top2,
+      width: Math.round(dialogRect.width),
+      height: height2,
+      dialogW: Math.round(dialogRect.width),
+      dialogH: Math.round(dialogRect.height),
+      shape: "bar"
+    };
+  }
+  let rLeft = rect.left;
+  let rRight = rect.right;
+  let innerCard = null;
+  if (el.children && typeof el.children[Symbol.iterator] === "function") {
+    for (const child of el.children) {
+      if (child.classList?.contains?.("bt-set-card")) {
+        innerCard = child;
+        break;
+      }
+    }
+  } else if (typeof el.querySelector === "function") {
+    innerCard = el.querySelector(".bt-set-card");
+  }
+  if (innerCard && typeof innerCard.getBoundingClientRect === "function") {
+    const cardRect = innerCard.getBoundingClientRect();
+    if (cardRect.width > 0 && cardRect.height > 0) {
+      rLeft = Math.min(rLeft, cardRect.left);
+      rRight = Math.max(rRight, cardRect.right);
+    }
+  }
+  const compact2 = el.tagName === "BUTTON" || el.tagName === "A" || rect.width <= 240 && rect.height <= 44;
+  const pad2 = compact2 ? PAD_COMPACT : PAD;
+  let left = rLeft - dialogRect.left - pad2;
+  let top = rect.top - dialogRect.top - pad2;
+  let right = rRight - dialogRect.left + pad2;
+  let bottom = rect.bottom - dialogRect.top + pad2;
   const scrollBox = typeof el.closest === "function" ? el.closest(".bt-settings-scroll") : null;
   if (scrollBox && typeof scrollBox.getBoundingClientRect === "function") {
     const clip6 = scrollBox.getBoundingClientRect();
@@ -65227,8 +65944,8 @@ function measureSpotlightElement(dialogEl, el) {
     const clipRight = clip6.right - dialogRect.left;
     top = Math.max(top, clipTop + 2);
     bottom = Math.min(bottom, clipBottom - 2);
-    left = Math.max(left, clipLeft + 2);
-    right = Math.min(right, clipRight - 2);
+    left = Math.max(left, clipLeft + 4);
+    right = Math.min(right, clipRight - 4);
   } else {
     left = Math.max(left, 4);
     top = Math.max(top, 4);
@@ -65244,41 +65961,113 @@ function measureSpotlightElement(dialogEl, el) {
     width: Math.round(width),
     height: Math.round(height),
     dialogW: Math.round(dialogRect.width),
-    dialogH: Math.round(dialogRect.height)
+    dialogH: Math.round(dialogRect.height),
+    shape: compact2 ? "compact" : "card"
   };
 }
 function measureSpotlight(dialogEl, targetKey) {
   return measureSpotlightElement(dialogEl, findTourTarget(dialogEl, targetKey));
 }
-function placeCard(spot, cardW, cardH) {
+function computeCardLayout(spot, cardW, cardH) {
   if (!spot) return null;
   const { left, top, width, height, dialogW, dialogH } = spot;
   const right = left + width;
   const bottom = top + height;
   if (dialogW <= 640) {
-    const fitsBottom = bottom + GAP2 + cardH <= dialogH - EDGE2;
-    return fitsBottom ? { left: 12, right: 12, bottom: 12 } : { left: 12, right: 12, top: 12 };
+    const spaceBelow2 = dialogH - EDGE2 - (bottom + GAP2);
+    const spaceAbove2 = top - GAP2 - EDGE2;
+    if (spaceBelow2 >= cardH) {
+      return { style: { left: 12, right: 12, bottom: 12, width: "auto" }, side: "dock" };
+    }
+    if (spaceAbove2 >= cardH) {
+      return { style: { left: 12, right: 12, top: 12, width: "auto" }, side: "dock" };
+    }
+    const MIN_MOBILE_CONSTRAINED_H = 240;
+    if (spaceBelow2 >= spaceAbove2 && spaceBelow2 >= MIN_MOBILE_CONSTRAINED_H) {
+      return { style: { left: 12, right: 12, bottom: 12, width: "auto", maxHeight: Math.round(spaceBelow2) }, side: "dock" };
+    }
+    if (spaceAbove2 >= MIN_MOBILE_CONSTRAINED_H) {
+      return { style: { left: 12, right: 12, top: 12, width: "auto", maxHeight: Math.round(spaceAbove2) }, side: "dock" };
+    }
+    const compactMaxH = Math.min(Math.max(120, dialogH - 2 * EDGE2), Math.max(220, Math.min(320, Math.round(dialogH * 0.38))));
+    return { style: { left: 12, right: 12, bottom: 12, width: "auto", maxHeight: compactMaxH }, side: "dock" };
   }
   const maxLeft = Math.max(EDGE2, dialogW - cardW - EDGE2);
   const maxTop = Math.max(EDGE2, dialogH - cardH - EDGE2);
-  if (left < 220 && right + GAP2 + cardW <= dialogW - EDGE2) {
-    return { left: Math.round(right + GAP2), top: Math.round(clamp4(top, EDGE2, maxTop)) };
+  const spotCenterX = left + width / 2;
+  const spotCenterY = top + height / 2;
+  const alignedLeft = () => {
+    if (width > dialogW * 0.6 || width >= cardW) {
+      return Math.round(clamp4(spotCenterX - cardW / 2, EDGE2, maxLeft));
+    }
+    if (right > dialogW - 180) {
+      return Math.round(clamp4(right - cardW, EDGE2, maxLeft));
+    }
+    return Math.round(clamp4(left, EDGE2, maxLeft));
+  };
+  if (left < 220 && width < 260 && right + GAP2 + cardW <= dialogW - EDGE2) {
+    const cardLeft = Math.round(right + GAP2);
+    const cardTop = Math.round(clamp4(top, EDGE2, maxTop));
+    return { style: { left: cardLeft, top: cardTop }, side: "left" };
   }
   if (bottom + GAP2 + cardH <= dialogH - EDGE2) {
-    return { left: Math.round(clamp4(left, EDGE2, maxLeft)), top: Math.round(bottom + GAP2) };
+    const cardLeft = alignedLeft();
+    const cardTop = Math.round(bottom + GAP2);
+    return { style: { left: cardLeft, top: cardTop }, side: "top" };
   }
   if (top - GAP2 - cardH >= EDGE2) {
-    return { left: Math.round(clamp4(left, EDGE2, maxLeft)), top: Math.round(top - GAP2 - cardH) };
+    const cardLeft = alignedLeft();
+    const cardTop = Math.round(top - GAP2 - cardH);
+    return { style: { left: cardLeft, top: cardTop }, side: "bottom" };
   }
   if (left - GAP2 - cardW >= EDGE2) {
-    return { left: Math.round(left - GAP2 - cardW), top: Math.round(clamp4(top, EDGE2, maxTop)) };
+    const cardLeft = Math.round(left - GAP2 - cardW);
+    const cardTop = Math.round(clamp4(spotCenterY - cardH / 2, EDGE2, maxTop));
+    return { style: { left: cardLeft, top: cardTop }, side: "right" };
   }
-  return { left: Math.round(maxLeft), top: Math.round(maxTop) };
+  if (right + GAP2 + cardW <= dialogW - EDGE2) {
+    const cardLeft = Math.round(right + GAP2);
+    const cardTop = Math.round(clamp4(spotCenterY - cardH / 2, EDGE2, maxTop));
+    return { style: { left: cardLeft, top: cardTop }, side: "left" };
+  }
+  const spaceBelow = dialogH - EDGE2 - (bottom + GAP2);
+  const spaceAbove = top - GAP2 - EDGE2;
+  const MIN_CONSTRAINED_H = 180;
+  if (spaceBelow >= spaceAbove && spaceBelow >= MIN_CONSTRAINED_H) {
+    const cardLeft = alignedLeft();
+    const cardTop = Math.round(bottom + GAP2);
+    return {
+      style: { left: cardLeft, top: cardTop, maxHeight: Math.round(spaceBelow) },
+      side: "top"
+    };
+  }
+  if (spaceAbove >= MIN_CONSTRAINED_H) {
+    const cardLeft = alignedLeft();
+    const avail = Math.round(spaceAbove);
+    const effectiveH = Math.min(cardH, avail);
+    const cardTop = Math.round(top - GAP2 - effectiveH);
+    return {
+      style: { left: cardLeft, top: cardTop, maxHeight: avail },
+      side: "bottom"
+    };
+  }
+  const fallbackMaxH = Math.max(120, dialogH - 2 * EDGE2);
+  const fallbackTop = Math.round(Math.max(EDGE2, dialogH - Math.min(cardH, fallbackMaxH) - EDGE2));
+  return { style: { left: Math.round(maxLeft), top: fallbackTop, maxHeight: fallbackMaxH }, side: "dock" };
 }
-function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, onDismiss }) {
+function placeCard(spot, cardW, cardH) {
+  return computeCardLayout(spot, cardW, cardH)?.style ?? null;
+}
+function naturalCardSize(box) {
+  if (!box || box.offsetWidth <= 0 || box.offsetHeight <= 0) return null;
+  const bodyEl = typeof box.querySelector === "function" ? box.querySelector(".bt-tour-body") : null;
+  const overflow = bodyEl ? Math.max(0, (bodyEl.scrollHeight ?? 0) - (bodyEl.clientHeight ?? 0)) : 0;
+  return { width: box.offsetWidth, height: box.offsetHeight + overflow };
+}
+function SettingsTour({ tour, currentPage, mountedPages = null, dialogRef, hasProviders, hasVoice = false, onNavigate, onScrollTarget = null, onDismiss }) {
   const steps = (0, import_react83.useMemo)(
-    () => tour ? stepsForTour(tour.mode, { hasProviders }) : [],
-    [tour?.mode, hasProviders]
+    () => tour ? stepsForTour(tour.mode, { hasProviders, hasVoice }) : [],
+    [tour?.mode, hasProviders, hasVoice]
   );
   const tourKey = tour ? `${tour.mode}:${tour.nonce}` : "";
   const [stepState, setStepState] = (0, import_react83.useState)({ key: tourKey, index: 0 });
@@ -65286,21 +66075,37 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
   const index = stepState.key === tourKey ? stepState.index : 0;
   const [spot, setSpot] = (0, import_react83.useState)(null);
   const [resolvedStep, setResolvedStep] = (0, import_react83.useState)(null);
-  const [cardSize, setCardSize] = (0, import_react83.useState)({ width: 304, height: 140 });
+  const [cardSize, setCardSize] = (0, import_react83.useState)({ width: 368, height: 196 });
   const layerRef = (0, import_react83.useRef)(null);
   const cardRef = (0, import_react83.useRef)(null);
+  const bodyRef = (0, import_react83.useRef)(null);
+  const dotRefs = (0, import_react83.useRef)([]);
   const scrolledRef = (0, import_react83.useRef)("");
   const currentPageRef = (0, import_react83.useRef)(currentPage);
   currentPageRef.current = currentPage;
   const onNavigateRef = (0, import_react83.useRef)(onNavigate);
   onNavigateRef.current = onNavigate;
+  const onScrollTargetRef = (0, import_react83.useRef)(onScrollTarget);
+  onScrollTargetRef.current = onScrollTarget;
   const active = Boolean(tour && steps.length > 0);
   const step = active ? steps[Math.min(index, steps.length - 1)] : null;
   const isLast = active && index >= steps.length - 1;
+  if (dotRefs.current.length > steps.length) dotRefs.current.length = steps.length;
+  const stepKey2 = `${tourKey}:${index}`;
+  const pageMounted = !step?.page || step.page === currentPage || Array.isArray(mountedPages) && mountedPages.includes(step.page);
+  const activeSpot = active && step && pageMounted && spot?.key === stepKey2 ? spot.value : null;
+  useScrollFade(bodyRef, { axis: "y", active, syncKey: `${tourKey}:${index}:${cardSize.height}` });
+  (0, import_react83.useLayoutEffect)(() => {
+    if (active) ensureManagedStyle(SETTINGS_TOUR_CSS, "settings-tour", { afterLazy: true });
+  }, [active]);
   const dismiss = (0, import_react83.useCallback)(() => {
     if (tour?.mode === "full") markTourSeen();
     onDismiss();
   }, [tour?.mode, onDismiss]);
+  const goTo = (0, import_react83.useCallback)((nextIndex) => {
+    if (!active) return;
+    setStepState({ key: tourKey, index: clamp4(nextIndex, 0, steps.length - 1) });
+  }, [active, tourKey, steps.length]);
   const next = (0, import_react83.useCallback)(() => {
     if (!active) return;
     if (isLast) dismiss();
@@ -65310,6 +66115,22 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     if (!active) return;
     setStepState((prev2) => ({ key: tourKey, index: Math.max(0, (prev2.key === tourKey ? prev2.index : 0) - 1) }));
   }, [active, tourKey]);
+  (0, import_react83.useLayoutEffect)(() => {
+    if (!active) return void 0;
+    const box = cardRef.current;
+    if (!box) return void 0;
+    const measureCard = () => {
+      const nextSize = naturalCardSize(box);
+      if (nextSize) {
+        setCardSize((prev2) => prev2.width === nextSize.width && prev2.height === nextSize.height ? prev2 : nextSize);
+      }
+    };
+    measureCard();
+    if (typeof ResizeObserver !== "function") return void 0;
+    const ro = new ResizeObserver(measureCard);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [active, tourKey, index, resolvedStep?.step?.target]);
   (0, import_react83.useLayoutEffect)(() => {
     if (!active) return void 0;
     const dialog = dialogRef?.current ?? layerRef.current?.closest?.(".bt-settings");
@@ -65333,7 +66154,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
         interactive = [card];
         return;
       }
-      const target = !step.page || step.page === currentPage ? resolveStep(dialog, step).targetEl : null;
+      const target = pageMounted ? resolveStep(dialog, step).targetEl : null;
       interactive = [target, card].filter(Boolean);
       interactive.push(...ownedPopups(interactive));
       const roots = [layer, ...interactive];
@@ -65377,13 +66198,17 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       if (event.key !== "Tab") return;
       if (externalModalOpen()) return;
       sync();
-      const selector = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
-      const controls2 = interactive.flatMap((root) => [root, ...root.querySelectorAll(selector)]).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0 && doc.defaultView.getComputedStyle(element).visibility === "visible");
+      const controls2 = collectFocusableControls(interactive, doc);
       event.preventDefault();
       event.stopPropagation();
       const current2 = controls2.indexOf(doc.activeElement);
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
-      (controls2[nextIndex] ?? card).focus({ preventScroll: true });
+      const nextEl = controls2[nextIndex] ?? card;
+      if (nextEl !== card && !card.contains(nextEl)) {
+        if (dialog.contains(nextEl)) onScrollTargetRef.current?.();
+        nextEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+      nextEl.focus({ preventScroll: true });
     };
     sync();
     const onMutate = (records) => {
@@ -65393,7 +66218,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     let observer2 = null;
     if (typeof MutationObserver === "function") {
       observer2 = new MutationObserver(onMutate);
-      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role"] });
     }
     doc.addEventListener("focusin", onFocus, true);
     doc.addEventListener("keydown", onTab, true);
@@ -65404,15 +66229,17 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       doc.removeEventListener("keydown", onTab, true);
       restore();
     };
-  }, [active, tourKey, step, currentPage, dialogRef]);
+  }, [active, tourKey, step, pageMounted, currentPage, resolvedStep?.step?.target, resolvedStep?.targetEl, dialogRef]);
   (0, import_react83.useEffect)(() => {
     if (!active || typeof window === "undefined") return void 0;
     const onKeyDown = (event) => {
       if (event.defaultPrevented || isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey) return;
       const dialog = dialogRef?.current ?? layerRef.current?.closest?.(".bt-settings");
       if (!settingsOwnsKeyboard(dialog, dialog?.ownerDocument)) return;
-      const tag = event.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+      const targetEl = event.target;
+      const tag = targetEl?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || targetEl?.isContentEditable) return;
+      if (targetEl?.closest?.('[role="tab"],[role="tablist"],[role="menu"],[role="menubar"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="listbox"],[role="option"],[role="slider"],[role="spinbutton"],[role="radiogroup"],[role="radio"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="grid"],[role="tree"],[role="toolbar"],.bt-seg,.bt-menu,.bt-anchors,[data-recording]')) return;
       if (event.key === "ArrowRight") {
         event.preventDefault();
         next();
@@ -65428,14 +66255,14 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     if (!active || !step?.page || step.page === currentPageRef.current) return;
     onNavigateRef.current(step.page);
   }, [active, tourKey, index, step?.page]);
-  (0, import_react83.useEffect)(() => {
+  (0, import_react83.useLayoutEffect)(() => {
     if (!active || !step) {
       scrolledRef.current = "";
       setSpot(null);
       setResolvedStep(null);
       return void 0;
     }
-    if (step.page && step.page !== currentPage) {
+    if (!pageMounted) {
       setSpot(null);
       setResolvedStep(null);
       return void 0;
@@ -65446,22 +66273,29 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       return void 0;
     }
     let raf = 0;
-    const stepKey3 = `${tourKey}:${index}`;
+    let observedTarget = null;
+    let resizeObserver = null;
     const sync = () => {
-      const box = cardRef.current;
-      if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
-        setCardSize((prev2) => prev2.width === box.offsetWidth && prev2.height === box.offsetHeight ? prev2 : { width: box.offsetWidth, height: box.offsetHeight });
+      const nextSize = naturalCardSize(cardRef.current);
+      if (nextSize) {
+        setCardSize((prev2) => prev2.width === nextSize.width && prev2.height === nextSize.height ? prev2 : nextSize);
       }
       const resolved = resolveStep(dialogEl, step);
       const shown = resolved.step ?? step;
-      setResolvedStep((prev2) => prev2?.key === stepKey3 && prev2.step === shown ? prev2 : { key: stepKey3, step: shown });
-      const targetKey = `${stepKey3}:${shown.target}`;
+      setResolvedStep((prev2) => prev2?.key === stepKey2 && prev2.step === shown && prev2.targetEl === resolved.targetEl ? prev2 : { key: stepKey2, step: shown, targetEl: resolved.targetEl });
+      if (resizeObserver && observedTarget !== resolved.targetEl) {
+        if (observedTarget) resizeObserver.unobserve(observedTarget);
+        observedTarget = resolved.targetEl;
+        if (observedTarget) resizeObserver.observe(observedTarget);
+      }
+      const targetKey = `${stepKey2}:${shown.target}`;
       if (resolved.targetEl && scrolledRef.current !== targetKey) {
         scrolledRef.current = targetKey;
+        onScrollTargetRef.current?.();
         resolved.targetEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
-      const measured = measureSpotlight(dialogEl, shown.target);
-      setSpot((prev2) => sameSpot(prev2, measured) ? prev2 : measured);
+      const measured = measureSpotlightElement(dialogEl, resolved.targetEl);
+      setSpot((prev2) => prev2?.key === stepKey2 && sameSpot(prev2.value, measured) ? prev2 : { key: stepKey2, value: measured });
     };
     const schedule = () => {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
@@ -65473,15 +66307,20 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       if (layer && Array.isArray(records) && records.every((record) => layer.contains?.(record.target))) return;
       schedule();
     };
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(schedule);
+      resizeObserver.observe(dialogEl);
+    }
     sync();
     const settleTimer = setTimeout(sync, 580);
     window.addEventListener?.("resize", schedule);
     dialogEl.addEventListener?.("scroll", schedule, true);
     dialogEl.addEventListener?.("animationend", schedule, true);
+    dialogEl.addEventListener?.("transitionend", schedule, true);
     let observer2 = null;
     if (typeof MutationObserver === "function") {
       observer2 = new MutationObserver(onMutate);
-      observer2.observe(dialogEl, { childList: true, subtree: true, attributes: false });
+      observer2.observe(dialogEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "hidden"] });
     }
     return () => {
       clearTimeout(settleTimer);
@@ -65489,19 +66328,82 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       window.removeEventListener?.("resize", schedule);
       dialogEl.removeEventListener?.("scroll", schedule, true);
       dialogEl.removeEventListener?.("animationend", schedule, true);
+      dialogEl.removeEventListener?.("transitionend", schedule, true);
       observer2?.disconnect();
+      resizeObserver?.disconnect();
     };
-  }, [active, step, currentPage, dialogRef, tourKey, index]);
+  }, [active, step, pageMounted, currentPage, dialogRef, tourKey, index, stepKey2]);
+  const layout = computeCardLayout(activeSpot, cardSize.width, cardSize.height);
+  const effectiveCardH = layout?.style?.maxHeight ? Math.min(cardSize.height, layout.style.maxHeight) : cardSize.height;
+  const dockCardTop = activeSpot && layout?.side === "dock" ? layout.style.top ?? activeSpot.dialogH - EDGE2 - effectiveCardH : null;
+  const dockAtBottom = dockCardTop !== null && (layout.style.bottom !== void 0 || dockCardTop + effectiveCardH >= activeSpot.dialogH - EDGE2 - 2);
+  const rawBottomReserve = active && activeSpot && dockAtBottom && activeSpot.top + activeSpot.height + GAP2 > dockCardTop ? Math.round(activeSpot.dialogH - dockCardTop + GAP2) : 0;
+  const lastDialogSizeRef = (0, import_react83.useRef)("");
+  if (!active || !pageMounted) {
+    lastDialogSizeRef.current = "";
+  } else if (activeSpot) {
+    lastDialogSizeRef.current = `${activeSpot.dialogW}x${activeSpot.dialogH}`;
+  }
+  const reserveKey = active && pageMounted && lastDialogSizeRef.current ? `${tourKey}:${index}:${resolvedStep?.step?.target ?? step?.target ?? ""}:${lastDialogSizeRef.current}:${cardSize.width}x${cardSize.height}` : "";
+  const reserveLatchRef = (0, import_react83.useRef)({ key: "", value: 0 });
+  if (reserveLatchRef.current.key !== reserveKey) {
+    reserveLatchRef.current = { key: reserveKey, value: rawBottomReserve };
+  } else if (rawBottomReserve > reserveLatchRef.current.value) {
+    reserveLatchRef.current = { key: reserveKey, value: rawBottomReserve };
+  }
+  const bottomReserve = reserveLatchRef.current.value;
+  const reserveStyleRef = (0, import_react83.useRef)(null);
+  (0, import_react83.useLayoutEffect)(() => {
+    const restoreReserve = () => {
+      const saved = reserveStyleRef.current;
+      if (!saved) return;
+      saved.el.style.paddingBottom = saved.prevPad;
+      saved.el.style.scrollPaddingBottom = saved.prevScrollPad;
+      reserveStyleRef.current = null;
+    };
+    if (!active || !pageMounted || bottomReserve <= 0) {
+      restoreReserve();
+      return void 0;
+    }
+    const dialogEl = dialogRef?.current ?? layerRef.current?.closest?.(".bt-settings");
+    const targetEl = dialogEl ? resolveStep(dialogEl, step).targetEl : null;
+    const scrollBox = typeof targetEl?.closest === "function" ? targetEl.closest(".bt-settings-scroll") : null;
+    if (!scrollBox?.style) {
+      restoreReserve();
+      return void 0;
+    }
+    if (reserveStyleRef.current && reserveStyleRef.current.el !== scrollBox) {
+      restoreReserve();
+    }
+    if (!reserveStyleRef.current) {
+      const prevPad = scrollBox.style.paddingBottom;
+      const prevScrollPad = scrollBox.style.scrollPaddingBottom;
+      const basePad2 = parseFloat(scrollBox.ownerDocument?.defaultView?.getComputedStyle?.(scrollBox)?.paddingBottom ?? "0") || 0;
+      reserveStyleRef.current = { el: scrollBox, prevPad, prevScrollPad, basePad: basePad2 };
+    }
+    const { basePad } = reserveStyleRef.current;
+    const scrollPad = scrollBox.clientHeight > 48 ? Math.min(bottomReserve, scrollBox.clientHeight - 48) : bottomReserve;
+    scrollBox.style.paddingBottom = `${Math.round(basePad + bottomReserve)}px`;
+    scrollBox.style.scrollPaddingBottom = `${Math.round(scrollPad)}px`;
+    return void 0;
+  }, [active, pageMounted, bottomReserve, step, resolvedStep?.step?.target, resolvedStep?.targetEl, dialogRef]);
+  (0, import_react83.useLayoutEffect)(() => () => {
+    const saved = reserveStyleRef.current;
+    if (!saved) return;
+    saved.el.style.paddingBottom = saved.prevPad;
+    saved.el.style.scrollPaddingBottom = saved.prevScrollPad;
+    reserveStyleRef.current = null;
+  }, []);
   if (!active || !step) return null;
-  const stepKey2 = `${tourKey}:${index}`;
   const shownStep = resolvedStep?.key === stepKey2 ? resolvedStep.step : step;
-  const activeSpot = step.page && step.page !== currentPage ? null : spot;
   const narrowViewport = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth <= 640;
-  const fallbackStyle = narrowViewport ? { left: 12, right: 12, bottom: 12 } : { right: 20, bottom: 20 };
-  const cardStyle = placeCard(activeSpot, cardSize.width, cardSize.height) ?? fallbackStyle;
+  const fallbackStyle = narrowViewport ? { left: 12, right: 12, bottom: 12, width: "auto" } : { right: 20, bottom: 20 };
+  const cardStyle = layout?.style ?? fallbackStyle;
   const backdropStyle = activeSpot ? {
     clipPath: `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${activeSpot.left}px ${activeSpot.top}px, ${activeSpot.left}px ${activeSpot.top + activeSpot.height}px, ${activeSpot.left + activeSpot.width}px ${activeSpot.top + activeSpot.height}px, ${activeSpot.left + activeSpot.width}px ${activeSpot.top}px, ${activeSpot.left}px ${activeSpot.top}px, 0 0)`
   } : void 0;
+  const points = Array.isArray(shownStep.points) ? shownStep.points : [];
+  const examples = Array.isArray(shownStep.examples) ? shownStep.examples : [];
   return (0, import_react83.createElement)(
     Dialog,
     {
@@ -65523,6 +66425,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     }),
     activeSpot ? (0, import_react83.createElement)("div", {
       className: "bt-tour-spot",
+      "data-shape": activeSpot.shape || void 0,
       "aria-hidden": true,
       style: { left: activeSpot.left, top: activeSpot.top, width: activeSpot.width, height: activeSpot.height }
     }) : null,
@@ -65538,7 +66441,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       (0, import_react83.createElement)(
         "div",
         { className: "bt-tour-head" },
-        (0, import_react83.createElement)("span", { className: "bt-tour-title" }, t(shownStep.title)),
+        (0, import_react83.createElement)("div", { className: "bt-tour-title" }, t(shownStep.title)),
         (0, import_react83.createElement)(
           "div",
           { className: "bt-tour-head-end" },
@@ -65546,7 +66449,59 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
           (0, import_react83.createElement)("button", { type: "button", className: "bt-tour-close", "aria-label": t("Close"), title: t("Close"), onClick: dismiss }, (0, import_react83.createElement)(CloseIcon))
         )
       ),
-      (0, import_react83.createElement)("p", { className: "bt-tour-cue" }, t(shownStep.cue)),
+      (0, import_react83.createElement)(
+        "div",
+        { key: stepKey2, ref: bodyRef, className: "bt-tour-body" },
+        (0, import_react83.createElement)("p", { className: "bt-tour-cue" }, t(shownStep.cue)),
+        points.length > 0 ? (0, import_react83.createElement)(
+          "ul",
+          { className: "bt-tour-points" },
+          points.map((point, i) => (0, import_react83.createElement)("li", { key: i }, (0, import_react83.createElement)("span", { className: "bt-tour-bullet", "aria-hidden": true }), (0, import_react83.createElement)("span", null, t(point))))
+        ) : null,
+        examples.length > 0 ? (0, import_react83.createElement)(
+          "div",
+          { className: "bt-tour-examples", "aria-label": t("Try typing") },
+          examples.map((sample, i) => (0, import_react83.createElement)("span", { key: i, className: "bt-tour-example" }, `“${t(sample)}”`))
+        ) : null
+      ),
+      steps.length > 1 ? (0, import_react83.createElement)(
+        "div",
+        {
+          className: "bt-tour-steps",
+          role: "group",
+          "aria-label": t("Guide steps"),
+          onKeyDown: (event) => {
+            if (event.defaultPrevented || isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+            let nextIdx = -1;
+            if (event.key === "ArrowRight") nextIdx = Math.min(steps.length - 1, index + 1);
+            else if (event.key === "ArrowLeft") nextIdx = Math.max(0, index - 1);
+            else if (event.key === "Home") nextIdx = 0;
+            else if (event.key === "End") nextIdx = steps.length - 1;
+            if (nextIdx < 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (nextIdx !== index) goTo(nextIdx);
+            dotRefs.current[nextIdx]?.focus?.({ preventScroll: true });
+          }
+        },
+        steps.map((item, i) => {
+          const dotTitle = i === index ? shownStep.title : item.title;
+          return (0, import_react83.createElement)("button", {
+            key: `${item.page ?? tour.mode}:${item.target}:${i}`,
+            ref: (el) => {
+              dotRefs.current[i] = el;
+            },
+            type: "button",
+            tabIndex: i === index ? 0 : -1,
+            className: "bt-tour-dot",
+            "data-state": i === index ? "active" : i < index ? "done" : "todo",
+            "aria-current": i === index ? "step" : void 0,
+            "aria-label": t("Step {current} of {total}: {title}", { current: i + 1, total: steps.length, title: t(dotTitle) }),
+            title: t(dotTitle),
+            onClick: () => goTo(i)
+          }, (0, import_react83.createElement)("span", { className: "bt-tour-dot-pill", "aria-hidden": true }));
+        })
+      ) : null,
       (0, import_react83.createElement)(
         "div",
         { className: "bt-tour-foot" },
@@ -65561,6 +66516,45 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     )
   );
 }
+var SETTINGS_TOUR_CSS = `
+.bt-tour-card{position:absolute;width:368px;max-width:calc(100% - 24px);max-height:calc(100% - 24px);padding:14px 16px 12px;border-radius:16px;border:0;background:var(--bt-tour-card-bg);box-shadow:var(--bt-tour-card-shadow);color:var(--bt-ink);pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;outline:none;transition:${spring(SPRING_SLIDE, "left")},${spring(SPRING_SLIDE, "top")};animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .18s ease-out}
+.bt-tour-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px}
+.bt-tour-title{min-width:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);letter-spacing:-.01em}
+.bt-tour-head-end{flex:none;display:flex;align-items:center;gap:4px}
+.bt-tour-count{flex:none;font-size:12px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--bt-ink-3);padding-right:2px}
+.bt-tour-close{width:24px;height:24px;margin-right:-4px;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-tour-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-tour-close:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-tour-close svg{width:14px;height:14px}
+.bt-tour-body{display:flex;flex-direction:column;gap:8px;min-height:0;overflow-y:auto;scrollbar-width:thin;animation:bt-tour-step-in .16s ease-out}
+.bt-tour-body[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 14px);mask-image:linear-gradient(to bottom,transparent,#000 14px)}
+.bt-tour-body[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 14px);mask-image:linear-gradient(to top,transparent,#000 14px)}
+.bt-tour-body[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 14px,#000 calc(100% - 14px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 14px,#000 calc(100% - 14px),transparent)}
+@keyframes bt-tour-step-in{from{opacity:0;translate:0 4px}to{opacity:1;translate:0 0}}
+.bt-tour-cue{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-tour-points{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.bt-tour-points li{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:18px;color:var(--bt-ink);text-wrap:pretty}
+.bt-tour-bullet{flex:none;width:4px;height:4px;margin-top:7px;border-radius:50%;background:var(--bt-ink-3)}
+.bt-tour-examples{display:flex;flex-wrap:wrap;gap:6px;padding-top:1px}
+.bt-tour-example{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px}
+.bt-tour-steps{flex:none;display:flex;align-items:center;gap:2px;margin:-2px 0 -4px -3px}
+.bt-tour-dot{height:22px;min-width:12px;padding:0 3px;border:0;border-radius:8px;background:none;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.bt-tour-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-tour-dot-pill{display:block;height:4px;width:5px;border-radius:999px;background:var(--bt-line-2);transition:${spring(SPRING_SLIDE, "width")},background-color .16s ease}
+.bt-tour-dot:hover .bt-tour-dot-pill{background:var(--bt-ink-3)}
+.bt-tour-dot[data-state=done] .bt-tour-dot-pill{background:color-mix(in srgb,var(--bt-accent) 42%,transparent)}
+.bt-tour-dot[data-state=active] .bt-tour-dot-pill{width:18px;background:var(--bt-accent)}
+.bt-tour-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px}
+.bt-tour-skip{height:28px;border:0;background:none;padding:0 8px;margin-left:-8px;border-radius:8px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-tour-skip:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-tour-skip:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-tour-nav{display:flex;align-items:center;gap:6px}
+.bt-tour-nav .bt-soft-sm{height:28px;padding:0 13px;font-size:12px;font-weight:500;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-tour-nav .bt-send{height:28px;padding:0 14px;font-size:12px;font-weight:500}
+@media (max-width:640px){.bt-tour-card{width:auto;max-width:calc(100% - 24px);padding:14px 16px 12px}}
+@media (prefers-reduced-motion:reduce){.bt-tour-card,.bt-tour-body,.bt-tour-dot-pill{animation:none;transition:none}}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-tour-card,body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-tour-body,body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-tour-dot-pill{animation:none;transition:none}
+`;
 
 // src/client/quota-strip.js
 var import_react84 = require("react");
@@ -66932,7 +67926,7 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
     ),
     (0, import_react85.createElement)(
       Section2,
-      { key: "about" },
+      { key: "about", tour: "about-updates" },
       hasBotRow ? (0, import_react85.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update), settingId: "about-updates" }, botControl, update.available && update.notesUrl ? (0, import_react85.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null) : null,
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react85.createElement)(
         Row4,
@@ -66979,7 +67973,7 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
         disabled: Boolean(anDisabledByEnv) || Boolean(roster?.readOnly),
         onChange: (next) => run2(actions.setAnnouncementsEnabled(next))
       })) : null,
-      onStartTour ? (0, import_react85.createElement)(Row4, { label: t("Settings guide"), settingId: "settings-guide" }, (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onStartTour }, t("Start"))) : null,
+      onStartTour ? (0, import_react85.createElement)(Row4, { label: t("Settings guide"), tour: "about-guide", settingId: "settings-guide" }, (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onStartTour }, t("Start"))) : null,
       repo ? (0, import_react85.createElement)(Row4, { label: t("Source code") }, (0, import_react85.createElement)("a", linkProps(repo), t("Open"))) : null,
       typeof actions.openReleaseNotes === "function" ? (0, import_react85.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react85.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react85.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       showAnnouncementsRow ? (0, import_react85.createElement)(
@@ -67011,9 +68005,9 @@ var ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
+.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:var(--bt-tap-scale-transition),border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
-.bt-star:active{transform:scale(.96)}
+.bt-star:active{scale:var(--bt-press)}
 .bt-star-main{display:inline-flex;align-items:center;gap:6px;padding:0 12px 0 10px;background:var(--bt-hover);font-weight:500}
 .bt-star-icon{display:inline-flex;color:var(--bt-ink-2);transition:color .15s ease}
 .bt-star-icon path{transition:fill .15s ease}
@@ -69048,7 +70042,7 @@ function grantKinds(grant) {
   if (grant.kinds.includes("*")) return [t("All four")];
   return ACTIONS.filter(([kind]) => grant.kinds.includes(kind)).map(([, label]) => t(label));
 }
-function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 }) {
+function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const bots = roster.bots ?? [];
   const [botId, setBotId] = (0, import_react90.useState)(bots[0]?.id ?? "");
@@ -69058,6 +70052,11 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
   const [kinds, setKinds] = (0, import_react90.useState)(["post"]);
   const [duration, setDuration] = (0, import_react90.useState)("hour");
   const [adding, setAdding] = (0, import_react90.useState)(false);
+  (0, import_react90.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("browser", adding);
+    return () => onLocalSubview("browser", false);
+  }, [onLocalSubview, adding]);
   const [busy, setBusy] = (0, import_react90.useState)(false);
   const selectedBot = bots.find((bot) => bot.id === botId);
   const selectedImportBotIds = importBotIds.filter((id) => bots.some((bot) => bot.id === id));
@@ -69136,7 +70135,10 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     setKinds((current2) => checked ? current2.includes(kind) ? current2 : [...current2, kind] : current2.filter((value) => value !== kind));
   };
   const addBtn = adding || bots.length === 0 ? null : (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "browser-allow", disabled: readOnly, onClick: () => {
-    if (!readOnly) setAdding(true);
+    if (!readOnly) {
+      onDismissTour?.();
+      setAdding(true);
+    }
   } }, (0, import_react90.createElement)(PlusIcon), t("Allow action"));
   const paneMode = browserPaneMode(roster.plugins?.slots?.browser);
   const activeBrowserLabel = paneMode.isExternal ? `${paneMode.activeLabel} · ${t("External window")}` : paneMode.activeLabel;
@@ -69575,7 +70577,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     { className: "bt-cloud-account" },
     (0, import_react91.createElement)(
       Section2,
-      { title: t("DS Bot"), settingId: "cloud-sign-in" },
+      { title: t("DS Bot"), tour: "account-cloud", settingId: "cloud-sign-in" },
       signedIn ? (0, import_react91.createElement)(
         "div",
         { className: "bt-set-row bt-cloud-profile" },
@@ -69897,12 +70899,19 @@ function routeFromView(next) {
   if (next?.app) return `app:${next.app}`;
   return null;
 }
-function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
+function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const useSettingsRoute = only === null && typeof actions?.openSettings === "function";
   const routed = route !== null && route !== "";
   const [category, setCategory] = (0, import_react92.useState)("");
   const [localView, setLocalView] = (0, import_react92.useState)(null);
+  const hasLocalSubview = !routed && only === null && localView !== null;
+  (0, import_react92.useEffect)(() => {
+    onLocalSubview?.("connectors", hasLocalSubview);
+  }, [onLocalSubview, hasLocalSubview]);
+  (0, import_react92.useEffect)(() => () => {
+    onLocalSubview?.("connectors", false);
+  }, [onLocalSubview]);
   const [routeExtra, setRouteExtra] = (0, import_react92.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react92.useState)(null);
   const rootRef = (0, import_react92.useRef)(null);
@@ -69933,6 +70942,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     else box.scrollTop = clamped;
   }, [view, category]);
   const enterView = (next) => {
+    if (next) onDismissTour?.();
     const targetRoute = routeFromView(next);
     if (useSettingsRoute && targetRoute) {
       if (routeStateRef?.current) {
@@ -70061,7 +71071,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
   const grid = { open, connect, busyId, readOnly };
   let body;
   if (category !== "") {
-    body = (0, import_react92.createElement)(Grid, { apps: inCategory(category), ...grid });
+    body = (0, import_react92.createElement)("section", { className: "bt-app-section", "data-tour": "conn-grid" }, (0, import_react92.createElement)(Grid, { apps: inCategory(category), ...grid }));
   } else {
     const fresh = apps.filter((app) => !connected.includes(app));
     const works = (app) => app.state === "ready" || app.state === "connecting";
@@ -70952,15 +71962,15 @@ function NewGroupForm({ roster, actions, run: run2, onCreated, onCancel }) {
   );
 }
 var GROUP_SETTINGS_CSS = `
-.bt-ng{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-ng{animation:bt-q-in var(--bt-spring-shape),bt-veil-in .2s ease-out}
 .bt-ng-step{animation:bt-veil-in .22s ease-out}
 .bt-ng-label{display:inline-flex;align-items:center;gap:6px}
 .bt-ng-picks{display:flex;flex-wrap:wrap;gap:6px}
-.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,scale .3s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ng-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ng-chip:active{scale:.96}
+.bt-ng-chip:active{scale:var(--bt-press)}
 .bt-ng-chip[aria-checked=true]{background:var(--bt-active);border-color:var(--bt-line-2);color:var(--bt-ink)}
-.bt-ng-chip .bt-admin-star{animation:bt-check-pop .4s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip .bt-admin-star{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}
@@ -70968,7 +71978,7 @@ var GROUP_SETTINGS_CSS = `
 .bt-gs-who .bt-row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-gs-who:hover .bt-row-title{text-decoration:underline;text-underline-offset:2px}
 .bt-gs-add{gap:8px;color:var(--bt-ink-2)}
-.bt-gs-pick{gap:10px;animation:bt-rise .16s ease-out}
+.bt-gs-pick{gap:10px;animation:bt-rise var(--bt-spring-tap)}
 .bt-bs-stack .bt-seg{align-self:stretch}
 .bt-gt{display:flex;flex-direction:column;gap:4px}
 .bt-gt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
@@ -73115,9 +74125,19 @@ function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }
     (0, import_react96.createElement)("button", { type: "button", className: "bt-app-btn", disabled, onClick: onOpen }, t("Connect"))
   );
 }
-function ImPage({ roster, actions, only = null }) {
+function ImPage({ roster, actions, only = null, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const [view, setView] = (0, import_react96.useState)(null);
+  const inLocalSubview = view !== null;
+  (0, import_react96.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("im", inLocalSubview);
+    return () => onLocalSubview("im", false);
+  }, [onLocalSubview, inLocalSubview]);
+  const openView = (next) => {
+    if (next) onDismissTour?.();
+    setView(next);
+  };
   const { busy, error, run: run2 } = useRun();
   const wanted = (id) => only === null || id === only;
   const list = (roster.im?.connections ?? []).filter((conn) => wanted(conn.platform));
@@ -73142,7 +74162,7 @@ function ImPage({ roster, actions, only = null }) {
       "section",
       { className: "bt-set-section" },
       only !== null ? null : (0, import_react96.createElement)("h3", null, t("Your IM bots")),
-      (0, import_react96.createElement)("div", { className: "bt-set-card" }, list.map((conn) => (0, import_react96.createElement)(BotRow3, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))
+      (0, import_react96.createElement)("div", { className: "bt-set-card" }, list.map((conn) => (0, import_react96.createElement)(BotRow3, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => openView({ conn: conn.id }) })))
     ) : null,
     (0, import_react96.createElement)(
       "section",
@@ -73155,7 +74175,7 @@ function ImPage({ roster, actions, only = null }) {
         disabled: readOnly,
         hint: only !== null ? t("IM") : null,
         onOpen: () => {
-          if (!readOnly) setView({ add: platform.id });
+          if (!readOnly) openView({ add: platform.id });
         }
       })))
     )
@@ -73970,9 +74990,15 @@ function quotaEligibleRoutesOf(viewData) {
   }
   return routes;
 }
-function LocalAgentsPage({ run: run2, readOnly = false }) {
+function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = (0, import_react99.useState)(null);
   const [editing, setEditing] = (0, import_react99.useState)(null);
+  const addingAgent = editing === "new";
+  (0, import_react99.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("local-agents", addingAgent);
+    return () => onLocalSubview("local-agents", false);
+  }, [onLocalSubview, addingAgent]);
   const [ask, setAsk] = (0, import_react99.useState)(null);
   const [failed, setFailed] = (0, import_react99.useState)(false);
   const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react99.useState)(() => /* @__PURE__ */ new Set());
@@ -74115,6 +75141,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   if (view.available === false) return (0, import_react99.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot register local agent routes."));
   const edit = (key) => {
     if (readOnly) return;
+    if (key === "new") onDismissTour?.();
     dropSignIn();
     setEditing(key);
   };
@@ -76344,12 +77371,22 @@ function InstalledSummary({ plugins, count, onClick }) {
     (0, import_react103.createElement)(ChevronRightIcon)
   );
 }
-function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = null, initialFilter = null, openEnginePlugins = null, windowPlugins = null, engineDiagnostics = null, ownWindow = Boolean(globalThis.dsBotApp), viewCache }) {
+function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = null, initialFilter = null, openEnginePlugins = null, windowPlugins = null, engineDiagnostics = null, ownWindow = Boolean(globalThis.dsBotApp), viewCache, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = (0, import_react103.useState)(() => viewCache?.current ?? null);
   const [loading, setLoading] = (0, import_react103.useState)(view === null);
   const [error, setError] = (0, import_react103.useState)("");
   const [pendingApproval, setPendingApproval] = (0, import_react103.useState)(null);
   const [subview, setSubview] = (0, import_react103.useState)(null);
+  const inLocalSubview = subview !== null || pendingApproval !== null || error !== "";
+  (0, import_react103.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("plugins", inLocalSubview);
+    return () => onLocalSubview("plugins", false);
+  }, [onLocalSubview, inLocalSubview]);
+  const openSubview = (0, import_react103.useCallback)((next) => {
+    if (next) onDismissTour?.();
+    setSubview(next);
+  }, [onDismissTour]);
   const [category, setCategory] = (0, import_react103.useState)(initialFilter === "browser" ? "browser" : "all");
   const [sourceFilter, setSourceFilter] = (0, import_react103.useState)("all");
   const [query, setQuery] = (0, import_react103.useState)("");
@@ -76428,7 +77465,10 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     }).catch((failure) => {
       if (!aliveRef.current || seq !== seqRef.current) throw failure;
       const handled = onError?.(failure) === true;
-      if (!handled) setError(hostText(failure?.message ?? String(failure)));
+      if (!handled) {
+        onDismissTour?.();
+        setError(hostText(failure?.message ?? String(failure)));
+      }
       throw failure;
     }).finally(() => {
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
@@ -76442,6 +77482,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         const pending = failure?.details?.pendingBuilds;
         if (Array.isArray(pending) && pending.length > 0) {
           pendingTriggered = true;
+          onDismissTour?.();
           setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
           return true;
         }
@@ -76763,7 +77804,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: (id) => setSubview({ plugin: id }),
+              onOpen: (id) => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -76786,7 +77827,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: (id) => setSubview({ plugin: id }),
+              onOpen: (id) => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -76812,7 +77853,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
-        onOpen: (id) => setSubview({ plugin: id }),
+        onOpen: (id) => openSubview({ plugin: id }),
         onActivateSlot: handleActivateSlot,
         onInstall: handleInstall,
         onToggle: handleToggle,
@@ -76834,7 +77875,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     banners,
     (0, import_react103.createElement)(
       "div",
-      { className: "bt-plg-bar" },
+      { className: "bt-plg-bar", "data-tour": "plugins-bar" },
       // Two filters that show the same list are no choice (unless deep-linked into a specific filter).
       showCategories ? (0, import_react103.createElement)(
         "div",
@@ -76855,14 +77896,15 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react103.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,
-          onClick: () => setSubview("installed")
+          onClick: () => openSubview("installed")
         }),
         (0, import_react103.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
+          "data-tour": "plugins-custom",
           disabled: readOnly,
           onClick: () => {
-            if (!readOnly) setSubview("add");
+            if (!readOnly) openSubview("add");
           }
         }, (0, import_react103.createElement)(PlusIcon), t("Custom"))
       )
@@ -76913,7 +77955,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     loading && !view ? (0, import_react103.createElement)(DelayedLoading, null, (0, import_react103.createElement)("p", { className: "bt-plg-empty" }, t("Loading…"))) : [
       showBrowserSection ? (0, import_react103.createElement)(
         "section",
-        { key: "browser-slot", className: "bt-plg-section bt-plg-browser-sec" },
+        { key: "browser-slot", className: "bt-plg-section bt-plg-browser-sec", "data-tour": "plugins-browser" },
         (0, import_react103.createElement)(
           "div",
           { className: "bt-plg-sec-head" },
@@ -76936,7 +77978,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onRetry: handleRetry,
           onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
-          onOpen: (id) => setSubview({ plugin: id })
+          onOpen: (id) => openSubview({ plugin: id })
         }) : null,
         (() => {
           const stageDisplayed = Boolean(stagePlugin && !normalizedQuery && sourceFilter === "all");
@@ -76952,7 +77994,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: (id) => setSubview({ plugin: id }),
+              onOpen: (id) => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -76980,7 +78022,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
+            onOpen: (id) => openSubview({ plugin: id }),
             onActivateSlot: handleActivateSlot,
             onInstall: handleInstall,
             onToggle: handleToggle,
@@ -76991,7 +78033,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       ) : null,
       recommendedDiscover.length > 0 ? (0, import_react103.createElement)(
         "section",
-        { key: "recommended", className: "bt-plg-section", "data-section": "recommended" },
+        { key: "recommended", className: "bt-plg-section", "data-section": "recommended", "data-tour": "plugins-catalog" },
         (0, import_react103.createElement)(
           "div",
           { className: "bt-plg-sec-head" },
@@ -77006,7 +78048,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
+            onOpen: (id) => openSubview({ plugin: id }),
             onActivateSlot: handleActivateSlot,
             onInstall: handleInstall,
             onToggle: handleToggle,
@@ -77033,7 +78075,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
+            onOpen: (id) => openSubview({ plugin: id }),
             onActivateSlot: handleActivateSlot,
             onInstall: handleInstall,
             onToggle: handleToggle,
@@ -77140,7 +78182,7 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
     ) : null,
     (0, import_react104.createElement)(
       Section2,
-      { key: "dsbot", title: t("DS Bot data") },
+      { key: "dsbot", title: t("DS Bot data"), tour: "privacy-dsbot" },
       (0, import_react104.createElement)(Row4, {
         label: (0, import_react104.createElement)(InfoLabel, { label: t("Anonymous usage statistics"), info: t("Daily active count, versions, OS, built-in features, and rough token totals.") }),
         settingId: "privacy-usage"
@@ -77176,7 +78218,7 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
     note ? (0, import_react104.createElement)("div", { key: "note", className: "bt-note bt-fb-note", role: "status" }, note) : null,
     (0, import_react104.createElement)(
       Section2,
-      { key: "dsh", title: t("DeepSeek Harness") },
+      { key: "dsh", title: t("DeepSeek Harness"), tour: "privacy-dsh" },
       state?.dshSessionLogWritable === false ? (0, import_react104.createElement)(
         "div",
         { className: "bt-set-row", role: "status" },
@@ -82978,7 +84020,7 @@ function Team({ roster, actions, onNavigate }) {
   const main = new Set(roster.mainBotIds ?? []);
   return (0, import_react112.createElement)(
     "section",
-    { className: "bt-ov-section" },
+    { className: "bt-ov-section", "data-tour": "ov-team" },
     (0, import_react112.createElement)(
       "div",
       { className: "bt-ov-head" },
@@ -83067,7 +84109,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const peak = week ? Math.max(1, ...week.days) : 1;
   return (0, import_react112.createElement)(
     "section",
-    { className: "bt-ov-tiles", "aria-label": t("Overview") },
+    { className: "bt-ov-tiles", "data-tour": "ov-tiles", "aria-label": t("Overview") },
     (0, import_react112.createElement)(
       Tile,
       { icon: icons.models, title: t("Models"), onOpen: () => navigate(hasProviders ? "models" : "bot-models"), value: usable.length, unit: t("models") },
@@ -83131,7 +84173,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
 function HomeList({ groups, icons, status, onOpen }) {
   return (0, import_react112.createElement)(
     "nav",
-    { className: "bt-ov-list", "aria-label": t("Settings pages") },
+    { className: "bt-ov-list", "data-tour": "ov-list", "aria-label": t("Settings pages") },
     groups.map((list) => (0, import_react112.createElement)(
       "div",
       { key: list.key, className: "bt-ov-list-card" },
@@ -84123,7 +85165,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
     { className: "bt-sc-page" },
     (0, import_react113.createElement)(
       "div",
-      { className: "bt-sc-bar" },
+      { className: "bt-sc-bar", "data-tour": "sc-search" },
       (0, import_react113.createElement)(
         "div",
         { className: "bt-sc-search-wrap" },
@@ -84154,9 +85196,9 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       }, t("Reset all")) : null
     ),
     grouped2.length === 0 && fixedRows.length === 0 ? (0, import_react113.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
-    grouped2.map((group) => (0, import_react113.createElement)(
+    grouped2.map((group, groupIndex) => (0, import_react113.createElement)(
       Section2,
-      { key: group.id, title: t(group.label) },
+      { key: group.id, title: t(group.label), tour: groupIndex === 0 ? "sc-list" : void 0 },
       group.items.map((def) => {
         const binding = effectiveBinding(def.id, overrides);
         const caps = formatBindingCaps(binding, mac);
@@ -86400,7 +87442,7 @@ function VoiceSettingsForm({
     // 1. Microphone
     (0, import_react115.createElement)(
       Section2,
-      { key: "mic", title: t("Microphone") },
+      { key: "mic", title: t("Microphone"), tour: "voice-mic" },
       (0, import_react115.createElement)(
         Row4,
         { label: t("Input device"), settingId: "voice-mic-device" },
@@ -86444,7 +87486,7 @@ function VoiceSettingsForm({
     // 2. Speech recognition (ASR)
     (0, import_react115.createElement)(
       Section2,
-      { key: "asr", title: t("Speech recognition") },
+      { key: "asr", title: t("Speech recognition"), tour: "voice-asr" },
       (0, import_react115.createElement)(
         Row4,
         { label: t("Engine"), hint: asrPill ? (0, import_react115.createElement)(Pill2, asrPill) : void 0, settingId: "voice-asr-engine" },
@@ -86472,7 +87514,7 @@ function VoiceSettingsForm({
     // 3. Read aloud (TTS)
     (0, import_react115.createElement)(
       Section2,
-      { key: "tts", title: t("Read aloud") },
+      { key: "tts", title: t("Read aloud"), tour: "voice-tts" },
       (0, import_react115.createElement)(
         Row4,
         { label: t("Engine"), hint: ttsPill ? (0, import_react115.createElement)(Pill2, ttsPill) : void 0, settingId: "voice-tts-engine" },
@@ -86545,7 +87587,7 @@ function VoiceSettingsForm({
     // 4. Live voice
     (0, import_react115.createElement)(
       Section2,
-      { key: "live", title: t("Live voice") },
+      { key: "live", title: t("Live voice"), tour: "voice-live" },
       (0, import_react115.createElement)(
         Row4,
         { label: t("Default engine"), hint: livePill ? (0, import_react115.createElement)(Pill2, livePill) : void 0, settingId: "voice-live-engine" },
@@ -87946,7 +88988,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     (0, import_react118.createElement)(WorkerRoutingSection, { key: "worker-routing", roster, actions, run: run2, readOnly }),
     (0, import_react118.createElement)(
       SettingSection,
-      { key: "basics" },
+      { key: "basics", tour: "general-basics" },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
       (0, import_react118.createElement)(
         SettingRow,
@@ -88002,14 +89044,13 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     ) : null,
     (0, import_react118.createElement)(
       SettingSection,
-      { key: "more", className: "bt-dsh-items" },
+      { key: "more", className: "bt-dsh-items", tour: "advanced" },
       (0, import_react118.createElement)(
         "button",
         {
           type: "button",
           className: "bt-set-row bt-set-collapse",
           "aria-expanded": advancedOpen,
-          "data-tour": "advanced",
           onClick: () => setAdvancedOpen((open) => !open)
         },
         (0, import_react118.createElement)(
@@ -88370,10 +89411,18 @@ function BotsPage({ roster, actions, run: run2 }) {
     (0, import_react118.createElement)(KeptPrivateSection, { key: "kept", roster, actions, run: run2, Section: SettingSection, Row: SettingRow })
   ];
 }
-function GroupsPage({ roster, actions, run: run2 }) {
+function GroupsPage({ roster, actions, run: run2, onDismissTour, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const [creating, setCreating] = (0, import_react118.useState)(false);
-  const newGroupBtn = creating ? null : (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-group", disabled: readOnly || roster.bots.length < 2, title: roster.bots.length < 2 ? t("A group chat needs at least two Bots") : void 0, onClick: () => setCreating(true) }, (0, import_react118.createElement)(PlusIcon), t("Create group chat"));
+  (0, import_react118.useEffect)(() => {
+    if (!onLocalSubview) return void 0;
+    onLocalSubview("groups", creating);
+    return () => onLocalSubview("groups", false);
+  }, [onLocalSubview, creating]);
+  const newGroupBtn = creating ? null : (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-group", disabled: readOnly || roster.bots.length < 2, title: roster.bots.length < 2 ? t("A group chat needs at least two Bots") : void 0, onClick: () => {
+    onDismissTour?.();
+    setCreating(true);
+  } }, (0, import_react118.createElement)(PlusIcon), t("Create group chat"));
   return [
     creating ? (0, import_react118.createElement)(NewGroupForm, { key: "create", roster, actions, run: run2, onCancel: () => setCreating(false), onCreated: (room2) => actions.openSettings("groups", room2.id) }) : null,
     (0, import_react118.createElement)(
@@ -88461,7 +89510,7 @@ function settingsPage(page, id, env) {
     case "account":
       return [
         typeof actions.cloudAuthStatus === "function" ? (0, import_react118.createElement)(CloudAccountPage, { key: "cloud", roster, actions, ...parts }) : null,
-        hasSection(dsh, "account") ? (0, import_react118.createElement)("div", { key: "engine", className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null
+        hasSection(dsh, "account") ? (0, import_react118.createElement)("div", { key: "engine", className: "bt-dsh-section", "data-tour": "account-dsh" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null
       ];
     case "general":
       return (0, import_react118.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves });
@@ -88474,7 +89523,7 @@ function settingsPage(page, id, env) {
     case "models":
       return (0, import_react118.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
     case "local-agents":
-      return (0, import_react118.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly });
+      return (0, import_react118.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
       return (0, import_react118.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
@@ -88494,11 +89543,11 @@ function settingsPage(page, id, env) {
     case "bots":
       return (0, import_react118.createElement)(BotsPage, { roster, actions, run: run2 });
     case "groups":
-      return (0, import_react118.createElement)(GroupsPage, { roster, actions, run: run2 });
+      return (0, import_react118.createElement)(GroupsPage, { roster, actions, run: run2, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "schedules":
-      return (0, import_react118.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
+      return (0, import_react118.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "connectors":
-      return (0, import_react118.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
+      return (0, import_react118.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "plugins":
       return (0, import_react118.createElement)(PluginsPage, {
         roster,
@@ -88509,11 +89558,13 @@ function settingsPage(page, id, env) {
         initialFilter: id === "browser" ? "browser" : null,
         ownWindow: dsh?.ownWindow,
         openEnginePlugins: enginePlugins,
+        onDismissTour: env.dismissTour,
+        onLocalSubview: env.onLocalSubviewChange,
         windowPlugins: dsh?.ownWindow === true && hasSection(dsh, "plugins") ? dsh.renderSlot("settings.section", { close, onlyWindowPlugins: true }, { only: "plugins" }) : null,
         engineDiagnostics: hasSection(dsh, "engine-diagnostics") ? dsh.renderSlot("settings.section", { close, subTarget: env.diagnostics ?? null, openToken: env.diagnosticsToken ?? 0 }, { only: "engine-diagnostics" }) : null
       });
     case "im":
-      return (0, import_react118.createElement)(ImPage, { roster, actions, only: env.only });
+      return (0, import_react118.createElement)(ImPage, { roster, actions, only: env.only, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "phone":
       return (0, import_react118.createElement)(PhonePage, { roster, actions, ...parts });
     case "api":
@@ -88521,13 +89572,16 @@ function settingsPage(page, id, env) {
     case "computer":
       return (0, import_react118.createElement)(ComputerPage, { roster, actions, run: run2, ...parts, Switch });
     case "browser":
-      return (0, import_react118.createElement)(BrowserPage, { roster, actions, run: run2, ...parts });
-    case "web-search":
-      return hasSection(dsh, "web-search") ? dsh.renderSlot("settings.section", { close }, { only: "web-search" }) : null;
+      return (0, import_react118.createElement)(BrowserPage, { roster, actions, run: run2, ...parts, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
+    case "web-search": {
+      if (!hasSection(dsh, "web-search")) return null;
+      const pane = dsh.renderSlot("settings.section", { close }, { only: "web-search" });
+      return pane ? (0, import_react118.createElement)("div", { className: "bt-dsh-section", "data-tour": "web-search-pane" }, pane) : null;
+    }
     case "capabilities":
-      return (0, import_react118.createElement)(CapabilitiesPage, { roster, actions, run: run2 });
+      return (0, import_react118.createElement)(CapabilitiesPage, { roster, actions, run: run2, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "secrets":
-      return (0, import_react118.createElement)(SecretsPage, { roster, actions, run: run2, Section: SettingSection });
+      return (0, import_react118.createElement)(SecretsPage, { roster, actions, run: run2, Section: SettingSection, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
     case "usage":
       return (0, import_react118.createElement)(UsagePage, { roster, actions, focusId: id });
     case "privacy":
@@ -88809,6 +89863,16 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [moreColorsToken, setMoreColorsToken] = (0, import_react120.useState)(0);
   const [shortcutsResetToken, setShortcutsResetToken] = (0, import_react120.useState)(0);
   const [settingFocusToken, setSettingFocusToken] = (0, import_react120.useState)(0);
+  const [localSubviews, setLocalSubviews] = (0, import_react120.useState)(() => /* @__PURE__ */ new Set());
+  const setLocalSubview = (0, import_react120.useCallback)((pageKey2, open) => {
+    setLocalSubviews((prev) => {
+      if (prev.has(pageKey2) === open) return prev;
+      const next = new Set(prev);
+      if (open) next.add(pageKey2);
+      else next.delete(pageKey2);
+      return next;
+    });
+  }, []);
   const [searchSpot, setSearchSpot] = (0, import_react120.useState)(null);
   const highlightedRef = (0, import_react120.useRef)({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
   const clearSearchHighlight = (0, import_react120.useCallback)(() => {
@@ -88827,6 +89891,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const tourNonceRef = (0, import_react120.useRef)(1);
   const tourRef = (0, import_react120.useRef)(tour);
   tourRef.current = tour;
+  const tourNavTargetsRef = (0, import_react120.useRef)(/* @__PURE__ */ new Set());
+  const tourOriginRef = (0, import_react120.useRef)({ nonce: 0, shown: null, id: null });
   const transition = (0, import_react120.useMemo)(() => pageTransition(), []);
   const routeRef = (0, import_react120.useRef)({ page, id });
   routeRef.current = { page, id };
@@ -88856,24 +89922,33 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     transition.start(apply2);
     return void 0;
   }, [hostActions, transition, onMove]);
-  const actions = (0, import_react120.useMemo)(
-    () => new Proxy(hostActions, { get: (target, key) => key === "openSettings" ? (...route2) => navigate(route2, false) : target[key] }),
-    [hostActions, navigate]
-  );
-  (0, import_react120.useLayoutEffect)(() => {
-    if (leaving) transition.cancel();
-  }, [leaving, transition]);
   const update = useUpdate?.((value) => value) ?? {};
+  const takeOverRef = (0, import_react120.useRef)(null);
   const startTour = (0, import_react120.useCallback)((mode) => {
     closeActiveQuotaPopover();
     clearSearchHighlight();
+    tourNavTargetsRef.current.clear();
+    if (mode !== "full") takeOverRef.current?.();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
   }, [clearSearchHighlight]);
   const dismissTour = (0, import_react120.useCallback)(() => {
+    tourNavTargetsRef.current.clear();
     if (tourRef.current?.mode === "full") markTourSeen();
     setTour(null);
   }, []);
+  const actions = (0, import_react120.useMemo)(
+    () => new Proxy(hostActions, {
+      get: (target, key) => key === "openSettings" ? (...route2) => {
+        if (tourRef.current) dismissTour();
+        return navigate(route2, false);
+      } : target[key]
+    }),
+    [hostActions, navigate, dismissTour]
+  );
+  (0, import_react120.useLayoutEffect)(() => {
+    if (leaving) transition.cancel();
+  }, [leaving, transition]);
   const close = (0, import_react120.useCallback)(() => {
     connectorStateRef.current.nav = null;
     connectorStateRef.current.connect = null;
@@ -88895,6 +89970,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (tourRef.current) dismissTour();
   }, [covered, clearSearchHighlight, dismissTour]);
   const go = (0, import_react120.useCallback)((nextPage, nextId) => navigate(nextId === void 0 ? [nextPage] : [nextPage, nextId], true), [navigate]);
+  const goForTour = (0, import_react120.useCallback)((nextPage, nextId) => {
+    tourNavTargetsRef.current.add(nextPage);
+    return go(nextPage, nextId);
+  }, [go]);
   const [narrowNav, setNarrowNav] = (0, import_react120.useState)(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px)").matches : false);
   (0, import_react120.useEffect)(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return void 0;
@@ -88977,6 +90056,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const tabbed = Boolean(domainPages && activeGroup.tabbed);
   const parts = domainPages && !tabbed ? domainPages : null;
   const partKeys = domainPages ? domainPages.map(([key]) => key) : [];
+  const mountedPagesKey = parts ? partKeys.join(",") : shown;
+  const mountedPages = (0, import_react120.useMemo)(() => parts ? partKeys : [shown], [mountedPagesKey]);
   const [spied, setSpied] = (0, import_react120.useState)(null);
   const activePart = parts ? partKeys.includes(spied) ? spied : shown : tabbed ? shown : null;
   const anchors = useGlide(activePart ?? "", { axis: "x", selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey });
@@ -89019,10 +90100,38 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (shown !== "appearance" && moreColorsToken !== 0) setMoreColorsToken(0);
   }, [shown]);
   (0, import_react120.useEffect)(() => {
-    if (!tour || tour.mode === "full") return;
-    const owner = groups.find((group) => group.pages.some(([key]) => key === tour.mode));
-    if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null);
-  }, [tour, shown, section, depth]);
+    if (!tour) {
+      tourOriginRef.current = { nonce: 0, shown: null, id: null };
+      tourNavTargetsRef.current.clear();
+      return;
+    }
+    const routeId = id ?? null;
+    if (tour.mode === "full") {
+      if (tourNavTargetsRef.current.has(shown) && !section && depth === 0) {
+        tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId };
+        return;
+      }
+      if (!section && depth === 0) {
+        if (tourOriginRef.current.nonce !== tour.nonce) {
+          tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId };
+        } else if (tourOriginRef.current.shown !== shown || tourOriginRef.current.id !== routeId) {
+          dismissTour();
+        }
+      } else if (tourOriginRef.current.nonce === tour.nonce) {
+        dismissTour();
+      }
+      return;
+    }
+    if (section || depth > 0 || !mountedPages.includes(tour.mode)) {
+      dismissTour();
+      return;
+    }
+    if (tourOriginRef.current.nonce !== tour.nonce) {
+      tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId };
+    } else if (tourOriginRef.current.shown !== shown || tourOriginRef.current.id !== routeId) {
+      dismissTour();
+    }
+  }, [tour, section, depth, mountedPages, shown, id, dismissTour]);
   const userScrolled = (0, import_react120.useRef)(false);
   const pendingAdvancedScroll = (0, import_react120.useRef)(false);
   const pendingSettingRef = (0, import_react120.useRef)(null);
@@ -89263,6 +90372,14 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     };
   }, [shown, pageKey, jump, settingFocusToken]);
   (0, import_react120.useEffect)(() => {
+    if (tourRef.current && tourNavTargetsRef.current.has(shown) && !section && depth === 0) {
+      tourNavTargetsRef.current.delete(shown);
+      userScrolled.current = true;
+      anchored.current = null;
+      heading.current = null;
+      setSpied(shown);
+      return void 0;
+    }
     userScrolled.current = false;
     if (!parts) return void 0;
     if (anchored.current === shown) {
@@ -89337,6 +90454,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!connectorRoute) connectorStateRef.current.scrollTop = null;
     heading.current = null;
   };
+  takeOverRef.current = takeOver;
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
@@ -89395,6 +90513,9 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [usageOpened, setUsageOpened] = (0, import_react120.useState)(shown === "usage");
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const mainRef = (0, import_react120.useRef)(null);
+  const usageRef = (0, import_react120.useRef)(null);
+  useInert(mainRef, covered);
+  useInert(usageRef, usageOpened && shown !== "usage");
   const errorLine = error ? (0, import_react120.createElement)(
     "div",
     { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
@@ -89435,7 +90556,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     fallback: (0, import_react120.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })
   });
   const guideKey = activePart ?? shown;
-  const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey);
+  const showSectionGuide = !section && depth === 0 && !usageFocus && !localSubviews.has(guideKey) && hasSectionTour(guideKey);
   const homeGroups = railGroups.slice(1).map((items) => ({
     key: items[0].key,
     items: items.map(({ key, group, row }) => row ? { key, label: row.label, icon: (0, import_react120.createElement)("span", { className: "bt-settings-icon" }, dshIcon(row, 16, false)), page: "dsh", id: row.id } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
@@ -89452,6 +90573,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     pluginsView,
     connectorStateRef,
     startTour: () => startTour("full"),
+    dismissTour,
+    onLocalSubviewChange: setLocalSubview,
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,
     resetShortcuts: shortcutsResetToken,
@@ -89564,7 +90687,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     ),
     (0, import_react120.createElement)(
       "div",
-      { ref: mainRef, className: "bt-settings-main", inert: covered },
+      { ref: mainRef, className: "bt-settings-main" },
       (0, import_react120.createElement)(
         "div",
         { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
@@ -89576,11 +90699,11 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           typeof dsh?.renderSlot === "function" && shown === "general" ? (0, import_react120.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
           showSectionGuide ? (0, import_react120.createElement)("button", {
             type: "button",
-            className: "bt-icon-btn bt-tour-trigger",
+            className: "bt-soft bt-soft-sm bt-with-icon bt-tour-trigger",
             "aria-label": t("Guide"),
             title: t("Guide"),
             onClick: () => startTour(guideKey)
-          }, (0, import_react120.createElement)(CompassIcon)) : null
+          }, (0, import_react120.createElement)(CompassIcon), (0, import_react120.createElement)("span", { className: "bt-tour-trigger-label" }, t("Guide"))) : null
         )
       ),
       domainPages ? (0, import_react120.createElement)(
@@ -89613,23 +90736,27 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       body(),
       usageOpened ? (0, import_react120.createElement)(
         "div",
-        { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true, inert: shown !== "usage" },
+        { key: "usage", ref: usageRef, className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true },
         shown === "usage" ? errorLine : null,
         (0, import_react120.createElement)(PageBoundary, { reset: shown }, (0, import_react120.createElement)(UsagePage, { roster, actions, focusId: usageFocus, active: shown === "usage" }))
       ) : null
     ),
     searchSpot && !tour && !leaving ? (0, import_react120.createElement)("div", {
       className: "bt-tour-spot bt-search-spot",
+      "data-shape": searchSpot.shape || void 0,
       "data-leaving": searchSpot.leaving ? "" : void 0,
       "aria-hidden": true,
       style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height }
     }) : null,
     leaving ? null : (0, import_react120.createElement)(SettingsTour, {
       tour,
-      currentPage: activePart ?? shown,
+      currentPage: shown,
+      mountedPages,
       dialogRef,
       hasProviders,
-      onNavigate: go,
+      hasVoice,
+      onNavigate: goForTour,
+      onScrollTarget: takeOver,
       onDismiss: dismissTour
     })
   );
@@ -92123,7 +93250,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
-.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
+.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width var(--bt-spring-slide)}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}
 .bt-intent-lead>.bt-round{width:30px;height:30px;margin:0 -7px}
@@ -92135,7 +93262,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
-.bt-intent .bt-intent-go:active{scale:.92}
+.bt-intent .bt-intent-go:active{scale:var(--bt-press-icon)}
 @keyframes bt-intent-pop{from{scale:.4}}
 .bt-intent-body{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;padding:0 8px 8px}
 .bt-intent-item{animation:bt-intent-row ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .22s ease-out backwards;animation-delay:calc(70ms + min(var(--i,0),8)*34ms)}
@@ -98157,7 +99284,7 @@ var MEMBER_CSS = `
 /* The button hangs over the title's line, so the list below does not move when it appears. */
 .bt-members-head>.bt-soft-sm{margin:-6px 0}
 .bt-members-head>.bt-soft-sm:disabled{opacity:.5;cursor:default}
-.bt-member{display:flex;flex-direction:column;border-radius:12px;animation:bt-rise .18s ease-out backwards}
+.bt-member{display:flex;flex-direction:column;border-radius:12px;animation:bt-rise ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-member-row{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 8px;border-radius:12px;transition:background-color .12s ease}
 .bt-member-row:hover{background:var(--bt-hover)}
 .bt-member-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 0;border:0;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
@@ -98174,7 +99301,7 @@ var MEMBER_CSS = `
 .bt-member-stop{flex:none;height:28px;padding:0 11px;border:0;border-radius:999px;background:var(--bt-main);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;white-space:nowrap;cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
 .bt-member-stop:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-main));color:var(--bt-ink)}
 .bt-member-stop:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-member-stop:active:not(:disabled){scale:.94}
+.bt-member-stop:active:not(:disabled){scale:var(--bt-press)}
 .bt-member-stop:disabled{opacity:.5;cursor:default}
 .bt-member-cards{display:flex;flex-direction:column;gap:6px;padding:2px 8px 8px 50px}
 .bt-mw-head{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px}
@@ -103478,7 +104605,7 @@ var WORKER_CSS = `
 .bt-wk-fold{display:inline-flex;align-items:center;gap:2px;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer}
 .bt-wk-fold:hover{color:var(--bt-ink)}
 .bt-wk-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
-.bt-wk-fold-chev{display:inline-flex;transition:rotate .16s ease}
+.bt-wk-fold-chev{display:inline-flex;transition:${spring(SPRING_SLIDE, "rotate")}}
 .bt-wk-fold[aria-expanded=true] .bt-wk-fold-chev{rotate:90deg}
 .bt-wk-steps{list-style:none;display:flex;flex-direction:column;gap:6px;margin:0;padding:0}
 .bt-wk-steps li{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
@@ -105854,7 +106981,7 @@ var SIDE_CSS = `
 .bt-side-input:focus{border-color:var(--bt-accent)}
 .bt-side-input:disabled{opacity:.6}
 .bt-pmenu{position:relative;display:inline-flex;flex:none}
-.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop .18s cubic-bezier(.16,1,.3,1),bt-fade .14s ease-out}
+.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop var(--bt-spring-tap),bt-fade .14s ease-out}
 .bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 .bt-pmenu-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:17px;text-align:left;cursor:pointer}
 .bt-pmenu-item:hover{background:var(--bt-hover)}
@@ -113413,7 +114540,7 @@ attachSideAppView("reader", {
   label: ({ tab }) => t("Reader: {path}", { path: tab.displayPath }),
   render: ({ tab, mode, onMode, visible, actions, openFile }) => (0, import_react164.createElement)(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile })
 });
-var PANEL_LINGER_MS = 300;
+var PANEL_LINGER_MS = SPRING_SLIDE.duration;
 var WIDTH_KEY = STORAGE.browserWidth;
 var DETAILS_WIDTH = 320;
 var READ_FLASH_MS = 2400;
@@ -114698,13 +115825,21 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   }, [room2]);
   (0, import_react164.useEffect)(() => {
     if (!settling) return void 0;
-    const timer3 = setTimeout(() => setSettling(false), SPRING_SHAPE.duration + 40);
+    const timer3 = setTimeout(() => setSettling(false), SPRING_SLIDE.duration + 40);
     return () => clearTimeout(timer3);
   }, [settling, view]);
   (0, import_react164.useEffect)(() => {
-    const timer3 = setTimeout(() => setLanded(true), 360);
+    if (leaving) {
+      setLanded(false);
+      return void 0;
+    }
+    if (reducedMotion()) {
+      setLanded(true);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setLanded(true), SPRING_SLIDE.duration + 30);
     return () => clearTimeout(timer3);
-  }, []);
+  }, [leaving]);
   (0, import_react164.useEffect)(() => {
     if (canBrowse && browserOwner) actions.browserEnsure(browserOwner);
   }, [browserOwner, canBrowse]);
@@ -114919,8 +116054,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       "data-dragging": dragging || void 0,
       "data-overlay": overlay || void 0,
       style: { "--bt-panel-w": `${panelWidth}px` },
-      onAnimationEnd: (event) => {
-        if (event.target === event.currentTarget) setLanded(true);
+      onTransitionEnd: (event) => {
+        if (!leaving && event.target === event.currentTarget && event.propertyName === "transform") setLanded(true);
       }
     },
     leaving || overlay ? null : (0, import_react164.createElement)("div", { className: "bt-panel-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize panel"), onPointerDown: startResize }),
@@ -115039,9 +116174,9 @@ var BROWSER_CSS = `
 .bt-ptab-x::after{content:"";position:absolute;inset:-3px}
 .bt-ptab-wrap:hover .bt-ptab-x,.bt-ptab-wrap:focus-within .bt-ptab-x,.bt-ptab-wrap[data-selected] .bt-ptab-x{opacity:1;pointer-events:auto}
 .bt-ptab-x:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,transform .1s ease}
+.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ptab-new:active{transform:scale(.94)}
+.bt-ptab-new:active{scale:var(--bt-press-icon)}
 .bt-ptab-new svg{width:15px;height:15px}
 .bt-ptab-ind{position:absolute;top:50%;height:var(--bt-ptab-h,32px);transform:translateY(-50%);border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
 .bt-ptab-close{flex:none;margin-left:auto}
@@ -115145,7 +116280,7 @@ var BROWSER_CSS = `
 .bt-browser-retry{margin-top:6px;height:32px;padding:0 14px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer}
 .bt-browser-retry:hover{background:var(--bt-hover)}
 .bt-bcards{display:flex;flex-direction:column;gap:12px}
-.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in .24s cubic-bezier(.16,1,.3,1) both;transition:border-color .12s ease,box-shadow .12s ease}
+.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} both;transition:border-color .12s ease,box-shadow .12s ease}
 @keyframes bt-bcard-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px));transform:translateY(4px)}}
 .bt-bcard[data-active]{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-bcard-shot{position:relative;display:block;width:100%;aspect-ratio:16/10;border:0;border-radius:12px 12px 0 0;background:var(--bt-hover);padding:0;cursor:pointer}
