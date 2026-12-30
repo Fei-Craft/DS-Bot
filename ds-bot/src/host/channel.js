@@ -2901,6 +2901,41 @@ export function install(rt) {
     const claim = pendingImCardClaims.get(rpcId)
     return claim !== undefined && claim.kind === kind && claim.cardId === cardId
   }
+  const hasPersistedDeliveryInEvents = (events, matchesUserMessage, matchesInboxMessage) => {
+    if (!Array.isArray(events)) return false
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    let inboxCorrupt = false
+    for (const ev of events) {
+      if (ev?.type === 'user/message' && matchesUserMessage(ev)) return true
+      if (ev?.type !== 'agent/inbox/spliced' || inboxCorrupt) continue
+      if (ev.data === null || typeof ev.data !== 'object') {
+        inboxCorrupt = true
+        continue
+      }
+      if (ev.data.target === 'note') continue
+      const inbox = pending[ev.data.target]
+      if (inbox === undefined) {
+        inboxCorrupt = true
+        continue
+      }
+      const start = ev.data.start
+      const removedCount = ev.data.removedCount ?? 0
+      if (ev.data.inserted !== undefined && !Array.isArray(ev.data.inserted)) {
+        inboxCorrupt = true
+        continue
+      }
+      const inserted = ev.data.inserted ?? []
+      if (!Number.isSafeInteger(start) || start < 0 || start > inbox.length
+        || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > inbox.length) {
+        inboxCorrupt = true
+        continue
+      }
+      inbox.splice(start, removedCount, ...inserted)
+    }
+    if (inboxCorrupt) return false
+    return pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)
+  }
+
   const confirmImCardClaim = async (rpcId, { session, sessionId, throwOnSaveError = false, alreadyDurable = false, yieldBeforeFlush = false } = {}) => {
     if (typeof rpcId !== 'string' || rpcId === '') return undefined
     const claim = pendingImCardClaims.get(rpcId)
@@ -2985,9 +3020,11 @@ export function install(rt) {
             if (disposed) return { result: false }
             const persistedMatch = read?.status === 'ok'
               && read.persisted === true
-              && Array.isArray(read.events)
-              && read.events.some(ev => ev?.type === 'user/message'
-                && [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId))
+              && hasPersistedDeliveryInEvents(
+                read.events,
+                ev => [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId),
+                msg => msg?.id === rpcId || msg?.source?.rpcId === rpcId,
+              )
             if (persistedMatch) {
               return finalizeConfirmed()
             }

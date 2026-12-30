@@ -1225,6 +1225,15 @@ test('answerView rejects coordDirectContinuation flush === false across retries 
   assert.equal(rt.state.views['writer-now']?.id, directPending.id, 'Web/API direct continuation view must restore on flush === false')
   assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
   assert.equal(sent.length, 1)
+  const expectedViewKey = `coord-direct:${work.workId}:view:${directPending.id}`
+  assert.equal(sent[0].options?.idempotencyKey, expectedViewKey,
+    'answerView direct continuation must pass deterministic coord-direct idempotencyKey to agent.followup')
+  assert.equal(sent[0].message?.source?.idempotencyKey, expectedViewKey)
+  assert.deepEqual(
+    (rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []).map(item => item.idempotencyKey),
+    [expectedViewKey],
+    'answerView direct continuation must persist deterministic coord-direct key in pendingDirectContinuations',
+  )
 
   // Retry while flush is still false must keep rejecting without duplicating followup.
   await assert.rejects(
@@ -1321,4 +1330,47 @@ test('R6 P2-1: answerView retains flushed imClaim when rt.save() transiently thr
   assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer-now', throwOnSaveError: true, alreadyDurable: true }), true)
   assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', pending.id), false)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
+})
+
+test('R10 P1: answerView + sendDirectContinuation preserves deterministic coord-direct key across pending retry', async (t) => {
+  const { show, team, sent, stop } = await start()
+  t.after(stop)
+
+  await show('writer-now', { title: 'Pending view retry', view: CHOICES }, 'call-r10-v-det')
+  const pending = (await team()).views['writer-now']
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer-now', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `view:${pending.id}`, required: true })
+  rt.coordDb.pauseWork(work.workId, { reason: 'pause-before-view-enqueue' })
+
+  const expectedKey = `coord-direct:${work.workId}:view:${pending.id}`
+  assert.equal(await rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }), true)
+  const pending1 = rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []
+  assert.equal(pending1.length, 1)
+  assert.equal(pending1[0].state, 'pending')
+  assert.equal(pending1[0].idempotencyKey, expectedKey)
+  assert.equal(sent.length, 0)
+
+  rt.coordDb.resumeWork(work.workId, { resumeChain: false })
+  const res = await rt.sendDirectContinuation({
+    sessionId: 'writer-now',
+    workId: work.workId,
+    coordWaitTarget: `view:${pending.id}`,
+    content: text('A'),
+    source: {
+      kind: 'ds-bot:reply',
+      coordDirectContinuation: true,
+      coordWorkId: work.workId,
+      coordWaitTarget: `view:${pending.id}`,
+      idempotencyKey: expectedKey,
+    },
+  })
+  assert.equal(res.sent, true)
+  const pending2 = rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []
+  assert.equal(pending2.length, 1, 'view pending retry via source.idempotencyKey must not duplicate pendingDirectContinuations')
+  assert.equal(pending2[0].idempotencyKey, expectedKey)
+  assert.equal(pending2[0].state, 'enqueued')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].options?.idempotencyKey, expectedKey)
+  assert.equal(sent[0].message?.source?.idempotencyKey, expectedKey)
 })

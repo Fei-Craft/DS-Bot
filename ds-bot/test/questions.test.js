@@ -1382,3 +1382,208 @@ test('R7 P1: pumpDirectContinuation post-followup throw, enqueued activation fai
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief?.id, asked2.id)
   assert.equal(rt.coordDb.listWaits({ workId: w2.workId, status: 'open' }).length, 1)
 })
+
+test('R10 P1: sendDirectContinuation preserves deterministic idempotencyKey from top-level or source across pending retries', async (t) => {
+  const { emit, ask, followups, followupOptions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R10 deterministic key'), source: { kind: 'user' } })
+  await ask('writer', 'call-r10-det')
+  const asked = rt.state.questions.writer
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  const expectedKey = `coord-direct:${work.workId}:question:${asked.id}`
+  // First attempt fails before enqueue (ensureCapabilities throws) -> item stays in state: 'pending'.
+  const origEnsure = rt.ensureCapabilities
+  let failEnsureOnce = true
+  rt.ensureCapabilities = async (...args) => {
+    if (failEnsureOnce) {
+      failEnsureOnce = false
+      throw new Error('transient cap fail before enqueue')
+    }
+    return origEnsure.apply(rt, args)
+  }
+  t.after(() => { rt.ensureCapabilities = origEnsure })
+
+  const contBefore = await rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }).then(() => 'ok', err => err)
+  assert.equal(contBefore, 'ok', 'pre-enqueue held continuation stays queued cleanly')
+  const pending1 = rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []
+  assert.equal(pending1.length, 1)
+  assert.equal(pending1[0].state, 'pending')
+  assert.equal(pending1[0].idempotencyKey, expectedKey, 'pendingDirectContinuations must use deterministic coord-direct key')
+
+  // Direct retry without top-level `idempotencyKey` (only `source.idempotencyKey`) must reuse the EXACT same key
+  // instead of generating a random UUID or duplicating `pendingDirectContinuations`.
+  const directRes = await rt.sendDirectContinuation({
+    sessionId: 'writer',
+    workId: work.workId,
+    coordWaitTarget: `question:${asked.id}`,
+    content: text('Lookout'),
+    source: {
+      kind: 'ds-bot:reply',
+      coordDirectContinuation: true,
+      coordWorkId: work.workId,
+      coordWaitTarget: `question:${asked.id}`,
+      idempotencyKey: expectedKey,
+    },
+  })
+  assert.equal(directRes.sent, true)
+  const pending2 = rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []
+  assert.equal(pending2.length, 1, 'retrying via source.idempotencyKey must deduplicate pendingDirectContinuations')
+  assert.equal(pending2[0].idempotencyKey, expectedKey)
+  assert.equal(pending2[0].state, 'enqueued')
+  assert.equal(followups.length, 1)
+  assert.equal(followupOptions[0]?.idempotencyKey, expectedKey, 'agent.followup must receive deterministic idempotencyKey')
+  assert.equal(followups[0]?.source?.idempotencyKey, expectedKey, 'source.idempotencyKey must remain deterministic')
+})
+
+test('R10 P2: persisted agent/inbox/spliced confirms durability when still pending (fail-closed if spliced out), and durable: false schedules retry', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R10 persisted spliced + retry'), source: { kind: 'user' } })
+
+  // 1) confirmAlreadyEnqueuedFlush: persisted agent/inbox/spliced fallback (pending vs spliced-out) + background retry scheduling.
+  await ask('writer', 'call-r10-spliced')
+  const asked = rt.state.questions.writer
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${asked.id}`, required: true })
+
+  const liveSession = { id: 'writer' }
+  const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
+  const origCtxGet = rt.ctx.get
+  const origReadEvidence = rt.readSessionEvidence
+  const origFlush = rt.ctx.sessions.flush
+  const origRetryInitialMs = rt.schedulerRetryInitialMs
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+    rt.ctx.sessions.flush = origFlush
+    rt.schedulerRetryInitialMs = origRetryInitialMs
+  })
+
+  // 1a) schedulePendingContinuationRetry: initial flush === false schedules automatic retry that re-flushes once healthy.
+  rt.schedulerRetryInitialMs = 20
+  let flushAttempts = 0
+  let allowFlush = false
+  rt.ctx.sessions.flush = async () => {
+    flushAttempts += 1
+    return allowFlush
+  }
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  const initialFlushAttempts = flushAttempts
+  allowFlush = true
+  const deadline = Date.now() + 1_000
+  while (flushAttempts <= initialFlushAttempts && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(flushAttempts > initialFlushAttempts,
+    'durable: false in pumpDirectContinuation must schedulePendingContinuationRetry without external events')
+
+  // 1b) confirmAlreadyEnqueuedFlush persisted agent/inbox/spliced check when live session is unloaded:
+  const entry = (rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? [])[0]
+  assert.ok(entry?.state === 'enqueued')
+  agents.delete('writer')
+  // Spliced in THEN spliced out without user/message -> must FAIL CLOSED.
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'agent/inbox/spliced',
+        data: {
+          target: 'next-turn',
+          start: 0,
+          removedCount: 0,
+          inserted: [{ id: entry.idempotencyKey, source: { idempotencyKey: entry.idempotencyKey, coordContinuationToken: entry.continuationToken } }],
+        },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+      },
+    ],
+  })
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+    'spliced-out inbox entry with no user/message must fail closed',
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id)
+
+  // Still pending in persisted next-turn inbox -> must confirm durability and settle card + wait.
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'agent/inbox/spliced',
+        data: {
+          target: 'next-turn',
+          start: 0,
+          removedCount: 0,
+          inserted: [{ id: entry.idempotencyKey, source: { idempotencyKey: entry.idempotencyKey, coordContinuationToken: entry.continuationToken } }],
+        },
+      },
+    ],
+  })
+  assert.equal(await rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }), true)
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
+
+  // 2) confirmImCardClaim persisted agent/inbox/spliced fallback (pending vs spliced-out).
+  rt.ctx.sessions.flush = origFlush
+  emit('chief', 'turn/start', { turn: 1 })
+  emit('chief', 'user/message', { content: text('R10 IM spliced'), source: { kind: 'user' } })
+  await ask('chief', 'call-r10-im-spliced')
+  const askedIm = rt.state.questions.chief
+  const imReqId = `im:telegram:c1:action:bot1:act-r10-spliced-${askedIm.id}`
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('chief', askedIm.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', askedIm.id), true)
+
+  // Spliced in then spliced out without user/message -> fail closed (returns false).
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: imReqId, source: { rpcId: imReqId } }] },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+      },
+    ],
+  })
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'chief' }), false,
+    'confirmImCardClaim must fail closed when inbox entry was spliced out without user/message')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', askedIm.id), true)
+
+  // Still pending in persisted next-turn inbox -> confirms durability, persists state.json, clears claim.
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: imReqId, source: { rpcId: imReqId } }] },
+      },
+    ],
+  })
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'chief' }), true,
+    'confirmImCardClaim must confirm durability when rpcId is still pending in persisted agent/inbox/spliced')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', askedIm.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief, undefined)
+})

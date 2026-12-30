@@ -6366,6 +6366,41 @@ export function install(rt) {
     if (next <= 0) pendingContinuationRebinds.delete(id)
     else pendingContinuationRebinds.set(id, next)
   }
+  const hasPersistedDeliveryInEvents = (events, matchesUserMessage, matchesInboxMessage) => {
+    if (!Array.isArray(events)) return false
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    let inboxCorrupt = false
+    for (const ev of events) {
+      if (ev?.type === 'user/message' && matchesUserMessage(ev)) return true
+      if (ev?.type !== 'agent/inbox/spliced' || inboxCorrupt) continue
+      if (ev.data === null || typeof ev.data !== 'object') {
+        inboxCorrupt = true
+        continue
+      }
+      if (ev.data.target === 'note') continue
+      const inbox = pending[ev.data.target]
+      if (inbox === undefined) {
+        inboxCorrupt = true
+        continue
+      }
+      const start = ev.data.start
+      const removedCount = ev.data.removedCount ?? 0
+      if (ev.data.inserted !== undefined && !Array.isArray(ev.data.inserted)) {
+        inboxCorrupt = true
+        continue
+      }
+      const inserted = ev.data.inserted ?? []
+      if (!Number.isSafeInteger(start) || start < 0 || start > inbox.length
+        || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > inbox.length) {
+        inboxCorrupt = true
+        continue
+      }
+      inbox.splice(start, removedCount, ...inserted)
+    }
+    if (inboxCorrupt) return false
+    return pending['next-turn'].some(matchesInboxMessage) || pending['next-step'].some(matchesInboxMessage)
+  }
+
   async function pumpDirectContinuation(workId, wantedKey) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const dispatchLease = rt.teamWriteLease?.()
@@ -6421,6 +6456,7 @@ export function install(rt) {
               flushTimeoutMs(),
             )
             if (flushed !== false) {
+              pendingContinuationRetryDelayMs = 0
               return { sent: true, held: false, alreadyEnqueued: true }
             }
             flushError = Object.assign(
@@ -6434,18 +6470,23 @@ export function install(rt) {
         if (typeof rt.readSessionEvidence === 'function' && typeof sid === 'string' && sid !== '') {
           try {
             const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(flushTimeoutMs()), { preferPersisted: true })
+            const matchesPersistedSource = (src, id) => (
+              (src?.idempotencyKey === item.idempotencyKey
+                && src?.coordContinuationToken === item.continuationToken)
+              || src?.coordDeliveryKey === item.idempotencyKey
+              || id === item.idempotencyKey
+              || (typeof item.source?.rpcId === 'string' && item.source.rpcId !== ''
+                && src?.rpcId === item.source.rpcId)
+            )
             const persistedMatch = read?.status === 'ok'
               && read.persisted === true
-              && Array.isArray(read.events)
-              && read.events.some(ev => ev?.type === 'user/message' && (
-                (ev.data?.source?.idempotencyKey === item.idempotencyKey
-                  && ev.data?.source?.coordContinuationToken === item.continuationToken)
-                || ev.data?.source?.coordDeliveryKey === item.idempotencyKey
-                || ev.data?.id === item.idempotencyKey
-                || (typeof item.source?.rpcId === 'string' && item.source.rpcId !== ''
-                  && ev.data?.source?.rpcId === item.source.rpcId)
-              ))
+              && hasPersistedDeliveryInEvents(
+                read.events,
+                ev => matchesPersistedSource(ev.data?.source, ev.data?.id ?? ev.data?.message?.id),
+                msg => matchesPersistedSource(msg?.source, msg?.id),
+              )
             if (persistedMatch) {
+              pendingContinuationRetryDelayMs = 0
               return { sent: true, held: false, alreadyEnqueued: true }
             }
           } catch {
@@ -6456,6 +6497,7 @@ export function install(rt) {
           new Error(`Session flush for ${sid ?? workId} could not be confirmed`),
           { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
         )
+        if (!disposed) schedulePendingContinuationRetry()
         return { sent: false, held: true, durable: false, error }
       }
       const initialClaim = activeClaimForItem(item)
@@ -6902,6 +6944,7 @@ export function install(rt) {
               } catch (markError) {
                 if (!isWriteLeaseLossError(markError)) throw markError
               }
+              if (!disposed) schedulePendingContinuationRetry()
               return { sent: false, held: true, durable: false, error }
             }
             const inboxSweep = await sweepIdleParkedInboxBeforeUncertainPause(
@@ -6977,6 +7020,7 @@ export function install(rt) {
           } catch (markError) {
             if (!isWriteLeaseLossError(markError)) throw markError
           }
+          if (!disposed) schedulePendingContinuationRetry()
           return { sent: false, held: true, durable: false, error }
         }
         return { sent: false, held: true, error, ...undurableIfEnqueued() }
@@ -7074,7 +7118,11 @@ export function install(rt) {
   async function sendDirectContinuation({ sessionId, workId, coordWaitTarget, content, source, idempotencyKey }) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || typeof workId !== 'string' || workId === '') return { sent: false, held: false, unavailable: true }
-    const key = typeof idempotencyKey === 'string' && idempotencyKey !== '' ? idempotencyKey : `coord-direct:${workId}:${randomUUID()}`
+    const key = typeof idempotencyKey === 'string' && idempotencyKey !== ''
+      ? idempotencyKey
+      : (typeof source?.idempotencyKey === 'string' && source.idempotencyKey !== ''
+        ? source.idempotencyKey
+        : `coord-direct:${workId}:${randomUUID()}`)
     const existingWork = coordDb.getWork(workId)
     if (existingWork !== undefined && !continuationTerminal(existingWork)) {
       const alreadyEnqueued = pendingContinuationsOf(existingWork).find(entry =>
@@ -7093,7 +7141,7 @@ export function install(rt) {
       workId,
       ...(typeof coordWaitTarget === 'string' && coordWaitTarget !== '' ? { coordWaitTarget } : {}),
       content,
-      source: { ...(source ?? {}), coordContinuationToken: continuationToken },
+      source: { ...source, idempotencyKey: key, coordContinuationToken: continuationToken },
       createdAt: Date.now(),
     }
     const durable = putPendingContinuation(coordDb, item)
