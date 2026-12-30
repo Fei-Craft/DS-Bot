@@ -110,6 +110,9 @@ export function ComposerQuotes({ items, onUpdateNote, onRemove }) {
 }
 
 export function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste }) {
+  const hasImage = items?.some(item => item.isImage) === true
+  // The sent message draws the image with this chunk, so it is ready by the time of sending.
+  useEffect(() => { if (hasImage) void import('./delivered-image.js').catch(() => {}) }, [hasImage])
   if (!items || items.length === 0) return null
   return h('div', { className: 'dsb-attach-rail' }, items.map((item) => {
     if (item.pastedText) {
