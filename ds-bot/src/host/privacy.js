@@ -1233,7 +1233,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth, options = {}
   const nameMatch = /^([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(inner)
   if (nameMatch === null) return undefined
   const [, name, rest] = nameMatch
-  const vals = resolveShellVarValues(name, vars, pwd, localVars)
+  const vals = resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive: options.powerShell === true })
   if (rest === '') return vals
 
   const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1, undefined, options)
@@ -1451,7 +1451,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const bareVar = BARE_VAR_STICKY_RE.exec(text)
       if (bareVar !== null) {
         const end = i + 1 + bareVar[0].length
-        const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
+        const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars, { caseInsensitive: options.powerShell === true })
         if (vals !== undefined) {
           flushLit(i)
           appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
@@ -1957,14 +1957,14 @@ const needsTerminalBackslashOverlay = (termPosix, text) => termPosix && (process
 function getDialectInlineScripts(cache, toolName, rawText, isTerminalSend) {
   const { isPs, termPosix, usePosix } = shellDialectFlags(toolName, isTerminalSend)
   return needsTerminalBackslashOverlay(termPosix, rawText)
-    ? [...cache.getInlineScripts(rawText, { braceExpansion: true, posixEscape: true, powerShell: isPs }), ...cache.getInlineScripts(rawText, { braceExpansion: false, posixEscape: false, powerShell: isPs })]
+    ? [...cache.getInlineScripts(rawText, { braceExpansion: true, posixEscape: true, powerShell: isPs }), ...cache.getInlineScripts(rawText, { braceExpansion: false, posixEscape: false, powerShell: true })]
     : cache.getInlineScripts(rawText, { braceExpansion: usePosix, posixEscape: usePosix, powerShell: isPs })
 }
 
 function getDialectShellSegments(cache, toolName, rawText, isTerminalSend) {
   const { isPs, termPosix, usePosix } = shellDialectFlags(toolName, isTerminalSend)
   return needsTerminalBackslashOverlay(termPosix, rawText)
-    ? [...cache.getShellSegments(rawText, { braceExpansion: true, posixEscape: true, powerShell: isPs }), ...cache.getShellSegments(rawText, { braceExpansion: false, posixEscape: false, powerShell: isPs })]
+    ? [...cache.getShellSegments(rawText, { braceExpansion: true, posixEscape: true, powerShell: isPs }), ...cache.getShellSegments(rawText, { braceExpansion: false, posixEscape: false, powerShell: true })]
     : cache.getShellSegments(rawText, { braceExpansion: usePosix, posixEscape: usePosix, powerShell: isPs })
 }
 
@@ -1977,7 +1977,7 @@ async function checkShellPathCandidates(cmd, shellDirs, cache, termCtx, { onGlob
     initialBases: initialBases.length > 0 ? initialBases : undefined,
     initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
     initialLocalVars,
-    powerShell: isPs,
+    powerShell: plainText === null && isPs,
     braceExpansion: usePosix,
     posixEscape: usePosix,
   }
@@ -3325,6 +3325,8 @@ function psNewFrame(kind) {
     expectOperand: true,
     atArgTokenStart: true,
     atStmtStart: kind !== 'hash',
+    afterAssignRhs: false,
+    afterCallOp: false,
     cmdToken: false,
     argBareWord: false,
   }
@@ -3335,6 +3337,8 @@ function psResetStmtFrame(f) {
   f.expectOperand = true
   f.atArgTokenStart = true
   f.atStmtStart = true
+  f.afterAssignRhs = false
+  f.afterCallOp = false
   f.cmdToken = false
   f.argBareWord = false
 }
@@ -3423,6 +3427,7 @@ function computePowerShellBlockComments(text) {
     // Statement / pipeline separators
     if (ch === ';' || ch === '|' || (ch === '&' && next !== '&')) {
       psResetStmtFrame(top)
+      if (ch === '&') top.afterCallOp = true
       if (top.kind === 'hash') top.atStmtStart = false
       i += 1
       continue
@@ -3477,10 +3482,17 @@ function computePowerShellBlockComments(text) {
         top.atArgTokenStart = false
         top.cmdToken = false
         top.argBareWord = true
+      } else if ((top.atStmtStart && (top.kind !== 'paren' || top.afterCallOp) || top.afterCallOp) && !top.afterAssignRhs) {
+        top.mode = 'cmd'
+        top.atArgTokenStart = false
+        top.cmdToken = true
+        top.argBareWord = false
       } else {
         top.expectOperand = false
       }
       top.atStmtStart = false
+      top.afterAssignRhs = false
+      top.afterCallOp = false
       i = after
       continue
     }
@@ -3491,10 +3503,17 @@ function computePowerShellBlockComments(text) {
         top.atArgTokenStart = false
         top.cmdToken = false
         top.argBareWord = true
+      } else if ((top.atStmtStart && (top.kind !== 'paren' || top.afterCallOp) || top.afterCallOp) && !top.afterAssignRhs) {
+        top.mode = 'cmd'
+        top.atArgTokenStart = false
+        top.cmdToken = true
+        top.argBareWord = false
       } else {
         top.expectOperand = false
       }
       top.atStmtStart = false
+      top.afterAssignRhs = false
+      top.afterCallOp = false
       stack.push(psNewFrame('dq'))
       i += 1
       continue
@@ -3661,7 +3680,12 @@ function computePowerShellBlockComments(text) {
     // Variable reference $name / $env:NAME / ${...} (outside $() handled above)
     if (ch === '$') {
       const afterVar = psSkipVar(text, i)
+      const isAssignLhs = /^\s*(?:\+=|=(?!=))/.test(text.slice(afterVar, afterVar + 8))
+      const headAtStmtStart = top.mode === 'expr' && (top.afterCallOp || (top.atStmtStart && top.kind !== 'paren')) && !top.afterAssignRhs && !isAssignLhs
       top.atStmtStart = false
+      top.afterAssignRhs = false
+      top.afterCallOp = false
+      if (headAtStmtStart) top.mode = 'cmd'
       if (top.mode === 'cmd') {
         top.cmdToken = false
         // After a simple variable argument, glued characters (=, <, etc.) stay in the same argument token.
@@ -3676,11 +3700,32 @@ function computePowerShellBlockComments(text) {
 
     // Operators and assignment in expression mode
     if (top.mode === 'expr') {
+      // Path command heads (/bin/x, ./x, .\x, \path) at statement start enter Command mode;
+      // a lone dot followed by whitespace is PowerShell's dot-source operator and expects a command head next.
+      if ((top.afterCallOp || (top.atStmtStart && (top.kind !== 'paren' || ch === '.'))) && !top.afterAssignRhs && (ch === '/' || ch === '\\' || ch === '.')) {
+        if (ch === '.' && (next === undefined || /\s/.test(next))) {
+          top.expectOperand = true
+          top.atStmtStart = true
+          top.afterCallOp = true
+          i += 1
+          continue
+        }
+        top.mode = 'cmd'
+        top.atStmtStart = false
+        top.afterAssignRhs = false
+        top.afterCallOp = false
+        top.atArgTokenStart = false
+        top.cmdToken = true
+        top.argBareWord = true
+        i += 1
+        continue
+      }
       if (ch === '=' || ch === '+' || ch === '*' || ch === '/' || ch === '%' || ch === '!' || ch === ',') {
         top.expectOperand = true
         // Assignment `=` starts a fresh pipeline on its RHS (bare command head enters Command mode);
         // comparison `==` and binary operators keep expression context so `<#` stays real comment trivia.
         top.atStmtStart = ch === '=' && next !== '=' && text[i - 1] !== '=' && text[i - 1] !== '!' && text[i - 1] !== '<' && text[i - 1] !== '>'
+        top.afterAssignRhs = top.atStmtStart
         i += 1
         continue
       }
@@ -4177,6 +4222,49 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       psIsolateSaved = null
       psSkipHashLineComment = true
     }
+    if (quote === 'ps-here-sq') {
+      if (ch === "'" && text[i + 1] === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === '\r')) {
+        quote = null
+        i += 1
+      } else {
+        startToken(i)
+        markBraceLiteral(ch)
+        buf += ch
+      }
+      continue
+    }
+    if (quote === 'ps-here-dq') {
+      if (ch === '"' && text[i + 1] === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === '\r')) {
+        quote = null
+        i += 1
+        continue
+      }
+      if (ch === '`') {
+        if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue }
+        if (text[i + 1] === '\n') { i += 1; continue }
+        startToken(i)
+        if (i + 1 < text.length) {
+          markBraceLiteral(text[i + 1])
+          buf += text[i + 1]
+          i += 1
+        }
+        continue
+      }
+      if (ch === '$' && text[i + 1] === '(') {
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: 'paren', outerQuote: 'ps-here-dq', parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
+        quote = null
+        flushSegment('$(', i)
+        pushSubshell('subst')
+        i += 1
+        continue
+      }
+      startToken(i)
+      markBraceLiteral(ch)
+      buf += ch
+      continue
+    }
     if (quote === "'") {
       if (ch === "'") {
         quote = null
@@ -4319,6 +4407,19 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       quote = "$'"
       i += 1
       continue
+    }
+    if (powerShell && ch === '@' && (text[i + 1] === "'" || text[i + 1] === '"') && (i === 0 || /[\s;|&(){}=,]/.test(text[i - 1]))) {
+      let j = i + 2
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1
+      if (text[j] === '\n' || text[j] === '\r') {
+        startToken(i)
+        tokenQuoted = true
+        prevUnquotedDollar = false
+        prevUnquotedDotLen = -1
+        quote = text[i + 1] === "'" ? 'ps-here-sq' : 'ps-here-dq'
+        i = text[j] === '\r' && text[j + 1] === '\n' ? j + 1 : j
+        continue
+      }
     }
     if (ch === "'" || ch === '"') {
       startToken(i)
@@ -4499,13 +4600,16 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     startToken(i)
     if (ch === '#') tokenUnquotedHash = true
     if (ch === '{') {
-      if (prevUnquotedDollar || paramDepth > 0) {
+      if (prevUnquotedDollar) {
         braceStack.push({ isParam: true })
         paramDepth += 1
       } else {
+        // Bash brace expansion runs before parameter expansion and skips only the `${` prefix:
+        // an unquoted inner {...,...} / {a..b} group inside ${...} is a real brace-expansion group.
         braceSession ??= { parts: [], fullDiff: [0], substSeq: 0 }
         braceStack.push({
           isParam: false,
+          openParamDepth: paramDepth,
           openPartIdx: braceSession.parts.length,
           openLen: buf.length,
           hasComma: false,
@@ -4521,7 +4625,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         paramDepth = Math.max(0, paramDepth - 1)
       } else {
         const curPartIdx = braceSession === null ? 0 : braceSession.parts.length
-        const isExpanding = paramDepth === 0
+        const isExpanding = paramDepth === (top.openParamDepth ?? 0)
           && braceSession !== null
           && (top.hasComma || (top.dotDotSubstSeq !== -1 && top.dotDotSubstSeq < braceSession.substSeq) || (top.dotDotEndLen !== -1 && buf.length > top.dotDotEndLen))
         if (isExpanding) {
@@ -4588,7 +4692,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
 }
 
 // Exported for lexer ownership unit tests and flow inspection only (not a public plugin API).
-export { parseShellFlow, analyzeShellFlow }
+export { parseShellFlow, analyzeShellFlow, getDialectInlineScripts, getDialectShellSegments, checkShellPathCandidates }
 
 // Splits shell command text into simple-command token arrays. Breaks on unquoted
 // `;`, `\n`, `|`, `&`, `(`, `)`, `` ` ``, and `$(` (even inside double quotes) so
@@ -4661,19 +4765,22 @@ function skipCommandWrappers(tokens) {
   return idx < tokens.length ? idx : -1
 }
 
-function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues, psKind } = {}) {
+function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues, psKind, caseInsensitive = false } = {}) {
   if (!name) return
+  const storeName = caseInsensitive ? name.toLowerCase() : name
   // Central PS taint invariant: every ordinary-variable value rewrite defaults taint to 'unknown'
   // (fail-closed) unless the caller explicitly supplies a proven psKind. Only PS strict `+`/`+=`
   // evaluation reads PS_VAR_KIND_STORE, so POSIX variable behavior is completely unchanged.
   const applyWriteTaint = () => {
     // Conditional writes union old and new values (branch may not execute): never certify positive
     // 'string'/'numeric' taint from RHS; always force 'unknown' so strict `+` fails closed.
-    if (!name.startsWith('env:')) setPsVarKind(map, name, conditional ? 'unknown' : (psKind ?? 'unknown'))
+    if (!storeName.startsWith('env:')) setPsVarKind(map, storeName, conditional ? 'unknown' : (psKind ?? 'unknown'))
   }
-  const existing = getLocalVarEntry(map, name)
+  const existing = caseInsensitive
+    ? (getLocalVarEntry(map, storeName) ?? getLocalVarEntryCI(map, storeName))
+    : getLocalVarEntry(map, name)
   if (existing === undefined && localVarTrackedCount(map) >= 64) {
-    addOverflowedVar(map, name)
+    addOverflowedVar(map, storeName)
     applyWriteTaint()
     return
   }
@@ -4738,7 +4845,7 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   const packed = uniqueStrs.slice(0, MAX_EXPAND_VARIANTS)
   if (hasUnset) packed.push(SHELL_VAR_UNSET)
   if (hasIndeterminate) packed.push(SHELL_VAR_INDETERMINATE)
-  setLocalVarEntry(map, name, packed)
+  setLocalVarEntry(map, storeName, packed)
   applyWriteTaint()
 }
 
@@ -5172,8 +5279,27 @@ function stripPsBlockComments(text, from = 0, to = text.length, comments = compu
 function scanPsAssignmentRhsEnd(text, rhsStart, comments = computePowerShellBlockComments(text)) {
   let parenDepth = 0
   let quote = null
+  let hereQuote = null
   for (let i = rhsStart; i < text.length; i += 1) {
     const ch = text[i]
+    if (hereQuote !== null) {
+      if (ch === hereQuote && text[i + 1] === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === '\r')) {
+        hereQuote = null
+        i += 1
+        continue
+      }
+      if (hereQuote === '"' && ch === '`') { i += 1; continue }
+      continue
+    }
+    if (ch === '@' && (text[i + 1] === "'" || text[i + 1] === '"')) {
+      let j = i + 2
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1
+      if (text[j] === '\n' || text[j] === '\r') {
+        hereQuote = text[i + 1]
+        i = text[j] === '\r' && text[j + 1] === '\n' ? j + 1 : j
+        continue
+      }
+    }
     if (quote === "'") {
       if (ch === "'") {
         if (text[i + 1] === "'") { i += 1; continue }
@@ -5235,8 +5361,27 @@ const PS_DQ_BACKTICK_ESCAPES = new Map([
 function scanPsParenClose(text, openIdx, comments = computePowerShellBlockComments(text)) {
   let depth = 0
   let quote = null
+  let hereQuote = null
   for (let i = openIdx; i < text.length; i += 1) {
     const ch = text[i]
+    if (hereQuote !== null) {
+      if (ch === hereQuote && text[i + 1] === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === '\r')) {
+        hereQuote = null
+        i += 1
+        continue
+      }
+      if (hereQuote === '"' && ch === '`') { i += 1; continue }
+      continue
+    }
+    if (ch === '@' && (text[i + 1] === "'" || text[i + 1] === '"')) {
+      let j = i + 2
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1
+      if (text[j] === '\n' || text[j] === '\r') {
+        hereQuote = text[i + 1]
+        i = text[j] === '\r' && text[j + 1] === '\n' ? j + 1 : j
+        continue
+      }
+    }
     if (quote === "'") {
       if (ch === "'") {
         if (text[i + 1] === "'") { i += 1; continue }
@@ -5582,7 +5727,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       || getPsVarKind(localVars, psRawName.toLowerCase()) !== 'string'
     )
     if (res.ok && res.values.length > 0 && !appendUnsafe) {
-      recordLocalVar(localVars, psRawName, packShellVarValues(res.values, false), {
+      recordLocalVar(localVars, psRawName, packShellVarValues(res.values, false), { caseInsensitive: powerShell,
         append: psRawAppend,
         conditional,
         defaultValues: (conditional || psRawAppend) ? defaultsFor(psRawName) : undefined,
@@ -5596,7 +5741,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     } else {
       // Unmodeled / partially supported RHS: outer LHS is indeterminate, never a fake literal string
       // (inner cmd events still run in the main loop and persist their real scalar bindings).
-      recordLocalVar(localVars, psRawName, [SHELL_VAR_INDETERMINATE], {
+      recordLocalVar(localVars, psRawName, [SHELL_VAR_INDETERMINATE], { caseInsensitive: powerShell,
         conditional: true,
         defaultValues: defaultsFor(psRawName),
       })
@@ -5628,7 +5773,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       combos = next
     }
     if (!concatOk) return false
-    recordLocalVar(localVars, name, packShellVarValues(combos), {
+    recordLocalVar(localVars, name, packShellVarValues(combos), { caseInsensitive: powerShell,
       append: isAppend,
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
@@ -5649,7 +5794,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     if (tryRecordPsConcat(name, rhs, isAppend, conditional)) {
       return { persistent: true, cmdVars: localVars }
     }
-    recordLocalVar(localVars, name, expandRhs(rhs), {
+    recordLocalVar(localVars, name, expandRhs(rhs), { caseInsensitive: powerShell,
       append: isAppend,
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
@@ -5666,7 +5811,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       if (tryRecordPsConcat(storeName, psInline[4], isAppend, conditional)) {
         return { persistent: true, cmdVars: localVars }
       }
-      recordLocalVar(localVars, storeName, expandRhs(psInline[4]), {
+      recordLocalVar(localVars, storeName, expandRhs(psInline[4]), { caseInsensitive: powerShell,
         append: isAppend,
         conditional,
         defaultValues: (conditional || isAppend) ? defaultsFor(storeName) : undefined,
@@ -5693,7 +5838,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const retainPrev = hasCommand || conditional
     for (const assign of leading) {
       const expanded = expandRhs(assign.raw, targetMap)
-      recordLocalVar(targetMap, assign.name, expanded, {
+      recordLocalVar(targetMap, assign.name, expanded, { caseInsensitive: powerShell,
         append: assign.append,
         conditional: retainPrev,
         defaultValues: (retainPrev || assign.append) ? defaultsFor(assign.name) : undefined,
@@ -5711,7 +5856,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       const tok = tokens[i]
       if (tok.redir || tok.value.startsWith('-')) continue
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tok.value)) {
-        recordLocalVar(localVars, tok.value, [SHELL_VAR_UNSET], {
+        recordLocalVar(localVars, tok.value, [SHELL_VAR_UNSET], { caseInsensitive: powerShell,
           conditional,
           defaultValues: conditional ? defaultsFor(tok.value) : undefined,
         })
@@ -5732,7 +5877,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     if (envAssigns.length > 0) {
       const targetMap = createLocalVarOverlay(localVars)
       for (const assign of envAssigns) {
-        recordLocalVar(targetMap, assign.name, expandRhs(assign.raw, targetMap), {
+        recordLocalVar(targetMap, assign.name, expandRhs(assign.raw, targetMap), { caseInsensitive: powerShell,
           conditional: true,
           defaultValues: defaultsFor(assign.name),
         })
@@ -5750,7 +5895,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/s.exec(tok.value)
       if (m !== null) {
         const isAppend = m[2] === '+='
-        recordLocalVar(localVars, m[1], expandRhs(m[3]), {
+        recordLocalVar(localVars, m[1], expandRhs(m[3]), { caseInsensitive: powerShell,
           append: isAppend,
           conditional,
           defaultValues: (conditional || isAppend) ? defaultsFor(m[1]) : undefined,
@@ -5785,7 +5930,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
           if (vm !== null) svKind = getPsVarKind(localVars, vm[1].toLowerCase()) ?? 'unknown'
         }
       }
-      recordLocalVar(localVars, varName, expandRhs(varVal), {
+      recordLocalVar(localVars, varName, expandRhs(varVal), { caseInsensitive: powerShell,
         conditional,
         defaultValues: conditional ? defaultsFor(varName) : undefined,
         ...(powerShell && !varName.startsWith('env:') ? { psKind: svKind } : {}),
@@ -7758,10 +7903,7 @@ function splitAtTopLevelCommas(text, { keepEmpty = false, literals = null } = {}
       k += 1
       continue
     }
-    if (!isLit && pDepth > 0 && ch === '{') {
-      pDepth += 1
-      continue
-    }
+    if (!isLit && pDepth > 0 && ch === '{') continue
     if (!isLit && pDepth > 0 && ch === '}') {
       pDepth -= 1
       continue
@@ -7798,8 +7940,7 @@ function findBraceExpansionCut(text, spans, literals = null) {
         continue
       }
       if (pDepth > 0) {
-        if (!isLit && ch === '{') pDepth += 1
-        else if (!isLit && ch === '}') pDepth -= 1
+        if (!isLit && ch === '}') pDepth -= 1
         continue
       }
       if (isLit) continue

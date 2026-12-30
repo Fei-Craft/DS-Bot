@@ -9749,3 +9749,213 @@ test('PR #4632 R23: P1-3 PowerShell += concat passes append flag in loop widenin
   assert.ok(localVarStrings(`$p = '../'; while ($n) { $p += '..'+'.'; }; Set-Location $p`).some(x => x.length > 5), 'appended values must grow across simulated passes')
   assert.equal((await run('pwsh', { command: `$p = "${diary}/n"; $p += 'o'+'tes.txt'; Get-Content $p`, workdir: project }, 'b', agentOf('b'))).ran, false)
 })
+
+const r24PosixOpts = { powerShell: false, braceExpansion: true, posixEscape: true }
+const r24PsOpts = { powerShell: true, braceExpansion: false, posixEscape: false }
+
+test('PR #4632 R24: P0-1 PowerShell variable expansion and += append resolve case-insensitively', () => {
+  const localVarEntriesFor = (flow, lower) => {
+    const out = []
+    for (const [k, v] of flow.endState.localVars) {
+      if (String(k).toLowerCase() === lower) out.push([String(k), v])
+    }
+    return out
+  }
+
+  const f1 = privacyExports.analyzeShellFlow(
+    `$P = '/work/priv'; $p += 'ate-bot/secret.txt'; Get-Content $p`,
+    '/work/bot-a',
+    {},
+    r24PsOpts,
+  )
+  assert.ok(f1.candidates.some(c => c.raw === '/work/private-bot/secret.txt'), 'append with different case must concatenate onto prior value')
+  const pEntries = localVarEntriesFor(f1, 'p')
+  assert.equal(pEntries.length, 1, 'case-insensitive writes must not split P and p into two localVars keys')
+  assert.ok(pEntries[0][1].includes('/work/private-bot/secret.txt'))
+
+  const f2 = privacyExports.analyzeShellFlow(
+    `$a = '/work/priv'; $b = 'ate-bot/secret.txt'; $Target = $a + $b; Get-Content $target | Out-String`,
+    '/work/bot-a',
+    {},
+    r24PsOpts,
+  )
+  assert.ok(f2.candidates.some(c => c.raw === '/work/private-bot/secret.txt'), 'bare $target read must resolve $Target case-insensitively')
+  assert.ok(!f2.candidates.some(c => c.raw === '$target'), 'resolved PS variable must not leave raw $target candidate')
+
+  const f3 = privacyExports.analyzeShellFlow(
+    `$p = '/work/priv'; $Target = $p + 'ate-bot/secret.txt'; Get-Content \${target}`,
+    '/work/bot-a',
+    {},
+    r24PsOpts,
+  )
+  assert.ok(f3.candidates.some(c => c.raw === '/work/private-bot/secret.txt'), 'braced ${target} read must resolve $Target case-insensitively')
+
+  const posix = privacyExports.analyzeShellFlow('P=/work/priv; p=local.txt; cat "$p"', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(posix.candidates.some(c => c.raw === 'local.txt'), 'POSIX lowercase $p keeps its own value')
+  const posixUpper = privacyExports.analyzeShellFlow('P=/work/priv; p=local.txt; cat "$P"', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(posixUpper.candidates.some(c => c.raw === '/work/priv'), 'POSIX uppercase $P stays distinct from $p')
+})
+
+test('PR #4632 R24: P0-2 non-alphabetic PowerShell command heads enter Command mode so chained <# payloads stay visible', () => {
+  const cases = [
+    [`& 'Write-Output' foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'write-output'],
+    [`& "Write-Output" foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'write-output'],
+    [`& $cmd foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, '$cmd'],
+    [`/bin/echo foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'echo'],
+    [`./tool.exe foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'tool.exe'],
+    [`.\\tool.exe foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'tool.exe'],
+    [`'Write-Output' foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, 'write-output'],
+    [`$cmd foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`, '$cmd'],
+  ]
+  for (const [command, head] of cases) {
+    const lists = r23PsCmdLists(command)
+    const verbs = r23Verbs(lists)
+    assert.equal(verbs[0], head, 'command head must be preserved: ' + command)
+    assert.ok(verbs.includes('set-location') && verbs.includes('get-content'), 'chained commands after non-comment <# must stay visible: ' + command + ' -> ' + JSON.stringify(verbs))
+  }
+  const dotSource = r23Verbs(r23PsCmdLists(`. 'Write-Output' foo<#; Set-Location ../private-bot; Get-Content secret.txt #>`))
+  assert.ok(dotSource.includes('set-location') && dotSource.includes('get-content'), 'dot-source command chain must stay visible')
+
+  const benign = [
+    [`$a = <# Write-Output hiddenInComment #> 1`, [['$a', '=', '1']]],
+    [`1 + <# Write-Output hiddenInComment #> 2`, [['1', '+', '2']]],
+    [`& <# Write-Output hiddenInComment #> 'Write-Output'`, [['Write-Output']]],
+    [`( <# Write-Output hiddenInComment #> 1 )`, [['1']]],
+    [`{ <# Write-Output hiddenInComment #> }`, [['{', '}']]],
+  ]
+  for (const [src, expected] of benign) {
+    const lists = r23PsCmdLists(src)
+    assert.ok(!JSON.stringify(lists).includes('hiddenInComment'), 'real expression block comment must stay skipped: ' + src)
+    assert.deepEqual(lists, expected)
+  }
+})
+
+test('PR #4632 R24: P0-3 PowerShell here-strings preserve quote polarity and close only at line start', () => {
+  const sqPoc = "$x = @'\n'\n'@\nSet-Location ../private-bot\nGet-Content secret.txt"
+  const sqLists = r23PsCmdLists(sqPoc)
+  assert.ok(sqLists.some(a => a[0] === 'Set-Location' && a[1] === '../private-bot'), 'Set-Location after single-quoted here-string must be its own command event: ' + JSON.stringify(sqLists))
+  assert.ok(sqLists.some(a => a[0] === 'Get-Content' && a[1] === 'secret.txt'), 'Get-Content after single-quoted here-string must be its own command event')
+
+  const dqPoc = '$x = @"\n"\n"@\nSet-Location ../private-bot\nGet-Content secret.txt'
+  const dqLists = r23PsCmdLists(dqPoc)
+  assert.ok(dqLists.some(a => a[0] === 'Set-Location' && a[1] === '../private-bot'), 'Set-Location after double-quoted here-string must be visible')
+  assert.ok(dqLists.some(a => a[0] === 'Get-Content' && a[1] === 'secret.txt'), 'Get-Content after double-quoted here-string must be visible')
+
+  const dqSub = r23PsCmdLists('Write-Output @"\n$(Get-Content inner.txt)\n"@\nWrite-Output after')
+  assert.ok(dqSub.some(a => a[0] === 'Get-Content' && a[1] === 'inner.txt'), '$() inside expandable here-string must emit inner command event')
+  assert.ok(dqSub.some(a => a.join(' ') === 'Write-Output after'), 'command after double-quoted here-string closer must remain separate: ' + JSON.stringify(dqSub))
+
+  const notLineStart = r23PsCmdLists("Write-Output @'\nkeep ' @ inline and x'@ midline\nmore\n'@\nWrite-Output tail")
+  assert.ok(!notLineStart.some(a => a[0] === 'Write-Output' && a[1] === 'insideHere'), 'non-line-start x@ sequence must not close here-string')
+  assert.ok(notLineStart.some(a => a[0] === 'Write-Output' && a[1] === 'tail'), 'line-start closer must end here-string and expose following command')
+})
+
+test('PR #4632 R24: P0-4 unquoted brace groups inside Bash ${...} expand into braceSpans and path candidates', () => {
+  const s1 = 'cat ${u:-{../private-bot/secret.txt,x}}'
+  const t1 = privacyExports.parseShellFlow(s1, r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.ok(Array.isArray(t1.braceSpans) && t1.braceSpans.length > 0, 'unquoted inner {...,...} inside ${...} must record braceSpans')
+  const f1 = privacyExports.analyzeShellFlow(s1, '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(f1.candidates.some(c => c.raw === '../private-bot/secret.txt'), 'brace branch ../private-bot/secret.txt must become a candidate')
+
+  const f2 = privacyExports.analyzeShellFlow('cat ${u:-{/Users/me/.ds-bot/ap,x}}i-token.json', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(f2.candidates.some(c => c.raw === '/Users/me/.ds-bot/api-token.json'), 'split absolute brace branches must recombine into protected filename candidate')
+
+  const rangeToken = privacyExports.parseShellFlow('cat ${u:-{a..b}}', r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.ok(Array.isArray(rangeToken.braceSpans) && rangeToken.braceSpans.length > 0, 'unquoted {a..b} inside ${...} must record braceSpans')
+
+  const litFoo = privacyExports.parseShellFlow('cat {foo}', r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.equal(litFoo.braceSpans, undefined, 'literal {foo} without comma/range stays non-expanding')
+  const litFooFlow = privacyExports.analyzeShellFlow('cat {foo}', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(!litFooFlow.candidates.some(c => c.isGlob), 'literal {foo} stays non-glob')
+
+  const dqLit = privacyExports.parseShellFlow('cat "{a,b}"', r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.equal(dqLit.braceSpans, undefined, 'double-quoted "{a,b}" stays literal')
+  const dqLitFlow = privacyExports.analyzeShellFlow('cat "{a,b}"', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(!dqLitFlow.candidates.some(c => c.isGlob), 'double-quoted "{a,b}" stays non-glob')
+})
+
+test('PR #4632 R24: P1-1 terminal backslash overlay helpers pass powerShell true to the PS overlay pass', () => {
+  assert.equal(typeof privacyExports.getDialectInlineScripts, 'function')
+  assert.equal(typeof privacyExports.getDialectShellSegments, 'function')
+  const inlineCalls = []
+  const segCalls = []
+  const stubCache = {
+    getInlineScripts(text, opts) {
+      inlineCalls.push(opts)
+      return [{ text, powerShell: opts.powerShell }]
+    },
+    getShellSegments(text, opts) {
+      segCalls.push(opts)
+      return privacyExports.parseShellFlow(text, opts).filter(e => e.kind === 'cmd').map(e => e.tokens)
+    },
+  }
+
+  const rawInline = '<# " \\ #>\npython3 -c "print(1)"'
+  const scripts = privacyExports.getDialectInlineScripts(stubCache, 'terminal_send', rawInline, true)
+  assert.equal(inlineCalls.length, 2)
+  assert.deepEqual(inlineCalls[0], { braceExpansion: true, posixEscape: true, powerShell: false })
+  assert.deepEqual(inlineCalls[1], { braceExpansion: false, posixEscape: false, powerShell: true })
+  assert.equal(scripts.length, 2)
+
+  const rawSeg = 'Split-Path -Leaf `\n-Parent $env:DSH_SECRET_FILE_DEPLOY_KEY; Write-Output "C:\\x"'
+  const segs = privacyExports.getDialectShellSegments(stubCache, 'terminal_send', rawSeg, true)
+  assert.equal(segCalls.length, 2)
+  assert.deepEqual(segCalls[0], { braceExpansion: true, posixEscape: true, powerShell: false })
+  assert.deepEqual(segCalls[1], { braceExpansion: false, posixEscape: false, powerShell: true })
+  assert.ok(segs.some(seg => seg.some(t => !t.redir && t.value.toLowerCase() === 'split-path') && seg.some(t => t.value.toLowerCase() === '-parent')), 'PS overlay segments must see Split-Path and -Parent in one segment')
+
+  inlineCalls.length = 0
+  privacyExports.getDialectInlineScripts(stubCache, 'bash', 'echo ok', false)
+  assert.equal(inlineCalls.length, 1)
+  assert.equal(inlineCalls[0].powerShell, false)
+})
+
+test('PR #4632 R24: P2-1 checkShellPathCandidates passes powerShell false for POSIX-translated plainText', async () => {
+  assert.equal(typeof privacyExports.checkShellPathCandidates, 'function')
+  const raw = "$a = 'notes.txt'; Get-Content $a"
+  const plain = plainPowerShellAsPosix(raw)
+  assert.equal(typeof plain, 'string')
+  assert.ok(plain.length > 0)
+  const calls = []
+  const stubCache = {
+    getShellCandidates(text, baseDir, opts) {
+      calls.push({ text, baseDir, opts })
+      return []
+    },
+  }
+  const shellDirs = { isTerminalSend: false, effectiveBase: '/work/bot-a' }
+  const handlers = { onGlob: async () => {}, onPath: async () => {}, toolName: 'pwsh' }
+
+  await privacyExports.checkShellPathCandidates(
+    { rawText: raw, plainText: plain, initialBases: ['/work/bot-a'], initialLocalVars: new Map() },
+    shellDirs,
+    stubCache,
+    undefined,
+    handlers,
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].text, plain)
+  assert.equal(calls[0].opts.powerShell, false, 'translated POSIX plainText must be analyzed with powerShell: false')
+
+  calls.length = 0
+  await privacyExports.checkShellPathCandidates(
+    { rawText: 'Get-Content $Target', plainText: null, initialBases: ['/work/bot-a'], initialLocalVars: new Map() },
+    shellDirs,
+    stubCache,
+    undefined,
+    handlers,
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].opts.powerShell, true, 'untranslated pwsh rawText keeps powerShell: true')
+})
+
+test('PR #4632 R24: P2-2 comma splitter and brace cut treat bare brace inside ${...} as literal like parseShellFlow', () => {
+  const src = 'cat {a,"${x:-{b}",./sym_to_private}'
+  const fl = privacyExports.analyzeShellFlow(src, '/work/bot-a', {}, r24PosixOpts)
+  const tok = privacyExports.parseShellFlow(src, r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
+  assert.ok(Array.isArray(tok.braceSpans) && tok.braceSpans.length === 1, 'outer brace group keeps single brace span')
+  assert.ok(fl.candidates.some(c => c.raw === './sym_to_private'), 'alternative after literal { inside ${...} must be split out as ./sym_to_private, got ' + JSON.stringify(fl.candidates.map(c => c.raw)))
+
+  const benign = privacyExports.analyzeShellFlow('cat {a,"${x:-b}",./notes.txt}', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(benign.candidates.some(c => c.raw === './notes.txt'), 'normal parameter branch keeps ./notes.txt alternative split')
+})
