@@ -1,9 +1,9 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as ui from './dsh-primitives.js'
 import { createSource } from './sources.js'
-import { fileChunks } from '../shared/file-chunks.js'
 import { presentedFileName } from '../shared/presented-files.js'
-import { imPlatform } from '../shared/im-platforms.js'
+import { imPlatformName } from '../shared/im-platform-names.js'
+import { savePresentedFile } from './presented-file-save.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
 import { useSessionMentions } from './session-mentions.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -360,18 +360,6 @@ function Attachments({ attachments, renderMessageImages }) {
   }))
 }
 
-async function savePresentedFile(target) {
-  const parts = []
-  let saved
-  for await (const part of fileChunks(call, target)) { parts.push(part.data); saved = part }
-  const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }))
-  const link = Object.assign(document.createElement('a'), { href: url, download: saved.name })
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
-}
-
 // The files a Bot presented in a group, rendered via the unified DeepViewFileRows
 // block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
 export function PresentedFiles({ files, openFile, actions }) {
@@ -446,7 +434,7 @@ export const ViaTag = ({ via }) => {
   if (typeof via === 'string' && via.startsWith('api:')) {
     return h('span', { className: 'bt-uvia' }, t('via API · {name}', { name: via.slice(4) }))
   }
-  return h('span', { className: 'bt-uvia' }, t('via {platform}', { platform: t(imPlatform(via)?.name ?? via) }))
+  return h('span', { className: 'bt-uvia' }, t('via {platform}', { platform: t(imPlatformName(via) ?? via) }))
 }
 
 // Before DSH 0.2.1-alpha.3: DS Bot draws the attachments, the text and the other blocks.
