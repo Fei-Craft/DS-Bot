@@ -78,7 +78,7 @@ test('deleteBot soft-deletes into state.deletedBots, preserves config/memory/ses
         instructions: 'Deeply tuned research prompt v12',
         model: 'deepseek/deepseek-chat',
         agentPreset: 'research-preset',
-        codeMode: 'hybrid',
+        effort: 'high',
         workDir,
         extraDirs: [extraDir],
         capabilities: ['cap-1'],
@@ -121,7 +121,7 @@ test('deleteBot soft-deletes into state.deletedBots, preserves config/memory/ses
   assert.equal(snap.instructions, 'Deeply tuned research prompt v12')
   assert.equal(snap.model, 'deepseek/deepseek-chat')
   assert.equal(snap.agentPreset, 'research-preset')
-  assert.equal(snap.codeMode, 'hybrid')
+  assert.equal(snap.effort, 'high')
   assert.equal(snap.workDir, workDir)
   assert.deepEqual(snap.extraDirs, [extraDir])
   assert.ok(Number.isFinite(snap.deletedAt))
@@ -150,7 +150,7 @@ test('deleteBot soft-deletes into state.deletedBots, preserves config/memory/ses
   assert.equal(restored.instructions, 'Deeply tuned research prompt v12')
   assert.equal(restored.model, 'deepseek/deepseek-chat')
   assert.equal(restored.agentPreset, 'research-preset')
-  assert.equal(restored.codeMode, 'hybrid')
+  assert.equal(restored.effort, 'high')
   assert.equal(restored.workDir, workDir)
   assert.deepEqual(restored.extraDirs, [extraDir])
   assert.ok(existsSync(join(botMemDir, 'MEMORY.md')), 'memory folder should be moved back from archivePath')
