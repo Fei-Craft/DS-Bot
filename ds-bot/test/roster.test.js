@@ -4796,3 +4796,206 @@ for (const interrupted of [false, true]) {
   })
 }
 
+test('issue #3496 R7 post-commit reload stops stale updateBot and detached applyModel from clobbering adopted Bot', async t => {
+  const { rt, ctx, home, selected } = await permissionEditHost(t)
+  const file = join(home, 'state.json')
+  rt.botOf('b').model = 'deepseek/v4-flash'
+  rt.botOf('b').role = 'R1'
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  rt.dropCatalog()
+  await rt.save({ required: true })
+
+  const original = rt.botOf('b')
+  const delivered = []
+  const deliver = rt.deliver
+  rt.deliver = async opts => {
+    delivered.push(opts)
+    return deliver?.(opts)
+  }
+
+  let reloaded = false
+  rt.onBotUpdate(async ({ bot }) => {
+    if (reloaded || bot !== original) return
+    reloaded = true
+    const disk = JSON.parse(readFileSync(file, 'utf8'))
+    disk.bots.b.model = 'deepseek/v4-pro'
+    rmSync(join(home, 'state.lock'))
+    writeFileSync(file, JSON.stringify(disk))
+    await rt.refresh()
+    const adopted = rt.botOf('b')
+    assert.notEqual(adopted, original)
+    await rt.applyModel(adopted, { force: true })
+    assert.equal(selected.at(-1)?.model, 'v4-pro')
+  })
+
+  try {
+    await rt.updateBot('b', { role: 'R2', model: 'deepseek/v4-flash' })
+  } finally {
+    rt.deliver = deliver
+  }
+
+  const adopted = rt.botOf('b')
+  assert.notEqual(adopted, original)
+  assert.equal(adopted.model, 'deepseek/v4-pro')
+  assert.equal(selected.at(-1)?.model, 'v4-pro',
+    'stale post-commit updateBot must not force pre-reload model onto adopted Bot sessions')
+  assert.equal(delivered.filter(entry => entry.toId === 'b' && entry.role === 'update').length, 0,
+    'stale post-commit updateBot must not deliver profile updates after reload')
+
+  const pending = { bot: adopted, route: { model: 'deepseek/v4-pro' }, attempted: new Set() }
+  const finish = rt.noteSessionModelRetry('b', 'b', true, pending)
+  const detachedResult = await rt.applyModel(original, { force: true })
+  assert.equal(detachedResult, undefined)
+  assert.equal(selected.at(-1)?.model, 'v4-pro',
+    'direct applyModel on detached Bot must not overwrite live adopted Bot session selection')
+  assert.equal(finish(), pending.attempted,
+    'direct applyModel on detached Bot must not clear adopted Bot pending epoch')
+})
+
+test('issue #3496 R7 post-commit deleteBot stops detached updateBot from calling applyModel', async t => {
+  const { rt, ctx, selected } = await permissionEditHost(t)
+  rt.botOf('b').model = 'deepseek/v4-flash'
+  rt.botOf('b').role = 'R1'
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  rt.dropCatalog()
+  await rt.save({ required: true })
+
+  const original = rt.botOf('b')
+  const applied = []
+  const applyModel = rt.applyModel
+  rt.applyModel = async (bot, options) => {
+    applied.push({ bot, options })
+    return applyModel(bot, options)
+  }
+
+  let deleted = false
+  rt.onBotUpdate(async ({ bot }) => {
+    if (deleted || bot !== original) return
+    deleted = true
+    await rt.deleteBot('b')
+  })
+
+  const selectedBefore = selected.length
+  try {
+    await rt.updateBot('b', { role: 'R2', model: 'deepseek/v4-pro' })
+  } finally {
+    rt.applyModel = applyModel
+  }
+
+  assert.equal(rt.botOf('b'), undefined)
+  assert.equal(applied.filter(call => call.bot === original).length, 0,
+    'detached updateBot must not invoke applyModel after deleteBot')
+  assert.equal(selected.length, selectedBefore)
+})
+
+test('issue #3496 R7 concurrent deleteSection during updateBot staged save rejects without dangling sectionId', async t => {
+  const { rt, home, savedBot } = await permissionEditHost(t)
+  const sec = await rt.saveSection({ name: 'Alpha' })
+  const file = join(home, 'state.json')
+  const write = fsp.writeFile
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let paused = false
+  fsp.writeFile = async (target, ...args) => {
+    if (!paused && String(target).startsWith(file + '.')) {
+      paused = true
+      writing.resolve()
+      await release.promise
+    }
+    return write(target, ...args)
+  }
+  syncBuiltinESMExports()
+
+  const save = rt.save
+  const queued = Promise.withResolvers()
+  let queuedDelete = false
+  rt.save = options => {
+    if (paused && !queuedDelete && !options?.stage) {
+      queuedDelete = true
+      queued.resolve()
+    }
+    return save(options)
+  }
+
+  let del
+  try {
+    const up = rt.updateBot('b', { sectionId: sec.id })
+    await writing.promise
+    assert.equal(rt.botOf('b').sectionId, undefined, 'revertDraft clears staged sectionId before disk write')
+    del = rt.deleteSection(sec.id)
+    await queued.promise
+    assert.equal((rt.state.sections ?? []).some(entry => entry.id === sec.id), false)
+    release.resolve()
+    await assert.rejects(up, /Unknown section/)
+    await del
+  } finally {
+    release.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+    rt.save = save
+  }
+
+  assert.equal(rt.botOf('b').sectionId, undefined)
+  assert.equal(savedBot().sectionId, undefined)
+  assert.equal((JSON.parse(readFileSync(file, 'utf8')).sections ?? []).some(entry => entry.id === sec.id), false)
+})
+
+test('issue #3496 R7 concurrent saveSection during updateBot staged save retries without duplicate section names', async t => {
+  const { rt, home, savedBot } = await permissionEditHost(t)
+  const file = join(home, 'state.json')
+  const write = fsp.writeFile
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let paused = false
+  fsp.writeFile = async (target, ...args) => {
+    if (!paused && String(target).startsWith(file + '.')) {
+      paused = true
+      writing.resolve()
+      await release.promise
+    }
+    return write(target, ...args)
+  }
+  syncBuiltinESMExports()
+
+  const save = rt.save
+  const queued = Promise.withResolvers()
+  let queuedCreate = false
+  rt.save = options => {
+    if (paused && !queuedCreate && !options?.stage) {
+      queuedCreate = true
+      queued.resolve()
+    }
+    return save(options)
+  }
+
+  let sec
+  try {
+    const up = rt.updateBot('b', { section: 'Ops' })
+    await writing.promise
+    assert.equal((rt.state.sections ?? []).some(entry => entry.name === 'Ops'), false,
+      'revertDraft removes staged section before disk write')
+    const creating = rt.saveSection({ name: 'Ops' })
+    await queued.promise
+    assert.equal((rt.state.sections ?? []).filter(entry => entry.name === 'Ops').length, 1)
+    release.resolve()
+    const [, created] = await Promise.all([up, creating])
+    sec = created
+  } finally {
+    release.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+    rt.save = save
+  }
+
+  const liveOps = (rt.state.sections ?? []).filter(entry => entry.name === 'Ops')
+  const disk = JSON.parse(readFileSync(file, 'utf8'))
+  const diskOps = (disk.sections ?? []).filter(entry => entry.name === 'Ops')
+  assert.equal(liveOps.length, 1)
+  assert.equal(diskOps.length, 1)
+  assert.equal(rt.botOf('b').sectionId, sec.id)
+  assert.equal(savedBot().sectionId, sec.id)
+})
+
+

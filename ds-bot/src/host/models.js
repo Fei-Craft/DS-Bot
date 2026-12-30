@@ -1871,8 +1871,11 @@ export function install(rt) {
     if (llm() === undefined || readOnly()) return undefined
     const startModel = bot.model
     const startEffort = bot.effort
-    const registeredAtStart = state.bots?.[bot.id] === bot
-    if (applyTargetEpochs.get(bot.id)?.pending?.bot === bot) return
+    const live = state.bots?.[bot.id]
+    if (live !== undefined && live !== bot) return undefined
+    const registeredAtStart = live === bot
+    const pendingBot = applyTargetEpochs.get(bot.id)?.pending?.bot
+    if (pendingBot === bot || (live !== undefined && pendingBot === live)) return undefined
     const passEpoch = syncApplyTargetEpoch(bot.id, startModel, startEffort)
     const passCurrent = () => llm() !== undefined
       && !readOnly()

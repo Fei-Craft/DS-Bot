@@ -1255,7 +1255,7 @@ export function install(rt) {
         }
         try {
           validate()
-          saved = await saveProfile(plan, validate)
+          saved = await saveProfile(plan, validate, retry)
           break
         } catch (error) {
           if (error !== retry) throw error
@@ -1279,7 +1279,7 @@ export function install(rt) {
       permission?.dispose()
     }
 
-    async function saveProfile(plan, validate) {
+    async function saveProfile(plan, validate, retry) {
       if (patch.section !== undefined || patch.sectionId !== undefined) {
         resolveSectionInput(patch, { allowCreate: false })
       }
@@ -1380,12 +1380,14 @@ export function install(rt) {
 
       let publish
       let staged
+      let validateSection
       const renamedRooms = []
       let revertDraft
       // The store reverts before I/O. A wrapper may leave the draft installed.
       const stage = () => {
         revertDraft?.()
         validate()
+        validateSection = undefined
         const { agentPreset: presetBefore, name: nameBefore, workDir: workDirBefore, role: roleBefore, instructions: instructionsBefore } = bot
         const moved = moving && workDir !== bot.workDir
         const modelRouteChanged = patch.model !== undefined && (modelRef ?? undefined) !== bot.model
@@ -1422,7 +1424,18 @@ export function install(rt) {
             if (duty === undefined) delete draft.duty
             else draft.duty = duty
           }
-          const created = state.sections?.[sections?.length ?? 0]
+          const editingSection = patch.section !== undefined || patch.sectionId !== undefined
+          const created = editingSection ? state.sections?.[sections?.length ?? 0] : undefined
+          if (created) {
+            validateSection = () => {
+              if ((state.sections ?? []).some(sec => normalize(sec.name) === normalize(created.name))) throw retry
+            }
+          } else if (editingSection && draft.sectionId !== undefined) {
+            const targetSectionId = draft.sectionId
+            validateSection = () => {
+              if (!(state.sections ?? []).some(sec => sec.id === targetSectionId)) throw new Error('Unknown section')
+            }
+          }
           if (editsEffort && state.effortRefusals?.[effortRef] !== undefined) {
             replace('effortRefusals', { ...state.effortRefusals })
             delete state.effortRefusals[effortRef]
@@ -1494,7 +1507,12 @@ export function install(rt) {
         // Hosts without the transactional store need the profile at their first save.
         if (typeof rt.teamWriteLease === 'function' || plan) {
           await rt.save({
-            required: true, lease, stage, beforeCommit: validate, beforeReplace: plan?.write,
+            required: true, lease, stage,
+            beforeCommit: () => {
+              validate()
+              validateSection?.()
+            },
+            beforeReplace: plan?.write,
             commit: () => {
               committed = true
               renamedSession = undefined
@@ -1553,10 +1571,13 @@ export function install(rt) {
     // dutyChanged updates the live pace and watches only after the profile commits.
     if (patch.duty !== undefined) await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
+    if (liveBot(id) !== bot) return bot
     if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
       await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
+      if (liveBot(id) !== bot) return bot
     }
     for (const room of renamedRooms) await retitleRoom(room)
+    if (liveBot(id) !== bot) return bot
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.
@@ -1584,12 +1605,16 @@ export function install(rt) {
       } finally {
         if (applyingModels.get(bot) === applying) applyingModels.delete(bot)
       }
+      if (liveBot(id) !== bot) return bot
     }
     if (engineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
-    if (modelChanged && bot.blocked == null) await releaseKickoff(bot)
+    if (modelChanged && bot.blocked == null) {
+      await releaseKickoff(bot)
+      if (liveBot(id) !== bot) return bot
+    }
     // A Session keeps the preset it was made with, so a new pick moves the Bot's own
     // chat and each of its group Sessions on to a fresh part at their next idle moment;
     // the earlier parts stay readable and input that arrives meanwhile moves along.
