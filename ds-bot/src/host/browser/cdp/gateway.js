@@ -12,6 +12,7 @@ const BLOCKED_COOKIE_READ_METHODS = new Set([
   'Storage.getCookies',
   'Network.getCookies',
   'Network.getAllCookies',
+  'Page.getCookies',
 ])
 
 const DIALOG_OPEN_ALLOWED_METHODS = new Set([
@@ -389,11 +390,12 @@ export class CdpGateway extends EventEmitter {
       })
     } catch (error) {
       // Auto-reattach once on closed session for root page targets.
-      // Always detach staleSessionId before re-attaching to avoid leaking duplicate live sessions,
+      // Only clean up / detach if the live page record still points at the failed resolvedSessionId
+      // (so a concurrent caller's already-recovered live session is never torn down or detached),
       // and only replay idempotent read/setup methods (never Input.* or Page.navigate).
       if (resolvedTargetId && !sessionId && isSessionClosedCdpError(error) && !this.#transport.closed) {
         const record = this.#pageSessions.get(resolvedTargetId)
-        if (record) {
+        if (record && record.sessionId === resolvedSessionId) {
           const staleSessionId = record.sessionId
           const meta = { url: record.url, title: record.title, openerId: record.openerId }
           this.#cleanupTarget(resolvedTargetId)
@@ -408,6 +410,24 @@ export class CdpGateway extends EventEmitter {
               timeoutMs,
               signal,
             })
+          } catch {
+            throw error
+          }
+        }
+        if (IDEMPOTENT_REATTACH_METHODS.has(method)) {
+          try {
+            let liveRecord = record
+            if (liveRecord?._setupPromise) await liveRecord._setupPromise
+            else if (!liveRecord && this.#attachingPages.has(resolvedTargetId)) {
+              liveRecord = await this.#attachingPages.get(resolvedTargetId)
+            }
+            if (liveRecord && liveRecord.sessionId !== resolvedSessionId) {
+              return await this.#transport.send(method, params, {
+                sessionId: liveRecord.sessionId,
+                timeoutMs,
+                signal,
+              })
+            }
           } catch {
             throw error
           }

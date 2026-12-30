@@ -258,7 +258,8 @@ export function install(rt) {
   }
   const useSystemBrowserDriver = () => controlsAppPane && rt.state?.prefs?.browserDriver === 'system-browser'
   rt.browserDriverChanged = async () => {
-    if (activeMounted?.resetSessions) {
+    if (!activeMounted?.supportsSystemDriver) return
+    if (activeMounted.resetSessions) {
       // Let resetSessions() release only truly idle / non-pane bots via syncControlling() so
       // mount.js's controllingBots stays in sync with controllingOwners and active pane calls stay locked.
       await activeMounted.resetSessions().catch(() => {})
@@ -294,7 +295,8 @@ export function install(rt) {
     if (message?.type !== 'ds-bot:browser-permission-handoff') return
     const botId = typeof message.botId === 'string' ? message.botId : ''
     if (!botId) return
-    const reason = normalizePermissionReason(message.reasonKey || message.permission)
+    const mediaTypes = Array.isArray(message.mediaTypes) ? message.mediaTypes : undefined
+    const reason = normalizePermissionReason(message.reasonKey || message.permission, mediaTypes ? { mediaTypes } : undefined)
     const originText = typeof message.origin === 'string' && message.origin ? message.origin : ''
     const permLabel = String(message.permission || reason.replace(/^permission:/, '')).slice(0, 60)
     rt.warn?.('ds-bot: denied unattended Electron permission request (%s, %s, %s, %s)', botId, permLabel, reason, originText || 'unknown')
@@ -366,6 +368,7 @@ export function install(rt) {
       keyOf,
       ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })
+    mounted.supportsSystemDriver = Boolean(supportsSystemDriver)
     activeMounted = mounted
     rt.browserFrame = botId => mounted.frame?.(botId)
     return {

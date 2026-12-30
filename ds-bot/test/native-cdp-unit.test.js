@@ -2340,3 +2340,150 @@ test('R13 regression: persistent QuickJS trailing microtasks keep VM alive, boot
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('R14 regression: OOPIF-hosted same-origin subframe uses owning OOPIF geometry for password redaction, concurrent reattach preserves live session, Page.getCookies is blocked, and audio-only media normalizes to microphone', async () => {
+  // 1. P1 #1: OOPIF-hosted same-origin subframe MUST use owning OOPIF DOMSnapshot geometry (redacting passwords)
+  // rather than colliding with mainCapture.geometry by process-local backendNodeId.
+  const trSnap = new EventEmitter()
+  trSnap.closed = false
+  trSnap.isSessionFresh = () => true
+  trSnap.forgetSession = () => {}
+  trSnap.rejectSessionPending = () => {}
+  trSnap.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-main' }
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-oopif') {
+        return { frameTree: { frame: { id: 'f-oopif', loaderId: 'Lo', url: 'https://pay.test/' }, childFrames: [] } }
+      }
+      return { frameTree: { frame: { id: 'f-main', loaderId: 'Lm', url: 'https://shop.test/' }, childFrames: [] } }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { clientWidth: 1280, clientHeight: 860, pageX: 0, pageY: 0 }, cssContentSize: { width: 1280, height: 860 } }
+    }
+    if (method === 'DOM.getFrameOwner') {
+      if (opts?.sessionId === 's-main' && params.frameId === 'f-oopif') return { backendNodeId: 10 }
+      if (opts?.sessionId === 's-oopif' && params.frameId === 'f-oopif-sub') return { backendNodeId: 20 }
+      return {}
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') {
+      if (opts?.sessionId === 's-main') {
+        // Main renderer has a DIFFERENT non-password node with backendNodeId=42 (process-local collision!)
+        return {
+          strings: ['', 'INPUT', 'text', 'public-value'],
+          documents: [{
+            nodes: {
+              backendNodeId: [42],
+              nodeName: [1],
+              attributes: [[2, 2]],
+              inputValue: { index: [0], value: [3] },
+            },
+            layout: { nodeIndex: [0], bounds: [[10, 10, 100, 30]], styles: [[0, 0, 0]] },
+          }],
+        }
+      }
+      // OOPIF renderer has a password input with backendNodeId=42 (must be redacted!)
+      return {
+        strings: ['', 'INPUT', 'type', 'password', 'super-secret-pin'],
+        documents: [{
+          nodes: {
+            backendNodeId: [42],
+            nodeName: [1],
+            attributes: [[2, 3]],
+            inputValue: { index: [0], value: [4] },
+          },
+          layout: { nodeIndex: [0], bounds: [[10, 10, 100, 30]], styles: [[0, 0, 0]] },
+        }],
+      }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      if (opts?.sessionId === 's-main') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, frameId: 'f-main', childIds: ['2'] },
+            { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 10, childIds: [] },
+          ],
+        }
+      }
+      if (opts?.sessionId === 's-oopif' && params.frameId === 'f-oopif-sub') {
+        return {
+          nodes: [
+            { nodeId: '10', role: { value: 'RootWebArea' }, frameId: 'f-oopif-sub', childIds: ['11'] },
+            { nodeId: '11', role: { value: 'textbox' }, name: { value: 'PIN' }, value: { value: 'super-secret-pin' }, backendDOMNodeId: 42, childIds: [] },
+          ],
+        }
+      }
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, frameId: 'f-oopif', childIds: ['2'] },
+          { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 20, childIds: [] },
+        ],
+      }
+    }
+    return {}
+  }
+  const gwSnap = new CdpGateway(trSnap)
+  await gwSnap.attachPage('t-oopif-sub', { url: 'https://shop.test/' })
+  trSnap.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-main',
+    params: { sessionId: 's-oopif', targetInfo: { targetId: 'f-oopif', type: 'iframe', url: 'https://pay.test/' }, waitingForDebugger: false },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  trSnap.emit('event', {
+    method: 'Page.frameNavigated',
+    sessionId: 's-oopif',
+    params: { frame: { id: 'f-oopif-sub', parentId: 'f-oopif', loaderId: 'Lsub', url: 'https://pay.test/pin' } },
+  })
+  const snapEngine = new SnapshotEngine(gwSnap, new PageRefRegistry())
+  const snapOut = await snapEngine.capture('t-oopif-sub', { scope: 'full_page' })
+  assert.ok(!snapOut.content.includes('super-secret-pin'), `OOPIF subframe password must be redacted, got:\n${snapOut.content}`)
+  assert.match(snapOut.content, /\[redacted\]/, 'OOPIF subframe password input must render [redacted]')
+
+  // 2. P1 #2 + P2 #1: Concurrent closed-session recovery must NOT detach the already-reattached live session S2,
+  // and Page.getCookies must be blocked by default.
+  let attachCount = 0
+  let releaseSecondFail = null
+  const detachedIds = []
+  const trConc = new EventEmitter()
+  trConc.closed = false
+  trConc.isSessionFresh = () => true
+  trConc.forgetSession = () => {}
+  trConc.rejectSessionPending = () => {}
+  trConc.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-live-${++attachCount}` }
+    if (method === 'Target.detachFromTarget') {
+      detachedIds.push(params.sessionId)
+      return {}
+    }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-m', loaderId: 'L1', url: 'https://conc.test/' }, childFrames: [] } }
+    if (method === 'Page.getLayoutMetrics' && opts?.sessionId === 's-live-1') {
+      throw new Error('Session with given id not found')
+    }
+    if (method === 'Input.dispatchMouseEvent' && opts?.sessionId === 's-live-1') {
+      await new Promise(resolve => { releaseSecondFail = resolve })
+      throw new Error('Session with given id not found')
+    }
+    return { ok: true, sid: opts?.sessionId }
+  }
+  const gwConc = new CdpGateway(trConc)
+  await gwConc.attachPage('t-conc', { url: 'https://conc.test/' })
+  await assert.rejects(
+    () => gwConc.send('Page.getCookies', {}, { targetId: 't-conc' }),
+    err => err?.code === BROWSER_ERROR_CODES.COOKIE_READ_BLOCKED,
+    'Page.getCookies must be blocked when allowCookieReads is false',
+  )
+  // Fire Call 2 (non-idempotent on S1, delayed failure) and Call 1 (idempotent on S1, recovers to S2).
+  const call2 = gwConc.send('Input.dispatchMouseEvent', { type: 'mousePressed' }, { targetId: 't-conc' })
+  const call1 = gwConc.send('Page.getLayoutMetrics', {}, { targetId: 't-conc' })
+  const res1 = await call1
+  assert.equal(res1.sid, 's-live-2', 'Call 1 must recover onto fresh s-live-2')
+  assert.equal(gwConc.getPageRecord('t-conc')?.sessionId, 's-live-2')
+  releaseSecondFail()
+  await assert.rejects(call2, /Session with given id not found/)
+  assert.equal(gwConc.getPageRecord('t-conc')?.sessionId, 's-live-2', 'Call 2 stale S1 failure must NOT tear down live s-live-2')
+  assert.deepEqual(detachedIds, ['s-live-1'], 'only stale s-live-1 may be detached, never live s-live-2')
+
+  // 3. P2 #2: Audio-only media permission with details.mediaTypes=['audio'] normalizes to microphone.
+  assert.equal(normalizePermissionReason('media', { mediaTypes: ['audio'] }), 'microphone')
+  assert.equal(normalizePermissionReason('media', { mediaTypes: ['audio', 'video'] }), 'camera')
+})

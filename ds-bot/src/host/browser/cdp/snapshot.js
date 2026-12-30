@@ -719,11 +719,13 @@ export class SnapshotEngine {
     }
     collectInlinedDocuments(mainCapture.axNodes, mainCapture.frameId)
     const childCapturesByOwnerKey = new Map()
+    const geometryBySessionId = new Map([[mainCapture.sessionId, mainCapture.geometry]])
     const parentFrameIdByFrameId = new Map()
     const unownedChildCaptures = []
     for (const oc of childCaptures) {
       liveDocumentIds.add(oc.documentId)
       collectInlinedDocuments(oc.axNodes, oc.frameId)
+      if (oc.sessionId && oc.geometry) geometryBySessionId.set(oc.sessionId, oc.geometry)
       if (oc.frameId && oc.parentFrameId) parentFrameIdByFrameId.set(oc.frameId, oc.parentFrameId)
       if (oc.ownerSessionId && Number.isInteger(oc.ownerBackendNodeId)) {
         childCapturesByOwnerKey.set(`${oc.ownerSessionId}:${oc.ownerBackendNodeId}`, oc)
@@ -742,7 +744,8 @@ export class SnapshotEngine {
       const buildChildCapture = (oc) => {
         if (!oc || visitedFrames.has(oc.frameId)) return null
         visitedFrames.add(oc.frameId)
-        return buildAxTreeFromFlat(oc.axNodes, oc.geometry ?? mainCapture.geometry, {
+        const sessionGeometry = oc.geometry ?? geometryBySessionId.get(oc.sessionId) ?? new Map()
+        return buildAxTreeFromFlat(oc.axNodes, sessionGeometry, {
           sessionId: oc.sessionId,
           frameId: oc.frameId,
           documentId: oc.documentId,

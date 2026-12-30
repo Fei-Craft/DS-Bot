@@ -869,13 +869,17 @@ async function loadModules() {
     devTools: !app.isPackaged,
     configureSession: applyGuestSessionProxy,
     onProxyLogin: resolveProxyLogin,
-    onPermissionRequest: ({ botId, permission, origin: reqOrigin }) => {
+    onPermissionRequest: ({ botId, permission, origin: reqOrigin, details }) => {
       try {
+        const mediaTypes = Array.isArray(details?.mediaTypes)
+          ? details.mediaTypes.filter(t => typeof t === 'string')
+          : undefined
         host?.send?.({
           type: 'ds-bot:browser-permission-handoff',
           botId,
           permission,
           origin: reqOrigin,
+          ...(mediaTypes && mediaTypes.length > 0 ? { mediaTypes } : {}),
         })
       } catch {}
     },
