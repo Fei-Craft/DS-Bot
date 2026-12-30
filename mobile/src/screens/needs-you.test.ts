@@ -15,6 +15,7 @@ type Node = { type: unknown; props: Record<string, any>; key?: string | number |
 interface ComponentInstance {
   type: unknown
   states: unknown[]
+  memos: { deps?: unknown[]; value: unknown }[]
   effects: { deps?: unknown[]; cleanup?: () => void }[]
 }
 
@@ -47,6 +48,7 @@ function createRenderer() {
   const instances = new Map<string, ComponentInstance>()
   let activeInstance: ComponentInstance | null = null
   let stateCursor = 0
+  let memoCursor = 0
   let effectCursor = 0
   const jsx = (type: unknown, props: Node['props'], key?: string | number | null): Node => ({
     type,
@@ -76,7 +78,20 @@ function createRenderer() {
       if (!(index in inst.states)) inst.states[index] = { current: initial }
       return inst.states[index]
     },
-    useMemo: (fn: () => unknown) => fn(),
+    useMemo: (fn: () => unknown, deps?: unknown[]) => {
+      const inst = activeInstance!
+      const index = memoCursor++
+      const prev = inst.memos[index]
+      const changed = !prev || !deps || !prev.deps
+        || deps.length !== prev.deps.length
+        || deps.some((value, i) => !Object.is(value, prev.deps![i]))
+      if (changed) {
+        const value = fn()
+        inst.memos[index] = { deps, value }
+        return value
+      }
+      return prev.value
+    },
     useCallback: (fn: unknown) => fn,
     useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
       const inst = activeInstance!
@@ -111,15 +126,17 @@ function createRenderer() {
         let inst = instances.get(instId)
         if (!inst || inst.type !== el.type) {
           if (inst) unmountInstance(instId, inst)
-          inst = { type: el.type, states: [], effects: [] }
+          inst = { type: el.type, states: [], memos: [], effects: [] }
           instances.set(instId, inst)
         }
         seen.add(instId)
         const prevInst = activeInstance
         const prevStateCursor = stateCursor
+        const prevMemoCursor = memoCursor
         const prevEffectCursor = effectCursor
         activeInstance = inst
         stateCursor = 0
+        memoCursor = 0
         effectCursor = 0
         let out: unknown
         try {
@@ -127,6 +144,7 @@ function createRenderer() {
         } finally {
           activeInstance = prevInst
           stateCursor = prevStateCursor
+          memoCursor = prevMemoCursor
           effectCursor = prevEffectCursor
         }
         return [el, ...visit(out, `${path}/fn`)]
@@ -195,140 +213,15 @@ function findAlerts(nodes: Node[]): string[] {
     .filter(Boolean)
 }
 
-function mountNeedsYou(options: {
-  team: TeamState
-  platform?: 'ios' | 'android' | 'web'
-  call?: (endpoint: string, payload?: unknown) => Promise<unknown>
-  refresh?: () => void
-}) {
-  const { jsx, react, renderTree, cleanup } = createRenderer()
-  const platform = options.platform ?? 'ios'
-  let currentTeam = options.team
-  const call = options.call ?? (async () => ({}))
-  const refresh = options.refresh ?? (() => {})
-  const handoffViews: { botId: string; onView?: () => void }[] = []
-  const haptics: string[] = []
-
-  const modules: Record<string, unknown> = {
-    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
-    react,
-    'react-native': {
-      AppState: { addEventListener: () => ({ remove() {} }) },
-      KeyboardAvoidingView: 'KeyboardAvoidingView',
-      Platform: { OS: platform },
-      Pressable: 'Pressable',
-      ScrollView: 'ScrollView',
-      SectionList: 'SectionList',
-      StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
-      Text: 'Text',
-      View: 'View',
-    },
-    'expo-haptics': {
-      NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
-      notificationAsync: async (kind: string) => { haptics.push(kind) },
-      selectionAsync: async () => {},
-    },
-    'react-native-safe-area-context': {
-      useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-    },
-    '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint },
-    '../../../ds-bot/src/shared/inbox-text.js': { INBOX_SECTIONS, inboxTag },
-    '../../../ds-bot/src/shared/mark-states.js': { isComputerHandoff },
-    '../nav/pending.ts': pendingNav,
-    '../team/context.tsx': {
-      useTeam: () => ({
-        team: currentTeam,
-        call,
-        refresh,
-        computer: { hostDeviceId: 'h1' },
-        online: true,
-      }),
-    },
-    '../team/seen.ts': {
-      isUnread: () => false,
-      seenVersion: () => 0,
-      subscribeSeen: () => () => {},
-    },
-    '../ui/i18n.ts': {
-      t: (key: string, params?: Record<string, string | number>) => {
-        if (!params) return key
-        return key.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`))
-      },
-    },
-    '../ui/icons.tsx': { CheckIcon: 'CheckIcon', ChevronRightIcon: 'ChevronRightIcon', InboxIcon: 'InboxIcon' },
-    '../ui/marks.tsx': { Avatar: 'Avatar', RoomAvatar: 'RoomAvatar' },
-    '../ui/phrases.ts': { roomTitle: (room: { name: string }) => room.name },
-    '../ui/tokens.ts': {
-      radius: { pill: 99, card: 12, item: 8, row: 10 },
-      type: { small: {}, caption: {}, rowPreview: {} },
-      useTheme: () => ({ p: palette, dark: false }),
-    },
-    './chat/pending-cards.tsx': {
-      ApprovalBody: 'ApprovalBody',
-      ComputerAskBody: 'ComputerAskBody',
-      ConnectorBody: 'ConnectorBody',
-      HandoffBody: (props: { botId: string; onView?: () => void }) => {
-        handoffViews.push({ botId: props.botId, onView: props.onView })
-        return {
-          type: 'HandoffBodyMock',
-          props: {
-            children: props.onView
-              ? { type: 'DeepViewButton', props: { label: 'Card', onPress: props.onView } }
-              : null,
-          },
-        }
-      },
-      LearningBody: 'LearningBody',
-      MailBody: 'MailBody',
-      QuestionBody: 'QuestionBody',
-      SecretBody: 'SecretBody',
-      learningTitle: () => 'Learning',
-      secretTitle: () => 'Secret',
-    },
-    './chat/draft-state.ts': {
-      DraftProvider: ({ children }: { children: unknown }) => children,
-      keepDrafts,
-    },
-    './chat/sensitive-wipe.ts': {
-      createSensitiveWipeRegistry: () => ({ wipeAll() {} }),
-      SensitiveWipeProvider: ({ children }: { children: unknown }) => children,
-    },
-    './chat/settled.ts': { cleanPreview: (s: string) => s },
-    './chat/view.tsx': { ViewBlueprintBody: 'ViewBlueprintBody' },
-    './use-foreground-active.ts': { useForegroundActive: () => true },
-  }
-
-  const exports: Record<string, any> = {}
-  runInNewContext(needsYouSource, {
-    exports,
-    require: (name: string) => modules[name] ?? {},
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-  })
-
-  const render = (props: Record<string, unknown> = {}) => {
-    handoffViews.length = 0
-    const tree = renderTree({ type: exports.NeedsYou, props: { onOpen: () => {}, ...props } })
-    return { tree, handoffViews: [...handoffViews] }
-  }
-
-  return {
-    render,
-    setTeam: (next: TeamState) => { currentTeam = next },
-    haptics,
-    hasOwnAction: exports.hasOwnAction as (item: pendingNav.PendingItem, bot: Bot | undefined, team: TeamState | null, hasOpenBotDetails?: boolean) => boolean,
-    cleanup,
-  }
-}
-
-function mountPendingCards(options: {
-  platform?: 'ios' | 'android' | 'web'
-  canCall?: (endpoint: string, platformOs?: string) => boolean
-  drafts?: Map<string, unknown>
-}) {
-  const { jsx, react, renderTree, cleanup } = createRenderer()
+function loadPendingCards(
+  renderer: ReturnType<typeof createRenderer>,
+  options: {
+    platform?: 'ios' | 'android' | 'web'
+    canCall?: (endpoint: string, platformOs?: string) => boolean
+    drafts?: Map<string, unknown>
+  } = {},
+) {
+  const { jsx, react } = renderer
   const platform = options.platform ?? 'ios'
   const drafts = options.drafts ?? new Map<string, unknown>()
   const modules: Record<string, unknown> = {
@@ -394,6 +287,135 @@ function mountPendingCards(options: {
     setTimeout,
     clearTimeout,
   })
+  return { exports, drafts }
+}
+
+function mountNeedsYou(options: {
+  team: TeamState
+  platform?: 'ios' | 'android' | 'web'
+  call?: (endpoint: string, payload?: unknown) => Promise<unknown>
+  refresh?: () => void
+}) {
+  const renderer = createRenderer()
+  const { jsx, react, renderTree, cleanup } = renderer
+  const platform = options.platform ?? 'ios'
+  let currentTeam = options.team
+  const call = options.call ?? (async () => ({}))
+  const refresh = options.refresh ?? (() => {})
+  const haptics: string[] = []
+  const pendingCards = loadPendingCards(renderer, { platform }).exports
+
+  const modules: Record<string, unknown> = {
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+    react,
+    'react-native': {
+      AppState: { addEventListener: () => ({ remove() {} }) },
+      KeyboardAvoidingView: 'KeyboardAvoidingView',
+      Platform: { OS: platform },
+      Pressable: 'Pressable',
+      ScrollView: 'ScrollView',
+      SectionList: 'SectionList',
+      StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
+      Text: 'Text',
+      View: 'View',
+    },
+    'expo-haptics': {
+      NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
+      notificationAsync: async (kind: string) => { haptics.push(kind) },
+      selectionAsync: async () => {},
+    },
+    'react-native-safe-area-context': {
+      useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    },
+    '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint },
+    '../../../ds-bot/src/shared/inbox-text.js': { INBOX_SECTIONS, inboxTag },
+    '../../../ds-bot/src/shared/mark-states.js': { isComputerHandoff },
+    '../nav/pending.ts': pendingNav,
+    '../team/context.tsx': {
+      useTeam: () => ({
+        team: currentTeam,
+        call,
+        refresh,
+        computer: { hostDeviceId: 'h1' },
+        online: true,
+      }),
+    },
+    '../team/seen.ts': {
+      isUnread: () => false,
+      seenVersion: () => 0,
+      subscribeSeen: () => () => {},
+    },
+    '../ui/i18n.ts': {
+      t: (key: string, params?: Record<string, string | number>) => {
+        if (!params) return key
+        return key.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`))
+      },
+    },
+    '../ui/icons.tsx': { CheckIcon: 'CheckIcon', ChevronRightIcon: 'ChevronRightIcon', InboxIcon: 'InboxIcon' },
+    '../ui/marks.tsx': { Avatar: 'Avatar', RoomAvatar: 'RoomAvatar' },
+    '../ui/phrases.ts': { roomTitle: (room: { name: string }) => room.name },
+    '../ui/tokens.ts': {
+      radius: { pill: 99, card: 12, item: 8, row: 10 },
+      type: { small: {}, caption: {}, rowPreview: {} },
+      useTheme: () => ({ p: palette, dark: false }),
+    },
+    './chat/pending-cards.tsx': {
+      ApprovalBody: 'ApprovalBody',
+      ComputerAskBody: 'ComputerAskBody',
+      ConnectorBody: 'ConnectorBody',
+      HandoffBody: pendingCards.HandoffBody,
+      LearningBody: 'LearningBody',
+      MailBody: 'MailBody',
+      QuestionBody: 'QuestionBody',
+      SecretBody: 'SecretBody',
+      learningTitle: () => 'Learning',
+      secretTitle: () => 'Secret',
+    },
+    './chat/draft-state.ts': {
+      DraftProvider: ({ children }: { children: unknown }) => children,
+      keepDrafts,
+    },
+    './chat/sensitive-wipe.ts': {
+      createSensitiveWipeRegistry: () => ({ wipeAll() {} }),
+      SensitiveWipeProvider: ({ children }: { children: unknown }) => children,
+    },
+    './chat/settled.ts': { cleanPreview: (s: string) => s },
+    './chat/view.tsx': { ViewBlueprintBody: 'ViewBlueprintBody' },
+    './use-foreground-active.ts': { useForegroundActive: () => true },
+  }
+
+  const exports: Record<string, any> = {}
+  runInNewContext(needsYouSource, {
+    exports,
+    require: (name: string) => modules[name] ?? {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  })
+
+  const render = (props: Record<string, unknown> = {}) => {
+    const tree = renderTree({ type: exports.NeedsYou, props: { onOpen: () => {}, ...props } })
+    return { tree }
+  }
+
+  return {
+    render,
+    setTeam: (next: TeamState) => { currentTeam = next },
+    haptics,
+    hasOwnAction: exports.hasOwnAction as (item: pendingNav.PendingItem, bot: Bot | undefined, team: TeamState | null, hasOpenBotDetails?: boolean) => boolean,
+    cleanup,
+  }
+}
+
+function mountPendingCards(options: {
+  platform?: 'ios' | 'android' | 'web'
+  canCall?: (endpoint: string, platformOs?: string) => boolean
+  drafts?: Map<string, unknown>
+}) {
+  const renderer = createRenderer()
+  const { renderTree, cleanup } = renderer
+  const { exports, drafts } = loadPendingCards(renderer, options)
 
   return {
     drafts,
@@ -852,9 +874,16 @@ test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {
 
   const { tree } = app.render({ onViewBrowser: (target: Bot) => viewed.push(target) })
   const viewBtn = findButton(tree, 'Card')
-  assert.ok(viewBtn, 'HandoffBody receives onView callback')
+  assert.ok(viewBtn, 'real HandoffBody renders Card button when onViewBrowser is provided')
+  assert.ok(findButton(tree, 'Skip'), 'real HandoffBody renders Skip button')
+  assert.ok(findButton(tree, 'Done'), 'real HandoffBody renders Done button')
   viewBtn.props.onPress()
   assert.deepEqual(viewed, [bot])
+
+  const withoutView = app.render().tree
+  assert.equal(findButton(withoutView, 'Card'), undefined, 'real HandoffBody omits Card button when onViewBrowser is omitted')
+  assert.ok(findButton(withoutView, 'Skip'))
+  assert.ok(findButton(withoutView, 'Done'))
 })
 
 test('goal card renders two-tap stop for active waiting goals on native and falls back to Open in chat on web', async (t) => {
