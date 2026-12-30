@@ -13,7 +13,7 @@ import { formatToolApprovalTitle, rawToolId } from './tool-labels.js'
 import { TechnicalDetails } from './tech-details.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
-import { WorkSource } from './work-source.js'
+import { WorkerFace, WorkSource } from './work-source.js'
 
 function isEditableElement(node) {
   if (!node || typeof node !== 'object') return false
@@ -150,7 +150,7 @@ export function ToolApprovalCard({
     dataAttrs: { 'data-approval-card': '' },
     role: allowShortcuts ? 'region' : 'group',
     tabIndex: allowShortcuts ? 0 : undefined,
-    icon,
+    icon: approval.workerLook ? h(WorkerFace, { id: approval.workerId, look: approval.workerLook, size: 36, state: 'alert' }) : icon,
     title: shownTitle,
     detail: source || shownDetail ? h(Fragment, null,
       source ? h(WorkSource, {
