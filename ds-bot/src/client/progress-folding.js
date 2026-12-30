@@ -1,4 +1,4 @@
-import { messageSnippetMatcher, sessionEventMessageId } from './message-jump.js'
+import { messageSnippetMatcher, postHasMessageId, sessionEventMessageId } from './message-jump.js'
 import { toolName } from './text.js'
 import { CARD_TOOLS, EVENT_TOOLS, GAP_MS, isCua, walkCalls } from './transcript-compaction.js'
 
@@ -121,14 +121,16 @@ function roomProgressKey(row) {
 export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   const complete = new Set()
   const eligible = new WeakMap()
+  const checkpoints = new Set()
   const collect = row => {
+    // Keep later updates below visible deliverables, including unmarked posts.
+    if (row.kind === 'post' && (row.presented?.length || row.files?.length || row.images?.length
+      || row.file || row.changes || row.claims || hasLink(row.text))) checkpoints.add(row)
     const key = roomProgressKey(row)
     if (key === null) return
     if (row.transcriptProgress.phase === 'complete') complete.add(key)
     if (row.kind === 'post' && row.transcriptProgress.phase === 'step' && complete.has(key)
-      && typeof row.text === 'string' && row.text.trim() && !row.presented?.length
-      && !hasLink(row.text)
-      && !row.files?.length && !row.images?.length && !row.file && !row.changes && !row.claims) {
+      && typeof row.text === 'string' && row.text.trim() && !checkpoints.has(row)) {
       eligible.set(row, key)
     }
   }
@@ -139,7 +141,7 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
     if (row.kind === 'event-group') row.items.forEach(collect)
     else collect(row)
   }
-  return foldProgress(rows, row => eligible.get(row) ?? null, rowKey, isUnread)
+  return foldProgress(rows, row => eligible.get(row) ?? null, rowKey, isUnread, checkpoints)
 }
 
 export function progressContainsJump(items, jump, sessionId) {
@@ -149,9 +151,10 @@ export function progressContainsJump(items, jump, sessionId) {
   return items.some(row => {
     const part = row.sessionId ?? sessionId
     if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false
-    return jump.messageId
-      ? (row.kind === 'assistant' ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId
-      : row.turn === jump.turn && match(row.texts?.join('') ?? row.text)
+    if (!jump.messageId) return row.turn === jump.turn && match(row.texts?.join('') ?? row.text)
+    return row.kind === 'assistant'
+      ? sessionEventMessageId(row.seq) === jump.messageId
+      : postHasMessageId(row, jump.messageId)
   })
 }
 
@@ -166,7 +169,7 @@ export function roomProgressAnchor(rows, sessionId, anchor, node) {
   if (anchor.kind !== 'msg') return null
   const part = anchor.session ?? sessionId
   const group = rows.find(row => row.kind === 'progress-group' && (row.sessionId ?? sessionId) === part
-    && row.items.some(item => item.messageId === anchor.key))
+    && row.items.some(item => postHasMessageId(item, anchor.key)))
   return group ? mountedProgressAnchor(node, group.key, part) : null
 }
 

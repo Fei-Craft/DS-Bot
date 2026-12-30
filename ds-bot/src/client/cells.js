@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, SELF_START_ROLES, selfStartLabel } from './text.js'
-import { messageAnchor, sessionEventMessageId } from './message-jump.js'
+import { messageAnchor, postHasMessageId, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -879,8 +879,7 @@ export function earlierItems(pages, { cursor, loading } = {}) {
 // and what should the steering effect do with the state it sees.
 export function earlierJumpHit(items, messageId) {
   if (typeof messageId !== 'string' || messageId === '') return false
-  return (items ?? []).some(item => item?.kind === 'post'
-    && (item.messageId === messageId || (Array.isArray(item.messageIds) && item.messageIds.includes(messageId))))
+  return (items ?? []).some(item => postHasMessageId(item, messageId))
 }
 
 const EARLIER_JUMP_MAX_PAGES = 20

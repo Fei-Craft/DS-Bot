@@ -29,6 +29,9 @@ export const messageAnchor = (sessionId, turn, role, messageId, messageIds) => s
 
 export const sessionEventMessageId = seq => Number.isInteger(seq) ? `event:${seq}` : undefined
 
+export const postHasMessageId = (row, messageId) => row?.kind === 'post'
+  && (row.messageId === messageId || (Array.isArray(row.messageIds) && row.messageIds.includes(messageId)))
+
 const normalized = text => String(text ?? '').replace(/\s+/g, '').toLowerCase()
 export function messageSnippetMatcher(snippet) {
   const match = normalized(snippet).replace(/^…/, '')
