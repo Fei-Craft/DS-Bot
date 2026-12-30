@@ -477,7 +477,9 @@ export class CdpGateway extends EventEmitter {
     }
     const loaderId = effectiveSession === record.sessionId
       ? (record.frames.get(effectiveFrameId)?.loaderId ?? '')
-      : (record.childSessions.get(effectiveSession)?.loaderId ?? '')
+      : (effectiveFrameId === record.childSessions.get(effectiveSession)?.frameId
+        ? (record.childSessions.get(effectiveSession)?.loaderId ?? '')
+        : (record.frames.get(effectiveFrameId)?.loaderId ?? record.childSessions.get(effectiveSession)?.loaderId ?? ''))
     const cacheKey = `${effectiveSession}:${effectiveFrameId}:${loaderId}`
     const cached = this.#isolatedWorlds.get(cacheKey)
     if (cached !== undefined) return { executionContextId: cached, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
@@ -614,8 +616,8 @@ export class CdpGateway extends EventEmitter {
     return dlg
   }
 
-  async createTarget(url = 'about:blank') {
-    this.assertAgentControl()
+  async createTarget(url = 'about:blank', { skipOwnershipCheck = false } = {}) {
+    if (!skipOwnershipCheck) this.assertAgentControl()
     if (!this.#allowExtensionTargets && isExtensionUrl(url)) {
       throw new BrowserEngineError(
         BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
@@ -623,7 +625,7 @@ export class CdpGateway extends EventEmitter {
         { retryability: 'permanent' },
       )
     }
-    const { targetId } = await this.send('Target.createTarget', { url })
+    const { targetId } = await this.send('Target.createTarget', { url }, { skipOwnershipCheck })
     return this.attachPage(targetId, { url, type: 'page' })
   }
 
@@ -865,9 +867,22 @@ export class CdpGateway extends EventEmitter {
           } else {
             const child = record.childSessions.get(sessionId)
             if (child) {
-              child.frameId = frame.id
-              child.loaderId = frame.loaderId ?? ''
-              child.url = frame.url ?? child.url
+              const isOopifRoot = !frame.parentId || frame.id === child.targetId || frame.id === child.frameId
+              if (isOopifRoot) {
+                child.frameId = frame.id
+                child.loaderId = frame.loaderId ?? ''
+                child.url = frame.url ?? child.url
+              } else {
+                record.frames.set(frame.id, {
+                  frameId: frame.id,
+                  parentId: frame.parentId ?? child.frameId,
+                  loaderId: frame.loaderId ?? '',
+                  url: frame.url ?? '',
+                  name: frame.name ?? '',
+                  sessionId,
+                  provenance: 'same-origin',
+                })
+              }
             }
           }
           this.#invalidateIsolatedWorldsFor(sessionId, frame.id)

@@ -638,11 +638,11 @@ export class CdpContext extends EventEmitter {
       || (this.#lastPopupTriggerEndedAt > 0 && (Date.now() - this.#lastPopupTriggerEndedAt) <= graceMs)
   }
 
-  async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
+  async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true, skipOwnershipCheck = false } = {}) {
     this.#inFlightNewPages += 1
     let record
     try {
-      record = await this.#gateway.createTarget(url)
+      record = await this.#gateway.createTarget(url, { skipOwnershipCheck })
       if (createdInTask) this.#agentCreatedTargets.add(record.targetId)
       this.#agentNewPageMeta.set(record.targetId, { openedBy, createdInTask })
     } finally {
@@ -1053,6 +1053,7 @@ export class CdpContext extends EventEmitter {
         },
         cancel: async () => {
           state.state = 'canceled'
+          this.#downloads.delete(guid)
           await gw.transport.send('Browser.cancelDownload', { guid }).catch(() => {})
           if (state.savePath) await unlink(state.savePath).catch(() => {})
           rejectDone(new Error('Download was cancelled.'))

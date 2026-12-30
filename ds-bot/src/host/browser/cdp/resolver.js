@@ -475,6 +475,15 @@ export class ElementResolver {
         break
       }
       const child = record.childSessions.get(curSessionId)
+      if (child?.frameId && curFrameId !== child.frameId) {
+        // Same-origin subframe hosted inside an OOPIF session: resolve its cumulative offset
+        // inside the OOPIF's local-root viewport first, then step up to the OOPIF root frame.
+        const innerDelta = await this.#computeFrameOffset(record.targetId, curFrameId, curSessionId)
+        totalX += innerDelta.x
+        totalY += innerDelta.y
+        curFrameId = child.frameId
+        continue
+      }
       const parentSessionId = child?.parentSessionId || record.sessionId
       const delta = await this.#computeFrameOffset(record.targetId, curFrameId, parentSessionId)
       totalX += delta.x

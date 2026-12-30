@@ -2256,3 +2256,87 @@ test('R12 regression: dynamic OOPIF resolver exclusion & subframe tolerance, non
   const resolvedInline = reg3.resolve('t-inl', refMatch[1])
   assert.equal(resolvedInline.documentId, 'f-inlined:inline', 'inlined same-origin iframe ref must remain valid across subsequent snapshots')
 })
+
+test('R13 regression: persistent QuickJS trailing microtasks keep VM alive, bootstrap newPage under handoff hold unblocks browser_resume, OOPIF nested subframe preserves root metadata, and download cancel deletes entry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r13-'))
+  try {
+    // 1. P1 #1: Trailing microtasks after finish() in persistent QuickJS session must NOT dispose the runtime.
+    const pool = createScriptSessionPool()
+    try {
+      const r1 = await runIsolatedScript(
+        'state.x = 1; Promise.resolve().then(() => Promise.resolve().then(() => { state.y = 2 })); return "ok-1"',
+        {},
+        { session: 'trailing-microtask', sessionPool: pool, timeout: 10_000 },
+      )
+      assert.equal(r1, 'ok-1')
+      const r2 = await runIsolatedScript(
+        'return JSON.stringify({ x: state.x })',
+        {},
+        { session: 'trailing-microtask', sessionPool: pool, timeout: 10_000 },
+      )
+      assert.equal(r2, '{"x":1}', 'second round must reuse the live QuickJS session and retain state without "runtime is closed"')
+    } finally {
+      pool.dispose()
+    }
+
+    // 2. P1 #2: Bootstrap newPage(..., { skipOwnershipCheck: true }) succeeds under agentDelegatedToUser
+    // while regular agent newPage() remains blocked by assertAgentControl().
+    const tr = new EventEmitter()
+    tr.closed = false
+    tr.isSessionFresh = () => true
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = () => {}
+    tr.send = async (method) => {
+      if (method === 'Target.createTarget') return { targetId: 't-boot' }
+      if (method === 'Target.attachToTarget') return { sessionId: 's-boot' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-boot', loaderId: 'Lb', url: 'about:blank' }, childFrames: [] } }
+      return {}
+    }
+    const gw = new CdpGateway(tr, { getOwnership: () => 'agentDelegatedToUser' })
+    const ctx = createCdpContext({ gateway: gw, botId: 'r13-bot', ledgerDir: dir, downloadDir: dir })
+    await ctx.initializeLedger()
+    await assert.rejects(
+      () => ctx.newPage('https://blocked.test/'),
+      err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL,
+      'normal agent newPage must stay blocked under handoff hold',
+    )
+    const bootPage = await ctx.newPage('about:blank', { openedBy: 'agent', createdInTask: false, skipOwnershipCheck: true })
+    assert.equal(bootPage.targetId, 't-boot', 'bootstrap newPage must succeed so browser_resume can reopen and clear hold')
+
+    // 3. P2 #1: Nested same-origin subframe Page.frameNavigated inside an OOPIF must NOT overwrite OOPIF root metadata.
+    tr.emit('event', {
+      method: 'Target.attachedToTarget',
+      sessionId: 's-boot',
+      params: { sessionId: 's-oopif', targetInfo: { targetId: 'f-oopif', type: 'iframe', url: 'https://oopif.test/' }, waitingForDebugger: false },
+    })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const rec = gw.getPageRecord('t-boot')
+    rec.childSessions.get('s-oopif').frameId = 'f-oopif'
+    rec.childSessions.get('s-oopif').loaderId = 'L-oopif'
+    rec.childSessions.get('s-oopif').url = 'https://oopif.test/root'
+    tr.emit('event', {
+      method: 'Page.frameNavigated',
+      sessionId: 's-oopif',
+      params: { frame: { id: 'f-nested', parentId: 'f-oopif', loaderId: 'L-nested', url: 'https://oopif.test/nested' } },
+    })
+    const oopifChild = rec.childSessions.get('s-oopif')
+    assert.equal(oopifChild.frameId, 'f-oopif', 'nested subframe must not overwrite OOPIF root frameId')
+    assert.equal(oopifChild.loaderId, 'L-oopif', 'nested subframe must not overwrite OOPIF root loaderId')
+    assert.equal(oopifChild.url, 'https://oopif.test/root', 'nested subframe must not overwrite OOPIF root url')
+    assert.equal(rec.frames.get('f-nested')?.loaderId, 'L-nested', 'nested subframe must be tracked independently in record.frames')
+
+    // 4. P2 #2: downloadObj.cancel() removes the download entry cleanly even without Browser.downloadProgress.
+    const downloads = []
+    bootPage.on('download', d => downloads.push(d))
+    tr.emit('event', {
+      method: 'Browser.downloadWillBegin',
+      sessionId: 's-boot',
+      params: { guid: 'dl-cancel-1', frameId: 'f-boot', url: 'https://dl.test/a.bin', suggestedFilename: 'a.bin' },
+    })
+    assert.equal(downloads.length, 1)
+    await downloads[0].cancel()
+    await assert.rejects(() => downloads[0].saveAs(join(dir, 'a.bin')), /cancelled/i)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

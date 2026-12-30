@@ -1459,7 +1459,7 @@ export function createNativeCdpBrowserFetch({
         // the real destination IP. Keep remoteIPAddress enforcement for unproxied/pacOnly paths.
         const isGuardProxyPeer = Boolean(guardProxy)
           && (res.remoteIPAddress === '127.0.0.1' || res.remoteIPAddress === '::1' || res.remoteIPAddress === '::ffff:127.0.0.1')
-          && (!res.remotePort || res.remotePort === guardProxyPort)
+          && res.remotePort === guardProxyPort
         if (!policy.initialPrivateLiteral && res.remoteIPAddress && !isGuardProxyPeer) {
           let reqHost = ''
           try { reqHost = new URL(res.url || '').hostname } catch {}

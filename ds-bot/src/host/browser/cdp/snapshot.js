@@ -679,18 +679,19 @@ export class SnapshotEngine {
         return { ...cap, ...owner, parentFrameId: ownerFrameId }
       }),
       ...sameOriginFrames.map(async child => {
+        const frameSessionId = child.sessionId || record.sessionId
         const [axRes, owner] = await Promise.all([
-          this.#gateway.send('Accessibility.getFullAXTree', { depth: -1, frameId: child.frameId }, { targetId, sessionId: record.sessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ nodes: [] })),
-          resolveFrameOwner(child.frameId, record.sessionId),
+          this.#gateway.send('Accessibility.getFullAXTree', { depth: -1, frameId: child.frameId }, { targetId, sessionId: frameSessionId, ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ nodes: [] })),
+          resolveFrameOwner(child.frameId, frameSessionId),
         ])
         const documentId = `${child.frameId}:${child.loaderId || 'doc'}`
         return {
-          sessionId: record.sessionId,
+          sessionId: frameSessionId,
           frameId: child.frameId,
           documentId,
           provenance: 'same-origin',
           axNodes: axRes?.nodes ?? [],
-          geometry: null, // populated from main DOMSnapshot below
+          geometry: null, // populated from owning session DOMSnapshot below
           ...owner,
           parentFrameId: child.parentId ?? mainFrameId,
         }

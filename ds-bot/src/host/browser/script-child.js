@@ -463,26 +463,45 @@ function pumpJobs() {
     if (ended && !persistentMode) disposeRuntime()
     return
   }
-  const jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
-  if (jobRes.error) {
+  // In persistent mode, step one pending microtask job at a time while `!ended` so once finish()
+  // settles the round, any trailing microtasks (e.g. Promise.race losers or multi-hop .then chains)
+  // stop cleanly without hitting an `ended`-induced interrupt error that would dispose the VM.
+  let jobRes = null
+  if (persistentMode) {
+    while (!ended && !disposed && qjsRuntime) {
+      const step = withGuestCpu(() => qjsRuntime.executePendingJobs(1))
+      if (step.error) {
+        jobRes = step
+        break
+      }
+      if (!step.value) break
+    }
+  } else {
+    jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
+  }
+  if (jobRes?.error) {
     const errH = jobRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
+    if (persistentMode && ended && !oomTriggered && !cpuLimitTriggered) return
     // Any unhandled exception escaping the prelude/job queue in persistent mode
     // is treated as fatal so the session is torn down and cleanly rebuilt next round.
     sendDone(null, msg, { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
   if (cpuLimitTriggered && !ended) {
     sendDone(null, readGuestError(null), { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
   if ((oomTriggered || readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) && !ended) {
     oomTriggered = true
     sendDone(null, 'out of memory', { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
   if (ended && !persistentMode) disposeRuntime()

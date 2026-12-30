@@ -758,7 +758,9 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       context.on('close', onEarlyClose)
       await context.initializeLedger()
       assertAlive()
-      const page = context.pages()[0] ?? await context.newPage('about:blank', { openedBy: 'agent', createdInTask: false })
+      // Bootstrap an empty tab even while a by:'bot' handoff hold is active so browser_resume
+      // can reopen a previously cleared session and clear the hold without deadlocking.
+      const page = context.pages()[0] ?? await context.newPage('about:blank', { openedBy: 'agent', createdInTask: false, skipOwnershipCheck: true })
       assertAlive()
       const cookieFile = join(userDataDir, 'cookies.json')
       if (!connect) {
