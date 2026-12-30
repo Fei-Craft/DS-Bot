@@ -294,6 +294,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         try {
           for (;;) {
             const { done, value } = await reader.read()
+            if (controller.signal.aborted || res.destroyed) return
             if (done) break
             const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
             errorChunks.push(chunk)
@@ -322,6 +323,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
           await reader.cancel().catch(() => {})
           reader.releaseLock()
         }
+        if (controller.signal.aborted || res.destroyed) return
         const errorBuffer = Buffer.concat(errorChunks)
         const unsupported = isUnsupportedReasoningEffortError(upstream.status, errorBuffer.toString('utf8'))
         if (unsupported) {

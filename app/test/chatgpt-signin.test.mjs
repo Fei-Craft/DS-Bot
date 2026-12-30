@@ -1086,3 +1086,34 @@ test('queued learning skips persistence if reauthorization advanced the epoch be
   await f.client.refresh()
   assert.equal((await f.stored()).unsupportedEfforts, undefined)
 })
+
+for (const event of ['cancelled consent', 'failed refresh', 'busy rename', 'failed write']) {
+  test(`learned effort persists after ${event}`, async t => {
+    const errors = []
+    const f = await fixture(t, { client: { platform: 'win32', fs: { ...fs,
+      async rename(from, to) {
+        if (errors.length) throw Object.assign(new Error('synthetic'), { code: errors.shift() })
+        return fs.rename(from, to)
+      },
+    } } })
+    await f.login()
+    const controller = new AbortController()
+    f.behavior.networkError = true
+    let pending
+    if (event === 'cancelled consent') {
+      const login = f.client.signIn({ consent: true, signal: controller.signal, openExternal: async () => controller.abort() })
+      pending = assert.rejects(login, typed('connected', 'sign-in-cancelled'))
+    } else if (event === 'failed refresh') {
+      pending = assert.rejects(f.client.refresh(), typed('temporarily-unavailable'))
+    } else if (event === 'busy rename') errors.push('EPERM', 'EBUSY', 'EACCES')
+    else errors.push('EIO')
+    assert.equal(f.client.recordUnsupportedEffort('astra', 'none'), true)
+    await pending
+    // Queue behind learning without saving new tokens, except to recover a failed write.
+    if (event === 'failed write') {
+      f.behavior.networkError = false
+      await f.client.refresh()
+    } else await assert.rejects(f.client.refresh(), typed('temporarily-unavailable'))
+    assert.deepEqual((await f.stored()).unsupportedEfforts, { astra: ['none'] })
+  })
+}

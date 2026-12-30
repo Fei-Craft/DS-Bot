@@ -76,7 +76,13 @@ export function createChatGPTStore({ userData, safeStorage, fs = filesystem, pla
         await fs.mkdir(userData, { recursive: true, mode: 0o700 })
         const handle = await fs.open(temporary, 'wx', 0o600)
         try { await handle.writeFile(encrypted); await handle.sync() } finally { await handle.close() }
-        await fs.rename(temporary, file)
+        // A Windows reader can briefly block replacement of the encrypted file.
+        for (let attempt = 0; ; attempt++) {
+          try { await fs.rename(temporary, file); break } catch (error) {
+            if (platform !== 'win32' || attempt >= 3 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error
+            await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)))
+          }
+        }
       } catch { throw new ChatGPTStoreError() } finally {
         await fs.unlink(temporary).catch(() => {})
       }

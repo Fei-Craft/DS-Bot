@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createServer, request } from 'node:http'
+import { createServer, request, ServerResponse } from 'node:http'
 import { test } from 'node:test'
 import { createChatGPTRelay, isUnsupportedReasoningEffortError, previewRequest } from '../src/chatgpt-relay.mjs'
 import { createChatGPTBridge } from '../src/chatgpt-bridge.mjs'
@@ -779,3 +779,45 @@ test('PR #3861 R5: a late 401 cannot refresh and replay under the replacement ac
   assert.equal(f.refreshes, 0)
   assert.equal(f.requests.length, 1)
 })
+
+for (const overflow of [true, false]) {
+  test(`disconnected relay skips 400 headers during ${overflow ? 'overflow' : 'reader cleanup'}`, async t => {
+    const ready = Promise.withResolvers()
+    const disconnected = Promise.withResolvers()
+    const released = Promise.withResolvers()
+    const body = new ReadableStream({ start(source) { if (!overflow) source.close() } })
+    const getReader = body.getReader.bind(body)
+    t.mock.method(body, 'getReader', () => {
+      const reader = getReader()
+      return {
+        async read() {
+          if (!overflow) return reader.read()
+          ready.resolve()
+          await disconnected.promise
+          return { value: new Uint8Array(65537), done: false }
+        },
+        async cancel() {
+          if (!overflow) {
+            ready.resolve()
+            await disconnected.promise
+          }
+          await reader.cancel()
+        },
+        releaseLock() { reader.releaseLock(); released.resolve() },
+      }
+    })
+    const f = await fixture(t, { fetch: async (_, { signal }) => {
+      signal.addEventListener('abort', disconnected.resolve, { once: true })
+      return new Response(body, { status: 400 })
+    } })
+    const headers = t.mock.method(ServerResponse.prototype, 'writeHead')
+    const client = new AbortController()
+    const post = f.post({ model: 'astra', reasoning: { effort: 'none' }, input: 'test' }, { signal: client.signal })
+    await bounded(ready.promise)
+    client.abort()
+    await assert.rejects(post, { name: 'AbortError' })
+    await bounded(released.promise)
+    assert.equal(body.locked, false)
+    assert.equal(headers.mock.callCount(), 0)
+  })
+}

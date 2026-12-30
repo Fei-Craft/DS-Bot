@@ -544,19 +544,13 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
       unsupportedEfforts.set(slug, levels)
     }
     levels.add(level)
-    // Persist the learned capability beside the account's credentials (encrypted store,
-    // bounded non-secret data). Failure to persist must not break the live request.
-    const capturedEpoch = authEpoch
-    const snapshot = serializeEfforts()
     void exclusive(async () => {
-      if (capturedEpoch !== authEpoch || signingOutCount > 0 || state !== 'connected' || !record) return
-      const next = { ...record }
-      if (snapshot === undefined) delete next.unsupportedEfforts
-      else next.unsupportedEfforts = snapshot
-      try {
-        await store.write(next)
-        record = next
-      } catch {}
+      // Sign-out and account replacement discard these sets. Cancelled consent
+      // advances the request epoch but keeps the same account and sets.
+      if (signingOutCount > 0 || credentialWriteFailed || !record?.tokens || unsupportedEfforts.get(slug) !== levels) return
+      // Keep the update for the next token refresh even if this best-effort write fails.
+      record = { ...record, unsupportedEfforts: serializeEfforts() }
+      await store.write(record)
     }).catch(() => {})
     try { onChange({ ...status(), unsupportedEffort: { model: slug, effort: level } }) } catch {}
     return true
