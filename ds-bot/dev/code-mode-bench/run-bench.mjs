@@ -27,7 +27,7 @@ import { createPiCodeModeVariant } from './variant-pi.mjs'
 import { createLayeredCodeModeVariant } from './variant-layered.mjs'
 
 import { preflightScript } from '../../src/host/code-mode/preflight.js'
-import { buildBindings } from '../../src/host/code-mode/sdk-gen.js'
+import { buildBindings as buildV2Bindings } from './v2-sdk-gen.mjs'
 import { ScriptSessionStore } from '../../src/host/code-mode/session-store.js'
 import { compactStructuredValue } from '../../src/host/code-mode/structured-truncate.js'
 import { ScriptWorkerPool } from '../../src/host/code-mode/sandbox-host.js'
@@ -61,7 +61,7 @@ function normalizePromptResult(variantId, res) {
 }
 
 function makeDualBindings(tools, mode = 'script') {
-  const base = buildBindings(tools, mode)
+  const base = buildV2Bindings(tools, mode)
   const out = [...base]
   const seen = new Set(out.map(b => b.dotPath))
   for (const b of base) {
@@ -131,7 +131,7 @@ function evaluateScriptCase(variant, tc, tools) {
   if (variant.id === 'pi-codemode') {
     try {
       const prepared = variant.prepareCode(tc.code, {})
-      const bindings = buildBindings(tools, 'script')
+      const bindings = buildV2Bindings(tools, 'script')
       const schemaByName = new Map(tools.map(t => [t.name, t]))
       const check = preflightScript({
         code: prepared.code,

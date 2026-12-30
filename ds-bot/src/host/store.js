@@ -54,6 +54,10 @@ const SAFE_SEGMENT_ID = /^[a-z0-9_-]{1,120}$/
 const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const SEGMENT_NOTE_CONCURRENCY = 16
 const NOTE_MISSING_TTL_MS = 5_000
+const NOTE_MISSING_PRUNE_THRESHOLD = 1_024
+export const MAX_NOTE_CACHE_ENTRIES = 256
+export const MAX_NOTE_CACHE_BYTES = 4 * 1024 * 1024
+export const STARTUP_NOTE_PRELOAD_PER_SERIES = 2
 export function segmentNoteFile(sessionId) {
   const raw = String(sessionId ?? '')
   if (SAFE_SEGMENT_ID.test(raw) && !WIN_RESERVED.test(raw)) return `${raw}.md`
@@ -61,20 +65,7 @@ export function segmentNoteFile(sessionId) {
   return `h.${digest}.md`
 }
 
-async function eachLimited(items, limit, work) {
-  if (items.length === 0) return
-  let next = 0
-  const lane = async () => {
-    while (next < items.length) {
-      const item = items[next]
-      next += 1
-      await work(item)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
-}
-
-export function install(rt) {
+export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } = {}) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
@@ -87,11 +78,46 @@ export function install(rt) {
   const sessionIdOf = id => (typeof id === 'string' && id !== '' ? id : undefined)
 
   // Externalized segment handover notes under `<home>/segment-notes/<safe>.md`, backed
-  // by an O(1) lazy cache so `noteText` / `read_own_chat` / `handoffPackage` stay fast
-  // and synchronous without rewriting multi-KB handover text inside `state.json`.
+  // by a bounded O(1) LRU cache so `noteText` / `read_own_chat` / `handoffPackage` stay
+  // fast and synchronous without rewriting multi-KB handover text inside `state.json` or
+  // holding unbounded historical notes in RAM.
   const notesDir = join(home, 'segment-notes')
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, { text: string, bytes: number }>} */
   const noteCache = new Map()
+  let noteCacheBytes = 0
+  const getCachedNote = (sid) => {
+    const entry = noteCache.get(sid)
+    if (entry === undefined) return undefined
+    // Bump to MRU (Map iteration order tracks recency from oldest to newest).
+    noteCache.delete(sid)
+    noteCache.set(sid, entry)
+    return entry.text
+  }
+  const deleteCachedNote = (sid) => {
+    const entry = noteCache.get(sid)
+    if (entry === undefined) return
+    noteCache.delete(sid)
+    noteCacheBytes -= entry.bytes
+    if (noteCacheBytes < 0 || noteCache.size === 0) noteCacheBytes = 0
+  }
+  const clearNoteCache = () => {
+    noteCache.clear()
+    noteCacheBytes = 0
+  }
+  const setCachedNote = (sid, text) => {
+    const bytes = Buffer.byteLength(text, 'utf8')
+    deleteCachedNote(sid)
+    // A single note exceeding the total byte budget is returned directly without thrashing
+    // the rest of the cache; prior stale entries for the same sid were evicted above.
+    if (bytes > MAX_NOTE_CACHE_BYTES) return
+    noteCache.set(sid, { text, bytes })
+    noteCacheBytes += bytes
+    while (noteCache.size > MAX_NOTE_CACHE_ENTRIES || noteCacheBytes > MAX_NOTE_CACHE_BYTES) {
+      const oldestKey = noteCache.keys().next().value
+      if (oldestKey === undefined) break
+      deleteCachedNote(oldestKey)
+    }
+  }
   // Negative cache mapping sessionId -> expiry timestamp (ms) so an externally restored
   // file recovers after NOTE_MISSING_TTL_MS, or Infinity for a privacy-safe delete
   // tombstone when unlink failed with a non-ENOENT error.
@@ -105,40 +131,61 @@ export function install(rt) {
     return false
   }
   const markNoteMissing = (sid, tombstone = false) => {
-    noteMissing.set(sid, tombstone ? Infinity : Date.now() + NOTE_MISSING_TTL_MS)
+    const now = Date.now()
+    if (noteMissing.size >= NOTE_MISSING_PRUNE_THRESHOLD) {
+      for (const [key, until] of noteMissing) {
+        if (until !== Infinity && now >= until) noteMissing.delete(key)
+      }
+    }
+    noteMissing.set(sid, tombstone ? Infinity : now + NOTE_MISSING_TTL_MS)
   }
   /** @type {Map<string, Promise<string | undefined>>} */
   const noteReads = new Map()
+  /** @type {WeakMap<Promise<string | undefined>, () => void>} */
+  const noteReadUpgrades = new WeakMap()
   /** @type {Set<Promise<unknown>>} */
   const activePreloads = new Set()
+  /** @type {Set<Set<string>>} */
+  const preloadMutationTrackers = new Set()
   let noteWarming
   let noteWarmingEpoch = -1
+  let recentNoteWarming
+  let recentNoteWarmingEpoch = -1
   /** @type {Map<string, Promise<unknown>>} */
   const noteOps = new Map()
   /** @type {Map<string, number>} */
   const noteSeq = new Map()
+  let nextNoteOpSeq = 0
   const cleanupNoteSeq = (sid) => {
     if (!noteOps.has(sid) && !noteReads.has(sid)) noteSeq.delete(sid)
   }
   const queueNoteOp = (sessionId, run) => {
     const prev = noteOps.get(sessionId) ?? Promise.resolve()
     const next = prev.then(run, run)
-    const settled = next.catch(() => {})
-    noteOps.set(sessionId, settled)
-    settled.finally(() => {
+    let settled
+    const clear = () => {
       if (noteOps.get(sessionId) === settled) {
         noteOps.delete(sessionId)
         cleanupNoteSeq(sessionId)
       }
-    })
+    }
+    settled = next.then(clear, clear)
+    noteOps.set(sessionId, settled)
     return next
+  }
+  const drainNoteOps = async (sid) => {
+    let pendingOp = noteOps.get(sid)
+    while (pendingOp !== undefined) {
+      await pendingOp
+      pendingOp = noteOps.get(sid)
+    }
   }
   const loadSegmentNoteFromDisk = (sid) => {
     if (isNoteMissing(sid)) return undefined
     try {
       const text = readFileSync(join(notesDir, segmentNoteFile(sid)), 'utf8')
       noteMissing.delete(sid)
-      noteCache.set(sid, text)
+      setCachedNote(sid, text)
       return text
     } catch (error) {
       if (error?.code === 'ENOENT') markNoteMissing(sid)
@@ -153,104 +200,363 @@ export function install(rt) {
       if (typeof segmentOrId.note === 'string') return segmentOrId.note
       const sid = sessionIdOf(segmentOrId.sessionId)
       if (sid === undefined) return undefined
-      if (noteCache.has(sid)) return noteCache.get(sid)
+      const cached = getCachedNote(sid)
+      if (cached !== undefined) return cached
       if (segmentOrId.hasNote !== true) return undefined
       return loadSegmentNoteFromDisk(sid)
     }
     const sid = sessionIdOf(segmentOrId)
     if (sid === undefined) return undefined
-    if (noteCache.has(sid)) return noteCache.get(sid)
+    const cached = getCachedNote(sid)
+    if (cached !== undefined) return cached
     return loadSegmentNoteFromDisk(sid)
   }
-  const readSegmentNoteAsync = async (segmentOrId) => {
+  const readSegmentNoteAsync = async (segmentOrId, { populateCache = true } = {}) => {
     if (segmentOrId === undefined || segmentOrId === null) return undefined
+    const readCached = (id) => (populateCache ? getCachedNote(id) : noteCache.get(id)?.text)
     let sid
     if (typeof segmentOrId === 'object') {
       if (Number.isInteger(segmentOrId.throughSeq)) return undefined
       if (typeof segmentOrId.note === 'string') return segmentOrId.note
       sid = sessionIdOf(segmentOrId.sessionId)
       if (sid === undefined) return undefined
-      if (noteCache.has(sid)) return noteCache.get(sid)
-      if (segmentOrId.hasNote !== true) return undefined
+      if (segmentOrId.hasNote !== true && !noteCache.has(sid)) return undefined
     } else {
       sid = sessionIdOf(segmentOrId)
       if (sid === undefined) return undefined
-      if (noteCache.has(sid)) return noteCache.get(sid)
     }
-    const pendingOp = noteOps.get(sid)
-    if (pendingOp !== undefined) {
-      await pendingOp
-      if (noteCache.has(sid)) return noteCache.get(sid)
-      if (isNoteMissing(sid)) return undefined
+    if (noteOps.has(sid)) {
+      await drainNoteOps(sid)
     }
+    const cached = readCached(sid)
+    if (cached !== undefined) return cached
     if (isNoteMissing(sid)) return undefined
     const existing = noteReads.get(sid)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      if (populateCache) noteReadUpgrades.get(existing)?.()
+      return existing
+    }
     const epoch = lockEpoch
-    const seq = noteSeq.get(sid) ?? 0
-    const job = (async () => {
+    let shouldPopulate = populateCache
+    let settled = false
+    let resolvedText
+    let resolvedSeq
+    let canCacheResolved = false
+    let job
+    job = (async () => {
       try {
-        const text = await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
-        if ((noteSeq.get(sid) ?? 0) !== seq) {
-          const op = noteOps.get(sid)
-          if (op !== undefined) await op
-          return noteCache.get(sid)
-        }
-        if (isNoteMissing(sid)) return undefined
-        if (lockEpoch !== epoch) return noteCache.has(sid) ? noteCache.get(sid) : text
-        if (!stopped && !noteOps.has(sid)) {
-          noteMissing.delete(sid)
-          noteCache.set(sid, text)
-        }
-        return text
-      } catch (error) {
-        if (error?.code === 'ENOENT') {
-          if (!stopped && lockEpoch === epoch && (noteSeq.get(sid) ?? 0) === seq && !noteOps.has(sid)) {
-            markNoteMissing(sid)
+        while (true) {
+          if (noteOps.has(sid)) {
+            await drainNoteOps(sid)
+            const freshCached = shouldPopulate ? getCachedNote(sid) : noteCache.get(sid)?.text
+            if (freshCached !== undefined) return freshCached
+            if (isNoteMissing(sid)) return undefined
+            if (stopped || lockEpoch !== epoch) return undefined
           }
-          return undefined
+          const seq = noteSeq.get(sid) ?? 0
+          let text
+          try {
+            text = await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
+          } catch (error) {
+            if (error?.code === 'ENOENT') {
+              if ((noteSeq.get(sid) ?? 0) !== seq || noteOps.has(sid)) {
+                await drainNoteOps(sid)
+                const lateCached = shouldPopulate ? getCachedNote(sid) : noteCache.get(sid)?.text
+                if (lateCached !== undefined) return lateCached
+                if (isNoteMissing(sid)) return undefined
+                if (stopped || lockEpoch !== epoch) return undefined
+                continue
+              }
+              if (!stopped && lockEpoch === epoch) {
+                markNoteMissing(sid)
+              }
+              return undefined
+            }
+            if (!stopped) warn('ds-bot: segment note for %s could not be read: %s', sid, error)
+            return undefined
+          }
+          if ((noteSeq.get(sid) ?? 0) !== seq || noteOps.has(sid)) {
+            await drainNoteOps(sid)
+            const lateCached = shouldPopulate ? getCachedNote(sid) : noteCache.get(sid)?.text
+            if (lateCached !== undefined) return lateCached
+            if (isNoteMissing(sid)) return undefined
+            if (stopped || lockEpoch !== epoch) return undefined
+            continue
+          }
+          if (isNoteMissing(sid)) return undefined
+          if (lockEpoch !== epoch) return noteCache.get(sid)?.text ?? text
+          if (!stopped && !noteOps.has(sid) && (noteSeq.get(sid) ?? 0) === seq) {
+            noteMissing.delete(sid)
+            resolvedText = text
+            resolvedSeq = seq
+            canCacheResolved = true
+            if (shouldPopulate) setCachedNote(sid, text)
+          }
+          return text
         }
-        if (!stopped) warn('ds-bot: segment note for %s could not be read: %s', sid, error)
-        return undefined
+      } finally {
+        // Remove from `noteReads` synchronously BEFORE `job` resolves so no later
+        // microtask can join an already-settled `{ populateCache: false }` read.
+        settled = true
+        if (job !== undefined && noteReads.get(sid) === job) {
+          noteReads.delete(sid)
+          cleanupNoteSeq(sid)
+        }
       }
-    })().finally(() => {
-      if (noteReads.get(sid) === job) {
-        noteReads.delete(sid)
-        cleanupNoteSeq(sid)
-      }
-    })
-    noteReads.set(sid, job)
+    })()
+    if (!settled) {
+      noteReadUpgrades.set(job, () => {
+        shouldPopulate = true
+        if (
+          canCacheResolved
+          && resolvedText !== undefined
+          && !stopped
+          && lockEpoch === epoch
+          && (noteSeq.get(sid) ?? 0) === resolvedSeq
+          && !isNoteMissing(sid)
+          && !noteOps.has(sid)
+        ) {
+          setCachedNote(sid, resolvedText)
+        }
+      })
+      noteReads.set(sid, job)
+    }
     return job
+  }
+  const externalSegmentNoteId = (segment) => {
+    if (segment === undefined || segment === null || typeof segment !== 'object') return undefined
+    if (Number.isInteger(segment.throughSeq) || typeof segment.note === 'string' || segment.hasNote !== true) return undefined
+    return sessionIdOf(segment.sessionId)
+  }
+  // Collects only the most recent externalized handover notes per Bot, active Task, and Room
+  // in recency-first round-robin order (depth 0 = latest note of each series, then depth 1, ...)
+  // so startup warms active handoff notes without pulling hundreds of historical parts into RAM.
+  const recentStateSegmentIds = (perSeries = STARTUP_NOTE_PRELOAD_PER_SERIES, maxEntries = MAX_NOTE_CACHE_ENTRIES) => {
+    const series = []
+    const collectRecent = (segments, limit = perSeries) => {
+      if (!Array.isArray(segments) || segments.length === 0 || limit <= 0) return []
+      const picked = []
+      for (let i = segments.length - 1; i >= 0 && picked.length < limit; i -= 1) {
+        const sid = externalSegmentNoteId(segments[i])
+        if (sid !== undefined) picked.push(sid)
+      }
+      return picked
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (bot === null || typeof bot !== 'object') continue
+      const botRecent = collectRecent(bot.segments)
+      if (botRecent.length > 0) series.push(botRecent)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        if (!isActiveTask(task)) continue
+        const taskRecent = collectRecent(task?.segments)
+        if (taskRecent.length < perSeries) {
+          taskRecent.push(...collectRecent(task?.inheritedSegments, perSeries - taskRecent.length))
+        }
+        if (taskRecent.length > 0) series.push(taskRecent)
+      }
+    }
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (room === null || typeof room !== 'object') continue
+      const roomRecent = collectRecent(room.parts)
+      if (roomRecent.length > 0) series.push(roomRecent)
+      for (const segments of Object.values(room.segments ?? {})) {
+        const memberRecent = collectRecent(segments)
+        if (memberRecent.length > 0) series.push(memberRecent)
+      }
+    }
+    const seenIds = new Set()
+    const ids = []
+    for (let depth = 0; depth < perSeries && ids.length < maxEntries; depth += 1) {
+      for (const list of series) {
+        const sid = list[depth]
+        if (sid === undefined || seenIds.has(sid)) continue
+        seenIds.add(sid)
+        ids.push(sid)
+        if (ids.length >= maxEntries) break
+      }
+    }
+    return ids
   }
   const preloadSegmentNotes = (targets) => {
     if (stopped) return Promise.resolve(0)
+    const isRecentOnly = targets !== null && typeof targets === 'object' && !Array.isArray(targets)
+      && targets.recentOnly === true && targets.sessionId === undefined
     const isFull = targets === undefined
     if (isFull && noteWarming !== undefined && noteWarmingEpoch === lockEpoch) return noteWarming
-    const raw = isFull ? allStateSegments() : (Array.isArray(targets) ? targets : [targets])
+    if (isRecentOnly && recentNoteWarming !== undefined && recentNoteWarmingEpoch === lockEpoch) return recentNoteWarming
+
+    // Build candidates in strict highest-to-lowest priority order (depth-0 recent notes
+    // first, then depth-1, then newest-to-oldest historical notes for full preloads).
+    // Retaining already-cached entries in `priorityIds` lets us account for their byte
+    // budget and keep hotter recent notes at the MRU tail without lower-priority notes
+    // evicting them under the 4 MiB cache cap.
+    const priorityIds = []
     const seenIds = new Set()
-    const ids = []
-    for (const item of raw) {
-      if (item === undefined || item === null) continue
-      let sid
-      if (typeof item === 'object') {
-        if (Number.isInteger(item.throughSeq) || typeof item.note === 'string' || item.hasNote !== true) continue
-        sid = sessionIdOf(item.sessionId)
-      } else {
-        sid = sessionIdOf(item)
-      }
-      if (sid === undefined || seenIds.has(sid) || noteCache.has(sid) || isNoteMissing(sid)) continue
+    const pushCandidate = (sid) => {
+      if (sid === undefined || seenIds.has(sid) || isNoteMissing(sid)) return
       seenIds.add(sid)
-      ids.push(sid)
+      priorityIds.push(sid)
     }
-    if (ids.length === 0) return Promise.resolve(0)
+
+    if (isRecentOnly) {
+      for (const sid of recentStateSegmentIds()) {
+        pushCandidate(sid)
+        if (priorityIds.length >= MAX_NOTE_CACHE_ENTRIES) break
+      }
+    } else if (isFull) {
+      for (const sid of recentStateSegmentIds()) {
+        pushCandidate(sid)
+        if (priorityIds.length >= MAX_NOTE_CACHE_ENTRIES) break
+      }
+      if (priorityIds.length < MAX_NOTE_CACHE_ENTRIES) {
+        const all = allStateSegments()
+        for (let i = all.length - 1; i >= 0 && priorityIds.length < MAX_NOTE_CACHE_ENTRIES; i -= 1) {
+          pushCandidate(externalSegmentNoteId(all[i]))
+        }
+      }
+    } else {
+      const raw = Array.isArray(targets) ? targets : [targets]
+      for (const item of raw) {
+        if (item === undefined || item === null) continue
+        const sid = typeof item === 'object' ? externalSegmentNoteId(item) : sessionIdOf(item)
+        pushCandidate(sid)
+      }
+    }
+
+    let hasUncached = false
+    for (const sid of priorityIds) {
+      if (!noteCache.has(sid)) {
+        hasUncached = true
+        break
+      }
+    }
+    if (!hasUncached) {
+      for (let i = priorityIds.length - 1; i >= 0; i -= 1) {
+        getCachedNote(priorityIds[i])
+      }
+      return Promise.resolve(0)
+    }
+
     const epoch = lockEpoch
     const job = (async () => {
       let count = 0
-      await eachLimited(ids, SEGMENT_NOTE_CONCURRENCY, async (sid) => {
-        if (stopped || lockEpoch !== epoch) return
-        const text = await readSegmentNoteAsync(sid)
-        if (text !== undefined) count += 1
-      })
+      let usedEntries = 0
+      let usedBytes = 0
+      let budgetExhausted = false
+      /** @type {string[]} */
+      const keptIds = []
+      let cursor = 0
+
+      const touchKeptInPriorityOrder = () => {
+        for (let i = keptIds.length - 1; i >= 0; i -= 1) {
+          getCachedNote(keptIds[i])
+        }
+      }
+
+      while (cursor < priorityIds.length && !budgetExhausted && !stopped && lockEpoch === epoch) {
+        /** @type {Array<{ sid: string, cached: boolean }>} */
+        const batch = []
+        let readsInBatch = 0
+        while (cursor < priorityIds.length && readsInBatch < SEGMENT_NOTE_CONCURRENCY) {
+          const sid = priorityIds[cursor]
+          cursor += 1
+          if (isNoteMissing(sid)) continue
+          if (noteCache.has(sid)) {
+            batch.push({ sid, cached: true })
+          } else {
+            batch.push({ sid, cached: false })
+            readsInBatch += 1
+          }
+        }
+        if (batch.length === 0) break
+
+        let results
+        let mutated
+        if (readsInBatch > 0) {
+          mutated = new Set()
+          preloadMutationTrackers.add(mutated)
+          try {
+            results = await Promise.all(
+              batch.map(async (item) => {
+                if (item.cached) return { sid: item.sid, cached: true, text: undefined }
+                if (stopped || lockEpoch !== epoch) return { sid: item.sid, cached: false, text: undefined }
+                const text = await readSegmentNoteAsync(item.sid, { populateCache: false })
+                return { sid: item.sid, cached: false, text }
+              }),
+            )
+          } finally {
+            preloadMutationTrackers.delete(mutated)
+          }
+        } else {
+          results = batch.map(item => ({ sid: item.sid, cached: true, text: undefined }))
+        }
+        if (stopped || lockEpoch !== epoch) break
+
+        /** @type {Array<{ sid: string, cached: boolean, text?: string }>} */
+        const accepted = []
+        for (const item of results) {
+          const { sid } = item
+          if (item.cached) {
+            const entry = noteCache.get(sid)
+            if (entry === undefined) continue
+            if (usedEntries + 1 > MAX_NOTE_CACHE_ENTRIES || usedBytes + entry.bytes > MAX_NOTE_CACHE_BYTES) {
+              budgetExhausted = true
+              break
+            }
+            usedEntries += 1
+            usedBytes += entry.bytes
+            accepted.push({ sid, cached: true })
+            continue
+          }
+          const { text } = item
+          if (text === undefined) continue
+          if (mutated?.has(sid) || isNoteMissing(sid) || noteOps.has(sid)) {
+            const liveEntry = noteCache.get(sid)
+            if (liveEntry !== undefined && usedEntries + 1 <= MAX_NOTE_CACHE_ENTRIES && usedBytes + liveEntry.bytes <= MAX_NOTE_CACHE_BYTES) {
+              usedEntries += 1
+              usedBytes += liveEntry.bytes
+              accepted.push({ sid, cached: true })
+            }
+            continue
+          }
+          const bytes = Buffer.byteLength(text, 'utf8')
+          if (bytes > MAX_NOTE_CACHE_BYTES) {
+            count += 1
+            continue
+          }
+          if (usedEntries + 1 > MAX_NOTE_CACHE_ENTRIES || usedBytes + bytes > MAX_NOTE_CACHE_BYTES) {
+            budgetExhausted = true
+            break
+          }
+          usedEntries += 1
+          usedBytes += bytes
+          count += 1
+          accepted.push({ sid, cached: false, text })
+        }
+
+        if (accepted.length > 0) {
+          // 1. Protect already-cached accepted notes and previously-kept higher-priority
+          //    notes at MRU before inserting new notes so unrelated older cache entries
+          //    sit at the LRU head and are evicted first.
+          for (let i = accepted.length - 1; i >= 0; i -= 1) {
+            if (accepted[i].cached) getCachedNote(accepted[i].sid)
+          }
+          touchKeptInPriorityOrder()
+          // 2. Insert/touch this batch from coldest to hottest so hotter notes land
+          //    closer to the MRU tail.
+          for (let i = accepted.length - 1; i >= 0; i -= 1) {
+            const item = accepted[i]
+            if (item.cached) getCachedNote(item.sid)
+            else setCachedNote(item.sid, item.text)
+          }
+          // 3. Re-promote previously-kept higher-priority notes above this batch so
+          //    Map iteration order strictly reflects priority (hottest at MRU tail).
+          touchKeptInPriorityOrder()
+          for (const item of accepted) keptIds.push(item.sid)
+        } else if (keptIds.length > 0) {
+          touchKeptInPriorityOrder()
+        }
+      }
       return count
     })().finally(() => {
       activePreloads.delete(job)
@@ -258,11 +564,18 @@ export function install(rt) {
         noteWarming = undefined
         noteWarmingEpoch = -1
       }
+      if (recentNoteWarming === job) {
+        recentNoteWarming = undefined
+        recentNoteWarmingEpoch = -1
+      }
     })
     activePreloads.add(job)
     if (isFull) {
       noteWarming = job
       noteWarmingEpoch = epoch
+    } else if (isRecentOnly) {
+      recentNoteWarming = job
+      recentNoteWarmingEpoch = epoch
     }
     return job
   }
@@ -274,8 +587,9 @@ export function install(rt) {
     const ensureWritable = () => {
       assertTeamWriteLease(lease, 'segment note write')
     }
-    const seq = (noteSeq.get(sid) ?? 0) + 1
+    const seq = ++nextNoteOpSeq
     noteSeq.set(sid, seq)
+    for (const mutated of preloadMutationTrackers) mutated.add(sid)
     return queueNoteOp(sid, async () => {
       try {
         ensureWritable()
@@ -296,7 +610,7 @@ export function install(rt) {
           noteMissing.delete(sid)
           try {
             ensureWritable()
-            noteCache.set(sid, text)
+            setCachedNote(sid, text)
           } catch { /* lease lost after commit; avoid populating stale cache */ }
         }
         return true
@@ -314,7 +628,8 @@ export function install(rt) {
     const ids = [...new Set(raw.map(sessionIdOf).filter(Boolean))]
     if (ids.length === 0) return Promise.resolve()
     for (const sid of ids) {
-      noteCache.delete(sid)
+      deleteCachedNote(sid)
+      for (const mutated of preloadMutationTrackers) mutated.add(sid)
     }
     const lease = teamWriteLease()
     if (lease === undefined) return Promise.resolve()
@@ -322,7 +637,7 @@ export function install(rt) {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
       markNoteMissing(sid, true)
-      const seq = (noteSeq.get(sid) ?? 0) + 1
+      const seq = ++nextNoteOpSeq
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
         try {
@@ -342,7 +657,7 @@ export function install(rt) {
         // confirmed delete (unlink succeeded or ENOENT). On non-ENOENT failure, keep Infinity
         // so the leftover disk file can never resurface on later reads.
         if (noteSeq.get(sid) === seq) {
-          noteCache.delete(sid)
+          deleteCachedNote(sid)
           markNoteMissing(sid, deleteFailed)
         }
       })
@@ -371,6 +686,22 @@ export function install(rt) {
     }
     return list
   }
+
+  // The note a part that is still in use keeps ready for the day it moves on. It lives
+  // beside the segment notes under a name of its own, so that no reader takes it for the
+  // note that closed a part. `seq` is where the part stood when it was written.
+  const restNoteId = sessionId => `${sessionId}~rest`
+  const readRestNote = async (sessionId) => {
+    if (sessionIdOf(sessionId) === undefined) return undefined
+    const text = await readSegmentNoteAsync(restNoteId(sessionId))
+    const found = /^seq (\d+)\n([\s\S]+)$/.exec(text ?? '')
+    return found === null ? undefined : { seq: Number(found[1]), note: found[2] }
+  }
+  const writeRestNote = (sessionId, { seq, note }) => (sessionIdOf(sessionId) === undefined
+    ? Promise.resolve(false)
+    : writeSegmentNote(restNoteId(sessionId), `seq ${seq}\n${note}`))
+  const deleteRestNote = sessionIds => deleteSegmentNotes([sessionIds].flat().map(sessionIdOf).filter(Boolean).map(restNoteId))
+
   // Migrates inline `segment.note` bodies out of `state.json` into `<home>/segment-notes/`.
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
@@ -725,13 +1056,15 @@ export function install(rt) {
   // groups whose Session titles still need the new name.
   const adopt = (parsed) => {
     lockEpoch += 1
-    noteCache.clear()
+    clearNoteCache()
     for (const [sid, until] of noteMissing) {
       if (until !== Infinity) noteMissing.delete(sid)
     }
     noteReads.clear()
     noteWarming = undefined
     noteWarmingEpoch = -1
+    recentNoteWarming = undefined
+    recentNoteWarmingEpoch = -1
     hadPersistedTeam = parsed !== null && parsed !== undefined && (
       Object.keys(parsed.bots ?? {}).length > 0
       || Object.keys(parsed.rooms ?? {}).length > 0
@@ -868,7 +1201,10 @@ export function install(rt) {
           migrated = true
         } else bot.pace = pace
       }
-      if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+      // LEGACY: Code Mode is now a single default-on host architecture with no per-Bot UI toggle.
+      // Clear persisted legacy per-Bot overrides (`layered`/`hybrid`/`script`/`code-only`/`off`/`on`)
+      // on load so upgraded Bots neither stay stranded off nor defeat host `codeMode.enabled: false`.
+      if ('codeMode' in bot) {
         delete bot.codeMode
         migrated = true
       }
@@ -1044,6 +1380,10 @@ export function install(rt) {
         state.prefs.defaultBotPreset = clean
         migrated = true
       }
+    }
+    if (state.prefs.defaultWorkMode !== undefined && state.prefs.defaultWorkMode !== 'router') {
+      delete state.prefs.defaultWorkMode
+      migrated = true
     }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.closedWorks === null || typeof state.closedWorks !== 'object' || Array.isArray(state.closedWorks)) state.closedWorks = {}
@@ -1255,7 +1595,7 @@ export function install(rt) {
     storeReady = true
     notifyStoreSync({ reason: 'load', warmup: false })
     if (holder !== undefined) {
-      queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+      queueMicrotask(() => { if (!stopped) void preloadSegmentNotes({ recentOnly: true }) })
       if (!stopped) storeLoadedRegistry.emit({ readOnly: true, staleRooms: [] })
       return
     }
@@ -1283,8 +1623,9 @@ export function install(rt) {
         warn('ds-bot: saving the migrated Bot team failed: %s', error)
       }
     }
-    // Warm externalized segment notes concurrently in the background without blocking startup.
-    if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    // Warm only recent/active externalized segment notes concurrently in the background
+    // without blocking startup; older historical notes load lazily on demand.
+    if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes({ recentOnly: true }) })
     if (!stopped) storeLoadedRegistry.emit({ readOnly: false, staleRooms: stale })
   })()
 
@@ -1616,6 +1957,11 @@ export function install(rt) {
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockReleased) {
+            const error = new Error('ds-bot lost the state lock during shutdown')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
           if (lease !== undefined) assertTeamWriteLease(lease)
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
@@ -1798,6 +2144,44 @@ export function install(rt) {
     }
   }
 
+  // Cover `local-agents` account manager's 8_000ms child/settlement cleanup budget with margin.
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000
+  const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
+    ? explicitDrainTimeoutMs
+    : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+  /** @type {Set<() => unknown>} */
+  const shutdownDrains = new Set()
+  /** @type {Set<() => unknown>} */
+  const postDrainClosers = new Set()
+  let shutdownPromise
+
+  // Registers a shutdown drain hook awaited by `store.js` (up to a bounded safety
+  // timeout) before closing storage/coordination DB handles and releasing `state.lock`.
+  // Pass `{ phase: 'storage' }` for handles such as `coordination.sqlite` that must
+  // close after business drains finish and before `state.lock` is released.
+  const registerShutdownDrain = (fn, options) => {
+    if (typeof fn !== 'function') return () => {}
+    const target = options?.phase === 'storage' ? postDrainClosers : shutdownDrains
+    target.add(fn)
+    const unregister = () => { target.delete(fn) }
+    unregister.shutdownPromise = () => shutdownPromise
+    return unregister
+  }
+
+  const settleShutdownPhase = (promises, timeoutMs, label) => {
+    if (promises.length === 0) return Promise.resolve()
+    let timer
+    const all = Promise.allSettled(promises)
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        rt.warn?.('ds-bot: %s timed out after %dms during shutdown', label, timeoutMs)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return Promise.race([all, timeout]).finally(() => clearTimeout(timer))
+  }
+
   ctx.effect(() => () => {
     stopped = true
     loadHooks.clear()
@@ -1816,20 +2200,56 @@ export function install(rt) {
     storageMigrations.clear()
     partRetirementHooks.clear()
     clearTimeout(waitingForSchedules)
-    const pendingLockHooks = [...beforeLockReleaseHooks].map((hook) => {
+    const drains = [...shutdownDrains]
+    shutdownDrains.clear()
+    const closers = [...postDrainClosers]
+    postDrainClosers.clear()
+    const lockHooks = [...beforeLockReleaseHooks]
+    beforeLockReleaseHooks.clear()
+    const invoke = (fn) => {
       try {
-        return hook()
+        return Promise.resolve(fn())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const invokeLockHook = (hook) => {
+      try {
+        return Promise.resolve(hook())
       } catch (error) {
         warn('ds-bot: before-lock-release hook failed: %s', error)
         return undefined
       }
-    })
-    beforeLockReleaseHooks.clear()
-    return Promise.allSettled([writing, retiring, sweeping, ...pendingLockHooks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
-      lockReleased = true
-      lockOwned = false
-      lock.release()
-    })
+    }
+    const businessDrains = [
+      ...lockHooks.map(invokeLockHook),
+      ...activePreloads,
+      ...noteReads.values(),
+      ...drains.map(invoke),
+    ]
+    // New state/note write submissions were already closed when `stopped = true` was set
+    // at teardown entry; loop until every already-submitted filesystem publish, retirement,
+    // or sweep has settled: `state.lock` must NEVER be released while an async
+    // `replaceFile`/rename or note mutation is still in flight, or an old rename could
+    // overwrite a new host's save.
+    const settleSubmittedWrites = async () => {
+      while (true) {
+        const snapshot = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (snapshot.length === 0) break
+        await Promise.allSettled(snapshot)
+        const next = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (next.length === snapshot.length && next.every((promise, idx) => promise === snapshot[idx])) break
+      }
+    }
+    shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
+      .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .then(settleSubmittedWrites)
+      .finally(() => {
+        lockReleased = true
+        lockOwned = false
+        lock.release()
+      })
+    return shutdownPromise
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -1895,13 +2315,41 @@ export function install(rt) {
   const restoreCurrent = () => {
     const registry = ctx.workspaceRegistry
     if (restoring !== undefined || readOnly() !== undefined || typeof registry?.unarchiveSession !== 'function') return
-    let archived
+    let rawArchived
     try {
-      archived = new Set(registry.archivedSessionIds ?? [])
+      rawArchived = registry.archivedSessionIds
     } catch {
       return
     }
-    const held = [...chatOwners.keys(), ...groupOwners.keys(), ...roomOwners.keys()].filter(id => archived.has(id))
+    if (rawArchived === undefined || rawArchived === null) return
+    let archived
+    if (rawArchived instanceof Set) {
+      if (rawArchived.size === 0) return
+      archived = rawArchived
+    } else if (Array.isArray(rawArchived)) {
+      if (rawArchived.length === 0) return
+      let anyLiveArchived = false
+      for (let i = 0; i < rawArchived.length; i += 1) {
+        const sid = rawArchived[i]
+        if (chatOwners.has(sid) || groupOwners.has(sid) || roomOwners.has(sid)) {
+          anyLiveArchived = true
+          break
+        }
+      }
+      if (!anyLiveArchived) return
+      archived = new Set(rawArchived)
+    } else {
+      try {
+        archived = new Set(rawArchived)
+      } catch {
+        return
+      }
+      if (archived.size === 0) return
+    }
+    const held = []
+    for (const id of chatOwners.keys()) { if (archived.has(id)) held.push(id) }
+    for (const id of groupOwners.keys()) { if (archived.has(id)) held.push(id) }
+    for (const id of roomOwners.keys()) { if (archived.has(id)) held.push(id) }
     if (held.length === 0) return
     // A room deleteRoom() is carrying out archives its Sessions BEFORE the room record
     // leaves the state, so an overlapping save() indexes the still-present room and
@@ -2085,7 +2533,7 @@ export function install(rt) {
       sessionForgottenRegistry.emit(segId, { roomId: room.id, botId, segment: true })
       void ctx.workspaceRegistry.archiveSession(segId, { stopActivity: true }).catch(() => {})
     }
-    const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
+    const notesDeleted = Promise.all([deleteSegmentNotes(segIds), deleteRestNote(sessionIds)]).then(() => {})
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
     if (room.cleanFloorGaps !== undefined) {
@@ -2133,6 +2581,7 @@ export function install(rt) {
     }
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
+    void deleteRestNote(sessionId)
     groupOwners.delete(sessionId)
     bumpOwnershipRevision()
     roomMemberAfterDropRegistry.emit(event)
@@ -2174,9 +2623,9 @@ export function install(rt) {
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
-    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
+    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
-    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
+    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes, readRestNote, writeRestNote, deleteRestNote,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     ownershipRevision, bumpOwnershipRevision,

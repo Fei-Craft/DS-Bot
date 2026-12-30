@@ -17,7 +17,6 @@ import {
   classifyToolTier,
 } from '../src/host/code-mode/catalog-lock.js'
 import {
-  TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
   renderScriptSdk,
 } from '../src/host/code-mode/sdk-gen.js'
@@ -53,6 +52,17 @@ function collectDefinedRealToolNames() {
       for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*['"]([a-z0-9_-]+)['"]/g)) {
         names.add(m[1])
       }
+      // Also resolve constant-backed tool names like `const TODO_WRITE_TOOL_NAME = "todo_write"` + `defineTool({ name: TODO_WRITE_TOOL_NAME })`.
+      const constNames = new Map()
+      for (const m of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*['"]([a-z0-9_-]+)['"]/g)) {
+        constNames.set(m[1], m[2])
+      }
+      if (constNames.size > 0) {
+        for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*([A-Z][A-Z0-9_]*)\b/g)) {
+          const resolved = constNames.get(m[1])
+          if (resolved) names.add(resolved)
+        }
+      }
       // Browser ref/task/script tool descriptors are exported as plain objects in src/host/browser/ and wrapped by mount.js.
       if (file.includes(`${join('src', 'host', 'browser')}`)) {
         for (const m of src.matchAll(/\bname\s*:\s*['"](browser_[a-z0-9_]+)['"]/g)) {
@@ -78,7 +88,7 @@ function collectDefinedRealToolNames() {
   return names
 }
 
-test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
+test('contract: every CONTROL_PLANE_TOOLS and HOT_DATA_PLANE_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
   const realTools = collectDefinedRealToolNames()
   // The Worker registrar supplies names to defineTool dynamically. Exercise
   // the real registration rather than assuming the constant list is correct.
@@ -98,11 +108,9 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
 
   const ghostControl = [...CONTROL_PLANE_TOOLS].filter(name => !realTools.has(name))
   const ghostHot = [...HOT_DATA_PLANE_TOOLS].filter(name => !realTools.has(name))
-  const ghostTopLevel = [...TOP_LEVEL_ONLY_TOOLS].filter(name => !realTools.has(name))
 
   assert.deepEqual(ghostControl, [], `CONTROL_PLANE_TOOLS contains nonexistent ghost tools: ${ghostControl.join(', ')}`)
   assert.deepEqual(ghostHot, [], `HOT_DATA_PLANE_TOOLS contains nonexistent ghost tools: ${ghostHot.join(', ')}`)
-  assert.deepEqual(ghostTopLevel, [], `TOP_LEVEL_ONLY_TOOLS contains nonexistent ghost tools: ${ghostTopLevel.join(', ')}`)
 
   // A team tool leaves the prompt only by decision: these follow an explicit request from the user.
   const allowedLongTailTeamTools = new Set([
@@ -292,16 +300,16 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
     { name: 'mcp', description: 'Custom mcp tool', parameters: { type: 'object', properties: {} } },
     { name: 'mcp__github__list_issues', description: 'List GitHub issues', parameters: { type: 'object', properties: { repo: { type: 'string' } }, required: ['repo'] } },
   ]
-  const bindings = buildBindings(collidingTools, 'code-only')
+  const bindings = buildBindings(collidingTools)
   assert.ok(bindings.some(b => b.toolName === 'mcp' && b.dotPath !== 'mcp'), 'custom mcp tool disambiguated from mcp namespace')
-  const sdk = renderScriptSdk(collidingTools, { mode: 'code-only' })
-  assert.match(sdk, /list_issues\(/)
+  const sdk = renderScriptSdk(collidingTools)
+  assert.match(sdk, /mcp\.github.*list_issues/)
 
   // 2. Chinese multi-word search ("客户 订单") matches "查询客户和订单信息"
   const cjkCatalog = buildToolCatalog([
     { name: 'mcp__crm__query_orders', description: '查询客户和订单信息与状态', parameters: { type: 'object', properties: {} } },
     { name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } },
-  ], { mode: 'code-only' })
+  ])
   const cjkSearch = searchToolCatalog(cjkCatalog, '客户 订单')
   assert.equal(cjkSearch.matches.length, 1, 'space-separated Chinese tokens must match')
   assert.equal(cjkSearch.matches[0].name, 'mcp__crm__query_orders')
@@ -333,19 +341,33 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
   cappedLedger.close()
   assert.ok(statSync(cappedLedger.logPath).size <= 1024, `active log exceeded maxSessionLogBytes: ${statSync(cappedLedger.logPath).size}`)
 
-  // 5. Standalone CodeModeExecutor isolates sessionStore across distinct sessionIds & preserves valid JSON for maxResultChars=512
+  // 5. Standalone CodeModeRegistry isolates sessionStore across distinct sessionIds & preserves valid JSON for maxResultChars=512
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
   t.after(() => root.fiber?.dispose?.())
 
-  const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
-  t.after(() => exec.dispose())
+  const { createScope } = await import('@deepseek-ai/dsh-scope')
+  const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
+  exec.install()
+  const scopes = new Map()
+  t.after(() => {
+    exec.dispose()
+    for (const s of scopes.values()) s.dispose()
+  })
 
   const runForSession = async (sessionId, code) => {
-    const res = await exec.execute({
-      agent: { session: { id: sessionId } },
+    let agent = scopes.get(sessionId)?.agent
+    if (!agent) {
+      agent = { id: sessionId, session: { id: sessionId } }
+      let scope
+      await root.plugin({ inject: ['tools'], apply(inner) { scope = createScope(inner, agent); scope.ctx.tools.setRoot(exec) } })
+      agent.ctx = scope.ctx
+      scopes.set(sessionId, { agent, dispose: () => scope.dispose() })
+    }
+    const res = await root.tools.execute({
+      agent,
       signal: new AbortController().signal,
-      calls: [{ id: `call-${sessionId}-${Math.random()}`, name: 'run_code', arguments: { code } }],
+      calls: [{ type: 'tool-call', id: `call-${sessionId}-${Math.random()}`, name: 'run_code', arguments: JSON.stringify({ code }) }],
     })
     return res.results[0].result
   }
@@ -466,7 +488,7 @@ test('a larger maxResultChars never leaves less room for the text', async (t) =>
   t.after(() => root.fiber?.dispose?.())
   let previous = 0
   for (const maxResultChars of [256, 383, 384, 512, 1023, 1024, 1025, 4096, 65536]) {
-    const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
+    const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
     const { sharedTextBudget } = exec.config
     await exec.dispose()
     assert.ok(sharedTextBudget >= previous && sharedTextBudget < maxResultChars, `${maxResultChars}: ${sharedTextBudget} after ${previous}`)
