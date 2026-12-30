@@ -26,9 +26,9 @@ import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/sna
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
-import { computeWsGuardBlockToken, computeWsGuardToken, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
-import { hostResolvesToMetadata } from '../src/host/browser/url-safety.js'
+import { hostResolvesToMetadata, isMetadataBrowserHost } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
 import { createBrowserGuardProxy } from '../src/host/browser/proxy.js'
 import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
@@ -2486,4 +2486,90 @@ test('R14 regression: OOPIF-hosted same-origin subframe uses owning OOPIF geomet
   // 3. P2 #2: Audio-only media permission with details.mediaTypes=['audio'] normalizes to microphone.
   assert.equal(normalizePermissionReason('media', { mediaTypes: ['audio'] }), 'microphone')
   assert.equal(normalizePermissionReason('media', { mediaTypes: ['audio', 'video'] }), 'camera')
+})
+
+test('R15 polish: connectNativeCdp closes transport on initialize failure, GuardedWebSocket handles constructor throw cleanly, and metadata host matching aligns', async (t) => {
+  // 1. connectNativeCdp must close transport if gateway.initialize() fails so no WebSocket leaks.
+  const server = createServer((_req, res) => { res.writeHead(404); res.end() })
+  const wss = new WebSocketServer({ server, path: '/cdp-fail-init' })
+  let clientClosedPromise = null
+  wss.on('connection', (socket) => {
+    clientClosedPromise = new Promise(resolve => socket.once('close', () => resolve(true)))
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString())
+      if (msg.method === 'Target.getTargets') {
+        socket.send(JSON.stringify({ id: msg.id, error: { code: -32000, message: 'getTargets failed' } }))
+        return
+      }
+      socket.send(JSON.stringify({ id: msg.id, result: {} }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    for (const c of wss.clients) c.terminate()
+    await new Promise(resolve => wss.close(() => resolve()))
+    await new Promise(resolve => server.close(() => resolve()))
+  })
+  await assert.rejects(
+    () => connectNativeCdp({ wsUrl: `ws://127.0.0.1:${server.address().port}/cdp-fail-init` }),
+    /getTargets failed/,
+  )
+  assert.equal(await clientClosedPromise, true, 'connectNativeCdp must close underlying WebSocket transport when gateway.initialize() fails')
+
+  // 2. GuardedWebSocket openReal() catches synchronous native WebSocket constructor throws (e.g. invalid protocols)
+  // and delivers a clean close event (code 1008) instead of throwing asynchronously inside fetch().then().
+  const guardNonce = 'r15-ws-guard-nonce'
+  const initScript = createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce })
+  class MockResponse {
+    constructor(body) { this._body = body }
+    async text() { return this._body }
+  }
+  class ThrowingWebSocket {
+    constructor() { throw new SyntaxError('invalid subprotocol') }
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  class FakeCloseEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.code = init.code ?? 1000
+      this.reason = init.reason ?? ''
+      this.wasClean = Boolean(init.wasClean)
+    }
+  }
+  let closedEvent = null
+  const sandbox = {
+    WebSocket: ThrowingWebSocket,
+    CloseEvent: FakeCloseEvent,
+    Response: MockResponse,
+    URL,
+    DOMException,
+    location: { href: 'https://example.com/page', protocol: 'https:', origin: 'https://example.com' },
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      const target = parsed.searchParams.get('u') ?? ''
+      const reqId = parsed.searchParams.get('r') ?? ''
+      return new MockResponse(computeWsGuardToken(guardNonce, target, reqId))
+    },
+    setTimeout,
+    encodeURIComponent,
+  }
+  sandbox.window = sandbox
+  sandbox.self = sandbox
+  sandbox.globalThis = sandbox
+  runInNewContext(initScript, sandbox)
+  const ws = new sandbox.WebSocket('wss://example.com/socket', ['bad proto'])
+  await new Promise((resolve) => {
+    ws.onclose = (ev) => { closedEvent = ev; resolve() }
+  })
+  assert.equal(closedEvent?.code, 1008)
+  assert.equal(ws.readyState, 3)
+
+  // 3. isMetadataBrowserHost matches bare metadata and subdomains of metadata.google.internal.
+  assert.equal(isMetadataBrowserHost('metadata'), true)
+  assert.equal(isMetadataBrowserHost('metadata.'), true)
+  assert.equal(isMetadataBrowserHost('sub.metadata.google.internal'), true)
 })

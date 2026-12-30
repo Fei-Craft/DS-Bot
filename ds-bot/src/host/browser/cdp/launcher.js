@@ -827,7 +827,12 @@ export function createWsGuardInitScript({
 
           const openReal = () => {
             if (closedEarly) return;
-            real = safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
+            try {
+              real = safeProtocols !== undefined ? new WinWS(normalizedHref, safeProtocols) : new WinWS(normalizedHref);
+            } catch {
+              block();
+              return;
+            }
             if (wSetBinaryType) wSetBinaryType(real, pendingBinaryType);
             else real.binaryType = pendingBinaryType;
             const onOpenWrap = (e) => { if (onopen) fnCall(onopen, proxy, e); };
@@ -1351,7 +1356,12 @@ export async function connectNativeCdp({
     allowExtensionTargets,
     getOwnership,
   })
-  await gateway.initialize()
+  try {
+    await gateway.initialize()
+  } catch (err) {
+    await transport.close().catch(() => {})
+    throw err
+  }
   return {
     transport,
     gateway,
@@ -1413,6 +1423,7 @@ export async function launchNativeBrowser({
   }
 
   let launched = null
+  let transport = null
   let usedHeadless = Boolean(headless)
   let lastErr = null
   try {
@@ -1443,7 +1454,7 @@ export async function launchNativeBrowser({
       )
     }
 
-    const transport = new CdpTransport()
+    transport = new CdpTransport()
     await transport.connect(launched.wsUrl, { signal })
     const gateway = new CdpGateway(transport, {
       allowCookieReads,
@@ -1499,6 +1510,7 @@ export async function launchNativeBrowser({
       },
     }
   } catch (err) {
+    await transport?.close?.().catch(() => {})
     if (launched?.child) killProcessTree(launched.child)
     await guardProxy?.close?.().catch(() => {})
     if (ephemeralDir) await rm(ephemeralDir, { recursive: true, force: true }).catch(() => {})

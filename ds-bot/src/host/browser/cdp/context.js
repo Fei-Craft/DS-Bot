@@ -610,7 +610,7 @@ export class CdpContext extends EventEmitter {
     return this.#ledger.labelForTarget(targetId)
   }
 
-  _markAgentAction(targetId, windowMs = 5_000) {
+  _markAgentAction(targetId, windowMs = 1_500) {
     if (targetId) this.#agentDrivingTargets.set(targetId, Date.now() + windowMs)
   }
 

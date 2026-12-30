@@ -157,6 +157,8 @@ test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, NAT
     '100.100.100.200',
     'metadata.google.internal',
     'metadata.google.internal.',
+    'sub.metadata.google.internal',
+    'metadata',
     '::ffff:169.254.169.254',
     '0::ffff:169.254.169.254',
     '::169.254.169.254',
