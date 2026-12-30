@@ -24,7 +24,9 @@ const DEFAULT_LABELS = {
 export function isWaylandSession(platform = process.platform, env = process.env) {
   if (platform !== 'linux') return false
   const sessionType = typeof env?.XDG_SESSION_TYPE === 'string' ? env.XDG_SESSION_TYPE.trim().toLowerCase() : ''
-  return sessionType === 'wayland' || Boolean(env?.WAYLAND_DISPLAY)
+  if (sessionType === 'wayland') return true
+  if (sessionType === 'x11') return false
+  return Boolean(env?.WAYLAND_DISPLAY)
 }
 
 function previewDataUrlOf(thumbnail) {
@@ -808,6 +810,7 @@ export function createScreenCapture({
             const hadExitedFullScreen = didExitFullScreen
             didHideMain = false
             didExitFullScreen = false
+            requestedFullScreenExit = false
             restoreMainWindow(mainWin, hadHidden, hadExitedFullScreen)
             try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
             if (settled) return await sessionPromise

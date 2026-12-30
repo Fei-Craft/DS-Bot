@@ -48,6 +48,8 @@ function makeFakeEnv({
   platform = 'darwin',
   env = {},
   mediaAccessStatus = 'granted',
+  getMediaAccessStatus = null,
+  openExternal = null,
   shouldUseDarkColors = false,
   mainMinimized = false,
   mainFullScreen = false,
@@ -221,7 +223,7 @@ function makeFakeEnv({
   }
 
   const systemPreferences = {
-    getMediaAccessStatus: () => mediaAccessStatus,
+    getMediaAccessStatus: () => (typeof getMediaAccessStatus === 'function' ? getMediaAccessStatus() : mediaAccessStatus),
   }
 
   const nativeTheme = { shouldUseDarkColors }
@@ -240,7 +242,10 @@ function makeFakeEnv({
     systemPreferences,
     nativeTheme,
     ipcMain,
-    openExternal: async (url) => { openedUrls.push(url) },
+    openExternal: async (url) => {
+      openedUrls.push(url)
+      if (typeof openExternal === 'function') return await openExternal(url)
+    },
     getMainWindow: () => mainWin,
     isQuitting,
     shouldRestoreWindow,
@@ -2409,4 +2414,54 @@ test('before-quit cancelActive({ restore: false }) tears down overlays without p
   env.controller.cancelActive()
   assert.deepEqual(await secondPromise, { ok: false, canceled: true })
 })
+
+test('isWaylandSession respects explicit XDG_SESSION_TYPE=x11 even when WAYLAND_DISPLAY is inherited', () => {
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false)
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'X11', WAYLAND_DISPLAY: 'wayland-1' }), false)
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: '' }), true)
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: '', WAYLAND_DISPLAY: 'wayland-0' }), true)
+  assert.equal(isWaylandSession('linux', { WAYLAND_DISPLAY: 'wayland-0' }), true)
+  assert.equal(isWaylandSession('linux', {}), false)
+})
+
+test('macOS permission revoked mid-capture resets requestedFullScreenExit so suspend during openExternal does not arm deferred fullscreen restore', async () => {
+  let mediaStatus = 'granted'
+  let resolveOpenExternal
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: true,
+    getMediaAccessStatus: () => mediaStatus,
+    getSources: async () => {
+      // Simulate macOS revoking Screen Recording permission mid-capture
+      mediaStatus = 'denied'
+      return []
+    },
+    openExternal: () => new Promise((resolve) => { resolveOpenExternal = resolve }),
+  })
+
+  const capturePromise = env.controller.capture()
+  // Wait for fullscreen exit -> hide -> getSources -> restoreMainWindow -> openExternal pending
+  for (let i = 0; i < 6; i += 1) await new Promise(r => setImmediate(r))
+
+  assert.equal(typeof resolveOpenExternal, 'function', 'openExternal should be in flight')
+  assert.equal(env.mainWin.fullScreen, true, 'main window must already be restored to fullscreen before openExternal')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true])
+
+  // Simulate suspend/lock-screen while openExternal is still awaiting
+  env.controller.cancelActive({ restore: false, deferRestore: true })
+  const res = await capturePromise
+  assert.deepEqual(res, { ok: false, canceled: true })
+
+  // Unlocking afterwards must NOT arm a deferred fullscreen restore listener
+  env.controller.restorePending()
+  // If user manually exits fullscreen immediately after unlock, it must NOT be pulled back into fullscreen
+  env.mainWin.setFullScreen(false)
+  env.mainWin.emit('leave-full-screen')
+  assert.equal(env.mainWin.fullScreen, false, 'manual fullscreen exit after unlock must not be overridden')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true, false])
+
+  resolveOpenExternal()
+})
+
 
