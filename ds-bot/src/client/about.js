@@ -66,6 +66,50 @@ function botHint(update) {
   return `${update.latest ? t('Up to date') : t('Could not check for updates.')} · ${checked}`
 }
 
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case 'rate-limit': return t('GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not reach GitHub. Check your network or proxy settings.')
+    case 'verify': return t('Package verification failed.')
+    case 'http': return t('GitHub returned an error. Try again later.')
+    default: return ''
+  }
+}
+
+function ownAppFailedHint(ownApp, version, isRollback) {
+  const errorKind = typeof ownApp.errorKind === 'string' ? ownApp.errorKind : ''
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind)
+    if (reason) {
+      return version
+        ? t('Could not roll back to {version}: {reason}', { version, reason })
+        : t('Could not roll back: {reason}', { reason })
+    }
+    return version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.')
+  }
+  if (ownApp.failedStage === 'download') {
+    switch (errorKind) {
+      case 'verify': return t('Could not verify the downloaded update.')
+      case 'proxy': return t('Could not download the update: proxy connection failed. Check your proxy settings.')
+      case 'timeout': return t('Could not download the update: connection timed out. Check your network or proxy settings.')
+      case 'network': return t('Could not download the update: could not reach GitHub. Check your network or proxy settings.')
+      case 'rate-limit': return t('Could not download the update: GitHub rate limit reached. Try again later.')
+      case 'http': return t('Could not download the update: GitHub returned an error. Try again later.')
+      default: return t('Could not download the update.')
+    }
+  }
+  switch (errorKind) {
+    case 'rate-limit': return t('Could not check for updates: GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Could not check for updates: proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not check for updates: could not reach GitHub. Check your network or proxy settings.')
+    case 'http': return t('Could not check for updates: GitHub returned an error. Try again later.')
+    default: return t('Could not check for updates.')
+  }
+}
+
 // The DS Bot row in the desktop app shows the app's own update state, kept as ownApp on
 // the update value. Anything that is not a state object (DSH Desktop, DSH Web, an
 // unpackaged app) leaves the row with today's "comes with the app" text.
@@ -94,9 +138,7 @@ export function ownAppRow(ownApp) {
     }
     case 'available': return { hint: t('{version} is available', { version }), button: ownApp.canDownload === true ? 'download' : 'open' }
     case 'failed': return {
-      hint: isRollback
-        ? (version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.'))
-        : t('Could not check for updates.'),
+      hint: ownAppFailedHint(ownApp, version, isRollback),
       button: 'check',
     }
     default: return null
