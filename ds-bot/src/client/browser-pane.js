@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
 import { chatRoom } from './chat-room.js'
-import { SPRING_LEAD, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, glideHome, reducedMotion, spring, stopGlide, stepMenuFocus, useMorph } from './motion.js'
+import { SPRING_LEAD, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_TRAIL, glideHome, reducedMotion, spring, stopGlide, stepMenuFocus, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
 import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
@@ -61,7 +61,7 @@ attachSideAppView('reader', {
 
 export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
 
-export const PANEL_LINGER_MS = 300
+export const PANEL_LINGER_MS = SPRING_SLIDE.duration
 const WIDTH_KEY = STORAGE.browserWidth
 // One width for the unified panel, shared across tabs; each App's range lives in side-apps.js.
 const DETAILS_WIDTH = 320
@@ -1251,13 +1251,16 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   }, [room])
   useEffect(() => {
     if (!settling) return undefined
-    const timer = setTimeout(() => setSettling(false), SPRING_SHAPE.duration + 40)
+    const timer = setTimeout(() => setSettling(false), SPRING_SLIDE.duration + 40)
     return () => clearTimeout(timer)
   }, [settling, view])
+  // A panel called back while it leaves is on its way again: the page waits for it to land.
   useEffect(() => {
-    const timer = setTimeout(() => setLanded(true), 360)
+    if (leaving) { setLanded(false); return undefined }
+    if (reducedMotion()) { setLanded(true); return undefined }
+    const timer = setTimeout(() => setLanded(true), SPRING_SLIDE.duration + 30)
     return () => clearTimeout(timer)
-  }, [])
+  }, [leaving])
 
   // A Bot's (or Classic session's) browser strip restores as soon as the panel opens for it.
   useEffect(() => { if (canBrowse && browserOwner) actions.browserEnsure(browserOwner) }, [browserOwner, canBrowse])
@@ -1469,7 +1472,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
-    onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
+    onTransitionEnd: (event) => { if (!leaving && event.target === event.currentTarget && event.propertyName === 'transform') setLanded(true) },
   },
     leaving || overlay ? null : h('div', { className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'), onPointerDown: startResize }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
@@ -1545,9 +1548,9 @@ export const BROWSER_CSS = `
 .bt-ptab-x::after{content:"";position:absolute;inset:-3px}
 .bt-ptab-wrap:hover .bt-ptab-x,.bt-ptab-wrap:focus-within .bt-ptab-x,.bt-ptab-wrap[data-selected] .bt-ptab-x{opacity:1;pointer-events:auto}
 .bt-ptab-x:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,transform .1s ease}
+.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ptab-new:active{transform:scale(.94)}
+.bt-ptab-new:active{scale:var(--bt-press-icon)}
 .bt-ptab-new svg{width:15px;height:15px}
 .bt-ptab-ind{position:absolute;top:50%;height:var(--bt-ptab-h,32px);transform:translateY(-50%);border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
 .bt-ptab-close{flex:none;margin-left:auto}
@@ -1651,7 +1654,7 @@ export const BROWSER_CSS = `
 .bt-browser-retry{margin-top:6px;height:32px;padding:0 14px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer}
 .bt-browser-retry:hover{background:var(--bt-hover)}
 .bt-bcards{display:flex;flex-direction:column;gap:12px}
-.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in .24s cubic-bezier(.16,1,.3,1) both;transition:border-color .12s ease,box-shadow .12s ease}
+.bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} both;transition:border-color .12s ease,box-shadow .12s ease}
 @keyframes bt-bcard-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px));transform:translateY(4px)}}
 .bt-bcard[data-active]{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-bcard-shot{position:relative;display:block;width:100%;aspect-ratio:16/10;border:0;border-radius:12px 12px 0 0;background:var(--bt-hover);padding:0;cursor:pointer}
