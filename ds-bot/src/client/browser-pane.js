@@ -16,7 +16,8 @@ import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuIte
 export { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems }
 import { SideChatView } from './side-chat.js'
 import { WorkerMark, WorkerPane } from './worker-view.js'
-import { approvalOf, canStartWorker, workerState } from './worker-model.js'
+import { WorkerFace } from './work-source.js'
+import { approvalOf, canStartWorker, faceState, workerState } from './worker-model.js'
 import { sideChatsOf, stripMenuKeys } from './side-model.js'
 import { RightPanelIcon } from './icons.js'
 import { usePanelTabDrag } from './panel-tab-drag.js'
@@ -440,8 +441,10 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
           },
             tab.favicon !== undefined
               ? h(Favicon, { src: tab.favicon, className: 'bt-ptab-fav' })
-              : 'workerTone' in tab
-                ? h(WorkerMark, { tone: tab.workerTone })
+              : tab.worker
+                ? tab.worker.row?.look
+                  ? h(WorkerFace, { id: tab.worker.id, look: tab.worker.row.look, size: 18, state: faceState(tab.worker.tone) })
+                  : h(WorkerMark, { tone: tab.worker.tone })
                 : tab.icon ? h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(tab.icon)) : null,
             h('span', { className: 'bt-ptab-title' }, tab.label)),
           tab.closable
