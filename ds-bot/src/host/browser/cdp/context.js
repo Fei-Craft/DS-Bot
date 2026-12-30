@@ -1039,6 +1039,7 @@ export class CdpContext extends EventEmitter {
     const attributedToAgent = explicitMeta
       ? Boolean(explicitMeta.createdInTask)
       : (this.#agentCreatedTargets.has(info.targetId)
+        || Boolean(pending?.attributedToAgent)
         || (Boolean(openerId) && this.#isAgentDriving(openerId))
         || (explicitBotPopup && this.#isPopupTriggerRecentlyActive())
         || (!openerId && !explicitUserTab && !isManualNewTabUrl(info.url || page.url()) && this.#isPopupTriggerRecentlyActive()))
@@ -1089,8 +1090,22 @@ export class CdpContext extends EventEmitter {
         const page = new CdpPage(this, info.targetId)
         let resolveCommit
         const commitPromise = new Promise(resolve => { resolveCommit = resolve })
-        this.#pendingPopups.set(info.targetId, { page, openerId: info.openerId, info, commitPromise, resolveCommit })
-        this.emit('pendingPopup', page)
+        // Snapshot agent attribution at creation time so slow target="_blank" responses (>1.5s)
+        // keep task provenance even after #agentDrivingTargets / popup trigger grace expire.
+        const attributedAtAttach = Boolean(
+          this.#agentCreatedTargets.has(info.targetId)
+          || this.#isAgentDriving(info.openerId)
+          || (info.dsbCreatedByBot === true && this.#isPopupTriggerRecentlyActive()),
+        )
+        this.#pendingPopups.set(info.targetId, {
+          page,
+          openerId: info.openerId,
+          info,
+          attributedToAgent: attributedAtAttach,
+          commitPromise,
+          resolveCommit,
+        })
+        this.emit('pendingPopup', page, this.#pages.get(info.openerId) ?? null)
         return
       }
       // If newPage() is awaiting Target.createTarget, queue openerless pageAttached briefly
@@ -1182,6 +1197,17 @@ export class CdpContext extends EventEmitter {
     gw.on('frameDetached', ({ targetId, frameId }) => {
       if (targetId && frameId) {
         this.#refRegistry.invalidateFrame(targetId, frameId)
+      }
+    })
+
+    gw.on('Page.navigatedWithinDocument', ({ targetId, frameId, url }) => {
+      if (!targetId || typeof url !== 'string') return
+      const rec = gw.getPageRecord(targetId)
+      if (!rec || !frameId || frameId === rec.mainFrameId) {
+        lookupPage(targetId)?._rememberMeta({ url })
+        this.#refRegistry.clearDeleteConfirmationForTarget(targetId)
+      } else {
+        this.#refRegistry.clearDeleteConfirmationForTarget(targetId, frameId)
       }
     })
 

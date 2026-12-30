@@ -1010,6 +1010,47 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }, () => {})
   }
 
+  const downloadListenersAttached = new WeakSet()
+
+  const handleDownload = (download, target = null) => {
+    if (!closed && activeDownloads && (target ? activeDownloads.pages.has(target) : activeDownloads.pages.size > 0)) {
+      activeDownloads.items.push({ download, page: target ?? activePage() })
+      activeDownloads.notify?.()
+    } else if (getHold?.()?.by === 'user') {
+      // User has taken over the standalone/system-browser window; move their manual
+      // download out of hidden .downloads-staging/<guid> to its real suggested filename.
+      if (isNative && !browser) {
+        void (async () => {
+          try {
+            const targetDir = (await downloadDir?.()) || join(homedir(), 'Downloads')
+            await mkdir(targetDir, { recursive: true })
+            const dest = await reserveDownloadPath(download.suggestedFilename(), targetDir)
+            try {
+              await download.saveAs(dest)
+            } catch {
+              await unlink(dest).catch(() => {})
+            }
+          } catch { /* keep staged file if target directory is unwritable */ }
+        })()
+      }
+    } else {
+      const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
+      const noticeTarget = target ?? activePage()
+      if (noticeTarget) {
+        const notices = downloadNotices.get(noticeTarget) ?? []
+        notices.push(`Download "${filename}" started after its browser action finished and was canceled. Nothing was saved.`)
+        downloadNotices.set(noticeTarget, notices.slice(-10))
+      }
+      void download.cancel().catch(() => {}).then(() => download.delete().catch(() => {}))
+    }
+  }
+
+  function attachDownloadListener(target) {
+    if (!target || downloadListenersAttached.has(target)) return
+    downloadListenersAttached.add(target)
+    target.on('download', download => handleDownload(download, target))
+  }
+
   function trackPage(target, activate = false) {
     if (!pages.has(target)) {
       pages.add(target)
@@ -1025,35 +1066,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       target.on('popup', popup => {
         if (activeDownloads?.pages.has(target)) activeDownloads.pages.add(popup)
       })
-      target.on('download', download => {
-        if (!closed && activeDownloads?.pages.has(target)) {
-          activeDownloads.items.push({ download, page: target })
-          activeDownloads.notify?.()
-        } else if (getHold?.()?.by === 'user') {
-          // User has taken over the standalone/system-browser window; move their manual
-          // download out of hidden .downloads-staging/<guid> to its real suggested filename.
-          if (isNative && !browser) {
-            void (async () => {
-              try {
-                const targetDir = (await downloadDir?.()) || join(homedir(), 'Downloads')
-                await mkdir(targetDir, { recursive: true })
-                const dest = await reserveDownloadPath(download.suggestedFilename(), targetDir)
-                try {
-                  await download.saveAs(dest)
-                } catch {
-                  await unlink(dest).catch(() => {})
-                }
-              } catch { /* keep staged file if target directory is unwritable */ }
-            })()
-          }
-        } else {
-          const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
-          const notices = downloadNotices.get(target) ?? []
-          notices.push(`Download "${filename}" started after its browser action finished and was canceled. Nothing was saved.`)
-          downloadNotices.set(target, notices.slice(-10))
-          void download.cancel().catch(() => {}).then(() => download.delete().catch(() => {}))
-        }
-      })
+      attachDownloadListener(target)
       target.on('close', () => {
         pages.delete(target)
         activeDownloads?.pages.delete(target)
@@ -1074,8 +1087,26 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
     trackPage(target, true)
   }
+  // Native CDP holds uncommitted target="_blank" popups in #pendingPopups until a document commits;
+  // wire download observation immediately (without activating or polluting `pages`) so target="_blank"
+  // downloads enter activeDownloads approval, user-takeover archiving, or stray-download cancellation.
+  const onPendingPopup = (popup, opener = null) => {
+    if (!popup) return
+    if (activeDownloads && (opener ? activeDownloads.pages.has(opener) : activeDownloads.pages.size > 0)) {
+      activeDownloads.pages.add(popup)
+      popup.once?.('close', () => {
+        activeDownloads?.pages.delete(popup)
+      })
+    }
+    attachDownloadListener(popup)
+  }
+  const onContextDownload = download => handleDownload(download, null)
   for (const target of context.pages()) trackPage(target)
   context.on('page', onPage)
+  if (isNative) {
+    context.on('pendingPopup', onPendingPopup)
+    context.on('download', onContextDownload)
+  }
 
   function openPages() {
     return context.pages().filter(target => !target.isClosed())
@@ -1615,7 +1646,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     let action
     try {
       ready()
-      const pageUrl = new URL(page.url())
+      const pageUrl = page ? new URL(page.url()) : { origin: 'null' }
       const source = new URL(download.url())
       const webSource = source.protocol === 'https:' || source.protocol === 'http:'
       const evidenceComplete = webSource && !source.username && !source.password && !source.search && !source.hash
@@ -2377,7 +2408,14 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           throw paymentError(action)
         }
         if (action?.kind === 'delete') {
-          const deleteUrl = action.url || target.url()
+          // Bind host-side delete confirmation to the FULL unstripped URL (preserving SPA query/hash
+          // item identifiers, plus subframe full URL when inside an iframe/OOPIF).
+          const frameDocUrl = resolved.frameProvenance === 'main'
+            ? ''
+            : await bounded(target.evaluateOnNode(resolved, el => el?.ownerDocument?.URL || '')).catch(() => '')
+          const deleteUrl = frameDocUrl && frameDocUrl !== target.url()
+            ? `${target.url()}::${frameDocUrl}`
+            : target.url()
           const matched = confirm && context.refRegistry.matchesDeleteConfirmation({
             targetId: target.targetId,
             url: deleteUrl,
@@ -3112,6 +3150,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         disconnect()
         scriptSessionPool.dispose()
         context.off?.('page', onPage)
+        if (isNative) {
+          context.off?.('pendingPopup', onPendingPopup)
+          context.off?.('download', onContextDownload)
+        }
         lastImage = ''
         pages.clear()
         for (const { download } of activeDownloads?.items ?? []) await download.cancel().catch(() => {})

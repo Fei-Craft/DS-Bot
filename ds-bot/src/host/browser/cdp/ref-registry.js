@@ -402,4 +402,10 @@ export class PageRefRegistry {
   clearDeleteConfirmation() {
     this.#pendingDelete = null
   }
+
+  clearDeleteConfirmationForTarget(targetId, frameId = null) {
+    if (!this.#pendingDelete || this.#pendingDelete.targetId !== targetId) return
+    if (frameId && this.#pendingDelete.frameId && this.#pendingDelete.frameId !== frameId) return
+    this.#pendingDelete = null
+  }
 }

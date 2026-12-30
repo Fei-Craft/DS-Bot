@@ -857,6 +857,31 @@ test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter pay
       </body></html>`)
       return
     }
+    if (pathname === '/export.csv') {
+      res.writeHead(200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': 'attachment; filename="report-r18.csv"',
+      })
+      res.end('id,name\n1,alpha\n')
+      return
+    }
+    if (pathname === '/blank-download') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Blank Download</title></head><body>
+        <a id="dl-blank" target="_blank" href="/export.csv">Export CSV</a>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/spa-delete') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>SPA Delete</title></head><body>
+        <button id="switch-item" type="button" onclick="history.pushState({}, '', '/spa-delete?id=202'); document.getElementById('cur').textContent='item-202'">Next Item</button>
+        <button id="spa-del" type="button" onclick="document.getElementById('del-state').textContent='DELETED:' + location.search">Delete</button>
+        <p id="cur">item-101</p>
+        <p id="del-state">intact</p>
+      </body></html>`)
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(`<!doctype html><html><head><title>Merchant Checkout</title></head><body>
       <h1>Merchant Page</h1>
@@ -868,9 +893,11 @@ test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter pay
   const mainPort = mainServer.address().port
   t.after(() => closeHttpServer(mainServer))
 
+  const dlOutDir = join(dir, 'downloads')
   const session = await openBotBrowser({
     botId: 'r16-e2e',
     profileRoot: dir,
+    downloadDir: dlOutDir,
     headless: true,
     uploadRoots: async () => [dir, uploadDir],
     ...browserOptions,
@@ -945,6 +972,34 @@ test('R16 E2E: OOPIF write/upload origin & POST tracking, iframe/OOPIF Enter pay
     const afterConfirm = await session.click(farDelRef, { confirm: true })
     assert.match(afterConfirm, /DELETED_OK/, 'second click with confirm: true must succeed and execute the delete')
   })
+
+  // R18 P1: target="_blank" download enters write approval gate and saves to downloadDir (never silently dropped).
+  await session.open(`http://127.0.0.1:${mainPort}/blank-download`)
+  const blankDlSnap = await session.snapshotText()
+  const blankDlRef = blankDlSnap.match(/link "Export CSV" \[ref=((?:f\d+)?e\d+)\]/)?.[1]
+  assert.ok(blankDlRef, `expected Export CSV link ref in:\n${blankDlSnap}`)
+  const dlGateActions = []
+  await gateScope.run(async (act) => { dlGateActions.push(act) }, async () => {
+    const dlOut = await session.click(blankDlRef)
+    assert.match(dlOut, /Downloaded "report-r18\.csv"/, `target=_blank download must save via approval gate, got:\n${dlOut}`)
+  })
+  assert.equal(dlGateActions.length, 1)
+  assert.equal(dlGateActions[0].kind, 'download')
+  assert.equal(dlGateActions[0].label, 'report-r18.csv')
+
+  // R18 P2 #1: SPA query-param route change (?id=101 -> ?id=202) reusing the same Delete button DOM node
+  // must invalidate the prior two-step delete confirmation and re-prompt instead of deleting item-202.
+  await session.open(`http://127.0.0.1:${mainPort}/spa-delete?id=101`)
+  const spaSnap = await session.snapshotText()
+  const spaDelRef = spaSnap.match(/button "Delete" \[ref=((?:f\d+)?e\d+)\]/)?.[1]
+  const spaNextRef = spaSnap.match(/button "Next Item" \[ref=((?:f\d+)?e\d+)\]/)?.[1]
+  assert.ok(spaDelRef && spaNextRef, `expected SPA Delete and Next Item refs in:\n${spaSnap}`)
+  const firstDelPrompt = await session.click(spaDelRef)
+  assert.match(firstDelPrompt, /Nothing was deleted yet/)
+  await session.click(spaNextRef)
+  const retryAfterSpaNav = await session.click(spaDelRef, { confirm: true })
+  assert.match(retryAfterSpaNav, /Nothing was deleted yet/, 'SPA query change must invalidate armed delete confirmation')
+  assert.doesNotMatch(retryAfterSpaNav, /DELETED:\?id=202/, 'must NOT delete item-202 without fresh confirmation')
 
   // P2 #3: web-fetch Tier 2B about:blank / chrome-error final URL yields fallback-eligible WEB_PROVIDER_ERROR
   // so createAutoFetchProvider preserves the Tier 1 response instead of throwing WEB_INVALID_URL.

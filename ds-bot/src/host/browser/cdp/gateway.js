@@ -63,6 +63,7 @@ export class CdpGateway extends EventEmitter {
   #isolatedWorlds = new Map() // `${sessionId}:${frameId}:${loaderId}` -> executionContextId
   #openDialogs = new Map() // targetId -> { type, message, url, defaultPrompt, hasBrowserHandler, sessionId, openedAt }
   #attachingPages = new Map() // targetId -> Promise<record>
+  #destroyedTargets = new Set() // bounded set of destroyed targetIds (blocks reattach after Target.targetDestroyed)
   #workerSessions = new Map() // sessionId -> { targetId, parentSessionId, type, url }
   #browserAutoAttach = false
   #onNavigationGuard = null
@@ -230,6 +231,7 @@ export class CdpGateway extends EventEmitter {
     }
 
     const run = (async () => {
+      this.#destroyedTargets.delete(targetId)
       const { sessionId } = await this.#transport.send(
         'Target.attachToTarget',
         { targetId, flatten: true },
@@ -417,12 +419,14 @@ export class CdpGateway extends EventEmitter {
             throw error
           }
         }
-        if (IDEMPOTENT_REATTACH_METHODS.has(method)) {
+        if (IDEMPOTENT_REATTACH_METHODS.has(method) && !this.#destroyedTargets.has(resolvedTargetId)) {
           try {
             let liveRecord = record
             if (liveRecord?._setupPromise) await liveRecord._setupPromise
             else if (!liveRecord && this.#attachingPages.has(resolvedTargetId)) {
               liveRecord = await this.#attachingPages.get(resolvedTargetId)
+            } else if (!liveRecord) {
+              liveRecord = await this.attachPage(resolvedTargetId)
             }
             if (liveRecord && liveRecord.sessionId !== resolvedSessionId) {
               return await this.#transport.send(method, params, {
@@ -785,6 +789,7 @@ export class CdpGateway extends EventEmitter {
     }
     if (method === 'Target.targetCreated') {
       const info = params?.targetInfo
+      if (info?.targetId) this.#destroyedTargets.delete(info.targetId)
       if (info?.type === 'page') {
         if (!this.#allowExtensionTargets && isExtensionUrl(info.url)) return
         this.emit('targetCreated', info)
@@ -808,6 +813,11 @@ export class CdpGateway extends EventEmitter {
     if (method === 'Target.targetDestroyed') {
       const targetId = params?.targetId
       if (targetId) {
+        this.#destroyedTargets.add(targetId)
+        if (this.#destroyedTargets.size > 500) {
+          const oldest = this.#destroyedTargets.values().next().value
+          if (oldest !== undefined) this.#destroyedTargets.delete(oldest)
+        }
         this.#cleanupTarget(targetId)
         this.emit('targetDestroyed', { targetId })
       }

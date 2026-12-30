@@ -2781,3 +2781,117 @@ test('R17 regression: resolver rebinds cached refs after root reattach, OOPIF do
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('R18 regression: slow pendingPopup keeps agent provenance, in-flight idempotent detach auto-reattaches, and unmapped context downloads cancel', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r18-'))
+  try {
+    // 1. P2 #3: In-flight idempotent Page.getFrameTree aborted by transient root Target.detachedFromTarget
+    // auto-reattaches and replays on s-2, while Target.targetDestroyed does NOT reattach.
+    let attachSeq = 0
+    let frameTreeInFlightReject = null
+    let frameTreeAttempts = 0
+    const pendingBySession = new Map()
+    const tr = new EventEmitter()
+    tr.closed = false
+    tr.isSessionFresh = () => true
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = (sid, err) => {
+      const list = pendingBySession.get(sid) ?? []
+      pendingBySession.delete(sid)
+      for (const rej of list) rej(err)
+    }
+    tr.send = async (method, params, opts) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-r18', type: 'page', url: 'https://r18.test/' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: `s-${++attachSeq}` }
+      if (method === 'Page.getFrameTree') {
+        frameTreeAttempts += 1
+        if (opts?.sessionId === 's-1' && frameTreeAttempts === 2) {
+          return await new Promise((_resolve, reject) => {
+            frameTreeInFlightReject = reject
+            const list = pendingBySession.get('s-1') ?? []
+            list.push(reject)
+            pendingBySession.set('s-1', list)
+          })
+        }
+        return { frameTree: { frame: { id: 'f-main', loaderId: `L-${opts?.sessionId}`, url: 'https://r18.test/' }, childFrames: [] } }
+      }
+      return {}
+    }
+    const gw = new CdpGateway(tr)
+    await gw.attachPage('t-r18', { url: 'https://r18.test/' })
+    const inFlightRead = gw.send('Page.getFrameTree', {}, { targetId: 't-r18' })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(frameTreeInFlightReject, 'Page.getFrameTree should be in flight on s-1')
+    tr.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-1', targetId: 't-r18' } })
+    const recoveredTree = await inFlightRead
+    assert.equal(recoveredTree.frameTree.frame.loaderId, 'L-s-2', 'in-flight idempotent command must transparently reattach to s-2')
+    // Now destroy target and confirm no reattach occurs.
+    const attachesBeforeDestroy = attachSeq
+    tr.emit('event', { method: 'Target.targetDestroyed', params: { targetId: 't-r18' } })
+    assert.equal(gw.getPageRecord('t-r18'), null)
+    assert.equal(attachSeq, attachesBeforeDestroy)
+
+    // 2. P2 #2: Slow target="_blank" pendingPopup retains agent provenance even after #agentDrivingTargets expires.
+    const closedTargets = []
+    const trSlow = new EventEmitter()
+    trSlow.closed = false
+    trSlow.isSessionFresh = () => true
+    trSlow.forgetSession = () => {}
+    trSlow.rejectSessionPending = () => {}
+    trSlow.send = async (method, params) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-opener', type: 'page', url: 'https://r18.test/' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-op', loaderId: 'L1', url: 'https://r18.test/' }, childFrames: [] } }
+      if (method === 'Target.closeTarget') { closedTargets.push(params.targetId); return { success: true } }
+      return {}
+    }
+    const gwSlow = new CdpGateway(trSlow)
+    await gwSlow.attachPage('t-opener', { url: 'https://r18.test/' })
+    const slowCtx = createCdpContext({ gateway: gwSlow, botId: 'r18-slow', ledgerDir: dir, browserInstanceId: 'inst-r18-slow' })
+    await slowCtx.initializeLedger()
+    slowCtx._markAgentAction('t-opener', 30)
+    gwSlow.emit('pageAttached', {
+      info: { targetId: 't-slow-pop', type: 'page', openerId: 't-opener', url: '' },
+    })
+    // Wait past the 30ms driving window BEFORE the slow server commits the popup URL.
+    await new Promise(resolve => setTimeout(resolve, 60))
+    gwSlow.emit('targetInfoChanged', { targetId: 't-slow-pop', type: 'page', openerId: 't-opener', url: 'https://slow.test/report' })
+    assert.ok(slowCtx.pages().some(p => p.targetId === 't-slow-pop'), 'slow popup must surface after commit')
+    await slowCtx.finishTask({ keep: false })
+    assert.ok(closedTargets.includes('t-slow-pop'), 'slow agent-opened popup must retain createdInTask provenance and close on finishTask')
+
+    // 3. P1: Unmapped stray context-level download is cancelled by session rather than dropped.
+    const { createSession } = await import('../src/host/browser/session.js')
+    const canceledDownloads = []
+    const trDl = new EventEmitter()
+    trDl.closed = false
+    trDl.isSessionFresh = () => true
+    trDl.forgetSession = () => {}
+    trDl.rejectSessionPending = () => {}
+    trDl.send = async (method, params) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-dl', type: 'page', url: 'https://dl.test/' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: 's-dl' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-dl', loaderId: 'Ld', url: 'https://dl.test/' }, childFrames: [] } }
+      if (method === 'Browser.cancelDownload') { canceledDownloads.push(params.guid); return {} }
+      return {}
+    }
+    const gwDl = new CdpGateway(trDl)
+    await gwDl.attachPage('t-dl', { url: 'https://dl.test/' })
+    const dlCtx = createCdpContext({ gateway: gwDl, botId: 'r18-dl', ledgerDir: dir, downloadDir: dir, browserInstanceId: 'inst-r18-dl' })
+    await dlCtx.initializeLedger()
+    const sess = createSession({
+      context: dlCtx,
+      page: dlCtx.pages()[0],
+      botId: 'r18-dl',
+      userDataDir: dir,
+      downloadDir: async () => dir,
+    })
+    // Emit unmapped download (no matching targetId/frameId) with no active action -> session must cancel it!
+    gwDl.emit('Browser.downloadWillBegin', { guid: 'guid-stray-1', url: 'https://dl.test/stray.bin', suggestedFilename: 'stray.bin' })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(canceledDownloads.includes('guid-stray-1'), 'stray unmapped context download must be cancelled by session')
+    await sess.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

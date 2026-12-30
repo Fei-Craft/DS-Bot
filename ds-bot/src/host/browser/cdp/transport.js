@@ -9,7 +9,7 @@ export const SESSION_SETUP_WAIT_MS = 2_000
 export const SESSION_TTL_MS = 2_000
 export const MAX_BUFFERED_EVENTS = 10_000
 
-const CLOSED_SESSION_RE = /session with given id not found|session not found|target closed|no target with given id|inspected target navigated or closed|unknown target session|browser tab is closed/i
+const CLOSED_SESSION_RE = /session with given id not found|session not found|target .* closed|target closed|detached while command was in flight|no target with given id|inspected target navigated or closed|unknown target session|browser tab is closed/i
 
 export function isSessionClosedCdpError(error) {
   const msg = String(error?.message ?? error ?? '')
