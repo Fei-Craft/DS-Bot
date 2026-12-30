@@ -7,8 +7,8 @@ import {
 } from '../src/host/code-mode/parser.js'
 import {
   ADAPTED_RETURN_TYPES,
-  DEFAULT_PROGRAM_TOOLS,
-  TOP_LEVEL_ONLY_TOOLS,
+  CONTROL_PLANE_TOOLS,
+  HOT_DATA_PLANE_TOOLS,
   buildBindings,
   isDirectTool,
   isProgramTool,
@@ -370,63 +370,44 @@ describe('code-mode parser.js', () => {
 })
 
 describe('code-mode sdk-gen.js', () => {
-  test('classifies program tools and direct tools accurately across all modes', () => {
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('ask_user'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delegate_work'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_handoff'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_exec'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('run_code'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('wait_for_script'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delete_section'))
-    assert.ok(DEFAULT_PROGRAM_TOOLS.has('read'))
-    assert.ok(DEFAULT_PROGRAM_TOOLS.has('apply_patch'))
-    assert.ok(DEFAULT_PROGRAM_TOOLS.has('office_render'))
+  test('classifies control-plane direct tools and programmatic tools accurately in single Code Mode', () => {
+    assert.ok(CONTROL_PLANE_TOOLS.has('ask_user'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('delegate_work'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('browser_handoff'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('mail_send'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('run_code'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('wait_for_script'))
+    assert.ok(CONTROL_PLANE_TOOLS.has('tool_search'))
+    assert.ok(HOT_DATA_PLANE_TOOLS.has('read'))
+    assert.ok(HOT_DATA_PLANE_TOOLS.has('apply_patch'))
 
-    // off mode
-    assert.equal(isProgramTool('read', 'off'), false)
-    for (const mode of ['code-only', 'script', 'hybrid', 'layered']) assert.equal(isProgramTool('tool_search', mode), false, mode)
-    assert.equal(isDirectTool('read', 'off'), true)
-    assert.equal(isDirectTool('mcp__github__list_issues', 'off'), true)
+    // Meta-tools and browser_exec are never programmatic bindings
+    assert.equal(isProgramTool('tool_search'), false)
+    assert.equal(isProgramTool('run_code'), false)
+    assert.equal(isProgramTool('wait_for_script'), false)
+    assert.equal(isProgramTool('browser_exec'), false)
 
-    // hybrid mode: MCP folds into run_code by default, native tools remain direct
-    assert.equal(isProgramTool('read', 'hybrid'), true)
-    assert.equal(isProgramTool('mcp__github__list_issues', 'hybrid'), true)
-    assert.equal(isProgramTool('browser_snapshot', 'hybrid'), true)
-    assert.equal(isProgramTool('browser_handoff', 'hybrid'), false)
-    assert.equal(isProgramTool('browser_exec', 'hybrid'), false)
-    assert.equal(isProgramTool('mail_read', 'hybrid'), true)
-    assert.equal(isProgramTool('mail_send', 'hybrid'), false)
-    assert.equal(isProgramTool('ask_user', 'hybrid'), false)
-    assert.equal(isProgramTool('run_code', 'hybrid'), false)
-    assert.equal(isProgramTool('wait_for_script', 'hybrid'), false)
+    // Control-plane tools stay top-level direct; data/long-tail tools run inside run_code
+    assert.equal(isProgramTool('read'), true)
+    assert.equal(isProgramTool('bash'), true)
+    assert.equal(isProgramTool('mcp__github__list_issues'), true)
+    assert.equal(isProgramTool('browser_snapshot'), true)
+    assert.equal(isProgramTool('mail_read'), true)
+    assert.equal(isProgramTool('office_render'), true)
+    assert.equal(isProgramTool('ask_user'), false)
+    assert.equal(isProgramTool('delegate_work'), false)
+    assert.equal(isProgramTool('browser_handoff'), false)
+    assert.equal(isProgramTool('mail_send'), false)
 
-    assert.equal(isDirectTool('read', 'hybrid'), true)
-    assert.equal(isDirectTool('ask_user', 'hybrid'), true)
-    assert.equal(isDirectTool('run_code', 'hybrid'), true)
-    assert.equal(isDirectTool('wait_for_script', 'hybrid'), true)
-    assert.equal(isDirectTool('mcp__github__list_issues', 'hybrid'), false)
-    assert.equal(isDirectTool('mcp__github__list_issues', 'hybrid', { foldMcpInHybrid: false }), true)
-
-    // script mode: only TOP_LEVEL_ONLY_TOOLS + run_code/wait_for_script are direct
-    assert.equal(isDirectTool('ask_user', 'script'), true)
-    assert.equal(isDirectTool('delegate_work', 'script'), true)
-    assert.equal(isDirectTool('run_code', 'script'), true)
-    assert.equal(isDirectTool('wait_for_script', 'script'), true)
-    assert.equal(isDirectTool('read', 'script'), false)
-    assert.equal(isDirectTool('bash', 'script'), false)
-    assert.equal(isDirectTool('mcp__github__list_issues', 'script'), false)
-
-    // code-only mode: everything except run_code/wait_for_script/browser_exec is programmatic
-    assert.equal(isProgramTool('ask_user', 'code-only'), true)
-    assert.equal(isProgramTool('browser_handoff', 'code-only'), true)
-    assert.equal(isProgramTool('browser_exec', 'code-only'), false)
-    assert.equal(isProgramTool('run_code', 'code-only'), false)
-    assert.equal(isProgramTool('wait_for_script', 'code-only'), false)
-    assert.equal(isDirectTool('ask_user', 'code-only'), false)
-    assert.equal(isDirectTool('browser_exec', 'code-only'), false)
-    assert.equal(isDirectTool('run_code', 'code-only'), true)
-    assert.equal(isDirectTool('wait_for_script', 'code-only'), true)
+    assert.equal(isDirectTool('ask_user'), true)
+    assert.equal(isDirectTool('delegate_work'), true)
+    assert.equal(isDirectTool('run_code'), true)
+    assert.equal(isDirectTool('wait_for_script'), true)
+    assert.equal(isDirectTool('tool_search'), true)
+    assert.equal(isDirectTool('read'), false)
+    assert.equal(isDirectTool('bash'), false)
+    assert.equal(isDirectTool('browser_exec'), false)
+    assert.equal(isDirectTool('mcp__github__list_issues'), false)
   })
 
   test('buildBindings creates deterministic sorted paths and resolves MCP collisions', () => {
@@ -437,8 +418,8 @@ describe('code-mode sdk-gen.js', () => {
       { name: 'ask_user' },
       { name: 'bash' },
     ]
-    const forward = buildBindings(tools, 'script')
-    const reversed = buildBindings([...tools].reverse(), 'script')
+    const forward = buildBindings(tools)
+    const reversed = buildBindings([...tools].reverse())
 
     assert.deepEqual(forward, reversed)
     assert.deepEqual(
@@ -497,7 +478,7 @@ describe('code-mode sdk-gen.js', () => {
     assert.ok(outputTs.includes('optTypeArray?: number | null;'))
   })
 
-  test('renderScriptSdk emits accurate adapted return types, apply_patch string overload, sentence-truncated descriptions, and hybrid param-doc omission', () => {
+  test('renderScriptSdk emits accurate adapted return types, apply_patch string overload, sentence-truncated descriptions, and compact long-tail index', () => {
     const longDesc = 'First sentence explains the core operation clearly and thoroughly for developers. ' +
       'Second sentence adds helpful detail about behavior under edge cases. ' +
       'Third sentence pushes the overall description well beyond the two hundred twenty character budget so truncation triggers cleanly.'
@@ -511,35 +492,31 @@ describe('code-mode sdk-gen.js', () => {
       },
     ]
 
-    const scriptSdk = renderScriptSdk(tools, { mode: 'script' })
-    assert.ok(scriptSdk.includes('Promise.all'))
-    assert.ok(scriptSdk.includes('// @input:'))
-    assert.ok(scriptSdk.includes('startInBackground'))
-    assert.ok(scriptSdk.includes('wait_for_script'))
-    assert.ok(scriptSdk.includes('64 KiB'))
-    assert.ok(scriptSdk.includes(`read(input: { path: string; limit?: number; lineNumbers?: boolean; offset?: number }): Promise<${ADAPTED_RETURN_TYPES.read}>;`))
-    assert.ok(scriptSdk.includes(`apply_patch(input: string | { input: string }): Promise<${ADAPTED_RETURN_TYPES.apply_patch}>;`))
-    assert.ok(scriptSdk.includes(`glob(input: { pattern: string }): Promise<${ADAPTED_RETURN_TYPES.glob}>;`))
-    assert.ok(scriptSdk.includes('list_issues(input: { repo: string; state?: "open" | "closed" }): Promise<unknown>;'))
-    // Parameter docs included in script mode
-    assert.ok(scriptSdk.includes('// - path: Workspace-relative file path'))
-    assert.ok(scriptSdk.includes('// - repo: Owner/repo slug'))
-    // Top-level-only tools excluded
-    assert.ok(!scriptSdk.includes('ask_user('))
-    assert.ok(!scriptSdk.includes('browser_handoff('))
-    assert.ok(!scriptSdk.includes('mail_send('))
+    const sdk = renderScriptSdk(tools)
+    assert.ok(sdk.includes('Promise.all'))
+    assert.ok(sdk.includes('// @input:'))
+    assert.ok(sdk.includes('startInBackground'))
+    assert.ok(sdk.includes('wait_for_script'))
+    assert.ok(sdk.includes('64 KiB'))
+    assert.ok(sdk.includes(`read(input: { path: string; limit?: number; lineNumbers?: boolean; offset?: number }): Promise<${ADAPTED_RETURN_TYPES.read}>;`))
+    assert.ok(sdk.includes(`apply_patch(input: string | { input: string }): Promise<${ADAPTED_RETURN_TYPES.apply_patch}>;`))
+    assert.ok(sdk.includes(`glob(input: { pattern: string }): Promise<${ADAPTED_RETURN_TYPES.glob}>;`))
+    // Static Tier-2 SDK omits verbose per-param comments (kept in on-demand delta/describe docs); long-tail MCP stays in compact index
+    assert.ok(!sdk.includes('// - path: Workspace-relative file path'))
+    assert.ok(renderDeltaBindings([SAMPLE_TOOLS[0]]).includes('// - path: Workspace-relative file path'))
+    assert.ok(sdk.includes('- mcp.github (1 tool): list_issues'))
+    assert.ok(!sdk.includes('list_issues(input:'))
+    // Top-level control-plane tools excluded
+    assert.ok(!sdk.includes('ask_user('))
+    assert.ok(!sdk.includes('browser_handoff('))
+    assert.ok(!sdk.includes('mail_send('))
 
     // Truncated glob description must be single-line, <= 220 chars, cut at sentence boundary
-    const globDescLine = scriptSdk.split('\n').find(line => line.includes('First sentence explains'))
+    const globDescLine = sdk.split('\n').find(line => line.includes('First sentence explains'))
     assert.ok(globDescLine)
     const commentText = globDescLine.trim().replace(/^\/\/\s*/, '')
     assert.ok(commentText.length <= 220)
     assert.ok(commentText.endsWith('.'))
-
-    // Hybrid mode omits redundant param docs for native direct tools, keeps them for folded MCP tools
-    const hybridSdk = renderScriptSdk(tools, { mode: 'hybrid' })
-    assert.ok(!hybridSdk.includes('// - path: Workspace-relative file path'))
-    assert.ok(hybridSdk.includes('// - repo: Owner/repo slug'))
   })
 
   test('renderDeltaBindings produces deterministic 16-hex SHA-256 fingerprints independent of schema key order', () => {
@@ -574,8 +551,8 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(fp1, fp2)
     assert.notEqual(fp1, fp3)
 
-    const delta1 = renderDeltaBindings([toolA], 'script')
-    const delta2 = renderDeltaBindings([toolASame], 'script')
+    const delta1 = renderDeltaBindings([toolA])
+    const delta2 = renderDeltaBindings([toolASame])
     assert.equal(delta1, delta2)
     assert.ok(delta1.startsWith('Script tools loaded:\n```ts\n'))
     assert.ok(delta1.includes(fp1))
@@ -585,7 +562,7 @@ describe('code-mode sdk-gen.js', () => {
 })
 
 describe('code-mode preflight.js', () => {
-  const bindings = buildBindings(SAMPLE_TOOLS, 'script')
+  const bindings = buildBindings(SAMPLE_TOOLS)
 
   test('passes valid scripts and returns discovered calls', () => {
     const code = [
@@ -825,5 +802,84 @@ describe('code-mode preflight.js', () => {
     assert.ok(msgs.some(m => m.includes('property "count" expects integer, got string')))
     assert.ok(msgs.some(m => m.includes('missing required property "label"')))
     assert.ok(msgs.some(m => m.includes('unknown property "extra"')))
+  })
+
+  test('layered SDK adapts read/grep docs, compacts Tier-2 prose, lists up to 16 MCP samples, and renders outputSchema/MCP union return types', () => {
+    const layeredTools = [
+      {
+        name: 'read',
+        description: 'Read a UTF-8 text file and return line-numbered content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            file_path: { type: 'string', description: 'Workspace file path to inspect.' },
+            limit: { type: 'integer', description: 'Max lines (defaults to 2000).' },
+          },
+          required: ['file_path'],
+        },
+      },
+      {
+        name: 'grep',
+        description: 'Search files and return output grouped by file.',
+        parameters: {
+          type: 'object',
+          properties: { pattern: { type: 'string', description: 'Regex pattern.' } },
+          required: ['pattern'],
+        },
+      },
+      {
+        name: 'mcp__billing__list_invoices',
+        description: 'List billing invoices.',
+        parameters: { type: 'object', properties: { account: { type: 'string' } }, required: ['account'] },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            content: { type: 'array' },
+            structuredContent: {
+              type: 'object',
+              properties: {
+                invoices: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { id: { type: 'string' }, cents: { type: 'integer' } },
+                    required: ['id', 'cents'],
+                  },
+                },
+                next_cursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+              },
+              required: ['invoices', 'next_cursor'],
+            },
+          },
+        },
+      },
+      ...Array.from({ length: 15 }, (_, i) => ({
+        name: `mcp__demo__op_${String(i + 1).padStart(2, '0')}`,
+        description: `Demo op ${i + 1}.`,
+        parameters: { type: 'object', properties: {} },
+      })),
+      { name: 'ask_user', description: 'Ask the user.', parameters: { type: 'object', properties: {} } },
+      { name: 'todo_write', description: 'Update todos.', parameters: { type: 'object', properties: {} } },
+      { name: 'schedule_create', description: 'Create schedule.', parameters: { type: 'object', properties: {} } },
+    ]
+
+    const sdk = renderScriptSdk(layeredTools)
+    assert.match(sdk, /Call control-plane tools \([^)]*`ask_user`[^)]*`todo_write`[^)]*`schedule_create`[^)]*\) directly/)
+    assert.match(sdk, /raw string.*lineNumbers: true.*16 MiB/i)
+    assert.doesNotMatch(sdk, /return line-numbered content/i)
+    assert.doesNotMatch(sdk, /\/\/ - file_path:/)
+    assert.match(sdk, /\{ path, lineNumber, line \}/)
+    // External namespace index lists up to 16 samples without premature truncation
+    assert.match(sdk, /mcp\.demo \(15 tools\):.*op_15/)
+
+    const delta = renderDeltaBindings([layeredTools[2]], undefined, {
+      includeFingerprint: false,
+      compact: true,
+    })
+    assert.doesNotMatch(delta, /Script tools loaded:|sha256:/)
+    assert.match(
+      delta,
+      /tools\.mcp\.billing\.list_invoices\(input: \{ account: string \}\): Promise<\{ invoices: \{ cents: number; id: string \}\[\]; next_cursor: string \| null \} \| \{ content: unknown\[\]; structuredContent\?: \{ invoices: \{ cents: number; id: string \}\[\]; next_cursor: string \| null \} \}>;/,
+    )
   })
 })

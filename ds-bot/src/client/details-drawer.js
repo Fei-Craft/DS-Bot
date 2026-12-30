@@ -71,7 +71,7 @@ function DutyRow({ bot, roster, actions, run }) {
     back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
-// The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
+// The current part's speed, cache hits and context, refreshed when a turn starts or ends.
 export function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ''}`
   const [read, setRead] = useState(null)
@@ -353,7 +353,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     : baseMore
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
-    more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
+    !hasStrip && more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),

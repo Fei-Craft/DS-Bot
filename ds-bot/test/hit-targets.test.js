@@ -112,14 +112,14 @@ test('DynamicIsland keeps aria-hidden pagination dots compact without stretching
 })
 
 test('Compact 28px ::after controls do not shrink on :active press', () => {
-  const scale90 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:\.9\}/)
-  const scale96 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:\.96\}/)
+  const scale90 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:var\(--bt-press-icon\)\}/)
+  const scale96 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:var\(--bt-press\)\}/)
   assert.ok(scale90 && scale96, 'SHELL_CSS active scale rules should be present')
   for (const cls of ['.bt-swatch', '.bt-mini', '.bt-avedit-tab']) {
-    assert.ok(!scale90[1].split(',').includes(cls), `${cls} must not apply active scale:.9`)
-    assert.ok(!scale96[1].split(',').includes(cls), `${cls} must not apply active scale:.96`)
+    assert.ok(!scale90[1].split(',').includes(cls), `${cls} must not apply active scale:var(--bt-press-icon)`)
+    assert.ok(!scale96[1].split(',').includes(cls), `${cls} must not apply active scale:var(--bt-press)`)
   }
-  assert.doesNotMatch(css.THEME_CARD_CSS, /\.bt-swatch:active\{[^}]*scale\(/, 'THEME_CARD_CSS must not shrink .bt-swatch on :active')
+  assert.doesNotMatch(css.THEME_CARD_CSS, /\.bt-swatch:active\{[^}]*scale[:(]/, 'THEME_CARD_CSS must not shrink .bt-swatch on :active')
 })
 
 test('Sidebar color dots fit 200px menu with classic vertical scrollbar and match aria-pressed', () => {

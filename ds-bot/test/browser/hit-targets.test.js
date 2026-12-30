@@ -336,7 +336,10 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       await page.mouse.up()
       const clicked = await page.evaluate(() => window.__clicked)
       if (activeMotion.scale !== 'none') {
-        edgeClickFailures.push(`#${id} shrunk on :active (scale=${activeMotion.scale})`)
+        const parts = activeMotion.scale.trim().split(/\s+/).map(Number)
+        if (parts.some(n => !Number.isFinite(n) || n < 1 - 1e-3)) {
+          edgeClickFailures.push(`#${id} shrunk on :active (scale=${activeMotion.scale})`)
+        }
       }
       const m = activeMotion.transform.match(/^matrix\(([^)]+)\)$/)
       if (m) {
