@@ -1091,10 +1091,16 @@ test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, 
   draw()
   assert.equal(calls.length, 1)
 
-  // Rapid burst of related session updates must debounce into a single refetch.
+  // Rapid burst of related session updates must debounce into a single refetch,
+  // even if a new roster snapshot arrives while the 250ms debounce timer is pending.
   emitUsageUpdated({ sessionId: 'bot-a-p2' })
   emitUsageUpdated({ sessionId: 'bot-a-p1' })
   emitUsageUpdated({ sessionId: 'bot-a' })
+  harness.render(harness.React.createElement(HeaderSpendPill, {
+    sessionId: 'bot-a',
+    roster: { ...testRoster, byId: { ...testRoster.byId }, prefs: { ...testRoster.prefs } },
+    actions,
+  }))
   await new Promise(resolve => setTimeout(resolve, 320))
   draw()
   await new Promise(resolve => setTimeout(resolve, 10))

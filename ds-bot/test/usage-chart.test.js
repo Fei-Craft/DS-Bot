@@ -708,3 +708,73 @@ test('PricingDrawer labels subscription models as Subscription without editable 
   assert.equal(toTraditional('预算与定价'), '預算與定價')
   assert.equal(toTraditional('美元 / 百万 Token'), '美元 / 百萬 Token')
 })
+
+test('PricingDrawer concurrent saves preserve earlier overrides across intervening roster refresh', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const view = {
+    now: '2026-12-29 12',
+    owners: [{ key: 'b1', name: 'Ops' }],
+    models: [
+      { key: 'acme/model-a', provider: 'acme', model: 'model-a', name: 'Model A' },
+      { key: 'acme/model-b', provider: 'acme', model: 'model-b', name: 'Model B' },
+    ],
+    rows: [
+      ['2026-12-29 11', 0, 0, 0, 100_000, 0, 0, 50_000, 1],
+      ['2026-12-29 11', 0, 1, 0, 100_000, 0, 0, 50_000, 1],
+    ],
+    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, usedTokens: 300_000, unpricedTokens: 300_000, pct: 0, warned: false, exceeded: false },
+  }
+  const pendingSaves = []
+  let roster = { byId: { b1: { id: 'b1', name: 'Ops' } }, roomsById: {}, prefs: { usagePricing: null } }
+  const actions = {
+    usage: async () => view,
+    setPrefs: patch => new Promise((resolve) => { pendingSaves.push({ patch, resolve }) }),
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree = draw()
+  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Model pricing')[0].props.onClick()
+  tree = draw()
+
+  const rows = findAll(tree, n => n.props?.className === 'bt-us-price-row')
+  assert.equal(rows.length, 2)
+  // Fill input & output rates on both rows.
+  const inputsA = findAll(rows[0], n => n.type === 'input')
+  const inputsB = findAll(rows[1], n => n.type === 'input')
+  inputsA[0].props.onChange({ target: { value: '1' } })
+  inputsA[3].props.onChange({ target: { value: '2' } })
+  inputsB[0].props.onChange({ target: { value: '3' } })
+  inputsB[3].props.onChange({ target: { value: '4' } })
+  tree = draw()
+
+  // Trigger both saves concurrently from the same render (both close over savedPricing === null).
+  const saveButtons = findAll(tree, n => n.type === 'button' && textOf(n) === 'Save')
+  assert.equal(saveButtons.length, 2)
+  saveButtons[0].props.onClick()
+  saveButtons[1].props.onClick()
+  assert.equal(pendingSaves.length, 2)
+
+  // First save completes, then roster refreshes with model-a's saved override (clearing local patch).
+  const entryA = pendingSaves[0].patch.usagePricing['acme/model-a']
+  pendingSaves[0].resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  roster = { ...roster, prefs: { usagePricing: { 'acme/model-a': entryA } } }
+  tree = draw()
+
+  // Second save completes from the older closure: model-a must stay Custom alongside model-b.
+  pendingSaves[1].resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = draw()
+
+  const afterRows = findAll(tree, n => n.props?.className === 'bt-us-price-row')
+  assert.equal(afterRows.length, 2)
+  assert.match(textOf(afterRows[0]), /Custom/, 'first model override must not revert to Unpriced/Default')
+  assert.match(textOf(afterRows[1]), /Custom/, 'second model override must be shown as Custom')
+})

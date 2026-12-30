@@ -2413,6 +2413,7 @@ export function install(rt) {
     const backfill = []
     const pendingCommits = []
     const targetsById = new Map()
+    let incomplete = false
     const flushPending = () => {
       if (disposed || book !== ledger) return []
       if (backfill.length > 0) {
@@ -2470,6 +2471,7 @@ export function install(rt) {
         if (disposed || book !== ledger || signal.aborted) return
         if (isNotFoundError(error)) return
         if (address.kind === 'subagent' && error?.code === 'subagent/catalog-diagnostic' && error.details?.reason === 'unsupported') return
+        incomplete = true
       }
     }
 
@@ -2492,12 +2494,14 @@ export function install(rt) {
           const target = targetsById.get(id)
           if (target) await scanTarget({ ...target, asOfSeq: undefined, seal: undefined }, book.mark(id))
         }
-        flushPending()
+        const remainingConflicts = flushPending()
+        if (remainingConflicts.length > 0) incomplete = true
       }
     } finally {
-      flushPending()
+      const finallyConflicts = flushPending()
+      if (finallyConflicts.length > 0) incomplete = true
     }
-    return signal.aborted
+    return incomplete || signal.aborted
   }
 
   async function syncConversationSessions(book, sessionId, externalSignal) {

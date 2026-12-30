@@ -81,6 +81,11 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   const budgetSig = useMemo(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget])
   const budgetEnabled = roster?.prefs?.usageBudget?.enabled === true
   const relatedSessionIds = useMemo(() => conversationSessionIdsFor(sessionId, roster), [sessionId, roster])
+  const usageFilterRef = useRef({ relatedSessionIds, budgetEnabled })
+
+  useEffect(() => {
+    usageFilterRef.current = { relatedSessionIds, budgetEnabled }
+  }, [relatedSessionIds, budgetEnabled])
 
   useEffect(() => {
     setOpen(false)
@@ -98,7 +103,8 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
     let debounceTimer
     const off = onUsageUpdated((payload) => {
       const updatedId = typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : null
-      if (updatedId && !budgetEnabled && !relatedSessionIds.has(updatedId)) return
+      const { relatedSessionIds: ids, budgetEnabled: trackBudget } = usageFilterRef.current
+      if (updatedId && !trackBudget && !ids.has(updatedId)) return
       clearTimeout(debounceTimer)
       debounceTimer = setTimeout(() => { setRev(n => n + 1) }, USAGE_UPDATED_DEBOUNCE_MS)
     })
@@ -106,7 +112,7 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
       clearTimeout(debounceTimer)
       off()
     }
-  }, [relatedSessionIds, budgetEnabled])
+  }, [sessionId])
 
   useEffect(() => {
     let timer

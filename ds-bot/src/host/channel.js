@@ -1365,6 +1365,14 @@ export function install(rt) {
     }
     let usageBudgetChanged = false
     if (body.usageBudget !== undefined) {
+      let prevCleaned = null
+      if (state.prefs.usageBudget !== undefined) {
+        try {
+          prevCleaned = normalizeUsageBudget(state.prefs.usageBudget)
+        } catch {
+          prevCleaned = state.prefs.usageBudget
+        }
+      }
       let cleaned
       try {
         cleaned = normalizeUsageBudget(body.usageBudget)
@@ -1373,7 +1381,7 @@ export function install(rt) {
       }
       if (cleaned === null) delete state.prefs.usageBudget
       else state.prefs.usageBudget = cleaned
-      usageBudgetChanged = true
+      usageBudgetChanged = JSON.stringify(prevCleaned) !== JSON.stringify(cleaned)
     }
     let secretShellModeChanged = false
     let secretProvidersChanged = false

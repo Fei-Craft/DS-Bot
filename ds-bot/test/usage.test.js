@@ -3391,3 +3391,69 @@ test('sessionUsage retries and recovers sessions that transiently failed during 
   assert.equal(summary.calls, 1)
   assert.equal(summary.totalTokens, 120_000)
 })
+
+test('sessionUsage reports incomplete: true when a non-abort read error occurs during targeted sync', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-incomplete-read-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  let shouldFail = true
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 20_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-transient': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-transient' && shouldFail) {
+        throw new Error('EIO transient storage hiccup')
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  const first = await host.rt.sessionUsage('bot-transient', { timeZone: 'UTC' })
+  assert.equal(first.calls, 0)
+  assert.equal(first.incomplete, true, 'non-abort read failure must surface incomplete: true for client retry')
+
+  shouldFail = false
+  const second = await host.rt.sessionUsage('bot-transient', { timeZone: 'UTC' })
+  assert.equal(second.calls, 1)
+  assert.equal(second.totalTokens, 120_000)
+  assert.equal(second.incomplete, undefined, 'recovered sync should not report incomplete')
+})
+
+test('set-prefs with unchanged normalized usageBudget does not reset daily budget alert deduplication', async (t) => {
+  const { call, meter, stop } = start()
+  t.after(stop)
+  const initialBudget = { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' }
+  assert.equal((await call('set-prefs', { usageBudget: initialBudget })).ok, true)
+
+  // Emit a live call that crosses the 80% warn threshold ($9.00 on claude-sonnet-4: 3M input * $3/1M).
+  const stream = meter(
+    { sessionId: 's-b1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] },
+    async function* () {
+      yield { type: 'usage', usage: usage(3_000_000, 0) }
+    },
+  )
+  await drain(stream)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const before = await call('usage', { timeZone: 'UTC' })
+  assert.equal(before.ok, true)
+  assert.equal(before.value.dailyBudget.alertedToday, true)
+  assert.equal(before.value.dailyBudget.alertLevel, 'warn')
+
+  // Saving an equivalent normalized budget (10.00001 rounds to 10) must NOT reset today's alert dedup.
+  assert.equal((await call('set-prefs', { usageBudget: { ...initialBudget, limit: 10.00001 } })).ok, true)
+  const unchanged = await call('usage', { timeZone: 'UTC' })
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.value.dailyBudget.alertedToday, true, 'unchanged budget save must preserve alertedToday')
+  assert.equal(unchanged.value.dailyBudget.alertLevel, 'warn')
+
+  // Saving a genuinely modified budget limit MUST reset today's alert dedup.
+  assert.equal((await call('set-prefs', { usageBudget: { ...initialBudget, limit: 15 } })).ok, true)
+  const changed = await call('usage', { timeZone: 'UTC' })
+  assert.equal(changed.ok, true)
+  assert.equal(changed.value.dailyBudget.alertedToday, false, 'modified budget limit must reset alertedToday')
+  assert.equal(changed.value.dailyBudget.alertLevel, null)
+})

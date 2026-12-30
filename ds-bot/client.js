@@ -113570,6 +113570,10 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   const budgetSig = (0, import_react114.useMemo)(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget]);
   const budgetEnabled = roster?.prefs?.usageBudget?.enabled === true;
   const relatedSessionIds = (0, import_react114.useMemo)(() => conversationSessionIdsFor(sessionId, roster), [sessionId, roster]);
+  const usageFilterRef = (0, import_react114.useRef)({ relatedSessionIds, budgetEnabled });
+  (0, import_react114.useEffect)(() => {
+    usageFilterRef.current = { relatedSessionIds, budgetEnabled };
+  }, [relatedSessionIds, budgetEnabled]);
   (0, import_react114.useEffect)(() => {
     setOpen(false);
     setData(null);
@@ -113584,7 +113588,8 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
     let debounceTimer;
     const off = onUsageUpdated((payload) => {
       const updatedId = typeof payload?.sessionId === "string" && payload.sessionId !== "" ? payload.sessionId : null;
-      if (updatedId && !budgetEnabled && !relatedSessionIds.has(updatedId)) return;
+      const { relatedSessionIds: ids, budgetEnabled: trackBudget } = usageFilterRef.current;
+      if (updatedId && !trackBudget && !ids.has(updatedId)) return;
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         setRev((n) => n + 1);
@@ -113594,7 +113599,7 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
       clearTimeout(debounceTimer);
       off();
     };
-  }, [relatedSessionIds, budgetEnabled]);
+  }, [sessionId]);
   (0, import_react114.useEffect)(() => {
     let timer3;
     let stopped = false;
@@ -114914,7 +114919,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   const [metric, setMetric] = (0, import_react115.useState)("tokens");
   const [editingColors, setEditingColors] = (0, import_react115.useState)(false);
   const [editingPricing, setEditingPricing] = (0, import_react115.useState)(() => focusId === "pricing");
-  const [localPricing, setLocalPricing] = (0, import_react115.useState)(null);
+  const [localPricingPatch, setLocalPricingPatch] = (0, import_react115.useState)(null);
   const [localBudget, setLocalBudget] = (0, import_react115.useState)(null);
   const [colorRev, setColorRev] = (0, import_react115.useState)(0);
   const colorPending = (0, import_react115.useRef)({ reset: false, patch: /* @__PURE__ */ new Map() });
@@ -114941,10 +114946,39 @@ ${normalizedFocusId ?? ""}`;
     if (focusId === "pricing") setEditingPricing(true);
   }, [focusId]);
   const savedPricing = roster?.prefs?.usagePricing ?? null;
+  const prevSavedPricingRef = (0, import_react115.useRef)(savedPricing);
   (0, import_react115.useEffect)(() => {
-    setLocalPricing(null);
+    const prevSaved = prevSavedPricingRef.current;
+    prevSavedPricingRef.current = savedPricing;
+    if (prevSaved === savedPricing) return;
+    setLocalPricingPatch((prev) => {
+      if (!prev) return null;
+      const next = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        const prevVal = prevSaved?.[k] ?? null;
+        const currVal = savedPricing?.[k] ?? null;
+        const matchesSaved = JSON.stringify(currVal) === JSON.stringify(v);
+        const changedInRoster = JSON.stringify(currVal) !== JSON.stringify(prevVal);
+        if (matchesSaved || changedInRoster) {
+          changed = true;
+          continue;
+        }
+        next[k] = v;
+      }
+      if (!changed) return prev;
+      return Object.keys(next).length > 0 ? next : null;
+    });
   }, [savedPricing]);
-  const pricing = localPricing ?? savedPricing;
+  const pricing = (0, import_react115.useMemo)(() => {
+    if (!localPricingPatch) return savedPricing;
+    const next = { ...savedPricing };
+    for (const [k, v] of Object.entries(localPricingPatch)) {
+      if (v === null) delete next[k];
+      else next[k] = v;
+    }
+    return Object.keys(next).length > 0 ? next : null;
+  }, [savedPricing, localPricingPatch]);
   const savedBudget = roster?.prefs?.usageBudget ?? null;
   (0, import_react115.useEffect)(() => {
     setLocalBudget(null);
@@ -114966,12 +115000,8 @@ ${normalizedFocusId ?? ""}`;
     if (typeof actionsRef.current?.setPrefs === "function") {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } });
     }
-    setLocalPricing((prev) => {
-      const next = { ...prev ?? savedPricing };
-      if (entry === null) delete next[modelKey];
-      else next[modelKey] = entry;
-      return next;
-    });
+    if (unmounted.current) return;
+    setLocalPricingPatch((prev) => ({ ...prev, [modelKey]: entry }));
     refreshLoadedUsage();
   };
   const saveBudget = async (nextBudget) => {

@@ -1010,7 +1010,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const [metric, setMetric] = useState('tokens')
   const [editingColors, setEditingColors] = useState(false)
   const [editingPricing, setEditingPricing] = useState(() => focusId === 'pricing')
-  const [localPricing, setLocalPricing] = useState(null)
+  const [localPricingPatch, setLocalPricingPatch] = useState(null)
   const [localBudget, setLocalBudget] = useState(null)
   const [colorRev, setColorRev] = useState(0)
   const colorPending = useRef({ reset: false, patch: new Map() })
@@ -1034,8 +1034,39 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     if (focusId === 'pricing') setEditingPricing(true)
   }, [focusId])
   const savedPricing = roster?.prefs?.usagePricing ?? null
-  useEffect(() => { setLocalPricing(null) }, [savedPricing])
-  const pricing = localPricing ?? savedPricing
+  const prevSavedPricingRef = useRef(savedPricing)
+  useEffect(() => {
+    const prevSaved = prevSavedPricingRef.current
+    prevSavedPricingRef.current = savedPricing
+    if (prevSaved === savedPricing) return
+    setLocalPricingPatch((prev) => {
+      if (!prev) return null
+      const next = {}
+      let changed = false
+      for (const [k, v] of Object.entries(prev)) {
+        const prevVal = prevSaved?.[k] ?? null
+        const currVal = savedPricing?.[k] ?? null
+        const matchesSaved = JSON.stringify(currVal) === JSON.stringify(v)
+        const changedInRoster = JSON.stringify(currVal) !== JSON.stringify(prevVal)
+        if (matchesSaved || changedInRoster) {
+          changed = true
+          continue
+        }
+        next[k] = v
+      }
+      if (!changed) return prev
+      return Object.keys(next).length > 0 ? next : null
+    })
+  }, [savedPricing])
+  const pricing = useMemo(() => {
+    if (!localPricingPatch) return savedPricing
+    const next = { ...savedPricing }
+    for (const [k, v] of Object.entries(localPricingPatch)) {
+      if (v === null) delete next[k]
+      else next[k] = v
+    }
+    return Object.keys(next).length > 0 ? next : null
+  }, [savedPricing, localPricingPatch])
   const savedBudget = roster?.prefs?.usageBudget ?? null
   useEffect(() => { setLocalBudget(null) }, [savedBudget])
   const budgetConfig = localBudget ?? savedBudget
@@ -1055,12 +1086,8 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     if (typeof actionsRef.current?.setPrefs === 'function') {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } })
     }
-    setLocalPricing((prev) => {
-      const next = { ...(prev ?? savedPricing) }
-      if (entry === null) delete next[modelKey]
-      else next[modelKey] = entry
-      return next
-    })
+    if (unmounted.current) return
+    setLocalPricingPatch(prev => ({ ...prev, [modelKey]: entry }))
     refreshLoadedUsage()
   }
   const saveBudget = async (nextBudget) => {
