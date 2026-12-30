@@ -33864,8 +33864,7 @@ var STORAGE = Object.freeze({
   shortcuts: "ds-bot.shortcuts.v1",
   previewWrap: "dsb.preview.wrap",
   previewAutoRefresh: "dsb.preview.autoRefresh",
-  workspaceTabs: "dsb.workspace.tabs.v1",
-  dismissedGroupFailures: "ds-bot.dismissed-group-failures.v1"
+  workspaceTabs: "dsb.workspace.tabs.v1"
 });
 var SESSION_STORAGE = Object.freeze({
   desktopSession: "ds-bot:desktop-session",
@@ -43727,6 +43726,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
+  const clearUi = (key) => () => {
+    ui.set((state) => state[key] ? { ...state, [key]: null } : state);
+  };
   let settingsSession = 0;
   const openSettings = (page = "overview", id = null, options) => {
     ui.set((state) => {
@@ -43847,16 +43849,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return;
       ui.set((state) => ({ ...state, groupActivity: { roomId, botId, since, switching } }));
     },
-    closeGroupActivity: () => ui.set((state) => state.groupActivity ? { ...state, groupActivity: null } : state),
+    closeGroupActivity: clearUi("groupActivity"),
     openExchange: (a, b2) => {
       if (a && b2) ui.set((state) => ({ ...state, exchange: [a, b2] }));
     },
     openVoice: (id) => {
       if (id) ui.set((state) => ({ ...state, voice: id, menu: null }));
     },
-    closeVoice: () => {
-      ui.set((state) => state.voice ? { ...state, voice: null } : state);
-    },
+    closeVoice: clearUi("voice"),
     toggleDetails: (id, force, tab = null) => {
       ui.set((state) => {
         const snap = roster.getSnapshot();
@@ -43926,22 +43926,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings("models"),
-    closeSettings: () => {
-      ui.set((state) => state.settings ? { ...state, settings: null } : state);
-    },
+    closeSettings: clearUi("settings"),
     openReleaseNotes: (options = {}) => {
       ui.set((state) => ({ ...state, releaseNotes: { mode: "manual", current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null }));
     },
-    closeReleaseNotes: () => {
-      ui.set((state) => state.releaseNotes ? { ...state, releaseNotes: null } : state);
-    },
+    closeReleaseNotes: clearUi("releaseNotes"),
     claimReleaseNotes: (version2) => after(call2("release-notes-claim", { version: version2 })),
     openAnnouncements: () => {
       ui.set((state) => ({ ...state, announcements: { mode: "manual", token: Date.now() }, menu: null, palette: null }));
     },
-    closeAnnouncements: () => {
-      ui.set((state) => state.announcements ? { ...state, announcements: null } : state);
-    },
+    closeAnnouncements: clearUi("announcements"),
     announcementStatus: () => call2("announcement-status"),
     refreshAnnouncements: (force = true) => after(call2("announcement-refresh", { force })),
     dismissAnnouncement: (ids) => after(call2("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids })),
@@ -43949,17 +43943,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openMemory: (id) => {
       ui.set((state) => ({ ...state, memory: id, menu: null, palette: null }));
     },
-    closeMemory: () => {
-      ui.set((state) => state.memory ? { ...state, memory: null } : state);
-    },
+    closeMemory: clearUi("memory"),
     openConnectors: () => {
       ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
     },
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => {
-      signInAttempts += 1;
-      const attempt = signInAttempts;
+      const attempt = ++signInAttempts;
       ui.set((state) => ({ ...state, signIn: attempt }));
       return attempt;
     },
@@ -43968,7 +43959,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     watchSignIn: (listener) => ui.subscribe(listener),
     learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
     beginAgentRename: (sessionId) => ui.set((state) => ({ ...state, renameAgent: sessionId })),
-    endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
+    endAgentRename: clearUi("renameAgent"),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== "workspace") return;
       ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state);
@@ -44016,9 +44007,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (!targetId) return;
       ui.set((state) => state.taskDeck?.targetId === targetId ? { ...state, taskDeck: null } : { ...state, taskDeck: { targetId, taskId: null, token: Date.now() }, approvalOpen: null, goalOpen: null, goalCompose: null, menu: null, palette: null });
     },
-    closeTaskDeck: () => {
-      ui.set((state) => state.taskDeck ? { ...state, taskDeck: null } : state);
-    },
+    closeTaskDeck: clearUi("taskDeck"),
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return;
       ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details") }));
@@ -44103,20 +44092,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     reorderPinned: (payload) => after(call2("pin-order", payload)),
     deleteSection: (id) => after(call2("section-delete", { id })),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
-    endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
+    endSectionRename: clearUi("renameSection"),
     deleteRoom: (id) => after(call2("delete-room", { id })),
     openMenu: (menu) => {
       ui.set((state) => ({ ...state, menu, palette: null }));
     },
-    closeMenu: () => {
-      ui.set((state) => state.menu ? { ...state, menu: null } : state);
-    },
+    closeMenu: clearUi("menu"),
     closeNewChat: () => {
       ui.set((state) => state.newChat || state.newChatSection ? { ...state, newChat: null, newChatSection: null } : state);
     },
-    closeExchange: () => {
-      ui.set((state) => state.exchange ? { ...state, exchange: null } : state);
-    },
+    closeExchange: clearUi("exchange"),
     closeOverlay: () => {
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox);
@@ -44341,7 +44326,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
     composeGoal: (roomId) => ui.set((state) => ({ ...state, goalCompose: roomId, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoalCompose: () => ui.set((state) => state.goalCompose ? { ...state, goalCompose: null } : state),
+    closeGoalCompose: clearUi("goalCompose"),
     toggleGoal: (roomId) => ui.set((state) => ({
       ...state,
       goalOpen: state.goalOpen === roomId ? null : roomId,
@@ -44349,7 +44334,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       taskDeck: state.goalOpen === roomId ? state.taskDeck : null
     })),
     openGoal: (roomId) => ui.set((state) => ({ ...state, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoal: () => ui.set((state) => state.goalOpen ? { ...state, goalOpen: null } : state),
+    closeGoal: clearUi("goalOpen"),
     toggleApproval: (roomId) => ui.set((state) => ({
       ...state,
       approvalOpen: state.approvalOpen === roomId ? null : roomId,
@@ -44358,7 +44343,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       taskDeck: state.approvalOpen === roomId ? state.taskDeck : null
     })),
     openApproval: (roomId) => ui.set((state) => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
-    closeApproval: () => ui.set((state) => state.approvalOpen ? { ...state, approvalOpen: null } : state),
+    closeApproval: clearUi("approvalOpen"),
     // Values go out in these requests and never come back in a response.
     secretSet: (payload) => after(call2("secret-set", payload)),
     secretAllow: (requestId) => after(call2("secret-allow", { requestId })),
@@ -47684,79 +47669,6 @@ function liveSprings(apply2) {
   };
 }
 
-// src/client/motion-scroll.js
-var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
-var scrollTrackers = /* @__PURE__ */ new WeakMap();
-function findScrollParent(node) {
-  let el = node?.parentElement ?? null;
-  let fallback = null;
-  while (el && el.nodeType === 1) {
-    const oy = typeof getComputedStyle === "function" ? getComputedStyle(el).overflowY : el.style?.overflowY;
-    if (VERTICAL_SCROLL_OVERFLOW.has(oy)) {
-      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1 || (el.scrollTop ?? 0) > 0) return el;
-      if (fallback === null) fallback = el;
-    }
-    el = el.parentElement;
-  }
-  return fallback;
-}
-function retainScrollTracker(scroller) {
-  if (!scroller || typeof scroller.addEventListener !== "function") return () => {
-  };
-  let entry = scrollTrackers.get(scroller);
-  if (!entry) {
-    const record = () => {
-      entry.top = scroller.scrollTop ?? 0;
-    };
-    entry = { top: scroller.scrollTop ?? 0, refs: 0, record };
-    scroller.addEventListener("scroll", record, { passive: true });
-    scroller.addEventListener("pointerdown", record, { passive: true, capture: true });
-    scroller.addEventListener("keydown", record, { passive: true, capture: true });
-    scrollTrackers.set(scroller, entry);
-  }
-  entry.refs += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    entry.refs -= 1;
-    if (entry.refs <= 0) {
-      scroller.removeEventListener("scroll", entry.record);
-      scroller.removeEventListener("pointerdown", entry.record, true);
-      scroller.removeEventListener("keydown", entry.record, true);
-      scrollTrackers.delete(scroller);
-    }
-  };
-}
-function noteScrollTop(node) {
-  if (!node) return;
-  const direct = scrollTrackers.get(node);
-  if (direct) {
-    direct.top = node.scrollTop ?? 0;
-    return;
-  }
-  const scroller = findScrollParent(node);
-  const entry = scroller ? scrollTrackers.get(scroller) : null;
-  if (entry) entry.top = scroller.scrollTop ?? 0;
-}
-var scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
-function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
-  if (!scroller || !Number.isFinite(savedTop)) return;
-  const current2 = scroller.scrollTop ?? 0;
-  const entry = scrollTrackers.get(scroller);
-  if (shrunkMax !== null && Number.isFinite(shrunkMax) && current2 < shrunkMax - 1.5) {
-    if (entry) entry.top = current2;
-    return;
-  }
-  if (savedTop <= current2 + 0.5) return;
-  const max = Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0));
-  const next = Math.min(savedTop, max);
-  if (next > current2 + 0.5) {
-    scroller.scrollTop = next;
-    if (entry) entry.top = scroller.scrollTop ?? next;
-  }
-}
-
 // src/client/motion-controls.js
 var import_react2 = require("react");
 var CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]';
@@ -48031,9 +47943,100 @@ function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
     tops.current = next;
   }, [key]);
 }
+
+// src/client/motion.js
+var import_react3 = require("react");
+var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
+var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
+function useViewport(enabled = true) {
+  const [tick2, setTick] = (0, import_react3.useState)(0);
+  (0, import_react3.useEffect)(() => {
+    const viewport2 = window.visualViewport;
+    if (!enabled || !viewport2) return void 0;
+    const bump = () => setTick((value) => value + 1);
+    viewport2.addEventListener("resize", bump);
+    viewport2.addEventListener("scroll", bump);
+    return () => {
+      viewport2.removeEventListener("resize", bump);
+      viewport2.removeEventListener("scroll", bump);
+    };
+  }, [enabled]);
+  return tick2;
+}
+var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
+var scrollTrackers = /* @__PURE__ */ new WeakMap();
+function findScrollParent(node) {
+  let el = node?.parentElement ?? null;
+  let fallback = null;
+  while (el && el.nodeType === 1) {
+    const oy = typeof getComputedStyle === "function" ? getComputedStyle(el).overflowY : el.style?.overflowY;
+    if (VERTICAL_SCROLL_OVERFLOW.has(oy)) {
+      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1 || (el.scrollTop ?? 0) > 0) return el;
+      if (fallback === null) fallback = el;
+    }
+    el = el.parentElement;
+  }
+  return fallback;
+}
+function retainScrollTracker(scroller) {
+  if (!scroller || typeof scroller.addEventListener !== "function") return () => {
+  };
+  let entry = scrollTrackers.get(scroller);
+  if (!entry) {
+    const record = () => {
+      entry.top = scroller.scrollTop ?? 0;
+    };
+    entry = { top: scroller.scrollTop ?? 0, refs: 0, record };
+    scroller.addEventListener("scroll", record, { passive: true });
+    scroller.addEventListener("pointerdown", record, { passive: true, capture: true });
+    scroller.addEventListener("keydown", record, { passive: true, capture: true });
+    scrollTrackers.set(scroller, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    entry.refs -= 1;
+    if (entry.refs <= 0) {
+      scroller.removeEventListener("scroll", entry.record);
+      scroller.removeEventListener("pointerdown", entry.record, true);
+      scroller.removeEventListener("keydown", entry.record, true);
+      scrollTrackers.delete(scroller);
+    }
+  };
+}
+function noteScrollTop(node) {
+  if (!node) return;
+  const direct = scrollTrackers.get(node);
+  if (direct) {
+    direct.top = node.scrollTop ?? 0;
+    return;
+  }
+  const scroller = findScrollParent(node);
+  const entry = scroller ? scrollTrackers.get(scroller) : null;
+  if (entry) entry.top = scroller.scrollTop ?? 0;
+}
+var scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
+function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
+  if (!scroller || !Number.isFinite(savedTop)) return;
+  const current2 = scroller.scrollTop ?? 0;
+  const entry = scrollTrackers.get(scroller);
+  if (shrunkMax !== null && Number.isFinite(shrunkMax) && current2 < shrunkMax - 1.5) {
+    if (entry) entry.top = current2;
+    return;
+  }
+  if (savedTop <= current2 + 0.5) return;
+  const max = Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0));
+  const next = Math.min(savedTop, max);
+  if (next > current2 + 0.5) {
+    scroller.scrollTop = next;
+    if (entry) entry.top = scroller.scrollTop ?? next;
+  }
+}
 function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
-  const last = (0, import_react2.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
-  (0, import_react2.useLayoutEffect)(() => {
+  const last = (0, import_react3.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
+  (0, import_react3.useLayoutEffect)(() => {
     const node = box.current;
     const state = last.current;
     if (node !== state.node) {
@@ -48123,7 +48126,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) clearMorph();
     };
   });
-  (0, import_react2.useEffect)(() => () => {
+  (0, import_react3.useEffect)(() => () => {
     const state = last.current;
     state.observer?.disconnect();
     state.releaseScroll?.();
@@ -48133,26 +48136,6 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     state.scrollerChecked = false;
     state.node = null;
   }, []);
-}
-
-// src/client/motion.js
-var import_react3 = require("react");
-var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
-var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
-function useViewport(enabled = true) {
-  const [tick2, setTick] = (0, import_react3.useState)(0);
-  (0, import_react3.useEffect)(() => {
-    const viewport2 = window.visualViewport;
-    if (!enabled || !viewport2) return void 0;
-    const bump = () => setTick((value) => value + 1);
-    viewport2.addEventListener("resize", bump);
-    viewport2.addEventListener("scroll", bump);
-    return () => {
-      viewport2.removeEventListener("resize", bump);
-      viewport2.removeEventListener("scroll", bump);
-    };
-  }, [enabled]);
-  return tick2;
 }
 function useLinger(value, ms) {
   const [kept, setKept] = (0, import_react3.useState)(value);
@@ -87945,6 +87928,7 @@ function groupFailureHint(code) {
       return t("Switch its model or ask it to go on.");
   }
 }
+var DISMISSED_GROUP_FAILURES_KEY = "ds-bot.dismissed-group-failures.v1";
 var DISMISSED_GROUP_FAILURES_MAX = 200;
 var dismissedGroupFailuresFallback = /* @__PURE__ */ new Set();
 var dismissedStorageCache = /* @__PURE__ */ new WeakMap();
@@ -87961,7 +87945,7 @@ function storageOf(name) {
 function readDismissedSetFrom(storage) {
   if (storage === null) return null;
   try {
-    const raw = storage.getItem(STORAGE.dismissedGroupFailures);
+    const raw = storage.getItem(DISMISSED_GROUP_FAILURES_KEY);
     if (!raw) return null;
     const cached = dismissedStorageCache.get(storage);
     if (cached !== void 0 && cached.raw === raw) return cached.set;
@@ -87988,7 +87972,7 @@ function writeDismissedKeysTo(storage, keys) {
     }
     const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX);
     const raw = JSON.stringify(list);
-    storage.setItem(STORAGE.dismissedGroupFailures, raw);
+    storage.setItem(DISMISSED_GROUP_FAILURES_KEY, raw);
     dismissedStorageCache.set(storage, { raw, set: new Set(list) });
     return true;
   } catch {

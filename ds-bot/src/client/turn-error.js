@@ -9,7 +9,6 @@ import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { formatGroupNewPartOutcome } from './new-part-model.js'
-import { STORAGE } from './storage.js'
 
 export { isConsecutiveRecoverableCode }
 
@@ -442,6 +441,7 @@ function groupFailureHint(code) {
   }
 }
 
+const DISMISSED_GROUP_FAILURES_KEY = 'ds-bot.dismissed-group-failures.v1'
 const DISMISSED_GROUP_FAILURES_MAX = 200
 const dismissedGroupFailuresFallback = new Set()
 const dismissedStorageCache = new WeakMap()
@@ -459,7 +459,7 @@ function storageOf(name) {
 function readDismissedSetFrom(storage) {
   if (storage === null) return null
   try {
-    const raw = storage.getItem(STORAGE.dismissedGroupFailures)
+    const raw = storage.getItem(DISMISSED_GROUP_FAILURES_KEY)
     if (!raw) return null
     const cached = dismissedStorageCache.get(storage)
     if (cached !== undefined && cached.raw === raw) return cached.set
@@ -487,7 +487,7 @@ function writeDismissedKeysTo(storage, keys) {
     }
     const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX)
     const raw = JSON.stringify(list)
-    storage.setItem(STORAGE.dismissedGroupFailures, raw)
+    storage.setItem(DISMISSED_GROUP_FAILURES_KEY, raw)
     dismissedStorageCache.set(storage, { raw, set: new Set(list) })
     return true
   } catch {
