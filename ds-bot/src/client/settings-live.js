@@ -69,11 +69,15 @@ function useLive({ env, start }) {
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const at = trail.at(-1)
-  const go = useCallback((page, id = null) => setTrail((list) => {
-    // Back to a place already on the way there, rather than the same place twice.
-    const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
-  }), [])
+  const go = useCallback((page, id = null) => {
+    setError('')
+    env.clearSaveFeedback?.()
+    setTrail((list) => {
+      // Back to a place already on the way there, rather than the same place twice.
+      const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
+      return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
+    })
+  }, [env.clearSaveFeedback])
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
@@ -88,9 +92,16 @@ function useLive({ env, start }) {
       .then(() => { if (mounted.current) setError(''); return true })
       .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
   }, [env.trackSave])
+  const trackSave = useCallback((promise) => {
+    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
+    return pending.then((value) => {
+      if (mounted.current) setError('')
+      return value
+    })
+  }, [env.trackSave])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); env.clearSaveFeedback?.(); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run, trackSave, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }

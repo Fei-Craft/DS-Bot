@@ -2534,10 +2534,11 @@ test('settingsSaveFeedback resets when search overlay is cleared, SettingsPages 
   const newBotBtn = [...host.querySelectorAll('.bt-live-page button')].find(btn => btn.textContent?.startsWith('New Bot'))
   assert.ok(newBotBtn, 'New Bot button renders in LiveSettings bots page')
   await act(async () => { newBotBtn.click() })
+  assert.equal(clearedCount, 1, 'useLive forward navigation invokes env.clearSaveFeedback')
   const liveBackBtn = host.querySelector('.bt-live-back')
   assert.ok(liveBackBtn, 'useLive renders back button after drilling into subpage')
   await act(async () => { liveBackBtn.click() })
-  assert.equal(clearedCount, 1, 'useLive back button invokes env.clearSaveFeedback')
+  assert.equal(clearedCount, 2, 'useLive back button invokes env.clearSaveFeedback')
   await act(async () => root.unmount())
   host.remove()
 })
@@ -2730,6 +2731,120 @@ test('apply() and undo() are ignored while leaving=true and never set settingsSa
   assert.equal(setPrefsCalls, 1, 'undo() must not persist changes while leaving')
   assert.equal(phase(), 'done')
   assert.equal(savingCalls.some(([saving]) => saving === true), false, 'undo() while leaving must never set settingsSaving=true')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('NetworkSection clean proxy save clears SettingsPages error banner in sync with settingsSaveFeedback', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: async next => next,
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setPrefs: async () => { throw new Error('General pref failed') },
+    },
+  })
+
+  // 1. Trigger a failing save on GeneralPage via SettingsPages.run -> error banner + settingsSaveFeedback=true.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed GeneralPage save sets settingsSaveFeedback=true')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), ['General pref failed'])
+
+  // 2. Save proxy cleanly in NetworkSection -> both settingsSaveFeedback and SettingsPages error banner clear.
+  const directBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(directBtn, 'No proxy choice button rendered in NetworkSection')
+  await act(async () => {
+    directBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean NetworkSection proxy save clears settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [], 'clean NetworkSection proxy save also clears SettingsPages error banner')
+
+  await ui.close()
+})
+
+test('useLive.go clears previous page error banner and saveFeedback when drilling into a subpage', async () => {
+  let clearedCount = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const liveRoster = {
+    bots: [{ id: 'chief', name: 'Chief', role: 'Lead', model: 'm1' }],
+    groups: [],
+    models: [{ ref: 'm1', label: 'Model 1', provider: 'p1' }],
+    prefs: { enterToSend: true },
+    features: {},
+  }
+  const liveEnv = {
+    roster: liveRoster,
+    actions: {
+      openSettings() {},
+      openModels() {},
+      folders: async () => ({ team: '/work', folders: ['/work'] }),
+      setPrefs: async () => { throw new Error('Live save boom') },
+    },
+    close() {},
+    trackSave: promise => Promise.resolve(promise),
+    clearSaveFeedback: () => { clearedCount += 1 },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'enter-send' }],
+    env: liveEnv,
+  })))
+
+  // 1. Trigger a failing save on the LiveSettings home page -> error alert renders.
+  const enterSwitch = host.querySelector('[data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered in LiveSettings')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), ['Live save boom'])
+  assert.equal(clearedCount, 0)
+
+  // 2. Drill into a subpage via proxied actions.openSettings -> error banner and saveFeedback both clear.
+  const modelTrigger = host.querySelector('[data-setting="default-model"] .bt-model-trigger')
+  assert.ok(modelTrigger, 'default-model trigger present on GeneralPage')
+  await act(async () => {
+    modelTrigger.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const manageModelsBtn = [...window.document.querySelectorAll('.bt-model-menu button')]
+    .find(btn => /manage models|models/i.test(btn.textContent ?? ''))
+  assert.ok(manageModelsBtn, 'Manage models link rendered in ModelMenu')
+  await act(async () => {
+    manageModelsBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.ok(host.querySelector('.bt-live-back'), 'useLive drilled into subpage')
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), [], 'useLive.go clears previous page error banner')
+  assert.equal(clearedCount, 1, 'useLive.go invokes env.clearSaveFeedback')
 
   await act(async () => root.unmount())
   host.remove()

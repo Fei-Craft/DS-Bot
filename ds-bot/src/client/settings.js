@@ -215,6 +215,13 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       .then(() => { if (mounted.current) setError(''); return true })
       .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
   }, [trackSave])
+  const pageTrackSave = useCallback((promise) => {
+    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise)
+    return pending.then((value) => {
+      if (mounted.current) setError('')
+      return value
+    })
+  }, [trackSave])
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
@@ -772,7 +779,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, trackSave, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, trackSave: pageTrackSave, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

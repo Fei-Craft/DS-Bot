@@ -117426,10 +117426,14 @@ function useLive2({ env, start }) {
   const pluginsView = (0, import_react119.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react119.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
-  const go = (0, import_react119.useCallback)((page, id = null) => setTrail((list) => {
-    const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
-  }), []);
+  const go = (0, import_react119.useCallback)((page, id = null) => {
+    setError("");
+    env.clearSaveFeedback?.();
+    setTrail((list) => {
+      const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
+      return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
+    });
+  }, [env.clearSaveFeedback]);
   const actions = (0, import_react119.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
   }), [env.actions, go]);
@@ -117450,6 +117454,13 @@ function useLive2({ env, start }) {
       return false;
     });
   }, [env.trackSave]);
+  const trackSave = (0, import_react119.useCallback)((promise) => {
+    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
+    return pending.then((value) => {
+      if (mounted2.current) setError("");
+      return value;
+    });
+  }, [env.trackSave]);
   return {
     at: at3,
     moved: trail.length > 1,
@@ -117458,7 +117469,7 @@ function useLive2({ env, start }) {
       env.clearSaveFeedback?.();
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run: run2, trackSave, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? (0, import_react119.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -117774,6 +117785,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     }).catch((failure) => {
       if (mounted2.current) setError(failure?.message ?? String(failure));
       return false;
+    });
+  }, [trackSave]);
+  const pageTrackSave = (0, import_react120.useCallback)((promise) => {
+    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise);
+    return pending.then((value) => {
+      if (mounted2.current) setError("");
+      return value;
     });
   }, [trackSave]);
   const hasProviders = actions.providers !== void 0;
@@ -118314,7 +118332,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     useUpdate,
     close,
     deviceSaves,
-    trackSave,
+    trackSave: pageTrackSave,
     jump,
     pluginsView,
     connectorStateRef,
