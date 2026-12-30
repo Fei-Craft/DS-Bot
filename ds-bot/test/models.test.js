@@ -769,6 +769,14 @@ test('the catalog attaches thinking levels to models a Bot uses', async () => {
   assert.equal(entries.find(entry => entry.ref === 'stepfun/step-5')?.reasoning, undefined)
 })
 
+test('the catalog attaches thinking levels to models only Workers use', async () => {
+  const reasoning = { efforts: [{ id: 'xhigh', name: 'Extra High' }] }
+  const { rt } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning }, 'stepfun/step-5': { reasoning } } })
+  rt.state.prefs = { workerConfig: { defaultModel: 'deepseek/v4-flash', profiles: [{ id: 'p', model: 'stepfun/step-5' }] } }
+  const entries = await rt.catalog()
+  for (const ref of ['deepseek/v4-flash', 'stepfun/step-5']) assert.deepEqual(entries.find(entry => entry.ref === ref)?.reasoning, reasoning)
+})
+
 // #637: a hosted loop engine publishes a route that resolves models but refuses every
 // generation with HOSTED_ENGINE_ROUTE; once it refuses, nothing chooses it again.
 test('a route refused for not being a model endpoint is chosen nowhere again', async () => {

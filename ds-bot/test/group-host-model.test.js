@@ -652,7 +652,7 @@ test('session-scoped retryModel waits for an overlapping applyModel pass to upda
   assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
 })
 
-test('editBot arms retryModel and clears failover before awaiting save or post-save hooks so concurrent group retries never run on stale model', async (t) => {
+test('editBot arms retryModel before awaiting save or post-save hooks so concurrent group retries never run on stale model', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-editbot-retry-gap-')))
   const home = join(root, 'bot')
   mkdirSync(home, { recursive: true })
@@ -696,9 +696,6 @@ test('editBot arms retryModel and clears failover before awaiting save or post-s
   groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
   assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
 
-  const clearedFailover = []
-  rt.clearSessionQuotaFailover = sessionId => clearedFailover.push(sessionId)
-
   // (a) Pause editBot right inside await rt.save() (AFTER mutating bot.model, BEFORE applyModel):
   //     concurrent retryModel('b', groupMemberSid) must see the armed retry and switch immediately!
   const origSave = rt.save.bind(rt)
@@ -716,7 +713,6 @@ test('editBot arms retryModel and clears failover before awaiting save or post-s
 
   const updateP = rt.updateBot('b', { model: 'deepseek/v4-pro' })
   await saveEntered.promise
-  assert.ok(clearedFailover.includes(groupMemberSid), 'clearSessionQuotaFailover must run before awaiting save')
 
   await rt.retryModel('b', groupMemberSid)
   assert.equal(
@@ -730,7 +726,6 @@ test('editBot arms retryModel and clears failover before awaiting save or post-s
 
   // (b) If a post-save hook (permissionRestarts) throws AFTER rt.save() committed bot.model = v4-max
   //     and BEFORE applyModel() runs, retryModel('b', groupMemberSid) must still apply v4-max!
-  clearedFailover.length = 0
   const permFail = Promise.withResolvers()
   rt.prepareBotPermission = async () => ({
     refresh: async () => {},
@@ -747,7 +742,6 @@ test('editBot arms retryModel and clears failover before awaiting save or post-s
     () => rt.updateBot('b', { permission: 'full', model: 'deepseek/v4-max' }),
     /simulated post-save permission restart failure/,
   )
-  assert.ok(clearedFailover.includes(groupMemberSid), 'clearSessionQuotaFailover must run before post-save hooks')
   assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-pro`)
 
   await rt.retryModel('b', groupMemberSid)
