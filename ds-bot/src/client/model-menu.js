@@ -492,6 +492,7 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
+// It takes its height from the models, so such a menu asks for more room.
 function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, emptyLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
   const effortChangedRef = useRef(false)
   const handleDismiss = (reason) => {
@@ -499,7 +500,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     effortChangedRef.current = false
     if (changed && reason !== 'escape') onAfterPick?.(reason)
   }
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align, handleDismiss)
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align, handleDismiss, withEfforts ? 400 : undefined)
   useEffect(() => {
     if (disabled && isOpen) {
       effortChangedRef.current = false
@@ -570,7 +571,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
       modelSearch(picker, menu),
       modelScroll(picker, pick, unsetLabel, close),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
-        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
+        hasEfforts ? h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null) : null), portalRef?.current ?? document.body) : null)
 }
@@ -641,7 +642,7 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = f
             })) : null)]
       : []),
     h(Collapse, { open: hasEfforts },
-      hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
+      hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
 }
 
 // The card a Bot's chat opens on while the Bot has no model, or has one that is no
