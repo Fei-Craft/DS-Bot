@@ -65,7 +65,7 @@ export function ChangesCard({ changes, actions, dataAttrs = null }) {
       index: Number.isInteger(file.index) ? file.index : index,
       path: file.path,
       name: h(ChangesFilePath, { path: file.path }),
-      rawPath: file.rawPath ?? file.path,
+      rawPath: file.rawPath || file.path,
     })),
     onOpen: (file) => actions.openChanges?.({
       ...changes,
