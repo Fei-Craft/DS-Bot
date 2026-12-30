@@ -6471,12 +6471,12 @@ export function install(rt) {
           try {
             const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(flushTimeoutMs()), { preferPersisted: true })
             const matchesPersistedSource = (src, id) => (
-              (src?.idempotencyKey === item.idempotencyKey
+              (typeof item.continuationToken === 'string' && item.continuationToken !== ''
                 && src?.coordContinuationToken === item.continuationToken)
-              || src?.coordDeliveryKey === item.idempotencyKey
-              || id === item.idempotencyKey
-              || (typeof item.source?.rpcId === 'string' && item.source.rpcId !== ''
-                && src?.rpcId === item.source.rpcId)
+              || (typeof item.idempotencyKey === 'string' && item.idempotencyKey !== ''
+                && (src?.idempotencyKey === item.idempotencyKey
+                  || src?.coordDeliveryKey === item.idempotencyKey
+                  || id === item.idempotencyKey))
             )
             const persistedMatch = read?.status === 'ok'
               && read.persisted === true

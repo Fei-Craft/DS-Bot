@@ -1587,3 +1587,141 @@ test('R10 P2: persisted agent/inbox/spliced confirms durability when still pendi
   assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', askedIm.id), false)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief, undefined)
 })
+
+test('R11 P1-1: confirmImCardClaim preserves coalesced alreadyDurable flag written during yieldBeforeFlush microtask', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R11 yieldBeforeFlush coalesce'), source: { kind: 'user' } })
+  await ask('writer', 'call-r11-yield')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r11-yield-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-r11-yield')
+  const prevDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = prevDb })
+
+  // Keep live sessions.flush() returning false throughout: only the coalesced
+  // `alreadyDurable: true` caller can settle the claim.
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+
+  // Start a yielded confirmation, then synchronously (before the microtask
+  // resumes) coalesce a second call with `alreadyDurable: true`.
+  const yieldedPromise = rt.confirmImCardClaim(imReqId, { sessionId: 'writer', yieldBeforeFlush: true })
+  const durablePromise = rt.confirmImCardClaim(imReqId, { sessionId: 'writer', alreadyDurable: true })
+  const [r1, r2] = await Promise.all([yieldedPromise, durablePromise])
+
+  assert.equal(r1, true, 'yielded call must preserve coalesced alreadyDurable and finalize')
+  assert.equal(r2, true, 'coalesced alreadyDurable caller must observe true settlement')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(wait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('R11 P1-2: confirmAlreadyEnqueuedFlush never matches bare run-level source.rpcId from an earlier question', async (t) => {
+  const { home, emit, ask, followups, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R11 shared rpcId'), source: { kind: 'user' } })
+
+  const sharedRunRpcId = 'api:k1:run1:q'
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+
+  const liveSession = { id: 'writer' }
+  const agents = new Map([['writer', { id: 'writer', session: liveSession, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }]])
+  const origCtxGet = rt.ctx.get
+  const origReadEvidence = rt.readSessionEvidence
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.readSessionEvidence = origReadEvidence
+  })
+
+  // 1) First question `q1` in the run succeeds with `sharedRunRpcId` and finishes its turn.
+  await ask('writer', 'call-r11-q1')
+  const q1 = rt.state.questions.writer
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${q1.id}`, required: true })
+  setFlushResult(true)
+  assert.equal(await rt.answerQuestion('writer', q1.id, { selected: ['Lookout'] }, sharedRunRpcId), true)
+  const q1Key = `coord-direct:${work.workId}:question:${q1.id}`
+  const q1Source = followups[0].source
+  assert.equal(q1Source.rpcId, sharedRunRpcId)
+  assert.equal(q1Source.idempotencyKey, q1Key)
+  // Turn 2 consumes q1's reply, asks q2 in the SAME run, and yields waiting on q2.
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', { content: followups[0].content, source: q1Source })
+  await ask('writer', 'call-r11-q2')
+  const q2 = rt.state.questions.writer
+  assert.notEqual(q2.id, q1.id)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${q2.id}`, required: true })
+  emit('writer', 'turn/end', { turn: 2, reason: { kind: 'yielded' } })
+  await Promise.resolve()
+
+  // 2) Second question `q2` in the SAME run reuses `sharedRunRpcId`, fails flush (state: 'enqueued').
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', q2.id, { selected: ['Scout'] }, sharedRunRpcId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, q2.id)
+
+  // Unload live session so retry falls into persisted-evidence verification,
+  // where ONLY q1's persisted user/message (sharing `sharedRunRpcId`) exists.
+  agents.delete('writer')
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'user/message',
+        data: {
+          id: q1Key,
+          content: followups[0].content,
+          source: q1Source,
+        },
+      },
+    ],
+  })
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', q2.id, { selected: ['Scout'] }, sharedRunRpcId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+    'q1 persisted event sharing bare source.rpcId must NEVER confirm unflushed q2',
+  )
+  assert.equal(rt.state.questions.writer?.id, q2.id)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, q2.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+
+  // Once q2's own per-continuation idempotencyKey is persisted, retry confirms cleanly.
+  const q2Key = `coord-direct:${work.workId}:question:${q2.id}`
+  rt.readSessionEvidence = async () => ({
+    status: 'ok',
+    persisted: true,
+    events: [
+      {
+        type: 'user/message',
+        data: {
+          id: q2Key,
+          content: text('Scout'),
+          source: {
+            kind: 'ds-bot:reply',
+            rpcId: sharedRunRpcId,
+            idempotencyKey: q2Key,
+            coordDeliveryKey: q2Key,
+          },
+        },
+      },
+    ],
+  })
+  assert.equal(await rt.answerQuestion('writer', q2.id, { selected: ['Scout'] }, sharedRunRpcId), true)
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
+})

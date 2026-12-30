@@ -2968,16 +2968,24 @@ export function install(rt) {
       }
       return unwrapOutcome(existing)
     }
+    claim.recheckFlush = false
+    claim.recheckSession = undefined
+    claim.recheckSessionId = undefined
+    claim.recheckAlreadyDurable = false
     const run = (async () => {
-      if (yieldBeforeFlush === true) {
-        // Yield one microtask before flushing so any DSH persistence listener
-        // registered after `offImCardConfirmed` enqueues the event first.
-        await Promise.resolve()
-      }
       let nextSession = session
       let nextSessionId = sessionId
       let nextAlreadyDurable = alreadyDurable === true
       let rechecks = 0
+      if (yieldBeforeFlush === true) {
+        // Yield one microtask before flushing so any DSH persistence listener
+        // registered after `offImCardConfirmed` enqueues the event first.
+        await Promise.resolve()
+        // Merge any coalesced recheck flags recorded while suspended on the yield.
+        if (claim.recheckAlreadyDurable === true) nextAlreadyDurable = true
+        if (claim.recheckSession !== undefined) nextSession = claim.recheckSession
+        if (claim.recheckSessionId !== undefined) nextSessionId = claim.recheckSessionId
+      }
       for (;;) {
         claim.recheckFlush = false
         claim.recheckSession = undefined
@@ -3040,8 +3048,8 @@ export function install(rt) {
         const forceRecheck = claim.recheckAlreadyDurable === true
         if (!forceRecheck && rechecks >= IM_CARD_RECHECK_MAX) return { result: false }
         rechecks += 1
-        nextSession = claim.recheckSession
-        nextSessionId = claim.recheckSessionId
+        nextSession = claim.recheckSession ?? nextSession
+        nextSessionId = claim.recheckSessionId ?? nextSessionId
         nextAlreadyDurable = forceRecheck
       }
     })()
