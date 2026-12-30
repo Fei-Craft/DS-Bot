@@ -118,9 +118,8 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
   if (!Array.isArray(entries)) return false
   // A DSH native PTC root serves `run_code` as its sole model-facing entry.
   if (isPtcToolRoot(entries)) return true
-  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
-  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
-  // registered tools behind the programmatic sandbox surface.
+  // A DS Bot Code Mode root exposes `run_code`, `wait_for_script`, and `tool_search`,
+  // folding underlying data/long-tail tools behind the programmatic sandbox surface.
   let hasRunCode = false
   let hasCodeModeCompanion = false
   for (const entry of entries) {
