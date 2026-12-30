@@ -68,6 +68,13 @@ function main() {
     }
   }
 
+  const effectiveScopeLine = readGitConfig(root, ['--show-scope', '--get', 'core.hooksPath'])
+  const effectiveScope = effectiveScopeLine.split(/\s+/)[0] || ''
+  if (effectiveScope === 'command' && effectiveHooksPath && effectiveHooksPath !== '.githooks') {
+    console.error(`setup-hooks: core.hooksPath is overridden by Git command/environment config as "${effectiveHooksPath}"; unset the override before running setup-hooks.`)
+    process.exit(1)
+  }
+
   if (process.platform !== 'win32') {
     chmodSync(preCommit, 0o755)
   }

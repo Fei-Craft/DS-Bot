@@ -46,8 +46,20 @@ export function shouldExclude(relPath) {
   return EXCLUDED_PATTERNS.some((re) => re.test(normalized))
 }
 
+function detectNonUtf8Bom(buf) {
+  if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff) return 'UTF-32 BE'
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00) return 'UTF-32 LE'
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'UTF-16 BE'
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return 'UTF-16 LE'
+  return null
+}
+
 export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } = {}) {
   const normalized = relPath.replaceAll('\\', '/')
+  const nonUtf8Bom = detectNonUtf8Bom(buf)
+  if (nonUtf8Bom) {
+    return [{ file: normalized, line: 1, rule: 'charset', message: `${nonUtf8Bom} BOM is not allowed (charset = utf-8)` }]
+  }
   if (buf.includes(0)) return []
 
   const violations = []
@@ -242,7 +254,7 @@ function main() {
         cwd: root,
         maxBuffer: 64 * 1024 * 1024,
       })
-      if (buf.includes(0)) continue
+      if (!detectNonUtf8Bom(buf) && buf.includes(0)) continue
       checkedCount += 1
       allViolations.push(...checkBuffer(relPath, buf, { staged: true }))
     }
@@ -260,7 +272,7 @@ function main() {
       }
       if (!st.isFile() || st.isSymbolicLink()) continue
       const buf = readFileSync(absPath)
-      if (buf.includes(0)) continue
+      if (!detectNonUtf8Bom(buf) && buf.includes(0)) continue
       checkedCount += 1
       const allowCrlf = autoCrlf
         && !/\beol=lf\b/.test(attrs)

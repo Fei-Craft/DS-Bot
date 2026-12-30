@@ -89,12 +89,17 @@ const FORBIDDEN_FILES = [
 ]
 
 const findings = []
-const files = walk(root).map(path => relative(root, path).split('\\').join('/')).sort()
+const entries = walk(root)
+  .map(({ path, symlink }) => ({ file: relative(root, path).split('\\').join('/'), symlink }))
+  .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+const files = entries.filter(e => !e.symlink).map(e => e.file)
 
-for (const file of files) {
+for (const { file, symlink } of entries) {
   for (const rule of FORBIDDEN_FILES) {
-    if (rule.re.test(file) && (file !== '.scan-extra' || !scanExtraAllowed)) add(MUST, 'forbidden-file', file, 0, rule.why)
+    const matchesPath = rule.re.test(file) || (symlink && rule.re.test(`${file}/`))
+    if (matchesPath && (file !== '.scan-extra' || !scanExtraAllowed || symlink)) add(MUST, 'forbidden-file', file, 0, rule.why)
   }
+  if (symlink) continue
   // The scanner and an allowed local pattern file name the patterns they look for.
   if (file === SELF || (file === '.scan-extra' && scanExtraAllowed)) continue
   const isScanExtraFile = /(^|\/)\.scan-extra$/.test(file)
@@ -295,7 +300,7 @@ function walk(dir) {
   return readdirSync(dir).flatMap(name => {
     const path = join(dir, name)
     const st = lstatSync(path)
-    if (st.isSymbolicLink()) return []
-    return st.isDirectory() ? walk(path) : [path]
+    if (st.isSymbolicLink()) return [{ path, symlink: true }]
+    return st.isDirectory() ? walk(path) : [{ path, symlink: false }]
   })
 }

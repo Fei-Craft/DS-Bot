@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -306,4 +306,42 @@ test('the package scan accepts a lower-bounded peer range and still flags a pinn
   assert.deepEqual(peerFindings('>=0.2.2-rc.5'), [], 'a lower bound leaves the host free to upgrade')
   assert.equal(peerFindings('0.2.2-rc.5').length, 1, 'an exact pin still shows up')
   assert.equal(peerFindings('^0.2.2-rc.5').length, 1, 'a caret range pins the host as well')
+})
+
+test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink targets', (t) => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'symlink-export')
+  writeMinimalRepo(exported)
+
+  const outsideSecret = join(work, 'outside-secret.txt')
+  writeFileSync(outsideSecret, `token = ${syntheticToken()}\n`)
+
+  try {
+    symlinkSync('nonexistent-target', join(exported, '.env'))
+    symlinkSync('nonexistent-target', join(exported, 'spec'))
+    symlinkSync('nonexistent-target', join(exported, 'node_modules'))
+    symlinkSync(outsideSecret, join(exported, 'benign-link.txt'))
+  } catch (err) {
+    if (process.platform === 'win32' && err?.code === 'EPERM') {
+      t.skip('symlink creation requires elevated privileges on this Windows host')
+      return
+    }
+    throw err
+  }
+
+  const res = runScan(join(repo, 'scripts', 'scan.mjs'), exported)
+  assert.equal(res.status, 1)
+  assert.doesNotMatch(res.stderr, /ENOENT/)
+  assert.ok(mustFixIds(res.findings, '.env').includes('forbidden-file'), 'symlink .env must be flagged as forbidden-file')
+  assert.ok(mustFixIds(res.findings, 'spec').includes('forbidden-file'), 'symlink spec must be flagged as forbidden-file')
+  assert.ok(mustFixIds(res.findings, 'node_modules').includes('forbidden-file'), 'symlink node_modules must be flagged as forbidden-file')
+  assert.deepEqual(mustFixIds(res.findings, 'benign-link.txt'), [], 'symlinks must not follow targets when reading content')
+
+  // Replacing a required root metadata file with a symlink must still fail the required-file check without ENOENT.
+  rmSync(join(exported, 'LICENSE'))
+  symlinkSync('nonexistent-license', join(exported, 'LICENSE'))
+  const licenseRes = runScan(join(repo, 'scripts', 'scan.mjs'), exported)
+  assert.equal(licenseRes.status, 1)
+  assert.doesNotMatch(licenseRes.stderr, /ENOENT/)
+  assert.ok(mustFixIds(licenseRes.findings, 'LICENSE').includes('license'), 'symlink LICENSE must not satisfy required regular LICENSE file')
 })

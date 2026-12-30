@@ -141,7 +141,16 @@ test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*
   const bom = checkBuffer('src/bom.js', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('x\n')]))
   assert.ok(bom.some((v) => v.rule === 'charset'))
 
-  const invalidUtf8 = checkBuffer('src/bad.txt', Buffer.from([0xff, 0xfe, 0x0a]))
+  const utf16Le = checkBuffer('src/utf16le.js', Buffer.from([0xff, 0xfe, 0x78, 0x00, 0x0a, 0x00]))
+  assert.ok(utf16Le.some((v) => v.rule === 'charset' && /UTF-16 LE/.test(v.message)))
+  const utf16Be = checkBuffer('src/utf16be.js', Buffer.from([0xfe, 0xff, 0x00, 0x78, 0x00, 0x0a]))
+  assert.ok(utf16Be.some((v) => v.rule === 'charset' && /UTF-16 BE/.test(v.message)))
+  const utf32Le = checkBuffer('src/utf32le.js', Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x78, 0x00, 0x00, 0x00]))
+  assert.ok(utf32Le.some((v) => v.rule === 'charset' && /UTF-32 LE/.test(v.message)))
+  const utf32Be = checkBuffer('src/utf32be.js', Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x78]))
+  assert.ok(utf32Be.some((v) => v.rule === 'charset' && /UTF-32 BE/.test(v.message)))
+
+  const invalidUtf8 = checkBuffer('src/bad.txt', Buffer.from([0x80, 0xfe, 0x0a]))
   assert.ok(invalidUtf8.some((v) => v.rule === 'charset'))
 
   const crlf = checkBuffer('src/crlf.js', Buffer.from('const x = 1\r\n'))
@@ -449,7 +458,10 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
   assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
 
-  // Higher-precedence env override that cannot be cleared by git config -> fails closed non-zero.
+  // Higher-precedence env override that cannot be cleared by git config -> fails closed non-zero
+  // without mutating local/worktree git config first.
+  gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-before-env'])
+  gitOk(repo, ['config', '--worktree', 'core.hooksPath', '.custom-worktree-before-env'])
   const envOverride = {
     ...gitEnv(),
     GIT_CONFIG_COUNT: '1',
@@ -461,8 +473,10 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
     encoding: 'utf8',
     env: envOverride,
   })
-  assert.notEqual(failEnvOverride.status, 0, 'setup-hooks --force must exit non-zero if effective core.hooksPath is still overridden')
-  assert.match(failEnvOverride.stderr, /still overridden/)
+  assert.notEqual(failEnvOverride.status, 0, 'setup-hooks --force must exit non-zero if effective core.hooksPath is overridden by env')
+  assert.match(failEnvOverride.stderr, /overridden/)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
+  assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
 })
 
 test('check.sh, pre-commit, and test.yml include format, build-link, trap, and scan checks', () => {
