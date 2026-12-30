@@ -58,7 +58,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       ? h('div', { key: 'env', className: 'bt-note bt-priv-banner', role: 'status' },
           t('Data sharing is disabled by {env}.', { env: state.envReason }))
       : null,
-    h(Section, { key: 'dsbot', title: t('DS Bot data') },
+    h(Section, { key: 'dsbot', title: t('DS Bot data'), tour: 'privacy-dsbot' },
       h(Row, {
         label: h(InfoLabel, { label: t('Anonymous usage statistics'), info: t('Daily active count, versions, OS, built-in features, and rough token totals.') }),
         settingId: 'privacy-usage',
@@ -90,7 +90,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
         ? h(Row, { label: t('Privacy policy') }, h('a', linkProps(state.privacyUrl), t('Open')))
         : null),
     note ? h('div', { key: 'note', className: 'bt-note bt-fb-note', role: 'status' }, note) : null,
-    h(Section, { key: 'dsh', title: t('DeepSeek Harness') },
+    h(Section, { key: 'dsh', title: t('DeepSeek Harness'), tour: 'privacy-dsh' },
       state?.dshSessionLogWritable === false
         ? h('div', { className: 'bt-set-row', role: 'status' },
           h('div', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Engine settings are read-only in this profile.'))))

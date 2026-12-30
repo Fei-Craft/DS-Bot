@@ -605,13 +605,18 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refreshExternal }, t('Refresh external secrets')))) : null)
 }
 
-export function SecretsPage({ roster, actions, run, Section }) {
+export function SecretsPage({ roster, actions, run, Section, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const [open, setOpen] = useState(null)
   const [adding, setAdding] = useState(false)
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('secrets', adding)
+    return () => onLocalSubview('secrets', false)
+  }, [onLocalSubview, adding])
   const secrets = roster.secrets ?? []
   const hasExternal = secrets.some(secret => secret.kind === 'external')
-  const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'secret-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add a key'))
+  const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'secret-add', disabled: readOnly, onClick: () => { if (!readOnly) { onDismissTour?.(); setAdding(true) } } }, h(PlusIcon), t('Add a key'))
   return [
     h(SecretStoreCard, { key: 'store', store: roster.secretStore, actions, run, Section, readOnly }),
     h(Section, { key: 'list', title: secrets.length ? t('Saved keys · {count}', { count: secrets.length }) : null, action: addBtn },

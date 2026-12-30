@@ -507,7 +507,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
       },
       h('span', { className: 'bt-star-main' }, h('span', { className: 'bt-star-icon' }, h(StarLineIcon)), 'Star'),
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
-    h(Section, { key: 'about' },
+    h(Section, { key: 'about', tour: 'about-updates' },
       hasBotRow
         ? h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update), settingId: 'about-updates' }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null)
         : null,
@@ -559,7 +559,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
             onChange: next => run(actions.setAnnouncementsEnabled(next)),
           }))
         : null,
-      onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
+      onStartTour ? h(Row, { label: t('Settings guide'), tour: 'about-guide', settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
       repo ? h(Row, { label: t('Source code') }, h('a', linkProps(repo), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
         ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
