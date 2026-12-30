@@ -1083,6 +1083,46 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.equal(frozenStoppingOutDot?.props?.['data-state'], 'muted', 'unmonitored stopping job_output snapshot must render muted')
     frozenStoppingOutInst.unmount()
 
+    // 6e. Expanding a collapsed job_output card whose job already completed via watchCollapsedStatus
+    //     passes effectiveOutputStatus ('completed') as initialStatus to BackgroundJobPanel rather than
+    //     the stale snapshot 'running', avoiding a transient Running badge / Stop button before job-read resolves.
+    let resolveExpandRead = null
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-list') {
+        return Promise.resolve({ jobs: [{ id: 'job-done-collapsed', kind: 'bash', status: 'completed', label: 'build' }] })
+      }
+      if (endpoint === 'job-read') {
+        return new Promise((resolve) => { resolveExpandRead = resolve })
+      }
+      return Promise.resolve({})
+    }
+    const expandDoneInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-expand-done',
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-done-collapsed' }, {
+        content: [{ type: 'text', text: 'Working...\n[status: running]' }],
+      }),
+    })
+    expandDoneInst.render()
+    await tick()
+    const collapsedDoneTree = expandDoneInst.render()
+    const [collapsedDoneDot] = h.all(collapsedDoneTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(collapsedDoneDot?.props?.['data-state'], 'ok', 'collapsed job_output header must transition to ok')
+    const [expandDoneHead] = h.all(collapsedDoneTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.ok(expandDoneHead, 'job_output header button must exist')
+    expandDoneHead.props.onClick()
+    const expandedPendingTree = expandDoneInst.render()
+    assert.equal(h.all(expandedPendingTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop').length, 0,
+      'expanding a completed job_output card must not flash a Stop button before job-read resolves')
+    assert.doesNotMatch(h.textOf(expandedPendingTree), /\bRunning\b/,
+      'expanding a completed job_output card must not flash a Running badge before job-read resolves')
+    assert.ok(resolveExpandRead, 'BackgroundJobPanel must still perform initial job-read fetch on expand')
+    resolveExpandRead({ job: { id: 'job-done-collapsed', status: 'completed', label: 'build' }, text: 'Build succeeded\n', next: 16 })
+    await tick()
+    assert.match(h.textOf(expandDoneInst.render()), /Build succeeded/)
+    expandDoneInst.unmount()
+
     // 7. JobStopButton localizes host errors via hostText in non-English locales.
     const { JobStopButton, ensureLocale, installLocale } = h.exports
     await ensureLocale('zh')

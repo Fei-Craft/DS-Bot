@@ -4,18 +4,11 @@ import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { STORAGE } from './storage.js'
+import { isMacPlatform } from './shortcuts-platform.js'
 
 const STORAGE_KEY = STORAGE.shortcuts
 
-export function isMacPlatform() {
-  if (typeof navigator === 'undefined') return false
-  const uaPlatform = navigator.userAgentData?.platform
-  if (uaPlatform) {
-    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true
-    if (/win|linux|android|cros/i.test(uaPlatform)) return false
-  }
-  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
-}
+export { isMacPlatform }
 
 export const MOUSE_BACK_CODE = 'MouseBack'
 export const MOUSE_FORWARD_CODE = 'MouseForward'

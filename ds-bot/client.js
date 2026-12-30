@@ -91704,7 +91704,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null;
   if (room2.hidden && !active) return null;
   const pinned = room2.pinned === true;
-  const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", waitLine ?? ""].filter(Boolean).join(", ");
+  const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", waitLine ?? "", !active && unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react81.createElement)(
@@ -112197,6 +112197,17 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-platform.js
+function isMacPlatform() {
+  if (typeof navigator === "undefined") return false;
+  const uaPlatform = navigator.userAgentData?.platform;
+  if (uaPlatform) {
+    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
+    if (/win|linux|android|cros/i.test(uaPlatform)) return false;
+  }
+  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
+
 // src/client/shortcuts-display.js
 var SHORTCUT_GROUPS = [
   { id: "navigation", label: "Navigation" },
@@ -112235,15 +112246,6 @@ var CODE_LABELS = {
   MouseBack: "Mouse Back",
   MouseForward: "Mouse Forward"
 };
-var isMac = () => {
-  if (typeof navigator === "undefined") return false;
-  const uaPlatform = navigator.userAgentData?.platform;
-  if (uaPlatform) {
-    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
-    if (/win|linux|android|cros/i.test(uaPlatform)) return false;
-  }
-  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
-};
 var resolveMods = (binding, mac) => ({
   meta: Boolean(mac && binding.mod),
   ctrl: Boolean(binding.ctrl || !mac && binding.mod),
@@ -112281,7 +112283,7 @@ function codeLabel(code) {
   if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
   return CODE_LABELS[code] ?? code;
 }
-function formatBindingCaps(binding, mac = isMac()) {
+function formatBindingCaps(binding, mac = isMacPlatform()) {
   if (!binding || !binding.code) return [];
   const mods = resolveMods(binding, mac);
   const caps = [];
@@ -112299,7 +112301,7 @@ function formatBindingCaps(binding, mac = isMac()) {
   caps.push(codeLabel(binding.code));
   return caps;
 }
-function formatBindingAria(binding, mac = isMac()) {
+function formatBindingAria(binding, mac = isMacPlatform()) {
   if (!binding || !binding.code || MOUSE_CODES.has(binding.code)) return void 0;
   const mods = resolveMods(binding, mac);
   const parts = [];
@@ -112314,15 +112316,6 @@ function formatBindingAria(binding, mac = isMac()) {
 // src/client/shortcuts-model.js
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
-function isMacPlatform() {
-  if (typeof navigator === "undefined") return false;
-  const uaPlatform = navigator.userAgentData?.platform;
-  if (uaPlatform) {
-    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
-    if (/win|linux|android|cros/i.test(uaPlatform)) return false;
-  }
-  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
-}
 var MOUSE_BACK_CODE = "MouseBack";
 var MOUSE_FORWARD_CODE = "MouseForward";
 var MOUSE_CODES2 = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
@@ -120299,7 +120292,7 @@ function ensureIntentStyles() {
   ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
   ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
 }
-var isMac2 = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
+var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
@@ -120789,7 +120782,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [paged]);
   (0, import_react124.useEffect)(() => {
     if (leaving) return void 0;
-    const mac = isMac2();
+    const mac = isMac();
     const onKeyDown = (event) => {
       latest.current.catchLetter(event);
       if (event.defaultPrevented || event.repeat || isImeComposing(event) || isShortcutRecording()) return;
@@ -121126,7 +121119,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       readOnly: phase === "saving" || phase === "thinking",
       placeholder: t("What would you like to change?"),
       "aria-label": t("What would you like to change?"),
-      "aria-keyshortcuts": isMac2() ? "Meta+K" : "Control+K",
+      "aria-keyshortcuts": isMac() ? "Meta+K" : "Control+K",
       onChange: (event) => type(event.target.value),
       onKeyDown: (event) => {
         if (event.key === "Enter" && (isImeComposing(event) || event.repeat)) event.preventDefault();
@@ -121136,7 +121129,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     paged ? (0, import_react124.createElement)(
       import_react124.Fragment,
       null,
-      phase === "done" ? (0, import_react124.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react124.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac2() ? "⌘K" : "Ctrl K"),
+      phase === "done" ? (0, import_react124.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react124.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
       (0, import_react124.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react124.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );

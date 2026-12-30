@@ -259,6 +259,68 @@ test('collapsed rail folder button announces active statusKind in aria-label and
   assert.equal(alert.ind.props['aria-hidden'], true)
 })
 
+test('RoomRow aria-label announces Unread activity when unread and inactive', () => {
+  const renderRoom = ({ completionUnread = false, marked = false, active = false }) => {
+    const room = { id: 'room-1', name: 'Design Sync', members: [] }
+    const roster = {
+      ready: true,
+      bots: [],
+      rooms: [room],
+      agents: [],
+      sections: [],
+      byId: {},
+      roomsById: { 'room-1': room },
+      agentsById: {},
+      exchangeTurns: {},
+      questions: {},
+      views: {},
+      learning: {},
+      secretRequests: {},
+      connectorRequests: {},
+      mailRequests: {},
+      inbox: { count: 0, counts: { decide: 0, fix: 0, suggest: 0 }, items: [] },
+    }
+    const statusMap = completionUnread ? new Map([['room-1', { completionUnread: true }]]) : new Map()
+    const actions = Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'saveSection', 'clearUnread', 'reportError'].map(name => [name, () => {}]))
+    const tree = expand(TeamSidebar({
+      actions,
+      useSidebarPref: () => 'wide',
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: marked ? { 'room-1': true } : {}, renameSection: null }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useBotCompletions: pick => pick({}),
+      useUpdate: () => ({}),
+      useSessionStatus: pick => pick(statusMap),
+      useSessionRetainInfo: (id, pick) => pick(active ? { retainedBy: { mainView: 1 } } : {}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+      useComputer: pick => pick({ asks: {}, holds: {} }),
+      useBrowserHolds: pick => pick({}),
+    }))
+    const [row] = walk(tree, node => node.props?.['data-room-id'] === 'room-1')
+    const [ind] = walk(row, node => node.props?.['data-status-ind'] !== undefined)
+    return { row, ind }
+  }
+
+  const read = renderRoom({})
+  assert.equal(read.row.props['aria-label'], 'Design Sync')
+  assert.equal(read.ind, undefined)
+
+  const unread = renderRoom({ completionUnread: true })
+  assert.equal(unread.row.props['aria-label'], 'Design Sync, Unread activity')
+  assert.equal(unread.ind.props['data-state'], 'unread')
+  assert.equal(unread.ind.props['aria-hidden'], true)
+
+  const markedUnread = renderRoom({ marked: true })
+  assert.equal(markedUnread.row.props['aria-label'], 'Design Sync, Unread activity')
+  assert.equal(markedUnread.ind.props['data-state'], 'unread')
+
+  const activeRoom = renderRoom({ completionUnread: true, active: true })
+  assert.equal(activeRoom.row.props['aria-label'], 'Design Sync')
+  assert.equal(activeRoom.ind, undefined)
+})
+
 test('SettingsPages renders StatusIndicator glyphs for models, connect, and plugins status cues', () => {
   const roster = {
     ready: true,

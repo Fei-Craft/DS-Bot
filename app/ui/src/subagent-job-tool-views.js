@@ -561,7 +561,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       item.status === 'running' && !readOnly && !listUnavailable && sessionId
         ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList(true) } })
         : null))) : null,
-  showLivePanel ? h(BackgroundJobPanel, { sessionId, jobId, feed, readOnly, initialStatus: parsedOutput?.status || effectiveOutputStatus, onStatusChange: setLiveOutputStatus, onUnavailable: setLiveUnavailable }) : null,
+  showLivePanel ? h(BackgroundJobPanel, { sessionId, jobId, feed, readOnly, initialStatus: effectiveOutputStatus || parsedOutput?.status, onStatusChange: setLiveOutputStatus, onUnavailable: setLiveUnavailable }) : null,
   toolName === 'job_output' && parsedOutput?.detail ? h('div', { className: 'dsb-job-detail' }, parsedOutput.detail) : null,
   toolName === 'job_output' && !showLivePanel && parsedOutput?.body !== ''
     ? h(CodeSection, { label: isError ? t('Error') : t('Output'), text: parsedOutput.body, error: isError, ansi: true })

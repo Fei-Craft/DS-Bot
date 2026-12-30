@@ -1,6 +1,8 @@
 // On-demand shortcut display & DSH plugin default helpers for Palette, Settings -> Shortcuts,
 // ShortcutsDialog, and plugin registration. Re-exported from `shortcuts-model.js`.
 
+import { isMacPlatform } from './shortcuts-platform.js'
+
 export const SHORTCUT_GROUPS = [
   { id: 'navigation', label: 'Navigation' },
   { id: 'panels', label: 'Panels' },
@@ -39,16 +41,6 @@ const CODE_LABELS = {
   PageDown: 'PgDn',
   MouseBack: 'Mouse Back',
   MouseForward: 'Mouse Forward',
-}
-
-const isMac = () => {
-  if (typeof navigator === 'undefined') return false
-  const uaPlatform = navigator.userAgentData?.platform
-  if (uaPlatform) {
-    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true
-    if (/win|linux|android|cros/i.test(uaPlatform)) return false
-  }
-  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
 }
 
 const resolveMods = (binding, mac) => ({
@@ -104,7 +96,7 @@ export function codeLabel(code) {
 /**
  * Formats a binding into individual keycap labels for visual rendering.
  */
-export function formatBindingCaps(binding, mac = isMac()) {
+export function formatBindingCaps(binding, mac = isMacPlatform()) {
   if (!binding || !binding.code) return []
   const mods = resolveMods(binding, mac)
   const caps = []
@@ -126,7 +118,7 @@ export function formatBindingCaps(binding, mac = isMac()) {
 /**
  * Formats a binding for the `aria-keyshortcuts` attribute.
  */
-export function formatBindingAria(binding, mac = isMac()) {
+export function formatBindingAria(binding, mac = isMacPlatform()) {
   if (!binding || !binding.code || MOUSE_CODES.has(binding.code)) return undefined
   const mods = resolveMods(binding, mac)
   const parts = []
