@@ -348,7 +348,7 @@ export function install(rt) {
     }
     const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq ?? 0 }))
     for (const { id: botId, sessionId, seq } of members) {
-      if (request.seq !== mine) break
+      if (!current()) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       // A member without a preset of its own goes back to the default its Session started on.
@@ -356,12 +356,12 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', bot.name, room.name, error))
     }
     for (const botId of room.members ?? []) {
-      if (request.seq !== mine) break
+      if (!current()) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       const seq = requests.get(botId)?.seq ?? 0
       for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
-        if (request.seq !== mine) break
+        if (!current()) break
         if (task.roomId !== room.id) continue
         const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
         const requestedPreset = requested === 'review' ? 'workspace-write' : requested
