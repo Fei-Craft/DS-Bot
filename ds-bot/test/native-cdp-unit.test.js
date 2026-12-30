@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -26,7 +26,7 @@ import { compactSemanticTree, SnapshotEngine } from '../src/host/browser/cdp/sna
 import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
-import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript, installCdpNavigationGuard } from '../src/host/browser/cdp/launcher.js'
+import { computeWsGuardBlockToken, computeWsGuardToken, connectNativeCdp, createWsGuardInitScript, installCdpNavigationGuard, launchNativeBrowser } from '../src/host/browser/cdp/launcher.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { hostResolvesToMetadata, isMetadataBrowserHost } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
@@ -3324,4 +3324,211 @@ test('R21 regression: attachPage _setupPromise serializes send() behind navigati
   const parentNode = new sbFrames.Node()
   parentNode.appendChild({})
   assert.equal(childFrameWin.WebSocket.__dsbGuarded, true, 'post-navigation same-origin WindowProxy must be guarded on next guardChildFrames pass')
+})
+
+test('R22 regression: stderr drain prevents pipe deadlock, graceful close waits past Browser.close, transport abort/timeout keeps error code, handoff saves downloads, and worker exceptionDetails fails closed', async () => {
+  // 1. P2 #1: CdpTransport.connect() preserves exact AbortSignal reason and CDP_TIMEOUT without unhandled ws errors.
+  const hangingServer = createServer(() => { /* hold TCP connection open without WS upgrade */ })
+  await new Promise(resolve => hangingServer.listen(0, '127.0.0.1', resolve))
+  const hangingPort = hangingServer.address().port
+  try {
+    const tAbort = new CdpTransport()
+    const ac = new AbortController()
+    const customAbortErr = new Error('custom-r22-abort')
+    setTimeout(() => ac.abort(customAbortErr), 30)
+    await assert.rejects(
+      () => tAbort.connect(`ws://127.0.0.1:${hangingPort}/hang`, { connectTimeoutMs: 5_000, signal: ac.signal }),
+      err => err === customAbortErr,
+      'AbortSignal must preserve exact abort reason instead of TARGET_CLOSED',
+    )
+
+    const tTimeout = new CdpTransport()
+    await assert.rejects(
+      () => tTimeout.connect(`ws://127.0.0.1:${hangingPort}/hang`, { connectTimeoutMs: 50 }),
+      err => err?.code === BROWSER_ERROR_CODES.CDP_TIMEOUT,
+      'connectTimeoutMs must reject with CDP_TIMEOUT instead of TARGET_CLOSED',
+    )
+    // Allow any trailing terminated-socket error events to settle without crashing the test process.
+    await new Promise(resolve => setTimeout(resolve, 40))
+  } finally {
+    hangingServer.closeAllConnections?.()
+    await new Promise(resolve => hangingServer.close(resolve))
+  }
+
+  // 2. P2 #3: pacOnly worker guard rejects when Runtime.evaluate returns exceptionDetails -> worker never resumed.
+  const sentWorker = []
+  const trWorker = new EventEmitter()
+  trWorker.closed = false
+  trWorker.isSessionFresh = () => true
+  trWorker.forgetSession = () => {}
+  trWorker.rejectSessionPending = () => {}
+  trWorker.send = async (method, params, opts) => {
+    sentWorker.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-wparent' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-wp', loaderId: 'L1', url: 'https://r22.example/' }, childFrames: [] } }
+    if (method === 'Runtime.evaluate' && opts?.sessionId === 's-wbad') {
+      return { result: { type: 'object', subtype: 'error' }, exceptionDetails: { text: 'Uncaught ReferenceError: boom' } }
+    }
+    return {}
+  }
+  const gwWorker = new CdpGateway(trWorker)
+  const disposeWorkerGuard = installCdpNavigationGuard(gwWorker, { pacOnly: true, hasGuardProxy: false })
+  await disposeWorkerGuard.enableBrowserFetch()
+  await gwWorker.attachPage('t-wparent', { url: 'https://r22.example/' })
+  trWorker.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-wparent',
+    params: {
+      sessionId: 's-wbad',
+      targetInfo: { targetId: 'w-bad', type: 'worker', url: 'https://r22.example/worker.js' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(
+    sentWorker.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-wbad'),
+    false,
+    'worker whose Runtime.evaluate returned exceptionDetails must NEVER be resumed',
+  )
+  assert.ok(sentWorker.some(c => c.method === 'Runtime.terminateExecution' && c.sessionId === 's-wbad'))
+  assert.ok(sentWorker.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-wbad'))
+  disposeWorkerGuard()
+
+  // 3. P2 #2: Native standalone user downloads during bot-initiated browser_handoff (hold.by === 'bot') are saved, not cancelled.
+  const dlDir = mkdtempSync(join(tmpdir(), 'dsb-r22-dl-'))
+  try {
+    const { createSession } = await import('../src/host/browser/session.js')
+    const trDl = new EventEmitter()
+    trDl.closed = false
+    trDl.isSessionFresh = () => true
+    trDl.forgetSession = () => {}
+    trDl.rejectSessionPending = () => {}
+    trDl.send = async (method) => {
+      if (method === 'Target.attachToTarget') return { sessionId: 's-dl' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-dl', loaderId: 'L1', url: 'https://r22.example/' }, childFrames: [] } }
+      return {}
+    }
+    const gwDl = new CdpGateway(trDl)
+    await gwDl.attachPage('t-dl', { url: 'https://r22.example/' })
+    const ctxDl = createCdpContext({ gateway: gwDl, botId: 'r22-dl', ledgerDir: dlDir, downloadDir: dlDir })
+    await ctxDl.initializeLedger()
+    const pageDl = ctxDl.pages()[0]
+    const sessionDl = createSession({
+      context: ctxDl,
+      page: pageDl,
+      botId: 'r22-dl',
+      userDataDir: dlDir,
+      downloadDir: async () => dlDir,
+      getHold: () => ({ by: 'bot', reason: 'login' }),
+    })
+    let savedTo = null
+    let cancelled = false
+    const fakeDl = {
+      url: () => 'https://r22.example/invoice.pdf',
+      suggestedFilename: () => 'invoice.pdf',
+      saveAs: async (dest) => { savedTo = dest },
+      cancel: async () => { cancelled = true },
+      delete: async () => {},
+    }
+    pageDl.emit('download', fakeDl)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(cancelled, false, 'download during browser_handoff must NOT be cancelled')
+    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('invoice.pdf'), 'download during browser_handoff must be saved')
+    await sessionDl.close().catch(() => {})
+  } finally {
+    rmSync(dlDir, { recursive: true, force: true })
+  }
+
+  // 4. P1 #1 & P1 #2: launchNativeBrowser drains post-startup stderr (>256KB) without deadlocking,
+  // awaits graceful Browser.close exit without premature kill, and escalates to killProcessTree on hung exit.
+  if (process.platform !== 'win32') {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-r22-launch-'))
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise(resolve => wss.once('listening', resolve))
+    const wsPort = wss.address().port
+    let closeTriggerFile = null
+    wss.on('connection', (sock) => {
+      sock.on('message', (raw) => {
+        const msg = JSON.parse(String(raw))
+        if (msg.method === 'Target.getTargets') {
+          sock.send(JSON.stringify({ id: msg.id, result: { targetInfos: [] } }))
+          return
+        }
+        if (msg.method === 'Browser.close' && closeTriggerFile) {
+          writeFileSync(closeTriggerFile, 'close')
+        }
+        sock.send(JSON.stringify({ id: msg.id, result: {} }))
+      })
+    })
+    try {
+      const fakeBin = join(dir, 'fake-chrome.mjs')
+      writeFileSync(fakeBin, `#!${process.execPath}
+import { existsSync, writeFileSync } from 'node:fs'
+const wsUrl = process.env.R22_WS_URL
+const drainedFile = process.env.R22_DRAINED_FILE
+const triggerFile = process.env.R22_CLOSE_FILE
+const mode = process.env.R22_MODE || 'graceful'
+process.stderr.write('DevTools listening on ' + wsUrl + '\\n')
+setTimeout(() => {
+  const payload = Buffer.alloc(256 * 1024, 0x78)
+  process.stderr.write(payload, () => {
+    writeFileSync(drainedFile, 'ok')
+  })
+}, 20)
+const poll = setInterval(() => {
+  if (mode === 'graceful' && triggerFile && existsSync(triggerFile)) {
+    clearInterval(poll)
+    setTimeout(() => process.exit(0), 120)
+  }
+}, 15)
+`)
+      chmodSync(fakeBin, 0o755)
+
+      // 4a. Graceful close + 256KB stderr drain
+      const drainedA = join(dir, 'drained-a')
+      closeTriggerFile = join(dir, 'close-a')
+      process.env.R22_WS_URL = `ws://127.0.0.1:${wsPort}/devtools/browser/a`
+      process.env.R22_DRAINED_FILE = drainedA
+      process.env.R22_CLOSE_FILE = closeTriggerFile
+      process.env.R22_MODE = 'graceful'
+      const launchedA = await launchNativeBrowser({
+        executablePath: fakeBin,
+        headless: true,
+        detectSystemProxy: async () => ({ kind: 'none' }),
+      })
+      const drainDeadline = Date.now() + 2_000
+      while (!existsSync(drainedA) && Date.now() < drainDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+      assert.equal(existsSync(drainedA), true, '256KB post-startup stderr must drain without blocking the pipe')
+      await launchedA.close()
+      assert.equal(launchedA.child.exitCode, 0, 'graceful close must let Browser.close exit cleanly with code 0')
+      assert.equal(launchedA.child.signalCode, null, 'graceful close must not prematurely signal a cleanly exiting Chromium')
+
+      // 4b. Hung child escalates to killProcessTree and waits until process exits before close() resolves
+      const drainedB = join(dir, 'drained-b')
+      closeTriggerFile = join(dir, 'close-b')
+      process.env.R22_WS_URL = `ws://127.0.0.1:${wsPort}/devtools/browser/b`
+      process.env.R22_DRAINED_FILE = drainedB
+      process.env.R22_CLOSE_FILE = closeTriggerFile
+      process.env.R22_MODE = 'hang'
+      const launchedB = await launchNativeBrowser({
+        executablePath: fakeBin,
+        headless: true,
+        detectSystemProxy: async () => ({ kind: 'none' }),
+      })
+      await launchedB.close()
+      assert.ok(
+        launchedB.child.exitCode !== null || launchedB.child.signalCode !== null,
+        'hung child must be terminated and exited before close() resolves',
+      )
+    } finally {
+      delete process.env.R22_WS_URL
+      delete process.env.R22_DRAINED_FILE
+      delete process.env.R22_CLOSE_FILE
+      delete process.env.R22_MODE
+      await new Promise(resolve => wss.close(resolve))
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 })

@@ -1013,12 +1013,13 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   const downloadListenersAttached = new WeakSet()
 
   const handleDownload = (download, target = null) => {
+    const holdBy = getHold?.()?.by
     if (!closed && activeDownloads && (target ? activeDownloads.pages.has(target) : activeDownloads.pages.size > 0)) {
       activeDownloads.items.push({ download, page: target ?? activePage() })
       activeDownloads.notify?.()
-    } else if (getHold?.()?.by === 'user') {
-      // User has taken over the standalone/system-browser window; move their manual
-      // download out of hidden .downloads-staging/<guid> to its real suggested filename.
+    } else if (holdBy === 'user' || (isNative && holdBy === 'bot')) {
+      // User has taken over or been handed control of the standalone/system-browser window;
+      // move their manual download out of hidden .downloads-staging/<guid> to its suggested name.
       if (isNative && !browser) {
         void (async () => {
           try {

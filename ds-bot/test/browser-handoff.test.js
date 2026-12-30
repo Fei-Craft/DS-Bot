@@ -524,4 +524,13 @@ test('browser-wait exposes controlling, takeover/stop reset it, and browserDrive
   const setPane = await call('set-prefs', { browserDriver: 'desktop-pane' })
   assert.equal(setPane.ok, true)
   assert.equal(rt.state.prefs.browserDriver, undefined, 'desktop-pane restores default driver preference')
+
+  // Switching to system-browser fails cleanly without saving when no local Chrome/Edge is available.
+  rt.checkBrowserDriverAvailable = () => ({ ok: false, reason: 'No local Chrome or Edge found' })
+  const unavailable = await call('set-prefs', { browserDriver: 'system-browser' })
+  assert.equal(unavailable.ok, false)
+  assert.equal(unavailable.error?.code, 'bot/unavailable')
+  assert.match(unavailable.error?.message ?? '', /No local Chrome or Edge found/)
+  assert.equal(rt.state.prefs.browserDriver, undefined, 'unavailable system-browser must not persist broken driver pref')
+  delete rt.checkBrowserDriverAvailable
 })

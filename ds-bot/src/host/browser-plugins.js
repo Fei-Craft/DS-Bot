@@ -257,6 +257,14 @@ export function install(rt) {
     rt.browserChannel.setControlling(botId, (controllingOwners.get(botId)?.size ?? 0) > 0)
   }
   const useSystemBrowserDriver = () => controlsAppPane && rt.state?.prefs?.browserDriver === 'system-browser'
+  rt.checkBrowserDriverAvailable = (driver) => {
+    if (driver !== 'system-browser' || !controlsAppPane || playwrightUrl) return { ok: true }
+    return checkLocalBrowserAvailable({
+      executablePath,
+      headless: false,
+      preferSystemBrowser: true,
+    })
+  }
   rt.browserDriverChanged = async () => {
     if (!activeMounted?.supportsSystemDriver) return
     if (activeMounted.resetSessions) {
@@ -415,13 +423,12 @@ export function install(rt) {
   // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
   const botBrowserDefs = botBrowserToolDefs
   function checkBotBrowserAvailable() {
-    const external = useSystemBrowserDriver()
-    if (controlsAppPane && !external) return { ok: true }
+    if (controlsAppPane) return { ok: true }
     if (playwrightUrl) return { ok: true }
     return checkLocalBrowserAvailable({
       executablePath,
-      headless: external ? false : headless,
-      preferSystemBrowser: external,
+      headless,
+      preferSystemBrowser: false,
     })
   }
   rt.plugins?.registerBuiltin?.({
@@ -436,6 +443,16 @@ export function install(rt) {
     locales: BOT_BROWSER_META.locales,
     checkAvailable: checkBotBrowserAvailable,
     mount(host) {
+      if (useSystemBrowserDriver()) {
+        const localCheck = rt.checkBrowserDriverAvailable('system-browser')
+        if (!localCheck.ok) {
+          // Chrome/Edge was uninstalled after saving system-browser; fall back to built-in
+          // desktop pane instead of breaking Bot Browser startup.
+          delete rt.state.prefs.browserDriver
+          void rt.save?.().catch(() => {})
+          rt.warn?.(`System browser driver unavailable (${localCheck.reason}); falling back to built-in sidebar.`)
+        }
+      }
       const check = checkBotBrowserAvailable()
       if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
       return mountToolsWithHost(host, {

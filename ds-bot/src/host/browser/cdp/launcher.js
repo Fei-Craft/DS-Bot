@@ -55,6 +55,24 @@ function killProcessTree(child) {
   child.once?.('exit', () => clearTimeout(killTimer))
 }
 
+function waitForChildExit(child, timeoutMs) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
+  return new Promise(resolve => {
+    let done = false
+    const finish = (exited) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      child.off('exit', onExit)
+      resolve(exited)
+    }
+    const onExit = () => finish(true)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    timer.unref?.()
+    child.once('exit', onExit)
+  })
+}
+
 function isHeadlessShellBinary(executablePath) {
   const base = String(executablePath ?? '').toLowerCase()
   return base.includes('headless_shell') || base.includes('chrome-headless-shell')
@@ -115,6 +133,8 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
       if (settled) return
       settled = true
       cleanup()
+      // Drain post-startup stderr so Chromium logging never fills the OS pipe buffer and deadlocks.
+      child.stderr?.resume()
       resolve({ child, wsUrl })
     }
     const finishReject = (err) => {
@@ -1276,9 +1296,17 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
     // SharedWorkers, and ServiceWorkers before their first JS line runs (fail-closed: never
     // swallow wsGuardScript or per-session Fetch.enable errors when browserFetchEnabled is false).
     gateway.setWorkerGuard(async (_info, workerSessionId) => {
+      const evalGuard = gateway.transport.send('Runtime.evaluate', {
+        expression: wsGuardScript,
+      }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).then((res) => {
+        if (res?.exceptionDetails) {
+          const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'unknown error'
+          throw new Error(`Worker WS guard script failed: ${desc}`)
+        }
+      })
       const cmds = [
         gateway.transport.send('Network.enable', {}, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-        gateway.transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
+        evalGuard,
       ]
       if (!browserFetchEnabled) {
         cmds.push(
@@ -1530,25 +1558,28 @@ export async function launchNativeBrowser({
         closed = true
         launched.child.off('exit', onChildExit)
         disposeNavGuard()
-        const exitWait = launched.child.exitCode !== null || launched.child.signalCode !== null
-          ? Promise.resolve()
-          : new Promise(resolve => {
-            const done = () => { clearTimeout(t); launched.child.off('exit', done); resolve() }
-            const t = setTimeout(done, 1_500)
-            t.unref?.()
-            launched.child.once('exit', done)
-          })
         await transport.send('Browser.close', {}, { timeoutMs: 2_000 }).catch(() => {})
         await transport.close().catch(() => {})
-        killProcessTree(launched.child)
-        await exitWait
+        // Allow Chromium to finish graceful profile/SQLite flushing and SingletonLock removal
+        // after Browser.close before escalating to killProcessTree (especially on Windows where
+        // taskkill /F terminates immediately).
+        const exitedCleanly = await waitForChildExit(launched.child, 1_500)
+        if (!exitedCleanly && launched.child.exitCode === null && launched.child.signalCode === null) {
+          killProcessTree(launched.child)
+          // Cover POSIX's 800ms SIGTERM -> SIGKILL escalation so userDataDir locks are released
+          // before close() returns or removes ephemeralDir.
+          await waitForChildExit(launched.child, 1_500)
+        }
         await guardProxy?.close?.().catch(() => {})
         if (ephemeralDir) await rm(ephemeralDir, { recursive: true, force: true }).catch(() => {})
       },
     }
   } catch (err) {
     await transport?.close?.().catch(() => {})
-    if (launched?.child) killProcessTree(launched.child)
+    if (launched?.child) {
+      killProcessTree(launched.child)
+      await waitForChildExit(launched.child, 1_500)
+    }
     await guardProxy?.close?.().catch(() => {})
     if (ephemeralDir) await rm(ephemeralDir, { recursive: true, force: true }).catch(() => {})
     throw err

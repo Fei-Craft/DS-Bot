@@ -334,6 +334,8 @@ export interface HostRuntime {
   chatTail: any
   /** @owner src/host/privacy.js */
   checkBotSettingsAccess: any
+  /** @owner src/host/browser-plugins.js */
+  checkBrowserDriverAvailable: any
   /** @owner src/host/roster.js */
   checkedPreset: any
   /** @owner src/host/privacy.js */

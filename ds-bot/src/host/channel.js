@@ -1147,6 +1147,15 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
+    if (body.browserDriver === 'system-browser' && typeof rt.checkBrowserDriverAvailable === 'function') {
+      const check = rt.checkBrowserDriverAvailable('system-browser')
+      if (check && !check.ok) {
+        throw Object.assign(
+          new Error(check.reason || 'No local Chrome, Edge, or Chromium browser was found.'),
+          { code: 'bot/unavailable' },
+        )
+      }
+    }
     const before = structuredClone(state.prefs)
     let secretChanges
     try {

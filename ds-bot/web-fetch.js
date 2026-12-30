@@ -1177,6 +1177,7 @@ export function createNativeCdpBrowserFetch({
         if (m && !settled) {
           settled = true
           cleanup()
+          child.stderr?.resume()
           resolve({ child, wsUrl: m[1] })
         }
       }
@@ -1400,9 +1401,17 @@ export function createNativeCdpBrowserFetch({
           }
         })
         gateway.setWorkerGuard(async (_info, workerSessionId) => {
+          const evalGuard = transport.send('Runtime.evaluate', {
+            expression: wsGuardScript,
+          }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).then((res) => {
+            if (res?.exceptionDetails) {
+              const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'unknown error'
+              throw new Error(`Worker WS guard script failed: ${desc}`)
+            }
+          })
           const cmds = [
             transport.send('Network.enable', {}, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-            transport.send('Runtime.evaluate', { expression: wsGuardScript }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }),
+            evalGuard,
           ]
           if (!browserFetchEnabled) {
             cmds.push(transport.send('Fetch.enable', {

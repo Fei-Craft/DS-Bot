@@ -74,8 +74,14 @@ export class CdpTransport extends EventEmitter {
         ws.off('error', onErr)
         ws.off('close', onCloseBeforeOpen)
         if (onAbort && signal) signal.removeEventListener('abort', onAbort)
-        if (err) reject(err)
-        else resolve()
+        if (err) {
+          // Attach a silent sink so any trailing async socket error emitted while the failed,
+          // aborted, or timed-out handshake tears down never becomes an unhandled 'error' event.
+          if (ws.listenerCount('error') === 0) ws.on('error', () => {})
+          reject(err)
+        } else {
+          resolve()
+        }
       }
       const onOpen = () => finish(null)
       const onErr = (err) => finish(new BrowserEngineError(
@@ -89,16 +95,16 @@ export class CdpTransport extends EventEmitter {
         { retryability: 'transient' },
       ))
       const onAbort = () => {
-        try { ws.terminate() } catch {}
         finish(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'Aborted')))
+        try { ws.terminate() } catch {}
       }
       const timer = setTimeout(() => {
-        try { ws.terminate() } catch {}
         finish(new BrowserEngineError(
           BROWSER_ERROR_CODES.CDP_TIMEOUT,
           `Timed out connecting to CDP endpoint after ${connectTimeoutMs}ms.`,
           { retryability: 'transient' },
         ))
+        try { ws.terminate() } catch {}
       }, connectTimeoutMs)
       timer.unref?.()
 
