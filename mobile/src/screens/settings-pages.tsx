@@ -555,10 +555,15 @@ export function Updates({ navigation }: any) {
   const loadDiagnostics = () => {
     void diagAction.execute(async () => {
       const gen = ++diagGenRef.current
-      const v = await call('diagnostics')
-      return { gen, v }
-    }, { dedupe: false }, ({ gen, v }) => {
-      if (gen > appliedDiagGenRef.current) {
+      try {
+        const v = await call('diagnostics')
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (gen <= appliedDiagGenRef.current) return { gen, v: undefined, stale: true }
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && gen > appliedDiagGenRef.current) {
         appliedDiagGenRef.current = gen
         setDiag(v as typeof diag)
       }
@@ -635,6 +640,7 @@ export function Updates({ navigation }: any) {
   const clearDiag = () => {
     void clearAction.once('diagnostics-clear', undefined, () => {
       appliedDiagGenRef.current = diagGenRef.current
+      diagAction.clearError()
       setLog(null)
       loadDiagnostics()
     })

@@ -2488,6 +2488,88 @@ test('Updates.clearDiag invalidates an in-flight pre-clear diagnostics fetch so 
   }
 })
 
+test('Updates.loadDiagnostics suppresses stale pre-clear rejection after clearDiag succeeds while surfacing newer failures', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let diagCalls = 0
+  let rejectGen1!: (err: unknown) => void
+  let rejectGen2!: (err: unknown) => void
+  let resolveGen3!: (value: unknown) => void
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'update-check') return { update: { current: '1.0.0', latest: '1.0.0', available: false, phase: 'idle' }, dsh: null }
+    if (name === 'diagnostics') {
+      diagCalls += 1
+      if (diagCalls === 1) return new Promise((_, reject) => { rejectGen1 = reject })
+      if (diagCalls === 2) return new Promise((_, reject) => { rejectGen2 = reject })
+      return new Promise((resolve) => { resolveGen3 = resolve })
+    }
+    if (name === 'diagnostics-clear') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(diagCalls, 1)
+
+    // User triggers Clear diagnostics while gen 1 is still in flight.
+    const clearBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Clear diagnostics'))
+    assert.ok(clearBtn)
+    await React.act(async () => {
+      clickBtn(clearBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(diagCalls, 2)
+
+    // Stale pre-clear gen 1 rejects before gen 2 settles -> must be silently suppressed (no error toast).
+    await React.act(async () => {
+      rejectGen1(new Error('Stale pre-clear diagnostics timeout'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(
+      container.querySelector('[role="alert"]'),
+      null,
+      'stale pre-clear diagnostics rejection must not surface an error toast',
+    )
+
+    // Post-clear gen 2 rejects -> must surface its error toast with Retry.
+    await React.act(async () => {
+      rejectGen2(new Error('Post-clear diagnostics unavailable'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'newer post-clear diagnostics failure must surface error toast')
+    assert.ok(alert.textContent.includes('Post-clear diagnostics unavailable'))
+
+    // Tapping Retry allocates gen 3 and recovers cleanly.
+    const retryBtn = [...alert.querySelectorAll('button')].find(b => b.textContent.includes('Retry'))
+    assert.ok(retryBtn, 'Retry button should be available on post-clear failure toast')
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(diagCalls, 3)
+
+    await React.act(async () => {
+      resolveGen3({ total: 0, entries: [] })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful retry should clear error toast')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
 test('latestOnly suppresses stale onSuccess after a newer failure or newer success', async () => {
   const feedback = createFeedbackStore()
   const ctrl = createAsyncActionController({ ownerId: 'latest-only-test', feedback })
