@@ -1518,7 +1518,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale })
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
@@ -2380,6 +2380,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
+    case 'worker_start':
+    case 'worker_batch':
+      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
