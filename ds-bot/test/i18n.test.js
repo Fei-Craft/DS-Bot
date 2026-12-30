@@ -1134,6 +1134,14 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ['水准', '水準'],
     ['批准', '批准'],
     ['上游与下游', '上游與下游'],
+    ['复杂', '複雜'],
+    ['复杂任务在后台并行执行', '複雜任務在後台並行執行'],
+    ['复合', '複合'],
+    ['复数', '複數'],
+    ['复用', '複用'],
+    ['复选框', '複選框'],
+    ['复核与复查', '複核與複查'],
+    ['批复', '批覆'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)
