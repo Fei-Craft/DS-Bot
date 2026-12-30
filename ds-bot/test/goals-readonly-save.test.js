@@ -351,7 +351,7 @@ test('real store lock loss during save({ required: true }) normalizes read-only 
     const logLenBefore = h.rt.roomOf('r1').log.length
 
     const restore = h.injectInWriteFileWindow(() => {
-      writeFileSync(join(h.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'stolen-mid-write', since: Date.now() }))
+      writeFileSync(join(h.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-mid', since: Date.now() }))
     })
 
     await assert.rejects(
