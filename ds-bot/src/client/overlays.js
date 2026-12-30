@@ -410,6 +410,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       notesUrl: releaseNotesOpen.notesUrl ?? updateNotesUrl,
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
+      connectors: roster.connectors?.connectors,
       prefs: roster.prefs ?? null,
       updateChannel,
       platform: 'plugin',
