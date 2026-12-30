@@ -112,11 +112,30 @@ const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
   return { ok: true, x: best.x, y: best.y, inViewport: best.inViewport };
 }`
 
+// Shared role-to-CSS selector and accessible-name matching helpers compiled into both
+// SnapshotEngine (`BATCH_LOCATOR_FN`) and ElementResolver (`RESOLVE_LOCATOR_EXPR`) so
+// emitted `loc=role:...` locators always match resolution 1:1 without false uniqueness.
+export const ROLE_MATCH_HELPERS_SOURCE = `
+  const roleSelectorFor = (role, escapeAttr) => (
+    role === 'button' ? 'button,[role="button"],input[type="submit"],input[type="button"]'
+    : role === 'link' ? 'a[href],[role="link"]'
+    : role === 'textbox' ? 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]),textarea,[role="textbox"]'
+    : role === 'checkbox' ? 'input[type="checkbox"],[role="checkbox"]'
+    : role === 'radio' ? 'input[type="radio"],[role="radio"]'
+    : role === 'combobox' ? 'select,[role="combobox"]'
+    : '[role="' + escapeAttr(role) + '"]'
+  );
+  const roleAccessibleName = (c) => (
+    c.getAttribute('aria-label') || c.textContent || c.getAttribute('placeholder') || ''
+  ).replace(/\\s+/g, ' ').trim();
+`
+
 const RESOLVE_LOCATOR_EXPR = (kind, value, slotKey) => `(() => {
   const kind = ${JSON.stringify(kind)};
   const value = ${JSON.stringify(value)};
   const slotKey = ${JSON.stringify(slotKey)};
   const attrEscape = (s) => String(s).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"');
+  ${ROLE_MATCH_HELPERS_SOURCE}
   let matches = [];
   try {
     if (kind === 'css') {
@@ -134,18 +153,8 @@ const RESOLVE_LOCATOR_EXPR = (kind, value, slotKey) => `(() => {
       if (!m) return { error: 'invalid', message: 'Invalid role locator syntax: ' + value };
       const role = m[1].toLowerCase();
       const wantName = m[2] !== undefined ? m[2].replace(/\\\\(['\\\\])/g, '$1') : null;
-      const selector = role === 'button' ? 'button,[role="button"],input[type="submit"],input[type="button"]'
-        : role === 'link' ? 'a[href],[role="link"]'
-        : role === 'textbox' ? 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]),textarea,[role="textbox"]'
-        : role === 'checkbox' ? 'input[type="checkbox"],[role="checkbox"]'
-        : role === 'radio' ? 'input[type="radio"],[role="radio"]'
-        : role === 'combobox' ? 'select,[role="combobox"]'
-        : '[role="' + attrEscape(role) + '"]';
-      const candidates = Array.from(document.querySelectorAll(selector));
-      matches = wantName === null ? candidates : candidates.filter(c => {
-        const label = (c.getAttribute('aria-label') || c.textContent || c.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim();
-        return label === wantName;
-      });
+      const candidates = Array.from(document.querySelectorAll(roleSelectorFor(role, attrEscape)));
+      matches = wantName === null ? candidates : candidates.filter(c => roleAccessibleName(c) === wantName);
     }
   } catch (err) {
     return { error: 'invalid', message: String(err && err.message || err) };

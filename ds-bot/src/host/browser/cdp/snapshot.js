@@ -6,6 +6,7 @@
 //    (`loc=css:...`, `loc=role:...`, `loc=href:...`), omitting `loc=` whenever uniqueness cannot be proven.
 // 4. Applies the 5 text-tree compaction rules + password/sensitive redaction + PageRefRegistry binding.
 import { BROWSER_ERROR_CODES, BrowserEngineError } from './errors.js'
+import { ROLE_MATCH_HELPERS_SOURCE } from './resolver.js'
 import { parseRefToken } from './ref-registry.js'
 
 const VIEWPORT_PADDING_PX = 48
@@ -249,19 +250,12 @@ const BATCH_LOCATOR_FN = `function(elements, roles) {
         }
       }
       if (!loc) {
-        const role = roles[i] || '';
-        const text = (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        const role = (roles[i] || '').toLowerCase();
+        ${ROLE_MATCH_HELPERS_SOURCE}
+        const text = roleAccessibleName(el);
         if (role && text && text.length <= 60) {
-          const candidates = Array.from(document.querySelectorAll(
-            role === 'button' ? 'button,[role="button"],input[type="submit"],input[type="button"]'
-            : role === 'link' ? 'a[href],[role="link"]'
-            : role === 'textbox' ? 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]),textarea,[role="textbox"]'
-            : '[role="' + attrEscape(role) + '"]'
-          ));
-          const hits = candidates.filter(c => {
-            const label = (c.getAttribute('aria-label') || c.textContent || c.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim();
-            return label === text;
-          });
+          const candidates = Array.from(document.querySelectorAll(roleSelectorFor(role, attrEscape)));
+          const hits = candidates.filter(c => roleAccessibleName(c) === text);
           if (hits.length === 1 && hits[0] === el) {
             loc = 'role:' + role + "[name='" + roleNameEscape(text) + "']";
           }

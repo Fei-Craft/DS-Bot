@@ -395,7 +395,8 @@ export class ActionDispatcher {
   async navigate(targetId, url, { timeoutMs = 30_000, waitUntil = 'domcontentloaded' } = {}) {
     const record = this.#gateway.getPageRecord(targetId) ?? await this.#gateway.attachPage(targetId)
     const targetEvent = waitUntil === 'load' ? 'Page.loadEventFired' : 'Page.domContentEventFired'
-    const deadlineMs = Math.max(500, Math.min(timeoutMs, 15_000))
+    const startedAt = Date.now()
+    const totalTimeoutMs = Math.max(500, timeoutMs)
 
     let settleResolve
     let settleReject
@@ -404,6 +405,8 @@ export class ActionDispatcher {
       settleResolve = (val) => { if (!settled) { settled = true; resolve(val) } }
       settleReject = (err) => { if (!settled) { settled = true; reject(err) } }
     })
+    // Prevent unhandledRejection if the target closes/disconnects while Page.navigate itself rejects.
+    loadedPromise.catch(() => {})
     const onLoaded = evt => {
       if (evt.targetId === targetId && evt.sessionId === record.sessionId) settleResolve('loaded')
     }
@@ -419,7 +422,8 @@ export class ActionDispatcher {
       if (evt.targetId === targetId) settleResolve('dialog')
     }
     const onDownload = evt => {
-      if (!evt.targetId || evt.targetId === targetId) settleResolve('download')
+      const dlTarget = evt?.targetId ?? this.#gateway.targetIdForFrame?.(evt?.frameId) ?? null
+      if (dlTarget === targetId) settleResolve('download')
     }
     const onResponse = evt => {
       if (evt.targetId !== targetId || evt.sessionId !== record.sessionId) return
@@ -455,7 +459,7 @@ export class ActionDispatcher {
     this.#gateway.on('disconnected', onDisconnected)
     let timer = null
     try {
-      const nav = await this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs })
+      const nav = await this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs: totalTimeoutMs })
       if (nav?.errorText) {
         const navErr = new Error(`Navigation to ${url} failed: ${nav.errorText}`)
         navErr.errorText = nav.errorText
@@ -466,14 +470,15 @@ export class ActionDispatcher {
         await this.#gateway.refreshFrameTree(targetId).catch(() => {})
         return nav
       }
+      const remainingMs = Math.max(500, totalTimeoutMs - (Date.now() - startedAt))
       await new Promise((resolve, reject) => {
         timer = setTimeout(() => {
           reject(new BrowserEngineError(
             BROWSER_ERROR_CODES.CDP_TIMEOUT,
-            `Navigation to ${url} timed out after ${deadlineMs}ms.`,
+            `Navigation to ${url} timed out after ${totalTimeoutMs}ms.`,
             { retryability: 'transient' },
           ))
-        }, deadlineMs)
+        }, remainingMs)
         timer.unref?.()
         loadedPromise.then(resolve, reject)
       })

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -367,6 +368,27 @@ test('web-fetch Tier 2B uses pure native CDP without playwright-core', async (t)
   assert.ok(fallbackRes && fallbackRes.body, 'expected fallback native CDP web-fetch result')
   assert.equal(fallbackRes.statusCode, 200)
   assert.match(fallbackRes.body.content, /Hydrated Native CDP Content/u)
+
+  // Public-host Tier 2B fetch routed through IP-pinned guardProxy (initialPrivateLiteral === false):
+  // Chromium reports the loopback proxy peer (127.0.0.1:<proxyPort>) in Network.responseReceived;
+  // nativeCdpBrowserFetch must accept it rather than falsely throwing WEB_REDIRECT_BLOCKED!
+  const localPort = Number(new URL(baseUrl).port)
+  const publicFetcher = createNativeCdpBrowserFetch({
+    ...(browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {}),
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    connectSocket: (opts) => netConnect({
+      ...opts,
+      host: opts?.host === '93.184.216.34' ? '127.0.0.1' : opts?.host,
+      family: 4,
+    }),
+  })
+  const publicRes = await publicFetcher(
+    { url: `http://public-spa.example:${localPort}/fetch-spa`, timeoutMs: 20_000, maxBodyChars: 100_000 },
+    AbortSignal.timeout(25_000),
+  )
+  assert.ok(publicRes && publicRes.body, 'public-host Tier 2B fetch under guardProxy must succeed')
+  assert.equal(publicRes.statusCode, 200)
+  assert.match(publicRes.body.content, /Hydrated Native CDP Content/u)
 })
 
 test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMDS, preserves binaryType/instanceof, and respects strict connect-src CSP + pac-only workers', async (t) => {
@@ -392,10 +414,11 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
               const savedBt = ws.binaryType;
               const onMsg = (e) => {
                 const isBuf = e.data instanceof ArrayBuffer;
+                const hasTargetSend = Boolean(e.target && typeof e.target.send === 'function');
                 const txt = isBuf ? new TextDecoder().decode(new Uint8Array(e.data)) : 'not-ab';
                 ws.removeEventListener('message', onMsg);
                 ws.close();
-                resolve([isInst, savedBt, isBuf, txt].join(':'));
+                resolve([isInst, savedBt, isBuf, hasTargetSend, txt].join(':'));
               };
               ws.addEventListener('message', onMsg);
               ws.onclose = () => resolve('closed-early');
@@ -476,9 +499,12 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
           const r4 = await probe(WebSocket, 'ws://[fe80::1]/ws');
           const r5 = await probe(WebSocket, 'http://169.254.169.254/ws');
           const r6 = await probe(WebSocket, 'http://rebind-meta.example/ws');
+          let toctouCalls = 0;
+          const toctouUrl = { toString() { return toctouCalls++ === 0 ? 'ws://rebind-meta.example/ws' : 'ws://127.0.0.1:${port}/bin'; } };
+          const r7 = await probe(WebSocket, toctouUrl);
           const frameWS = document.getElementById('blank-frame').contentWindow.WebSocket;
-          const r7 = await probe(frameWS, 'ws://external.example/ws');
-          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5, r6, r7].join('|');
+          const r8 = await probe(frameWS, 'ws://external.example/ws');
+          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5, r6, r7, r8, 'c=' + toctouCalls].join('|');
         })();
       </script>
     </body></html>`)
@@ -518,18 +544,18 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
 
   await session.open(`http://127.0.0.1:${port}/`)
   const snap = await session.snapshotText({
-    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008',
+    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|c=1',
     waitMs: 5_000,
   })
-  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008/)
+  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|c=1/)
 
-  // Strict connect-src CSP + binaryType='arraybuffer' + instanceof WebSocket + guardProxy blocking rebind-meta.
+  // Strict connect-src CSP + binaryType='arraybuffer' + instanceof WebSocket + event.target.send + guardProxy blocking rebind-meta.
   await session.open(`http://127.0.0.1:${port}/csp-binary`)
   const cspSnap = await session.snapshotText({
-    waitFor: 'true:arraybuffer:true:BIN_WS_HYDRATED|blocked',
+    waitFor: 'true:arraybuffer:true:true:BIN_WS_HYDRATED|blocked',
     waitMs: 5_000,
   })
-  assert.match(cspSnap, /true:arraybuffer:true:BIN_WS_HYDRATED\|blocked/)
+  assert.match(cspSnap, /true:arraybuffer:true:true:BIN_WS_HYDRATED\|blocked/)
 
   // pac-only mode (no guardProxy): browser-level Fetch.enable + worker pre-execution guard blocks Worker HTTP & WS SSRF.
   pacSession = await openBotBrowser({

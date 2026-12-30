@@ -169,12 +169,11 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
   return `(() => {
   const NativeWS = globalThis.WebSocket;
   if (typeof NativeWS !== 'function' || NativeWS.__dsbGuarded) return;
+  const NativeString = globalThis.String;
+  const NativeArrayIsArray = Array.isArray;
   const NativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
   const NativeURL = globalThis.URL;
-  const NativeEventTarget = globalThis.EventTarget;
   const NativeCloseEvent = globalThis.CloseEvent;
-  const NativeEvent = globalThis.Event;
-  const NativeMessageEvent = globalThis.MessageEvent;
   const NativePromiseThen = Promise.prototype.then;
   const NativePromiseResolve = Promise.resolve.bind(Promise);
   const NativeResponseText = typeof Response === 'function' ? Response.prototype.text : null;
@@ -189,6 +188,7 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
   const FunctionCall = Function.prototype.call;
   const ObjectCreate = Object.create;
   const ObjectDefineProperties = Object.defineProperties;
+  const ObjectDefineProperty = Object.defineProperty;
   const NativeAddEventListener = typeof globalThis.addEventListener === 'function' ? globalThis.addEventListener.bind(globalThis) : null;
   const NativeRemoveEventListener = typeof globalThis.removeEventListener === 'function' ? globalThis.removeEventListener.bind(globalThis) : null;
   const ALLOW_LOOPBACK = ${allowLoopbackLiteral};
@@ -279,23 +279,36 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     return s === '127.0.0.1' || s === 'localhost' || s === '::1' || s.endsWith('.localhost');
   };
   function GuardedWebSocket(url, protocols) {
+    // Coerce url and protocols strictly ONCE to prevent stateful toString() TOCTOU bypasses.
+    const rawUrl = NativeString(url);
+    let safeProtocols;
+    if (protocols !== undefined) {
+      if (NativeArrayIsArray(protocols)) {
+        safeProtocols = [];
+        for (let i = 0; i < protocols.length; i += 1) safeProtocols.push(NativeString(protocols[i]));
+      } else {
+        safeProtocols = NativeString(protocols);
+      }
+    }
     let parsed;
     try {
-      parsed = new NativeURL(String(url), globalThis.location && globalThis.location.href);
+      parsed = new NativeURL(rawUrl, globalThis.location && globalThis.location.href);
     } catch {
-      return new NativeWS(url, protocols);
+      return safeProtocols !== undefined ? new NativeWS(rawUrl, safeProtocols) : new NativeWS(rawUrl);
     }
     // WHATWG WebSocket spec upgrades http:/https: and relative URLs to ws:/wss:.
     let proto = parsed.protocol;
     if (proto === 'http:') proto = 'ws:';
     else if (proto === 'https:') proto = 'wss:';
     if (proto !== 'ws:' && proto !== 'wss:') {
-      return new NativeWS(url, protocols);
+      return safeProtocols !== undefined ? new NativeWS(rawUrl, safeProtocols) : new NativeWS(rawUrl);
     }
     const normalizedHref = proto + parsed.href.slice(parsed.protocol.length);
-    if (ALLOW_LOOPBACK && isLoopback(parsed.hostname)) return new NativeWS(url, protocols);
+    if (ALLOW_LOOPBACK && isLoopback(parsed.hostname)) {
+      return safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
+    }
 
-    const target = new NativeEventTarget();
+    const pendingListeners = [];
     let state = 0;
     let real = null;
     let closedEarly = false;
@@ -304,6 +317,8 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
     let onmessage = null;
     let onerror = null;
     let onclose = null;
+
+    const captureOf = (opts) => (typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture));
 
     const proxy = ObjectCreate(GuardedWebSocket.prototype);
     ObjectDefineProperties(proxy, {
@@ -328,43 +343,70 @@ export function createWsGuardInitScript({ allowLoopback = true, hasGuardProxy = 
       onclose: { get() { return onclose; }, set(v) { onclose = typeof v === 'function' ? v : null; }, enumerable: true },
       send: { value(d) { if (real) real.send(d); }, enumerable: true },
       close: { value(code, reason) { closedEarly = true; if (real) real.close(code, reason); else state = 3; }, enumerable: true },
-      addEventListener: { value(...a) { target.addEventListener(...a); }, enumerable: true },
-      removeEventListener: { value(...a) { target.removeEventListener(...a); }, enumerable: true },
-      dispatchEvent: { value(e) { return target.dispatchEvent(e); }, enumerable: true },
+      addEventListener: {
+        value(type, listener, options) {
+          if (real) { real.addEventListener(type, listener, options); return; }
+          if (typeof listener !== 'function' && (!listener || typeof listener.handleEvent !== 'function')) return;
+          const cap = captureOf(options);
+          for (let i = 0; i < pendingListeners.length; i += 1) {
+            const p = pendingListeners[i];
+            if (p.type === type && p.listener === listener && p.capture === cap) return;
+          }
+          pendingListeners.push({ type, listener, options, capture: cap });
+        },
+        enumerable: true,
+      },
+      removeEventListener: {
+        value(type, listener, options) {
+          if (real) { real.removeEventListener(type, listener, options); return; }
+          const cap = captureOf(options);
+          for (let i = pendingListeners.length - 1; i >= 0; i -= 1) {
+            const p = pendingListeners[i];
+            if (p.type === type && p.listener === listener && p.capture === cap) pendingListeners.splice(i, 1);
+          }
+        },
+        enumerable: true,
+      },
+      dispatchEvent: {
+        value(e) { return real ? real.dispatchEvent(e) : false; },
+        enumerable: true,
+      },
     });
 
     const openReal = () => {
       if (closedEarly) return;
-      real = protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
+      real = safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
       real.binaryType = pendingBinaryType;
-      real.onopen = e => {
-        const ev = new NativeEvent('open');
-        try { if (onopen) onopen.call(proxy, ev); } catch {}
-        target.dispatchEvent(ev);
-      };
-      real.onmessage = e => {
-        const ev = new NativeMessageEvent('message', { data: e.data, origin: e.origin, lastEventId: e.lastEventId });
-        try { if (onmessage) onmessage.call(proxy, ev); } catch {}
-        target.dispatchEvent(ev);
-      };
-      real.onerror = e => {
-        const ev = new NativeEvent('error');
-        try { if (onerror) onerror.call(proxy, ev); } catch {}
-        target.dispatchEvent(ev);
-      };
-      real.onclose = e => {
-        const ev = new NativeCloseEvent('close', { code: e.code, reason: e.reason, wasClean: e.wasClean });
-        try { if (onclose) onclose.call(proxy, ev); } catch {}
-        target.dispatchEvent(ev);
-      };
+      real.onopen = (e) => { if (onopen) onopen.call(proxy, e); };
+      real.onmessage = (e) => { if (onmessage) onmessage.call(proxy, e); };
+      real.onerror = (e) => { if (onerror) onerror.call(proxy, e); };
+      real.onclose = (e) => { if (onclose) onclose.call(proxy, e); };
+      for (let i = 0; i < pendingListeners.length; i += 1) {
+        const p = pendingListeners[i];
+        real.addEventListener(p.type, p.listener, p.options);
+      }
+      pendingListeners.length = 0;
     };
 
     const block = () => {
       state = 3;
       nativeSetTimeout(() => {
         const ev = new NativeCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
+        try {
+          ObjectDefineProperty(ev, 'target', { value: proxy, configurable: true });
+          ObjectDefineProperty(ev, 'currentTarget', { value: proxy, configurable: true });
+        } catch {}
         try { if (onclose) onclose.call(proxy, ev); } catch {}
-        target.dispatchEvent(ev);
+        const listenersCopy = pendingListeners.slice();
+        pendingListeners.length = 0;
+        for (let i = 0; i < listenersCopy.length; i += 1) {
+          const p = listenersCopy[i];
+          if (p.type !== 'close') continue;
+          try {
+            if (typeof p.listener === 'function') p.listener.call(proxy, ev);
+            else if (p.listener && typeof p.listener.handleEvent === 'function') p.listener.handleEvent(ev);
+          } catch {}
+        }
       }, 0);
     };
 

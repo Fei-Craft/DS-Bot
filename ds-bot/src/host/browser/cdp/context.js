@@ -14,6 +14,17 @@ import { ElementResolver } from './resolver.js'
 import { ActionDispatcher } from './actions.js'
 import { PageLedgerStore } from './ledger.js'
 
+function isManualNewTabUrl(rawUrl) {
+  const s = String(rawUrl ?? '').trim().toLowerCase()
+  return s === ''
+    || s === 'about:blank'
+    || s === 'about:newtab'
+    || s.startsWith('chrome://newtab')
+    || s.startsWith('edge://newtab')
+    || s.startsWith('brave://newtab')
+    || s.startsWith('chrome-search://local-ntp')
+}
+
 function buildCdpRequestObject(entry, { frameFor }) {
   const reqObj = {
     requestId: entry.requestId,
@@ -263,7 +274,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async clickTarget(resolved) {
-    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.click(this.#targetId, resolved))
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.click(this.#targetId, resolved), { popupTrigger: true })
   }
 
   async hoverTarget(resolved) {
@@ -287,11 +298,11 @@ export class CdpPage extends EventEmitter {
   }
 
   async pressKey(keyName, opts) {
-    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKey(this.#targetId, keyName, opts))
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKey(this.#targetId, keyName, opts), { popupTrigger: true })
   }
 
   async pressKeyOnNode(resolved, keyName) {
-    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName))
+    return this.#context._withAgentAction(this.#targetId, () => this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName), { popupTrigger: true })
   }
 
   async scroll(direction) {
@@ -491,8 +502,8 @@ export class CdpContext extends EventEmitter {
   #pendingPopups = new Map() // targetId -> { page, openerId, info, commitPromise, resolveCommit }
   #agentCreatedTargets = new Set() // targetIds explicitly created by newPage()
   #agentDrivingTargets = new Map() // targetId -> expiresAt timestamp (ms)
-  #inFlightAgentActions = 0
-  #lastAgentActionEndedAt = 0
+  #inFlightPopupTriggers = 0
+  #lastPopupTriggerEndedAt = 0
   #downloads = new Map() // guid -> { guid, url, suggestedFilename, savePath, donePromise, resolveDone, rejectDone, state, targetId }
   #closed = false
   #closingPromise = null
@@ -564,14 +575,16 @@ export class CdpContext extends EventEmitter {
     if (targetId) this.#agentDrivingTargets.set(targetId, Date.now() + windowMs)
   }
 
-  async _withAgentAction(targetId, fn) {
+  async _withAgentAction(targetId, fn, { popupTrigger = false } = {}) {
     this._markAgentAction(targetId)
-    this.#inFlightAgentActions += 1
+    if (popupTrigger) this.#inFlightPopupTriggers += 1
     try {
       return await fn()
     } finally {
-      this.#inFlightAgentActions = Math.max(0, this.#inFlightAgentActions - 1)
-      this.#lastAgentActionEndedAt = Date.now()
+      if (popupTrigger) {
+        this.#inFlightPopupTriggers = Math.max(0, this.#inFlightPopupTriggers - 1)
+        this.#lastPopupTriggerEndedAt = Date.now()
+      }
     }
   }
 
@@ -581,8 +594,9 @@ export class CdpContext extends EventEmitter {
     return typeof until === 'number' && Date.now() <= until
   }
 
-  #isAgentActionRecentlyActive(graceMs = 350) {
-    return this.#inFlightAgentActions > 0 || (this.#lastAgentActionEndedAt > 0 && (Date.now() - this.#lastAgentActionEndedAt) <= graceMs)
+  #isPopupTriggerRecentlyActive(graceMs = 350) {
+    return this.#inFlightPopupTriggers > 0
+      || (this.#lastPopupTriggerEndedAt > 0 && (Date.now() - this.#lastPopupTriggerEndedAt) <= graceMs)
   }
 
   async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
@@ -621,17 +635,28 @@ export class CdpContext extends EventEmitter {
     return this.#gateway.exportCookiesForPersistenceInternal()
   }
 
+  #teardownOpenState(reason) {
+    for (const page of Array.from(this.#pages.values())) page._markClosed()
+    for (const entry of Array.from(this.#pendingPopups.values())) {
+      entry.page._markClosed()
+      entry.resolveCommit(null)
+    }
+    for (const state of Array.from(this.#downloads.values())) {
+      if (state.state === 'inProgress') {
+        state.state = 'canceled'
+        state.rejectDone(new Error(reason))
+      }
+    }
+    this.#pages.clear()
+    this.#pendingPopups.clear()
+    this.#downloads.clear()
+  }
+
   async close() {
     if (this.#closingPromise) return this.#closingPromise
     this.#closingPromise = (async () => {
       this.#closed = true
-      for (const page of Array.from(this.#pages.values())) page._markClosed()
-      for (const entry of Array.from(this.#pendingPopups.values())) {
-        entry.page._markClosed()
-        entry.resolveCommit(null)
-      }
-      this.#pages.clear()
-      this.#pendingPopups.clear()
+      this.#teardownOpenState('Browser closed during download.')
       await this.#closeBackend?.().catch(() => {})
       this.emit('close')
     })()
@@ -694,9 +719,12 @@ export class CdpContext extends EventEmitter {
       const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
       this.#pages.set(info.targetId, page)
       const openerId = info.openerId ?? pending?.openerId ?? null
+      const explicitBotPopup = info.dsbCreatedByBot === true
+      const explicitUserTab = info.dsbCreatedByBot === false
       const attributedToAgent = this.#agentCreatedTargets.has(info.targetId)
         || (Boolean(openerId) && this.#isAgentDriving(openerId))
-        || (!openerId && this.#isAgentActionRecentlyActive())
+        || (explicitBotPopup && this.#isPopupTriggerRecentlyActive())
+        || (!openerId && !explicitUserTab && !isManualNewTabUrl(info.url || page.url()) && this.#isPopupTriggerRecentlyActive())
       void this.#syncLedgerSingle(info.targetId, {
         url: info.url || page.url(),
         openedBy: attributedToAgent ? 'agent' : 'unknown',
@@ -938,8 +966,7 @@ export class CdpContext extends EventEmitter {
     gw.on('disconnected', () => {
       if (!this.#closed) {
         this.#closed = true
-        for (const page of Array.from(this.#pages.values())) page._markClosed()
-        this.#pages.clear()
+        this.#teardownOpenState('Browser disconnected during download.')
         this.emit('close')
       }
     })

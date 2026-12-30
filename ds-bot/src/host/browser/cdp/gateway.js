@@ -108,6 +108,19 @@ export class CdpGateway extends EventEmitter {
     return this.#sessionToTarget.get(sessionId) ?? null
   }
 
+  targetIdForFrame(frameId) {
+    if (!frameId) return null
+    for (const record of this.#pageSessions.values()) {
+      if (record.targetId === frameId || record.mainFrameId === frameId || record.frames.has(frameId)) {
+        return record.targetId
+      }
+      for (const child of record.childSessions.values()) {
+        if (child.frameId === frameId || child.targetId === frameId) return record.targetId
+      }
+    }
+    return null
+  }
+
   assertAgentControl({ allowWhenIdle = true } = {}) {
     const owner = this.#getOwnership?.() ?? 'agent'
     if (owner === 'user' || owner === 'agentDelegatedToUser') {
@@ -523,7 +536,9 @@ export class CdpGateway extends EventEmitter {
       accept: Boolean(accept),
       ...(promptText !== undefined ? { promptText: String(promptText) } : {}),
     }, { targetId, sessionId: dlg.sessionId })
-    this.#openDialogs.delete(targetId)
+    // Only clear #openDialogs if the same dialog is still recorded (a chained alert/confirm
+    // opened synchronously by Chromium before this await resumed must NOT be erased).
+    if (this.#openDialogs.get(targetId) === dlg) this.#openDialogs.delete(targetId)
     return dlg
   }
 
@@ -723,6 +738,7 @@ export class CdpGateway extends EventEmitter {
           record.isErrorPage = params.url.startsWith('chrome-error://')
         }
       }
+      this.emit(method, { ...params, targetId, sessionId })
       return
     }
     if (method === 'DOM.documentUpdated') {
@@ -759,7 +775,10 @@ export class CdpGateway extends EventEmitter {
       return
     }
     if (method === 'Browser.downloadWillBegin' || method === 'Browser.downloadProgress') {
-      this.emit(method, params, sessionId)
+      const targetId = method === 'Browser.downloadWillBegin'
+        ? (this.targetIdForFrame(params?.frameId) ?? (sessionId ? this.#sessionToTarget.get(sessionId) : null))
+        : (sessionId ? this.#sessionToTarget.get(sessionId) : null)
+      this.emit(method, targetId ? { ...params, targetId } : params, sessionId)
       return
     }
     if (method === 'Network.requestWillBeSent'
@@ -769,8 +788,7 @@ export class CdpGateway extends EventEmitter {
       || method === 'Network.webSocketCreated'
       || method === 'Fetch.requestPaused'
       || method === 'Page.loadEventFired'
-      || method === 'Page.domContentEventFired'
-      || method === 'Page.navigatedWithinDocument') {
+      || method === 'Page.domContentEventFired') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
       this.emit(method, { ...params, targetId, sessionId })
     }

@@ -589,11 +589,20 @@ test('CdpContext attributes noopener popup during active agent action to task cl
   const ctx = createCdpContext({ gateway: gw, botId: 'np-bot', ledgerDir: dir, downloadDir: null })
   await ctx.initializeLedger()
 
-  // Simulate Bot clicking a target=_blank rel=noopener link (no openerId, during _withAgentAction).
+  // Simulate Bot clicking a target=_blank rel=noopener link (no openerId, during popupTrigger action).
   await ctx._withAgentAction('t-main', async () => {
     await gw.attachPage('t-noopener', { url: 'https://docs.test/', openerId: null })
     gw.emit('pageAttached', { info: { targetId: 't-noopener', url: 'https://docs.test/', openerId: null }, record: gw.getPageRecord('t-noopener') })
-  })
+    // User hitting Cmd+T (chrome://newtab/) even DURING an active Bot click must NOT be claimed by finishTask.
+    await gw.attachPage('t-ntp', { url: 'chrome://newtab/', openerId: null })
+    gw.emit('pageAttached', { info: { targetId: 't-ntp', url: 'chrome://newtab/', openerId: null }, record: gw.getPageRecord('t-ntp') })
+  }, { popupTrigger: true })
+
+  // User opening an explicit non-bot Electron sidebar tab (`dsbCreatedByBot: false`) during active click survives too.
+  await ctx._withAgentAction('t-main', async () => {
+    await gw.attachPage('t-user-plus', { url: 'https://user-clicked-plus.test/', openerId: null })
+    gw.emit('pageAttached', { info: { targetId: 't-user-plus', url: 'https://user-clicked-plus.test/', openerId: null, dsbCreatedByBot: false }, record: gw.getPageRecord('t-user-plus') })
+  }, { popupTrigger: true })
 
   // Wait past the 350ms active-action grace window, then simulate user opening a tab manually.
   await new Promise(r => setTimeout(r, 400))
@@ -604,7 +613,89 @@ test('CdpContext attributes noopener popup during active agent action to task cl
   const res = await ctx.finishTask({ keep: false })
   assert.equal(res.closedLabels.length, 1, 'only the noopener popup opened during Bot action should be closed')
   assert.equal(ctx.pageByTargetId('t-noopener'), undefined, 'Bot-clicked noopener tab must be cleaned up on finishTask')
+  assert.ok(ctx.pageByTargetId('t-ntp'), 'manual chrome://newtab/ opened mid-action must survive finishTask')
+  assert.ok(ctx.pageByTargetId('t-user-plus'), 'explicit user-created sidebar tab must survive finishTask')
   assert.ok(ctx.pageByTargetId('t-manual'), 'manually opened idle tab must survive finishTask')
+})
+
+test('CdpGateway preserves chained JS dialogs, re-emits Page.navigatedWithinDocument, and scopes Browser.downloadWillBegin by targetId', async () => {
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `f-${params.targetId ?? 't1'}`, loaderId: 'l1', url: 'https://a.test/' } } }
+    if (method === 'Page.handleJavaScriptDialog') {
+      // Simulate Chromium synchronously closing dialog 1 and opening chained dialog 2 before send() resolves.
+      fakeTransport.emit('event', { method: 'Page.javascriptDialogClosed', sessionId: 's-t1', params: { result: true } })
+      fakeTransport.emit('event', { method: 'Page.javascriptDialogOpening', sessionId: 's-t1', params: { type: 'confirm', message: 'Dialog 2', url: 'https://a.test/' } })
+      return {}
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t1', { url: 'https://a.test/' })
+  gw.getPageRecord('t1').mainFrameId = 'f-t1'
+  await gw.attachPage('t2', { url: 'https://b.test/' })
+  gw.getPageRecord('t2').mainFrameId = 'f-t2'
+
+  // Chained JS dialog: handling dialog 1 must NOT delete dialog 2 from #openDialogs.
+  fakeTransport.emit('event', { method: 'Page.javascriptDialogOpening', sessionId: 's-t1', params: { type: 'alert', message: 'Dialog 1', url: 'https://a.test/' } })
+  assert.equal(gw.getOpenDialog('t1')?.message, 'Dialog 1')
+  await gw.handleDialog('t1', { accept: true })
+  assert.equal(gw.getOpenDialog('t1')?.message, 'Dialog 2', 'chained dialog 2 must remain tracked after handling dialog 1')
+
+  // Page.navigatedWithinDocument must be re-emitted (not swallowed by early return).
+  let withinEvt = null
+  gw.on('Page.navigatedWithinDocument', evt => { withinEvt = evt })
+  fakeTransport.emit('event', { method: 'Page.navigatedWithinDocument', sessionId: 's-t1', params: { frameId: 'f-t1', url: 'https://a.test/#sec' } })
+  assert.equal(withinEvt?.targetId, 't1')
+  assert.equal(withinEvt?.url, 'https://a.test/#sec')
+
+  // Browser.downloadWillBegin attaches resolved targetId from frameId.
+  let dlEvt = null
+  gw.on('Browser.downloadWillBegin', evt => { dlEvt = evt })
+  fakeTransport.emit('event', { method: 'Browser.downloadWillBegin', params: { guid: 'g1', frameId: 'f-t2', url: 'https://b.test/f.pdf', suggestedFilename: 'f.pdf' } })
+  assert.equal(dlEvt?.targetId, 't2')
+})
+
+test('CdpContext settles pendingPopups and rejects in-flight download.saveAs() on CDP disconnected', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-disc-dl-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'l1', url: 'https://a.test/' } } }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t1', { url: 'https://a.test/' })
+  const ctx = createCdpContext({ gateway: gw, botId: 'disc-bot', ledgerDir: dir, downloadDir: dir })
+  const page = ctx.pageByTargetId('t1')
+
+  let dlObj = null
+  page.on('download', d => { dlObj = d })
+  gw.emit('Browser.downloadWillBegin', { guid: 'dl-1', frameId: 'f-main', targetId: 't1', url: 'https://a.test/big.bin', suggestedFilename: 'big.bin' })
+  assert.ok(dlObj)
+  const savePromise = dlObj.saveAs(join(dir, 'out.bin'))
+
+  fakeTransport.emit('disconnected', new Error('browser crashed'))
+  await assert.rejects(
+    () => Promise.race([
+      savePromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('saveAs hung after disconnect')), 500)),
+    ]),
+    /disconnected/i,
+  )
 })
 
 test('createBrowserGuardProxy with bypassLoopback: false and isHostAllowed blocks loopback CONNECT tunnels with 403', async (t) => {

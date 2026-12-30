@@ -2258,6 +2258,7 @@ export class BotViews {
     return {
       targetId: entry.tabId, type: 'page', title: contents?.getTitle() ?? entry.fallbackTitle ?? '',
       url: contents?.getURL() ?? entry.fallbackUrl ?? 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
+      dsbCreatedByBot: Boolean(entry.createdByBot),
       browserContextId: `bot:${entry.botId}`, ...(entry.cdpOpenerId ? { openerId: entry.cdpOpenerId } : {}),
     }
   }

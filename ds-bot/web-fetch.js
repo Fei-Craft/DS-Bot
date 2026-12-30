@@ -1102,6 +1102,7 @@ export function createNativeCdpBrowserFetch({
   lookup = dnsLookup,
   maxConcurrent = DEFAULT_PLAYWRIGHT_MAX_CONCURRENT,
   findExecutable,
+  connectSocket,
 } = {}) {
   const semaphore = createSemaphore(maxConcurrent)
 
@@ -1239,6 +1240,7 @@ export function createNativeCdpBrowserFetch({
         guardProxy = await createBrowserGuardProxy({
           dnsLookup: lookup,
           bypassLoopback: Boolean(policy.initialPrivateLiteral),
+          ...(typeof connectSocket === 'function' ? { connectSocket } : {}),
           ...(!policy.initialPrivateLiteral
             ? {
                 isHostAllowed: (host) => policy.isTargetHostAllowed(host),
@@ -1247,6 +1249,7 @@ export function createNativeCdpBrowserFetch({
             : {}),
         })
       }
+      const guardProxyPort = guardProxy ? Number(new URL(guardProxy.proxy.server).port) : 0
 
       profileDir = await mkdtemp(join(tmpdir(), 'dsb-webfetch-'))
       let spawned = null
@@ -1347,6 +1350,23 @@ export function createNativeCdpBrowserFetch({
       })
 
       if (pacOnly && wsGuardScript) {
+        gateway.on('Network.webSocketCreated', async (evt) => {
+          const wsUrl = evt?.url ?? ''
+          if (!wsUrl) return
+          const ok = await validateRequestUrl(wsUrl, false, { allowWebSocket: true }).catch(() => false)
+          if (ok) return
+          const worker = evt.sessionId ? gateway.getWorkerSession(evt.sessionId) : null
+          if (worker) {
+            await Promise.all([
+              transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {}),
+              transport.send('Target.closeTarget', { targetId: worker.targetId }).catch(() => {}),
+            ])
+            return
+          }
+          if (evt.sessionId) {
+            await transport.send('Page.navigate', { url: 'about:blank' }, { sessionId: evt.sessionId }).catch(() => {})
+          }
+        })
         gateway.setWorkerGuard(async (_info, workerSessionId) => {
           const cmds = [
             transport.send('Network.enable', {}, { sessionId: workerSessionId }).catch(() => {}),
@@ -1407,7 +1427,14 @@ export function createNativeCdpBrowserFetch({
         const currentMainFrameId = gateway.getPageRecord(targetId)?.mainFrameId || mainFrameId
         if (currentMainFrameId && evt.frameId && evt.frameId !== currentMainFrameId) return
         const res = evt.response ?? {}
-        if (!policy.initialPrivateLiteral && res.remoteIPAddress) {
+        // When traffic is routed through our loopback IP-pinned guardProxy, Chromium reports
+        // the proxy's own 127.0.0.1:<guardProxyPort> peer in remoteIPAddress; guardProxy has
+        // already verified policy.isTargetHostAllowed + policy.areResolvedRecordsAllowed on
+        // the real destination IP. Keep remoteIPAddress enforcement for unproxied/pacOnly paths.
+        const isGuardProxyPeer = Boolean(guardProxy)
+          && (res.remoteIPAddress === '127.0.0.1' || res.remoteIPAddress === '::1' || res.remoteIPAddress === '::ffff:127.0.0.1')
+          && (!res.remotePort || res.remotePort === guardProxyPort)
+        if (!policy.initialPrivateLiteral && res.remoteIPAddress && !isGuardProxyPeer) {
           let reqHost = ''
           try { reqHost = new URL(res.url || '').hostname } catch {}
           if (!policy.isConnectedIpAllowed(reqHost, res.remoteIPAddress)) {
