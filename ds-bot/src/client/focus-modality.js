@@ -30,6 +30,11 @@ const COMBOBOX_NAV_KEYS = new Set([
 // editable field should not trigger keyboard focus rings after a mouse click.
 const EDIT_SHORTCUT_KEYS = new Set(['a', 'c', 'v', 'x', 'z', 'y', 'enter'])
 
+// macOS Cocoa/Emacs text-editing Ctrl shortcuts inside an editable field (e.g.
+// Ctrl+K kill-to-EOL, Ctrl+E/A line end/start, Ctrl+U/W kill line/word) must not
+// flash keyboard focus rings; Cmd (metaKey) remains the macOS command modifier.
+const MAC_CTRL_EDIT_KEYS = new Set(['a', 'b', 'd', 'e', 'f', 'h', 'k', 'n', 'o', 'p', 't', 'u', 'v', 'w', 'y'])
+
 // Word/line cursor movement and deletion keys remain text editing when combined
 // with Option/Ctrl/Cmd inside a mouse-clicked editable field.
 const EDIT_INLINE_KEYS = new Set([
@@ -56,6 +61,12 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'reset',
   'submit',
 ])
+
+function isMac(doc) {
+  const nav = doc?.defaultView?.navigator ?? (typeof navigator === 'undefined' ? null : navigator)
+  const platform = nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
 
 function isEditable(el) {
   if (!el || typeof el !== 'object') return false
@@ -85,6 +96,7 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
   if (!doc || !root) return () => {}
   let state = activeByDoc.get(doc)
   if (!state) {
+    const mac = isMac(doc)
     const onKeyDown = (event) => {
       if (!event) return
       const key = event.key
@@ -92,11 +104,14 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
       const editable = isEditable(event.target)
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
+          const lowerKey = key.toLowerCase()
           // Allow macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable
           // character input without activating keyboard focus rings during mouse-clicked typing.
           if (event.altKey && !event.metaKey && isPrintableKey(key)) return
+          // macOS Cocoa/Emacs Ctrl text-editing bindings inside editable fields.
+          if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return
           // Standard text-editing shortcuts inside an already-focused editable field.
-          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(lowerKey)) return
           // Standard word/line deletion and horizontal cursor movement inside any editable field.
           if (EDIT_INLINE_KEYS.has(key)) return
           // Vertical cursor/line-boundary movement inside non-combobox editable fields.

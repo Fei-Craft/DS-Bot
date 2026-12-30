@@ -220,4 +220,45 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     findUnreplacedFocusOutlines('.bt-foo input{outline:none}:where(html[data-bt-kbd]) .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}', { allowModality: false }),
     ['.bt-foo input'],
   )
+  // JSX closing tags (</tag>) must not trigger false regex literals in the fallback scanner,
+  // while arrow functions returning regex literals still skip quotes cleanly.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const El = () => <span>hi</span>; const CSS = `.bt-foo-input{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const fn = () => /"/g; const El = () => <span>ok</span>; const CSS = `.bt-foo-input{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // Escaped newlines in template literals use cooked values so adjacent selectors are preserved.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const CSS = `.bt-foo-\\\ninput{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // border: 0 sets both border-width: 0 and border-style: none; setting only one on focus stays invisible.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{border:0;outline:none}.bt-foo-input:focus-visible{border-width:2px;border-color:var(--bt-accent)}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{border:0;outline:none}.bt-foo-input:focus-visible{border-style:solid;border-color:var(--bt-accent)}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{border:0;outline:none}.bt-foo-input:focus-visible{border-width:2px;border-style:solid;border-color:var(--bt-accent)}'),
+    [],
+  )
+  // Base outline: 0 leaves outline-width: 0, so outline-style: solid alone on focus is still invisible.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:0}.bt-foo-input:focus-visible{outline-style:solid}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:0}.bt-foo-input:focus-visible{outline-style:solid;outline-width:2px}'),
+    [],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-style:solid}'),
+    [],
+  )
 })

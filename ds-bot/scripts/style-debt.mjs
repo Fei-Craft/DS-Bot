@@ -227,6 +227,16 @@ function extractCssFromJsFallback(source) {
   while (i < source.length) {
     const ch = source[i]
     if (/\s/.test(ch)) { i += 1; continue }
+    if (ch === '<' && source[i + 1] === '/') {
+      i += 2
+      canStartRegex = false
+      continue
+    }
+    if (ch === '=' && source[i + 1] === '>') {
+      i += 2
+      canStartRegex = true
+      continue
+    }
     if (ch === '/' && source[i + 1] === '/') {
       while (i < source.length && source[i] !== '\n') i += 1
       continue
@@ -303,7 +313,7 @@ function extractCssFromJsFallback(source) {
       canStartRegex = false
       continue
     }
-    canStartRegex = '([{,;: =!&|?~+-*%^<>'.includes(ch)
+    canStartRegex = '([{,;:=!&|?~+-*%^'.includes(ch)
     i += 1
   }
   return chunks
@@ -323,7 +333,7 @@ function extractCssFromJs(source) {
         if (decl.init.type === 'Literal' && typeof decl.init.value === 'string') {
           val = decl.init.value
         } else if (decl.init.type === 'TemplateLiteral' && decl.init.expressions.length === 0) {
-          val = decl.init.quasis[0]?.value.raw ?? ''
+          val = decl.init.quasis[0]?.value.cooked ?? decl.init.quasis[0]?.value.raw ?? ''
         }
         if (val !== null) {
           constStrings.set(decl.id.name, constStrings.has(decl.id.name) ? null : val)
@@ -335,7 +345,7 @@ function extractCssFromJs(source) {
       if (node.type !== 'TemplateLiteral') return
       let buf = ''
       for (let i = 0; i < node.quasis.length; i += 1) {
-        buf += node.quasis[i].value.raw
+        buf += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
         if (i < node.expressions.length) {
           const expr = node.expressions[i]
           if (expr.type === 'Identifier' && typeof constStrings.get(expr.name) === 'string') {
@@ -558,44 +568,56 @@ function isVisibleBoxShadow(raw) {
   return false
 }
 
-function ruleHasZeroBorder(decls) {
-  let zero = false
-  for (const { prop, val } of decls) {
-    const v = val.toLowerCase()
-    if (prop === 'border') {
-      const toks = topLevelTokens(v)
-      zero = toks.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t))
-    } else if (prop === 'border-width') {
-      const toks = topLevelTokens(v)
-      zero = toks.length > 0 && toks.every(t => ZERO_LENGTH_RE.test(t))
-    } else if (prop === 'border-style') {
-      const toks = topLevelTokens(v)
-      zero = toks.length > 0 && toks.every(t => t === 'none' || t === 'hidden')
-    }
-  }
-  return zero
-}
-
-function ruleSetsVisibleBorderWidth(decls) {
-  for (const { prop, val } of decls) {
-    const v = val.toLowerCase()
-    if (prop === 'border-width') {
-      const toks = topLevelTokens(v)
-      if (toks.some(t => !ZERO_LENGTH_RE.test(t) && !INVISIBLE_KEYWORDS.has(t))) return true
-    } else if (prop === 'border') {
-      const toks = topLevelTokens(v)
-      if (!toks.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
-    }
-  }
-  return false
-}
-
+const BORDER_STYLE_VISIBLE_RE = /^(?:solid|dashed|dotted|double|groove|ridge|inset|outset|var\(.+\))$/
 const OUTLINE_STYLE_VISIBLE_RE = /^(?:auto|solid|dashed|dotted|double|groove|ridge|inset|outset|var\(.+\))$/
 
-function analyzeOutline(decls) {
-  let style = 'unset'
-  let width = 'unset'
-  let color = 'unset'
+function applyBorderDecls(decls, initial = null) {
+  let zeroWidth = initial?.zeroWidth ?? false
+  let noneStyle = initial?.noneStyle ?? false
+  let shorthandVisible = false
+  let colorVisible = false
+  let colorInvisible = false
+  for (const { prop, val } of decls) {
+    const cleanVal = val.trim().toLowerCase()
+    if (!cleanVal) continue
+    const tokens = topLevelTokens(cleanVal)
+    if (prop === 'border') {
+      const hasNoneStyle = tokens.some(t => t === 'none' || t === 'hidden')
+        || !tokens.some(t => BORDER_STYLE_VISIBLE_RE.test(t))
+      const hasZeroWidth = tokens.some(t => ZERO_LENGTH_RE.test(t))
+      zeroWidth = hasZeroWidth
+      noneStyle = hasNoneStyle
+      colorVisible = false
+      colorInvisible = INVISIBLE_KEYWORDS.has(cleanVal) || tokens.some(t => isInvisibleColor(t))
+      shorthandVisible = !zeroWidth && !noneStyle && !colorInvisible
+    } else if (prop === 'border-width') {
+      if (tokens.length > 0 && tokens.every(t => ZERO_LENGTH_RE.test(t))) {
+        zeroWidth = true
+        shorthandVisible = false
+      } else if (tokens.some(t => !ZERO_LENGTH_RE.test(t) && !INVISIBLE_KEYWORDS.has(t))) {
+        zeroWidth = false
+      }
+    } else if (prop === 'border-style') {
+      if (tokens.length > 0 && tokens.every(t => t === 'none' || t === 'hidden')) {
+        noneStyle = true
+        shorthandVisible = false
+      } else if (tokens.some(t => BORDER_STYLE_VISIBLE_RE.test(t))) {
+        noneStyle = false
+      }
+    } else if (prop === 'border-color') {
+      const invisible = INVISIBLE_KEYWORDS.has(cleanVal) || tokens.every(t => isInvisibleColor(t))
+      colorVisible = !invisible
+      colorInvisible = invisible
+      if (invisible) shorthandVisible = false
+    }
+  }
+  return { zeroWidth, noneStyle, shorthandVisible, colorVisible, colorInvisible }
+}
+
+function analyzeOutline(decls, base = null) {
+  let style = base?.style ?? 'unset'
+  let width = base?.width ?? 'unset'
+  let color = base?.color ?? 'unset'
   for (const { prop, val } of decls) {
     const cleanVal = val.trim().toLowerCase()
     if (!cleanVal) continue
@@ -603,7 +625,7 @@ function analyzeOutline(decls) {
       const toks = topLevelTokens(cleanVal)
       if (toks.length === 0 || toks.every(t => OUTLINE_RESET_VAL_RE.test(t))) {
         style = 'none'
-        width = 'zero'
+        width = toks.some(t => ZERO_LENGTH_RE.test(t)) ? 'zero' : 'unset'
         color = 'unset'
       } else if (INVISIBLE_KEYWORDS.has(cleanVal)) {
         style = cleanVal === 'hidden' ? 'none' : 'unset'
@@ -629,17 +651,18 @@ function analyzeOutline(decls) {
     }
   }
   return {
+    style,
+    width,
+    color,
     reset: style === 'none' || width === 'zero',
     visible: style === 'visible' && width !== 'zero' && color !== 'invisible',
   }
 }
 
-function hasVisibleFocusStyle(decls, baseZeroBorder = false) {
-  const outline = analyzeOutline(decls)
+function hasVisibleFocusStyle(decls, baseBorder = null, baseOutline = null) {
+  const outline = analyzeOutline(decls, baseOutline)
+  const border = applyBorderDecls(decls, baseBorder)
   let boxShadowVisible = false
-  let borderZero = baseZeroBorder
-  let borderShorthandVisible = false
-  let borderColorVisible = false
   let bgVisible = false
   for (const { prop, val } of decls) {
     const cleanVal = val.trim().toLowerCase()
@@ -647,42 +670,16 @@ function hasVisibleFocusStyle(decls, baseZeroBorder = false) {
     const tokens = topLevelTokens(cleanVal)
     if (prop === 'box-shadow') {
       boxShadowVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && isVisibleBoxShadow(cleanVal)
-    } else if (prop === 'border') {
-      if (tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t))) {
-        borderZero = true
-        borderShorthandVisible = false
-        borderColorVisible = false
-      } else if (INVISIBLE_KEYWORDS.has(cleanVal) || tokens.some(t => isInvisibleColor(t))) {
-        borderZero = false
-        borderShorthandVisible = false
-        borderColorVisible = false
-      } else {
-        borderZero = false
-        borderShorthandVisible = true
-      }
-    } else if (prop === 'border-width') {
-      if (tokens.length > 0 && tokens.every(t => ZERO_LENGTH_RE.test(t))) {
-        borderZero = true
-        borderShorthandVisible = false
-      } else if (tokens.some(t => !ZERO_LENGTH_RE.test(t) && !INVISIBLE_KEYWORDS.has(t))) {
-        borderZero = false
-      }
-    } else if (prop === 'border-style') {
-      if (tokens.length > 0 && tokens.every(t => t === 'none' || t === 'hidden')) {
-        borderZero = true
-        borderShorthandVisible = false
-      } else if (tokens.some(t => !INVISIBLE_KEYWORDS.has(t))) {
-        borderZero = false
-      }
-    } else if (prop === 'border-color') {
-      borderColorVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && !tokens.every(t => isInvisibleColor(t))
     } else if (prop === 'background-color') {
       bgVisible = !isInvisibleColor(cleanVal)
     } else if (prop === 'background') {
       bgVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && tokens.some(t => !isInvisibleColor(t))
     }
   }
-  const borderVisible = borderShorthandVisible || (!borderZero && borderColorVisible)
+  const baseBorderHidden = Boolean(baseBorder?.zeroWidth || baseBorder?.noneStyle)
+  const borderRestored = baseBorderHidden && !border.zeroWidth && !border.noneStyle && !border.colorInvisible
+  const borderVisible = (!border.zeroWidth && !border.noneStyle)
+    && (border.shorthandVisible || border.colorVisible || borderRestored)
   return outline.visible || boxShadowVisible || borderVisible || bgVisible
 }
 
@@ -933,26 +930,29 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
   const focusRules = rules.filter(r => r.selectors.some(sel => FOCUS_PSEUDO_RE.test(sel)))
   const out = []
 
-  const baseHasZeroBorder = (baseSel) => {
-    let zero = false
+  const baseStateFor = (baseSel) => {
+    let border = { zeroWidth: false, noneStyle: false }
+    let outline = { style: 'unset', width: 'unset', color: 'unset' }
     for (const r of rules) {
       if (r.atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s))) continue
       for (const s of r.selectors) {
         const clean = stripModalityPrefix(unwrapPseudo(s), allowModality)
         if (FOCUS_PSEUDO_RE.test(clean) || THEME_SCOPE_SELECTOR_RE.test(clean)) continue
         if (!selectorCovers(clean, baseSel)) continue
-        if (ruleHasZeroBorder(r.decls)) zero = true
-        else if (ruleSetsVisibleBorderWidth(r.decls)) zero = false
+        const nextBorder = applyBorderDecls(r.decls, border)
+        border = { zeroWidth: nextBorder.zeroWidth, noneStyle: nextBorder.noneStyle }
+        const nextOutline = analyzeOutline(r.decls, outline)
+        outline = { style: nextOutline.style, width: nextOutline.width, color: nextOutline.color }
       }
     }
-    return zero
+    return { border, outline }
   }
 
   const hasReplacementFor = (rule, sel) => {
     const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
     const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
-    const zeroBorder = baseHasZeroBorder(base)
+    const baseState = baseStateFor(base)
     const segments = splitCombinators(base)
     const subject = segments.at(-1)?.compound ?? ''
     const subjectClasses = compoundClasses(subject)
@@ -980,7 +980,7 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
         const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
         const directMatch = selectorCovers(fBase, base)
-        if (directMatch && hasVisibleFocusStyle(fr.decls, zeroBorder)) return true
+        if (directMatch && hasVisibleFocusStyle(fr.decls, baseState.border, baseState.outline)) return true
         const fSubject = subjectCompound(fClean)
         const isFocusWithin = /:focus-within\b/.test(fSubject)
         const hasFocusInners = isFocusWithin ? [] : extractHasFocusInnerSelectors(fSubject)
@@ -989,8 +989,8 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
           const fAncSubjectClasses = compoundClasses(fSubject)
           for (const anc of ancestors) {
             if (fAncSubjectClasses.includes(anc)) {
-              const ancZeroBorder = baseHasZeroBorder(anc)
-              if (hasVisibleFocusStyle(fr.decls, ancZeroBorder)) return true
+              const ancState = baseStateFor(anc)
+              if (hasVisibleFocusStyle(fr.decls, ancState.border, ancState.outline)) return true
             }
           }
         }
@@ -1005,7 +1005,8 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
       if (!isInteractiveSelector(sel, allowModality)) continue
       const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
       const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseHasZeroBorder(base))) continue
+      const baseState = baseStateFor(base)
+      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
       if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
     }
   }

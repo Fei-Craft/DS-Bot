@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { installFocusModality } from '../src/client/focus-modality.js'
 import { installDeferredTrackers } from '../src/client/motion-rest.js'
 
-function createMockDoc() {
+function createMockDoc({ platform = 'Win32' } = {}) {
   const attrs = new Map()
   const listeners = new Map()
   const root = {
@@ -13,6 +13,7 @@ function createMockDoc() {
   }
   return {
     documentElement: root,
+    defaultView: { navigator: { platform } },
     addEventListener(type, fn) {
       const set = listeners.get(type) ?? new Set()
       set.add(fn)
@@ -119,6 +120,32 @@ test('installFocusModality handles command shortcuts, type-to-search, and combob
   doc.dispatch('pointerdown', { target: combobox })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
   doc.dispatch('keydown', { key: 'ArrowDown', target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+
+  off()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+})
+
+test('installFocusModality exempts macOS Cocoa/Emacs Ctrl text-editing shortcuts inside editable fields while keeping Cmd+K active', () => {
+  const doc = createMockDoc({ platform: 'MacIntel' })
+  const off = installFocusModality(doc)
+  const textarea = { tagName: 'TEXTAREA' }
+  const div = { tagName: 'DIV' }
+
+  // Standard macOS Emacs Ctrl editing bindings inside a mouse-clicked textarea must not flash focus rings.
+  for (const key of ['k', 'e', 'a', 'u', 'w', 'd', 'h', 'b', 'f', 'n', 'p', 't', 'o']) {
+    doc.dispatch('keydown', { key, ctrlKey: true, target: textarea })
+  }
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Cmd+K (metaKey) on macOS is the command palette / settings shortcut and must activate keyboard modality.
+  doc.dispatch('keydown', { key: 'k', metaKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Ctrl+K outside an editable field still engages keyboard modality.
+  doc.dispatch('keydown', { key: 'k', ctrlKey: true, target: div })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
 
   off()

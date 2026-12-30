@@ -962,7 +962,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-in{from{scale:.96}}
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
-.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
+.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;border-radius:var(--bt-liquid-follow-r,999px);box-sizing:border-box}
+.bt-intent[data-pages] .bt-intent-ask{border-radius:var(--bt-liquid-follow-r,22px 22px 0 0)}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { applyShortInputSpellcheck, installShortInputSpellcheck } from '../ui/src/desktop-native.js'
+import { applyShortInputSpellcheck, installShortInputSpellcheck, primeFocusModality } from '../ui/src/desktop-native.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const appCss = readFileSync(join(ROOT, 'ui', 'src', 'app.css'), 'utf8')
@@ -140,4 +140,44 @@ test('app.css sets native desktop selection, drag, and overscroll defaults witho
 
   assert.match(appCss, /button,summary,\[role="tab"\],\[role="switch"\],\[role="menuitem"\],\.bt-q-fold,\.bt-q-fold \.bt-q-text\{-webkit-user-select:none;user-select:none\}/)
   assert.match(mainJs, /installShortInputSpellcheck\(document\)/)
+  assert.match(mainJs, /primeFocusModality\(document\)/)
+})
+
+test('primeFocusModality captures cold-start Tab/F6 and hands off without clearing data-bt-kbd', () => {
+  const attrs = new Map()
+  const listeners = new Map()
+  const doc = {
+    documentElement: {
+      setAttribute(name, value) { attrs.set(name, String(value)) },
+      removeAttribute(name) { attrs.delete(name) },
+      hasAttribute(name) { return attrs.has(name) },
+    },
+    addEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      const set = listeners.get(type) ?? new Set()
+      set.add(fn)
+      listeners.set(type, set)
+    },
+    removeEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      listeners.get(type)?.delete(fn)
+    },
+  }
+  const dispatch = (type, ev) => {
+    for (const fn of [...(listeners.get(type) ?? [])]) fn(ev)
+  }
+  const stop = primeFocusModality(doc)
+  dispatch('keydown', { key: 'a' })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  dispatch('keydown', { key: 'Tab' })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  dispatch('pointerdown', {})
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  dispatch('keydown', { key: 'F6' })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  // Handoff removes bootstrap listeners but keeps active data-bt-kbd intact for installFocusModality.
+  stop()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  assert.equal(listeners.get('keydown')?.size ?? 0, 0)
+  assert.equal(listeners.get('pointerdown')?.size ?? 0, 0)
 })

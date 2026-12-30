@@ -38137,6 +38137,7 @@ var COMBOBOX_NAV_KEYS = /* @__PURE__ */ new Set([
   "PageDown"
 ]);
 var EDIT_SHORTCUT_KEYS = /* @__PURE__ */ new Set(["a", "c", "v", "x", "z", "y", "enter"]);
+var MAC_CTRL_EDIT_KEYS = /* @__PURE__ */ new Set(["a", "b", "d", "e", "f", "h", "k", "n", "o", "p", "t", "u", "v", "w", "y"]);
 var EDIT_INLINE_KEYS = /* @__PURE__ */ new Set([
   "Backspace",
   "Delete",
@@ -38160,6 +38161,11 @@ var NON_TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
   "reset",
   "submit"
 ]);
+function isMac(doc) {
+  const nav = doc?.defaultView?.navigator ?? (typeof navigator === "undefined" ? null : navigator);
+  const platform = nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
 function isEditable(el) {
   if (!el || typeof el !== "object") return false;
   const tag = String(el.tagName || "").toUpperCase();
@@ -38185,6 +38191,7 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
   };
   let state = activeByDoc.get(doc);
   if (!state) {
+    const mac = isMac(doc);
     const onKeyDown = (event) => {
       if (!event) return;
       const key = event.key;
@@ -38192,8 +38199,10 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
       const editable = isEditable(event.target);
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (editable) {
+          const lowerKey = key.toLowerCase();
           if (event.altKey && !event.metaKey && isPrintableKey(key)) return;
-          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return;
+          if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return;
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(lowerKey)) return;
           if (EDIT_INLINE_KEYS.has(key)) return;
           if (!isCombobox(event.target) && EDIT_NAV_KEYS.has(key)) return;
         }
@@ -52989,16 +52998,21 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
   const aim2 = (0, import_react19.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
   const wide = (0, import_react19.useRef)(0);
-  const lastLead = (0, import_react19.useRef)({ node: null, width: "" });
+  const tallRef = (0, import_react19.useRef)(0);
+  const cornerRef = (0, import_react19.useRef)(0);
+  const lastLead = (0, import_react19.useRef)({ node: null, width: "", radius: "" });
   const springs = (0, import_react19.useRef)(null);
   const lead = () => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
     const nextW = `${wide.current}px`;
-    if (lastLead.current.node === node && lastLead.current.width === nextW) return;
-    lastLead.current = { node, width: nextW };
+    const fullPill = tallRef.current <= (node.offsetHeight || 0) + 1;
+    const nextR = cornerRef.current > 0 ? fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "";
+    if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return;
+    lastLead.current = { node, width: nextW, radius: nextR };
     node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
+    if (nextR) node.style.setProperty("--bt-liquid-follow-r", nextR);
   };
   if (springs.current === null) {
     let lastW = "";
@@ -53030,6 +53044,8 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
         node.style.setProperty("--bt-liquid-corner", rCss);
       }
       wide.current = w;
+      tallRef.current = tall;
+      cornerRef.current = corner;
       lead();
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
       const nextTranslate = moving ? `-50% ${topY}px` : "none";
@@ -120366,7 +120382,7 @@ function ensureIntentStyles() {
   ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
   ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
 }
-var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
+var isMac2 = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
@@ -120856,7 +120872,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [paged]);
   (0, import_react123.useEffect)(() => {
     if (leaving) return void 0;
-    const mac = isMac();
+    const mac = isMac2();
     const onKeyDown = (event) => {
       latest.current.catchLetter(event);
       if (event.defaultPrevented || event.repeat || isImeComposing(event) || isShortcutRecording()) return;
@@ -121193,7 +121209,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       readOnly: phase === "saving" || phase === "thinking",
       placeholder: t("What would you like to change?"),
       "aria-label": t("What would you like to change?"),
-      "aria-keyshortcuts": isMac() ? "Meta+K" : "Control+K",
+      "aria-keyshortcuts": isMac2() ? "Meta+K" : "Control+K",
       onChange: (event) => type(event.target.value),
       onKeyDown: (event) => {
         if (event.key === "Enter" && (isImeComposing(event) || event.repeat)) event.preventDefault();
@@ -121203,7 +121219,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     paged ? (0, import_react123.createElement)(
       import_react123.Fragment,
       null,
-      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
+      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac2() ? "⌘K" : "Ctrl K"),
       (0, import_react123.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react123.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );
@@ -121282,7 +121298,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-in{from{scale:.96}}
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
-.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
+.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;border-radius:var(--bt-liquid-follow-r,999px);box-sizing:border-box}
+.bt-intent[data-pages] .bt-intent-ask{border-radius:var(--bt-liquid-follow-r,22px 22px 0 0)}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}

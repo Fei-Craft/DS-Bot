@@ -64,16 +64,23 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
   const aim = useRef({ width, height, radius, y })
   aim.current = { width, height, radius, y }
   const wide = useRef(0)
-  const lastLead = useRef({ node: null, width: '' })
+  const tallRef = useRef(0)
+  const cornerRef = useRef(0)
+  const lastLead = useRef({ node: null, width: '', radius: '' })
   const springs = useRef(null)
   const lead = () => {
     const node = follow?.current
     if (!node || wide.current === 0) return
     const nextW = `${wide.current}px`
-    if (lastLead.current.node === node && lastLead.current.width === nextW) return
-    lastLead.current = { node, width: nextW }
+    const fullPill = tallRef.current <= (node.offsetHeight || 0) + 1
+    const nextR = cornerRef.current > 0
+      ? (fullPill ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0`)
+      : ''
+    if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return
+    lastLead.current = { node, width: nextW, radius: nextR }
     node.style.width = nextW
     node.style.marginLeft = `${-wide.current / 2}px`
+    if (nextR) node.style.setProperty('--bt-liquid-follow-r', nextR)
   }
   if (springs.current === null) {
     let lastW = ''
@@ -100,6 +107,8 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
       if (hCss !== lastH) { lastH = hCss; node.style.height = hCss }
       if (rCss !== lastR) { lastR = rCss; node.style.setProperty('--bt-liquid-corner', rCss) }
       wide.current = w
+      tallRef.current = tall
+      cornerRef.current = corner
       lead()
       // On the way its own `translate`, so the pop's `scale` grows the pane in place and not
       // its offset. At rest a plain offset: a transform would trap what the content fixes to

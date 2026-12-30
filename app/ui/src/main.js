@@ -13,7 +13,7 @@ import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { loadEngineSettingsBridgeChunk } from './engine-settings-loader.js'
-import { installShortInputSpellcheck } from './desktop-native.js'
+import { installShortInputSpellcheck, primeFocusModality } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
 import './app.css'
@@ -96,6 +96,7 @@ document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
 document.documentElement.dataset.dsbDesktop = ''
 installShortInputSpellcheck(document)
+const stopEarlyFocus = primeFocusModality(document)
 // macOS puts the window buttons at the band's left end, over the sidebar (app.css).
 if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) document.documentElement.dataset.mac = ''
 
@@ -185,7 +186,10 @@ void initialSystemLanguage.then(async () => {
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
   const runDeferredBoot = () => {
     void import('../../../ds-bot/src/client/motion-rest.js')
-      .then(mod => mod.installDeferredTrackers(noteClientError))
+      .then((mod) => {
+        mod.installDeferredTrackers(noteClientError)
+        stopEarlyFocus()
+      })
       .catch(reportBootError('motion-rest', 'install motion rest'))
     void import('./ui-plugin-loader.js')
       .then(mod => mod.loadExternalUiPlugins(pluginRuntime))

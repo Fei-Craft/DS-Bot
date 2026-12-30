@@ -29,3 +29,27 @@ export function installShortInputSpellcheck(doc = globalThis.document) {
     doc.removeEventListener('focusin', onFocusIn, true)
   }
 }
+
+/**
+ * Synchronous cold-start bootstrap for `data-bt-kbd` before the deferred
+ * `motion-rest.js` chunk installs the full `installFocusModality()` tracker.
+ * Disposing only detaches the bootstrap listeners so active keyboard modality
+ * is handed off seamlessly.
+ */
+export function primeFocusModality(doc = globalThis.document) {
+  const root = doc?.documentElement
+  const target = typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
+  if (!root || typeof target?.addEventListener !== 'function') return () => {}
+  const onKeyDown = (event) => {
+    if (event?.key === 'Tab' || event?.key === 'F6') root.setAttribute('data-bt-kbd', '')
+  }
+  const onPointerDown = () => {
+    root.removeAttribute('data-bt-kbd')
+  }
+  target.addEventListener('keydown', onKeyDown, true)
+  target.addEventListener('pointerdown', onPointerDown, true)
+  return () => {
+    target.removeEventListener('keydown', onKeyDown, true)
+    target.removeEventListener('pointerdown', onPointerDown, true)
+  }
+}
