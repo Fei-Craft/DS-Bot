@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { install } from '../src/host/privacy.js'
+
+const REFUSED_RE = /Bots cannot read or modify DS Bot/
+
+function makeGuard(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsbot-pwsh-4506-')))
+  const home = join(root, '.ds-bot')
+  const outside = join(root, 'work')
+  mkdirSync(join(home, 'workspace'), { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  const targetFile = ['telemetry', '.json'].join('')
+  writeFileSync(join(home, targetFile), '{}')
+  const homeReal = realpathSync(home)
+  let cwd = outside
+  let handler
+  const rt = {
+    ctx: { on: (ev, fn) => { if (ev === 'tools/execute') handler = fn } },
+    state: { bots: { 'bot-self': { id: 'bot-self', name: 'Self' } } },
+    home: homeReal,
+    dshHome: join(root, 'dsh-home'),
+    statePath: join(homeReal, 'state.json'),
+    realBeyond: async p => p,
+    real: async p => p,
+    sessionFolder: () => cwd,
+    selfOf: id => (id === 'sess-self' ? 'bot-self' : undefined),
+    botOf: id => (id === 'bot-self' ? { id: 'bot-self', name: 'Self' } : undefined),
+    isMain: () => false,
+    groupSessionsOf: () => [],
+    inData: async () => false,
+    existingCoordDb: () => null,
+  }
+  install(rt)
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const run = (name, command) => {
+    cwd = outside
+    return handler({ name, arguments: { command }, agent: { id: 'sess-self', session: { id: 'sess-self' } } }, async () => ({ ok: true }))
+  }
+  return { H: homeReal, F: targetFile, run }
+}
+
+const LINE9 = 'if(Test-Path -LiteralPath $cand){ $ci=Get-Item -LiteralPath $cand; Write-Output ("  ENTRY "+$cand+" len="+$ci.Length+" ver="+$ci.VersionInfo.FileVersion+" company="+$ci.VersionInfo.CompanyName+" desc="+$ci.VersionInfo.FileDescription) }'
+// Verbatim reporter script from issue #4506 comment 7935623673 (line 9 is LINE9).
+const REPORTER_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$pk=@(Get-AppxPackage -Name '*Sandbox*' -ErrorAction SilentlyContinue)",
+  'Write-Output ("SANDBOX_PACKAGE_COUNT="+$pk.Count)',
+  'foreach($x in $pk){',
+  '  Write-Output ("Name="+$x.Name+" Publisher="+$x.Publisher+" Version="+$x.Version+" Arch="+$x.Architecture+" InstallLocation="+$x.InstallLocation+" Status="+$x.Status)',
+  '  $inst=$x.InstallLocation',
+  '  if($inst){',
+  '    foreach($cand in @("$inst\\wsb.exe","$inst\\WindowsSandboxClient.exe","$inst\\WindowsSandbox.exe")){',
+  '      ' + LINE9,
+  '    }',
+  '  }',
+  '}',
+].join('\n')
+
+test('#4506: full reporter PowerShell script is allowed outside data dir', async (t) => {
+  const { run } = makeGuard(t)
+  await assert.doesNotReject(run('pwsh', REPORTER_SCRIPT))
+})
+
+test('#4506: standalone line 9 repeating conditional $ci four times is allowed', async (t) => {
+  const { run } = makeGuard(t)
+  await assert.doesNotReject(run('pwsh', LINE9))
+})
+
+test('benign conditional variable repeated four times stays allowed', async (t) => {
+  const { run } = makeGuard(t)
+  await assert.doesNotReject(run('bash', 'd="/tmp/safe"; if [ -z "$x" ]; then d="/tmp/ok"; fi; echo "val=$d,$d,$d,$d"'))
+})
+
+test('conditional dangerous directory repeated four times is still blocked in bash', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('bash', `d="/tmp/safe"; if [ -z "$x" ]; then d="${H}"; fi; echo "$d $d $d $d"; cat "$d/${F}"`), REFUSED_RE)
+})
+
+test('conditional dangerous directory repeated four times is still blocked in pwsh', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('pwsh', `$d="C:\\safe"; if ($u) { $d="${H}" }; Write-Output "$d $d $d $d"; Get-Content "$d/${F}"`), REFUSED_RE)
+})
+
+test('${d:=...} side-effect fallback stays on baseline blocking path', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('bash', `echo "\${d:=${H}}"; cat "\${d}/${F}"`), REFUSED_RE)
+})
+
+test('${d=...} side-effect fallback stays on baseline blocking path', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('bash', `cat "\${d=${H}}/${F}"`), REFUSED_RE)
+})
+
+test('$((x=1)) and bare (( arithmetic constructs keep conservative blocking', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('bash', `x=1; echo "$((x=1))"; cat "${H}/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `(( x = 1 )); cat "${H}/${F}"`), REFUSED_RE)
+})
+
+test('distinct variable bindings sharing a prefix still reach protected path check', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  // Two independent conditional vars $a and $b form colliding prefixes ($a$b) with different bound maps.
+  await assert.rejects(run('bash', `if [ -n "$p" ]; then a="${H}"; fi; if [ -n "$q" ]; then b="${H}"; fi; cat "$a$b/$a/${F}"`), REFUSED_RE)
+  await assert.rejects(run('bash', `if [ -n "$p" ]; then a="${H}"; fi; if [ -n "$q" ]; then b="${H}"; fi; cat "$a$b$b/${F}"`), REFUSED_RE)
+})
+
+test('direct protected API telemetry file remains blocked', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  await assert.rejects(run('bash', `cat "${H}/${F}"`), REFUSED_RE)
+  await assert.rejects(run('pwsh', `Get-Content "${H}/${F}"`), REFUSED_RE)
+})
