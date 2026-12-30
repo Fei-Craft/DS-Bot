@@ -593,12 +593,14 @@ export function createS3Target({
     return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}/${encodeUriPath(key)}`
   }
   const listUrl = (continuationToken = null) => {
-    const u = new URL(`${cleanEndpoint}/${encodeURIComponent(cleanBucket)}`)
-    u.searchParams.set('list-type', '2')
-    u.searchParams.set('delimiter', '/')
-    if (cleanPrefix) u.searchParams.set('prefix', cleanPrefix)
-    if (continuationToken) u.searchParams.set('continuation-token', continuationToken)
-    return u.toString()
+    const params = [
+      ['delimiter', '/'],
+      ['list-type', '2'],
+    ]
+    if (cleanPrefix) params.push(['prefix', cleanPrefix])
+    if (continuationToken) params.push(['continuation-token', continuationToken])
+    const qs = params.map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join('&')
+    return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}?${qs}`
   }
 
   return {

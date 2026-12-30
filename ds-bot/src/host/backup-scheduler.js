@@ -340,15 +340,29 @@ export function createBackupScheduler({
     assertWriteLease?.('backup-config')
     if (typeof patch.webdav?.url === 'string' && patch.webdav.url.trim() !== '') {
       let parsed
-      try { parsed = new URL(patch.webdav.url.trim()) } catch { parsed = null }
-      if (parsed && (parsed.username || parsed.password)) {
+      try {
+        parsed = new URL(patch.webdav.url.trim())
+      } catch {
+        throw new Error('Invalid WebDAV server URL')
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('WebDAV server URL must use http:// or https://')
+      }
+      if (parsed.username || parsed.password) {
         throw new Error('WebDAV server URL must not contain embedded credentials; store them in Secrets instead')
       }
     }
     if (typeof patch.s3?.endpoint === 'string' && patch.s3.endpoint.trim() !== '') {
       let parsed
-      try { parsed = new URL(patch.s3.endpoint.trim()) } catch { parsed = null }
-      if (parsed && (parsed.username || parsed.password)) {
+      try {
+        parsed = new URL(patch.s3.endpoint.trim())
+      } catch {
+        throw new Error('Invalid S3 endpoint URL')
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('S3 endpoint URL must use http:// or https://')
+      }
+      if (parsed.username || parsed.password) {
         throw new Error('S3 endpoint URL must not contain embedded credentials; store them in Secrets instead')
       }
     }

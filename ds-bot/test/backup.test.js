@@ -4874,6 +4874,91 @@ test('install(rt) propagates rt.homeLockToken so live backups recognize own stat
   }
 })
 
+test('saveConfig rejects unparseable or non-http(s) WebDAV/S3 URLs before origin-change credential clearing', async () => {
+  const home = makeTempHome()
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const deleted = []
+    const vault = new Map()
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({
+        webdavPassword: vault.get(BACKUP_SECRET_NAMES.webdavPassword) ?? '',
+        s3AccessKey: vault.get(BACKUP_SECRET_NAMES.s3AccessKey) ?? '',
+        s3SecretKey: vault.get(BACKUP_SECRET_NAMES.s3SecretKey) ?? '',
+      }),
+      writeSecret: async (name, val) => { vault.set(name, val) },
+      deleteSecret: async (name) => { deleted.push(name); vault.delete(name) },
+    })
+
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav-a.example/backups', username: 'alice' },
+      webdavPassword: 'saved-dav-pass',
+      s3: { endpoint: 'https://s3-a.example', bucket: 'bkt', region: 'us-east-1' },
+      s3AccessKey: 'AKIA_SAVED',
+      s3SecretKey: 'SECRET_SAVED',
+    })
+    assert.deepEqual(deleted, [])
+
+    // Unparseable WebDAV URL must fail before effectivePatchVal and NOT clear saved password.
+    await assert.rejects(
+      () => scheduler.saveConfig({ webdav: { url: 'not a valid url' } }),
+      /Invalid WebDAV server URL/i,
+    )
+    // Unsupported WebDAV protocol must also fail without clearing saved password.
+    await assert.rejects(
+      () => scheduler.saveConfig({ webdav: { url: 'ftp://dav-b.example/backups' } }),
+      /must use http:\/\/ or https:\/\//i,
+    )
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'saved-dav-pass')
+    assert.equal(scheduler.status().config.webdav.url, 'https://dav-a.example/backups')
+
+    // Unparseable and non-http(s) S3 endpoint must fail without clearing saved S3 keys.
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'https://[invalid-host' } }),
+      /Invalid S3 endpoint URL/i,
+    )
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'file:///tmp/bucket' } }),
+      /must use http:\/\/ or https:\/\//i,
+    )
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3AccessKey), 'AKIA_SAVED')
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3SecretKey), 'SECRET_SAVED')
+    assert.equal(scheduler.status().config.s3.endpoint, 'https://s3-a.example')
+    assert.deepEqual(deleted, [])
+
+    await scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('createS3Target listUrl encodes query parameters with RFC 3986 (%20, not +) matching SigV4 canonical query string', async () => {
+  const seenRequests = []
+  const s3 = createS3Target({
+    endpoint: 'https://s3.example.test',
+    bucket: 'my-bucket',
+    prefix: "my backups/team (1)'s",
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLE',
+    fetchImpl: async (url, init) => {
+      seenRequests.push({ url: String(url), headers: init?.headers ?? {} })
+      return new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>', { status: 200 })
+    },
+  })
+
+  await s3.list()
+  assert.equal(seenRequests.length, 1)
+  const rawQuery = seenRequests[0].url.split('?')[1] ?? ''
+  assert.equal(rawQuery.includes('+'), false, `wire query string must not encode spaces as '+': ${rawQuery}`)
+  assert.ok(
+    rawQuery.includes('prefix=my%20backups%2Fteam%20%281%29%27s%2F'),
+    `expected RFC 3986 encoded prefix in wire URL, got: ${rawQuery}`,
+  )
+})
+
 
 
 
