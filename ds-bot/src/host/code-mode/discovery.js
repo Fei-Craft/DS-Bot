@@ -65,7 +65,7 @@ function isCatalogArray(items) {
   )
 }
 
-export function buildToolCatalog(tools, { mode = 'script', bindings } = {}) {
+export function buildToolCatalog(tools, { bindings } = {}) {
   const list = Array.isArray(tools) ? tools : []
   const toolMap = new Map()
   for (const tool of list) {
@@ -75,7 +75,7 @@ export function buildToolCatalog(tools, { mode = 'script', bindings } = {}) {
 
   const resolvedBindings = Array.isArray(bindings)
     ? bindings.slice().sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
-    : buildBindings(list, mode)
+    : buildBindings(list)
 
   const catalog = []
   for (const binding of resolvedBindings) {
@@ -264,7 +264,7 @@ export function describeToolCatalog(catalog, namesOrPaths) {
     }
   })
 
-  // Render via sdk-gen in 'code-only' mode using the exact pre-computed catalog paths
+  // Render via sdk-gen using the exact pre-computed catalog paths
   // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
   const explicitBindings = entries.map(entry => {
     const meta = CATALOG_TOOL_META.get(entry)
@@ -274,13 +274,13 @@ export function describeToolCatalog(catalog, namesOrPaths) {
       dotPath: entry.dotPath,
     }
   })
-  const rendered = renderDeltaBindings(tools, 'code-only', explicitBindings)
+  const rendered = renderDeltaBindings(tools, explicitBindings)
   if (missing.length === 0) return rendered
   return `${rendered}\nNot found: ${missing.join(', ')}`
 }
 
-export function renderNamespaceIndex(tools, { maxSamplesPerNamespace = DEFAULT_SAMPLES_PER_NS, mode = 'script' } = {}) {
-  const catalog = isCatalogArray(tools) ? tools : buildToolCatalog(tools, { mode })
+export function renderNamespaceIndex(tools, { maxSamplesPerNamespace = DEFAULT_SAMPLES_PER_NS } = {}) {
+  const catalog = isCatalogArray(tools) ? tools : buildToolCatalog(tools)
   if (catalog.length === 0) return ''
 
   const sampleCap = typeof maxSamplesPerNamespace === 'number' && Number.isFinite(maxSamplesPerNamespace)
