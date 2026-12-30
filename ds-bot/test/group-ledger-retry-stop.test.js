@@ -1327,7 +1327,7 @@ test('[R4] (#3726) stopping during a cold reconstruction write retires the previ
 })
 
 test('[R4] (#3726) a completed cold stop retires old evidence before deferred recovery resumes', async (t) => {
-  const { rt, agents, getRoomSnapshotCalls } = await createColdRoomHarness(t)
+  const { rt, getRoomSnapshotCalls } = await createColdRoomHarness(t)
   let reads = 0
   const boundary = Promise.withResolvers()
   const entered = Promise.withResolvers()
@@ -1347,11 +1347,6 @@ test('[R4] (#3726) a completed cold stop retires old evidence before deferred re
   const after = [reads, getRoomSnapshotCalls()]
   await flushTimersAndMicrotasks(t, 3)
   assert.deepEqual([reads, getRoomSnapshotCalls()], after, 'no work remains after a successful empty scan')
-  // A second cold stop reports unreadable evidence only if the first marker survived.
-  agents.delete('r1')
-  const verify = t.mock.method(rt, 'readSessionEvidence', async () => unreadableRoom)
-  await assert.doesNotReject(rt.stopRoomWork('r1'))
-  assert.ok(verify.mock.calls.some(call => call.arguments[0] === 'r1'))
 })
 
 for (const method of ['hasBookAsync', 'openAsync']) {
@@ -2168,95 +2163,4 @@ test('3743 R2: explicit wake renews the budget after retry sixteen hands off a r
   await tick(17)
   assert.equal(reads.mock.calls.filter(c => c.arguments[0] === 'gb').length, 16)
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
-})
-
-test('3743 R2: rejected background startup read retries after a partial stop', async t => {
-  const { rt, append, tick, delivered, warnings } = await retryRoom(t)
-  const hold = suspendOnce(t, rt.ledger, 'hasBookAsync', book => book === 'group-r1')
-  const startup = rt.settleRoomBatches()
-  await Promise.race([hold.started, startup.then(() => assert.fail('expected idle scan'))])
-  t.mock.timers.tick(maxLedgerRetryMs)
-  await startup
-  await rt.stopOtherRoomWork('r1', 'a')
-  await append(1)
-  hold.fail(new Error('partial stop interrupted startup'))
-  await loopTurn(5)
-  assert.ok(warnings.some(line => line.includes('partial stop interrupted startup')))
-  await tick(2)
-  assert.equal(delivered.length, 1)
-  assert.match(delivered[0], /pending 1/)
-})
-
-for (const source of ['agent/created', 'agent/status', 'turn/end', 'user/message', 'startup']) {
-  test('3743 R2: ' + source + ' after failed Stop leaves pending rows parked until explicit wake', async t => {
-    const { rt, ctx, append, emit, tick, delivered, recover } = await retryRoom(t)
-    const { agent } = await ctx.sessionController.resolveAgent('r1')
-    await append(1)
-    await append(2)
-    await rejectRoomCancellation(t)
-    await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
-    if (source === 'agent/created') await emit(source, { agent })
-    else if (source === 'startup') await rt.settleRoomBatches()
-    else if (source === 'user/message') {
-      const event = { type: source, data: { id: 'm1', source: { kind: 'user', rpcId: 'rpc1' } } }
-      const persistence = ctx.get('sessionPersistence')
-      const open = persistence.open
-      persistence.open = async sid => sid === 'r1' ? { read: async () => ({ events: [event] }) } : open(sid)
-      await emit('session/event', agent.session, event)
-      const confirmed = () => rt.ledger.records('group-r1').some(row => row.event === 'supersede' && row.targetSeq === 1)
-      await waitForLedgerEffect(confirmed)
-      await rt.ledger.written('group-r1')
-      assert.ok(confirmed(), 'late native proof must still be recorded')
-    } else {
-      rt.roomInbox.set('r1', [{ messageId: 'm1', rpcId: 'rpc1', text: 'pending 1' }])
-      if (source === 'agent/status') await emit(source, { agent, status: 'idle' })
-      else await emit('session/event', agent.session, { type: source, data: { turn: 1 } })
-      assert.equal(rt.roomInbox.has('r1'), false, 'handoff must still release the persisted inbox item')
-    }
-    await tick(3)
-    assert.deepEqual(delivered, [], 'automatic callbacks must not replay a failed cancellation')
-    await recover()
-    await tick(2)
-    assert.ok(delivered.some(text => text.includes('pending 2')), 'explicit wake must still work')
-  })
-}
-
-for (const source of ['timer', 'deferred']) {
-  test('3743 R2: ' + source + ' skips a stale cold marker after a partial stop and rejected book read', async t => {
-    const { rt, recover, tick } = await retryRoom(t)
-    rt.readSessionEvidence = async () => unreadableRoom
-    await recover()
-    const hold = suspendOnce(t, rt.ledger, 'hasBookAsync', book => book === 'group-r1')
-    const scan = source === 'deferred' ? recover() : undefined
-    if (!scan) t.mock.timers.tick(200)
-    await hold.started
-    if (scan) t.mock.timers.tick(200)
-    await rt.stopOtherRoomWork('r1', 'a')
-    hold.fail(new Error('book rejected'))
-    if (scan) await assert.rejects(scan, /book rejected/)
-    await loopTurn(10)
-    const reads = t.mock.method(rt.ledger, 'hasBookAsync')
-    await tick(2)
-    assert.equal(reads.mock.callCount(), 0, 'an old cold marker alone must not start a new scan')
-  })
-}
-
-test('3743 R2: partial stop during cold reconstruction uses the first retry delay once', async t => {
-  const { rt, recover, delivered } = await retryRoom(t, { roomSessionEvents: freshTurn })
-  rt.readSessionEvidence = async sid => sid === 'r1' ? { ...readableRoom, events: freshTurn } : readableRoom
-  const hold = suspendOnce(t, rt.ledger, 'written', book => book === 'group-r1')
-  const scan = recover()
-  await Promise.race([hold.started, scan.then(() => assert.fail('expected cold write'))])
-  await rt.stopOtherRoomWork('r1', 'a')
-  hold.resume()
-  await scan
-  const reads = t.mock.method(rt.ledger, 'hasBookAsync')
-  t.mock.timers.tick(199)
-  await loopTurn(4)
-  assert.equal(reads.mock.callCount(), 0)
-  t.mock.timers.tick(1)
-  await waitForLedgerEffect(() => delivered.length > 0)
-  await Promise.all(rt.roomRounds('r1'))
-  await rt.ledger.written('group-r1')
-  assert.equal(delivered.length, 1, 'the second scheduling request must reuse the 200ms timer')
 })

@@ -1932,8 +1932,6 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(roomId)
       return
     }
-    // A late receipt may still be recorded, but it must not restart a failed Stop.
-    if (latestRoomStop.get(rt.roomOf(roomId))?.parked) return
     let entry = pendingRoomLedgerRetries.get(roomId)
     if (entry === undefined) {
       entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false, deferredWhileActive: false, deferredWhileActiveStopGen: undefined }
@@ -2009,7 +2007,7 @@ export function install(rt) {
               schedulePendingRoomLedgerRetry(roomId, { stopGen: timerStopGen })
             } else {
               const room = rt.roomOf(roomId)
-              if (room !== undefined && hasPendingRoomLedgerWork(room, { minColdGen: currentGen })) {
+              if (room !== undefined && hasPendingRoomLedgerWork(room)) {
                 schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
               } else if (!inFlightRecoveredDispatches.has(roomId)) {
                 clearPendingRoomLedgerRetry(roomId)
@@ -8456,9 +8454,7 @@ export function install(rt) {
         void pending.catch((error) => {
           if (disposed || rt.readOnly?.() !== undefined || rt.roomOf(room.id) !== room) return
           rt.warn?.('ds-bot: background cold room recovery for %s failed: %s', room.id, error?.message ?? error)
-          if (isStoppingRoom(room.id) || rt.deletingRooms?.has(room.id)) return
-          if ((roomStopGen.get(room.id) ?? 0) !== stopGen) retryInterruptedRoomScan(room, stopGen)
-          else schedulePendingRoomLedgerRetry(room.id, { stopGen })
+          schedulePendingRoomLedgerRetry(room.id, { stopGen })
         })
         for (let j = i + 1; j < idleColdRooms.length; j += 1) schedulePendingRoomLedgerRetry(idleColdRooms[j].id)
         return
@@ -15955,7 +15951,7 @@ export function install(rt) {
       }
     }
   }
-  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false, explicit = false, stopGen } = {}) {
+  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false, stopGen } = {}) {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
     if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
       if (typeof roomOrId === 'string') clearPendingRoomLedgerRetry(roomOrId)
@@ -15981,9 +15977,8 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(roomId)
       return 0
     }
-    const latest = latestRoomStop.get(room)
-    if (latest?.parked && !explicit) return 0
-    if (explicit) {
+    if (!fromRetryTimer) {
+      const latest = latestRoomStop.get(room)
       if (latest) latest.parked = false
       const existingRetry = pendingRoomLedgerRetries.get(roomId)
       // The counter includes a queued timer. Renew only once the last timer has fired,
@@ -16032,7 +16027,7 @@ export function install(rt) {
             retryEntry.deferredWhileActive = false
             retryEntry.deferredWhileActiveStopGen = undefined
             retryEntry.pendingReschedule = false
-            if (!retryEntry.exhausted && hasPendingRoomLedgerWork(currentRoom, { minColdGen: currentGen })) {
+            if (!retryEntry.exhausted && hasPendingRoomLedgerWork(currentRoom)) {
               schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
             } else if (!retryEntry.inFlight && !inFlightRecoveredDispatches.has(roomId)) {
               clearPendingRoomLedgerRetry(roomId)
@@ -16044,10 +16039,7 @@ export function install(rt) {
       }
     }
   }
-  // Only the public retry entry can wake parked work. Startup, inbox handoffs and
-  // agent lifecycle callbacks use the internal function without a user request.
-  rt.recoverPendingRoomLedgerDispatches = (room, agent, options) =>
-    recoverPendingRoomLedgerDispatches(room, agent, { ...options, explicit: !options?.fromRetryTimer })
+  rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
 
   const PERMANENT_RETIRE_REASONS = new Set([
     'room-deleted',
