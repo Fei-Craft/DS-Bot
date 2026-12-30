@@ -146,6 +146,7 @@ function mountMarkdownImage(options?: {
     saveFailure: () => 'Could not save this photo to the gallery',
     photoFromDataUri,
     photoUri,
+    ActionFeedbackToast: () => null,
   }) as { MarkdownImage: (props: unknown) => unknown }
   const props = (href: string, extra: Record<string, unknown> = {}) => ({ href, alt: 'chart', p: {}, ink: { text: '', muted: '', line: '', fill: '', bg: '' }, ...extra })
   return {
