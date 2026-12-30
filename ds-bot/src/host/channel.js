@@ -4,6 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
+import { registerRunStats, resolveRunStats, runStatsValues } from './run-stats.js'
 import { partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
@@ -210,24 +211,7 @@ const LANGUAGES = {
   fr: 'French (Français)',
   de: 'German (Deutsch)',
 }
-const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
-const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
-
-// Local CLI agents run many internal tool steps inside one DSH turn, so their
-// `assistant/message.usage` carries cumulative billed tokens. Replace DSH's
-// cumulative `contextPressure` wholesale with the CLI's per-step occupancy, or
-// omit it when the CLI has no fresh occupancy sample yet (e.g. after compaction).
-export function runStatsValues(values, localContext) {
-  if (values === null || values === undefined || typeof values !== 'object') return values
-  const used = localContext?.stale === true ? undefined : nonNegativeInt(localContext?.used)
-  const contextWindow = positiveInt(localContext?.size) ?? positiveInt(values.contextPressure?.contextWindow)
-  return {
-    ...values,
-    contextPressure: used !== undefined && contextWindow !== undefined
-      ? { pressureTokens: used, projectedTokens: used, contextWindow }
-      : undefined,
-  }
-}
+export { runStatsValues }
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const MEMORY_LIMIT_SCOPES = new Set(['group', 'bot', 'team'])
@@ -239,6 +223,7 @@ export { errorCode }
 export function install(rt) {
   installBtw(rt)
   installSide(rt)
+  const readRunStats = registerRunStats(rt.ctx, rt.warn)
   const { ctx, state } = rt
 
   // The DSH interface language of the last browser that asked for the team.
@@ -1010,6 +995,8 @@ export function install(rt) {
     unconfirmedSendFailureError,
     resolveUserQuestionWait,
     runStatsValues,
+    resolveRunStats,
+    readRunStats,
     fail: channelFail,
   }
 
