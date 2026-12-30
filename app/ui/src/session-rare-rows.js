@@ -554,18 +554,28 @@ function pageRowTop(key, anchor) {
 class ClassicPageSnapshot extends Component {
   getSnapshotBeforeUpdate() { return this.props.page?.capture() ?? null }
   componentDidUpdate(_prev, _state, snapshot) {
-    if (!this.props.page) return
+    if (!this.props.page && !this.props.following) return
     this.cancel()
-    this.props.page.setSnapshot(snapshot, callback => {
+    this.props.page?.setSnapshot(snapshot, (node, callback) => {
+      // After leaving virtualization, native anchoring may pick a different
+      // row as intrinsic heights settle. Give it back once alignment ends.
+      if (!this.restoreAnchoring) {
+        const previous = node.style.overflowAnchor
+        node.style.overflowAnchor = 'none'
+        this.restoreAnchoring = () => { node.style.overflowAnchor = previous }
+      }
       this.frame = requestAnimationFrame(() => {
         this.frame = null
         callback()
+        if (this.frame == null) this.cancel()
       })
     })
   }
   cancel() {
     if (this.frame != null) cancelAnimationFrame(this.frame)
     this.frame = null
+    this.restoreAnchoring?.()
+    this.restoreAnchoring = null
   }
   componentWillUnmount() { this.cancel() }
   render() { return null }
@@ -642,9 +652,9 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
             const top = useSuccessor && Number.isFinite(anchor.rowViewportBottom)
               ? anchor.rowViewportBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
               : rowViewportTop
-            this.pageAnchor(rows[index].key, { ...anchor, rowViewportTop: top })
+            const restored = this.pageAnchor(rows[index].key, { ...anchor, rowViewportTop: top })
               .restore(node, flow, applyScrollDrift, schedule)
-            finish()
+            finish(restored)
           })
           observer.observe(node)
           return () => observer.disconnect()
@@ -714,7 +724,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
             // Let intrinsic heights settle, but never undo a subsequent scroll.
             if (schedule && remaining > 0 && stableFrames < 3) {
               const top = node.scrollTop
-              schedule(() => {
+              schedule(node, () => {
                 if (target.isConnected && row.dataset.btClassicRow === anchorKey
                   && row.dataset.btRowSession === session && node.scrollTop === top) align(remaining - 1)
               })
@@ -777,6 +787,6 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   // Keep the same keyed wrapper when a streamed tool becomes a committed row.
   const liveElements = renderClassicGrouped(live, liveClocks, rowProps, renderRows, overrides, 'live')
   return h(Fragment, null,
-    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}:${following}`, page }),
+    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}`, page, following }),
     ...committedElements, ...bottomSpacer, ...liveElements)
 })

@@ -3186,10 +3186,10 @@ export function SessionTranscript({
     const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
     const classicAnchored = !hidden && classicPage?.restore(scroller, flow, applyScrollDrift)
-    // Run `onTailHydrated` first so cached scroll restore or `dmChat.loadEarlier` (`keep.current`)
-    // runs before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
+    // A prepend can fold enough Classic steps to leave the virtual window.
+    // Don't replace the restored row with a delta between unlike scroll heights.
     const hydratedResult = !preparing && !classicDeferring && typeof onTailHydrated === 'function'
-      ? onTailHydrated(virtualActive)
+      ? onTailHydrated(virtualActive || Boolean(classicAnchored))
       : false
     const skipPreSyncAnchor = skipNextAnchorCaptureRef.current
     skipNextAnchorCaptureRef.current = false
@@ -3324,7 +3324,9 @@ export function SessionTranscript({
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
     if (hidden && classicAnchor && typeof ResizeObserver === 'function') {
-      return classicPage.onReveal(scroller, flow, applyScrollDrift, () => {
+      return classicPage.onReveal(scroller, flow, applyScrollDrift, restored => {
+        // A successful reveal at zero may not fire a scroll event before sync.
+        if (restored) lastVisibleTopRef.current = { sessionId, top: scroller.scrollTop }
         previousClassicRef.current = classicView
         scheduleSyncRef.current?.()
       })
