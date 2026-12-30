@@ -339,7 +339,6 @@ export const MOBILE_DE: Record<string, string> = {
   'Add instructions in Bot settings': 'Anweisungen in den Bot-Einstellungen hinzufügen',
   'Add to memory': 'Zum Speicher hinzufügen',
   'Blocked': 'Blockiert',
-  'DS Bot account': 'DS Bot-Konto',
   'Edit memory': 'Speicher bearbeiten',
   'Files': 'Dateien',
   'Month': 'Monat',

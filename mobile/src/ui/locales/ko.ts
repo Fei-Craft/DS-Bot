@@ -339,7 +339,6 @@ export const MOBILE_KO: Record<string, string> = {
   'Add instructions in Bot settings': 'Bot 설정에서 역할을 입력하세요',
   'Add to memory': '메모리에 추가',
   'Blocked': '차단됨',
-  'DS Bot account': 'DS Bot 계정',
   'Edit memory': '메모리 편집',
   'Files': '파일',
   'Month': '이번 달',

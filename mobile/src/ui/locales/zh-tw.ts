@@ -74,7 +74,6 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "Records": "記錄",
   "Edit memory": "編輯記憶",
   "Add to memory": "新增記憶",
-  "DS Bot account": "DS Bot 帳號",
   "Effort": "強度",
   "Tap again to delete this Bot": "再點一次刪除這個 Bot",
   "Tap again to delete this group": "再點一次刪除這個群聊",

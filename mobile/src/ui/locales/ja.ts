@@ -339,7 +339,6 @@ export const MOBILE_JA: Record<string, string> = {
   'Add instructions in Bot settings': 'Bot の設定で役割を入力してください',
   'Add to memory': 'メモリに追加',
   'Blocked': 'ブロック済み',
-  'DS Bot account': 'DS Bot アカウント',
   'Edit memory': 'メモリを編集',
   'Files': 'ファイル',
   'Month': '今月',
