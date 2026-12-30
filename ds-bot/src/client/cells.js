@@ -2214,6 +2214,7 @@ function toolActivity(name, arg, findBot, self) {
       return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
+    case 'delete_bot': return { label: t('Deleting Bots'), state: 'sending' }
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
@@ -2372,6 +2373,20 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       }
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
+    }
+    case 'delete_bot': {
+      if (!done) return h(CellEmpty)
+      const result = contentText(call.content)
+      if (!call.isError) {
+        const one = /^Deleted Bot "([^"]+)"/.exec(result)
+        if (one) return h('div', { className: 'bt-event', title: result }, t('Deleted {name}', { name: one[1] }))
+        const many = /^Deleted (\d+) Bots:/.exec(result)
+        if (many) return h('div', { className: 'bt-event', title: result }, t('Deleted {count} Bots', { count: Number(many[1]) }))
+        if (/^(?:Deletion was declined|The confirmation was cancelled)/.test(result)) {
+          return h('div', { className: 'bt-event', title: result }, t('Cancelled deleting Bots'))
+        }
+      }
+      return h('div', { className: 'bt-event', title: result }, t("Couldn't delete Bots"))
     }
     case 'group_relay':
       return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })

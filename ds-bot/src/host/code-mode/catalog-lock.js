@@ -32,6 +32,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'post_to_group',
   'group_relay',
   'create_bot',
+  'delete_bot',
   'group_goal',
   'group_task',
   'group_todo',

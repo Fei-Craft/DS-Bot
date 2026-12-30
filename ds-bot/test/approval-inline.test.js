@@ -420,4 +420,56 @@ test('ToolCell renders inline approval for non-DRAWN running call, toggles appro
   })
   assert.equal(all(hiddenInst.render(), n => n.props?.['data-approval-card'] === '').length, 0)
   hiddenInst.unmount()
+
+  // Batch delete_bot confirmation card: renders structured Bot list, Cancel + danger Delete N Bots,
+  // allows Escape to cancel, and refuses bare Enter so the user cannot accidentally delete a batch.
+  const answered = []
+  const deleteApproval = {
+    id: 'ap-del-1',
+    sessionId: 'b1',
+    botId: 'b1',
+    callId: 'call-del-1',
+    callTurn: 5,
+    tool: 'delete_bot',
+    reason: 'Delete 3 Bots?',
+    detail: {
+      bots: [
+        { id: 't1', name: 'Temp A', role: 'QA helper' },
+        { id: 't2', name: 'Temp B', role: 'Draft writer' },
+        { id: 't3', name: 'Temp C' },
+      ],
+      note: 'Clean up test Bots',
+    },
+    answerable: true,
+  }
+  const delInst = mount(ToolCell, {
+    ...baseProps,
+    actions: {
+      ...baseProps.actions,
+      answerApproval: (id, choice) => { answered.push([id, choice]); return Promise.resolve() },
+    },
+    useWork: sel => sel({ approvals: [deleteApproval] }),
+    node: { key: 'k-del', data: { root: { callId: 'call-del-1', name: 'delete_bot', kind: 'tool-call', phase: 'start', turn: 5 } }, location: { turn: { turn: 5 } } },
+  })
+  const delTree = delInst.render()
+  const card = all(delTree, n => n.props?.['data-approval-card'] === '')[0]
+  assert.ok(card, 'delete_bot card must mount inline')
+  const delText = textOf(delTree)
+  assert.match(delText, /Delete 3 Bots\?/)
+  assert.match(delText, /Temp A/)
+  assert.match(delText, /QA helper/)
+  assert.match(delText, /Temp B/)
+  assert.match(delText, /Temp C/)
+  assert.match(delText, /Clean up test Bots/)
+  assert.match(delText, /Chat history will be archived/)
+  assert.doesNotMatch(delText, /Always allow/)
+  const delBtns = all(delTree, n => n.type === 'button')
+  assert.equal(delBtns.length, 2)
+  assert.match(textOf(delBtns[0]), /Cancel/)
+  assert.match(textOf(delBtns[1]), /Delete 3 Bots/)
+  assert.match(String(delBtns[1].props?.className ?? ''), /bt-card-btn-danger/)
+  // Explicit click on danger Delete 3 Bots answers 'allow'.
+  delBtns[1].props.onClick()
+  assert.deepEqual(answered, [['ap-del-1', 'allow']])
+  delInst.unmount()
 })

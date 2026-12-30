@@ -1059,11 +1059,13 @@ export const MANDATORY_EVIDENCE_KINDS = new Set([
   'browser',
   'script-schedule',
   'folder',
+  'bot-delete',
 ])
 
 export const MANDATORY_TOOLS = new Set([
   'plugin_manager',
   'schedule_script',
+  'delete_bot',
 ])
 
 export const FOLDER_APPROVAL_TOOLS = new Set([

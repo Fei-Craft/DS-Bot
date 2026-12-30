@@ -760,6 +760,11 @@ export function install(rt) {
       const callId = typeof request.callId === 'string' && request.callId !== '' ? request.callId : undefined
       const activityTurn = owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId)?.turn : undefined
       const callTurn = typeof activityTurn === 'number' && Number.isInteger(activityTurn) ? activityTurn : undefined
+      const baseDetail = vaultShell ? {} : sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}
+      const extraDetail = !vaultShell && request.detail && typeof request.detail === 'object' && !Array.isArray(request.detail)
+        ? sanitize(request.detail)
+        : undefined
+      const detail = extraDetail ? { ...baseDetail, ...extraDetail } : baseDetail
       const entry = {
         id, sessionId: owner.sessionId, ownerSessionId: owner.ownerSessionId, lineageSessionIds: owner.lineageSessionIds,
         activityTurn,
@@ -775,7 +780,7 @@ export function install(rt) {
         ...(privacy ? { privacy: true } : {}),
         ...(localHumanOnly ? { localHumanOnly: true } : {}),
         ...(evidenceKind !== undefined ? { evidenceKind } : {}),
-        detail: vaultShell ? {} : sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
+        detail, at: Date.now(),
       }
       const reviewMode = !directLocal && enabled(owner)
       const automatic = reviewMode && !localHumanOnly

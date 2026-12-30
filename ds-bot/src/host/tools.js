@@ -1769,6 +1769,205 @@ export function install(rt) {
     },
   }))
 
+  const formatDeleteBotReason = (targets, note, lang) => {
+    const isZh = lang === 'zh'
+    const quote = name => (isZh ? `「${name}」` : `"${name}"`)
+    const suffix = note ? (isZh ? ` 原因：${note}` : ` Reason: ${note}`) : ''
+    if (targets.length === 1) {
+      const only = targets[0]
+      const role = only.role ? (isZh ? `（${only.role}）` : ` (${only.role})`) : ''
+      const base = isZh
+        ? `删除 Bot${quote(only.name)}${role}？对话记录会归档，此操作无法撤销。`
+        : `Delete Bot ${quote(only.name)}${role}? Its chat history will be archived and this cannot be undone.`
+      return `${base}${suffix}`.slice(0, 500)
+    }
+    const head = isZh
+      ? `删除这 ${targets.length} 个 Bot？对话记录会归档，此操作无法撤销。`
+      : `Delete ${targets.length} Bots? Their chat history will be archived and this cannot be undone.`
+    const sep = isZh ? '、' : ', '
+    const budget = 500 - head.length - suffix.length - 1
+    const shown = []
+    let used = 0
+    for (let i = 0; i < targets.length; i += 1) {
+      const part = quote(targets[i].name)
+      const rest = targets.length - i - 1
+      const more = rest > 0 ? (isZh ? ` 等共 ${targets.length} 个` : ` (+${rest} more)`) : ''
+      const nextUsed = used + (shown.length > 0 ? sep.length : 0) + part.length
+      if (shown.length > 0 && nextUsed + more.length > budget) {
+        const tail = isZh ? ` 等共 ${targets.length} 个` : ` (+${targets.length - shown.length} more)`
+        return `${head}\n${shown.join(sep)}${tail}${suffix}`.slice(0, 500)
+      }
+      shown.push(part)
+      used = nextUsed
+    }
+    return `${head}\n${shown.join(sep)}${suffix}`.slice(0, 500)
+  }
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_bot',
+    description: 'Main Bot only. Request user confirmation to delete one or more non-Main Bots in a single batch card. Always requires the user to confirm on a local confirmation card before anything is deleted; Main Bots and private Bots cannot be deleted with this tool.',
+    parameters: {
+      bots: {
+        type: 'array',
+        required: true,
+        items: { type: 'string' },
+        description: 'One or more exact Bot names from list_bots to delete together under one confirmation card',
+      },
+      reason: {
+        type: 'string',
+        description: 'Optional short reason shown on the confirmation card (e.g. "Clean up temporary test Bots")',
+      },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots.'
+      const readOnly = rt.readOnly?.()
+      if (readOnly !== undefined) return `Could not delete Bots: ${readOnly}`
+      const rawRefs = Array.isArray(args.bots)
+        ? args.bots
+        : (typeof args.bots === 'string' && args.bots.trim() !== '' ? [args.bots] : [])
+      const refs = rawRefs
+        .map(item => (typeof item === 'string' ? item.trim() : ''))
+        .filter(item => item !== '')
+      if (refs.length === 0) return 'Provide at least one exact Bot name from list_bots in bots.'
+
+      const seenIds = new Set()
+      const targets = []
+      const unknown = []
+      const mainTargets = []
+      const privateTargets = []
+      const busyDeleting = []
+      for (const ref of refs) {
+        const bot = rt.findBot(ref)
+        if (bot === undefined) {
+          if (!unknown.includes(ref)) unknown.push(ref)
+          continue
+        }
+        if (seenIds.has(bot.id)) continue
+        seenIds.add(bot.id)
+        if (bot.private === true && bot.id !== self) {
+          privateTargets.push(bot.name)
+          continue
+        }
+        if (rt.isMain(bot.id)) {
+          mainTargets.push(bot.name)
+          continue
+        }
+        if (rt.deletingBots?.has(bot.id)) {
+          busyDeleting.push(bot.name)
+          continue
+        }
+        targets.push({
+          id: bot.id,
+          name: bot.name,
+          role: typeof bot.role === 'string' ? bot.role.trim() : '',
+        })
+      }
+      if (unknown.length > 0) {
+        return `Could not delete Bots: unknown Bot${unknown.length === 1 ? '' : 's'} (${unknown.join(', ')}). Check list_bots for exact names. No Bots were deleted.`
+      }
+      if (privateTargets.length > 0) {
+        return `${privateTargets.join(', ')} ${privateTargets.length === 1 ? 'is a private Bot' : 'are private Bots'}, and other Bots cannot delete ${privateTargets.length === 1 ? 'it' : 'them'}. The user can delete ${privateTargets.length === 1 ? 'it' : 'them'} in Settings. No Bots were deleted.`
+      }
+      if (mainTargets.length > 0) {
+        return `Main Bots cannot be deleted with delete_bot (${mainTargets.join(', ')}). Remove their Main Bot role first in Settings. No Bots were deleted.`
+      }
+      if (busyDeleting.length > 0) {
+        return `${busyDeleting.join(', ')} ${busyDeleting.length === 1 ? 'is' : 'are'} already being deleted. No Bots were deleted.`
+      }
+      if (targets.length === 0) return 'Provide at least one exact Bot name from list_bots in bots.'
+
+      if (exec.signal?.aborted) return 'The confirmation was cancelled. No Bots were deleted.'
+      const approval = ctx.get?.('approval')
+      if (approval === undefined || exec.agent?.session === undefined) {
+        return 'Deleting Bots requires the user\'s confirmation, and there is no way to ask for it here. No Bots were deleted.'
+      }
+
+      const note = typeof args.reason === 'string' ? args.reason.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+      const en = formatDeleteBotReason(targets, note, 'en')
+      const zh = formatDeleteBotReason(targets, note, 'zh')
+      const detail = {
+        bots: targets.map(({ id, name, role }) => ({ id, name, ...(role ? { role } : {}) })),
+        ...(note ? { note } : {}),
+      }
+      const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
+        agent: exec.agent,
+        toolName: 'delete_bot',
+        ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+        reason: en,
+        displayReason: { en, zh },
+        detail,
+        localHumanOnly: true,
+        ...(exec.signal ? { signal: exec.signal } : {}),
+      }, {
+        kind: 'bot-delete',
+        tool: 'delete_bot',
+        localHumanOnly: true,
+        bots: targets.map(({ id, name }) => ({ id, name })),
+        ...(note ? { reason: note } : {}),
+      })
+      if (outcome !== 'allowed-once') {
+        if (outcome === 'rejected') return 'Deletion was declined by the user. No Bots were deleted.'
+        if (outcome === 'cancelled') return 'The confirmation was cancelled. No Bots were deleted.'
+        return 'Deleting Bots requires the user\'s confirmation, and no one could answer. No Bots were deleted.'
+      }
+
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. No Bots were deleted.'
+      const readOnlyAfter = rt.readOnly?.()
+      if (readOnlyAfter !== undefined) return `Could not delete Bots: ${readOnlyAfter} No Bots were deleted.`
+
+      const deleted = []
+      const skipped = []
+      const failed = []
+      for (const target of targets) {
+        const live = rt.botOf(target.id)
+        if (live === undefined) {
+          skipped.push(`${target.name} (already deleted)`)
+          continue
+        }
+        if (live.private === true && live.id !== self) {
+          skipped.push(`${target.name} (became private)`)
+          continue
+        }
+        if (rt.isMain(live.id)) {
+          skipped.push(`${target.name} (became a Main Bot)`)
+          continue
+        }
+        if (live.name !== target.name) {
+          skipped.push(`${target.name} (renamed to ${live.name})`)
+          continue
+        }
+        if (rt.deletingBots?.has(live.id)) {
+          skipped.push(`${target.name} (already being deleted)`)
+          continue
+        }
+        try {
+          await rt.deleteBot(live.id)
+          deleted.push(live.name)
+        } catch (error) {
+          failed.push(`${live.name} (${error.message})`)
+        }
+      }
+
+      const parts = []
+      if (deleted.length === 1) {
+        parts.push(`Deleted Bot "${deleted[0]}".`)
+      } else if (deleted.length > 1) {
+        parts.push(`Deleted ${deleted.length} Bots: ${deleted.map(name => `"${name}"`).join(', ')}.`)
+      } else {
+        parts.push('No Bots were deleted.')
+      }
+      if (deleted.length > 0 && skipped.length === 0 && failed.length === 0) {
+        parts.push(deleted.length === 1 ? 'Its chat history is archived.' : 'Their chat history is archived.')
+      }
+      if (skipped.length > 0) parts.push(`Skipped: ${skipped.join(', ')}.`)
+      if (failed.length > 0) parts.push(`Failed: ${failed.join(', ')}.`)
+      return parts.join(' ')
+    },
+  }))
+
   ctx.on('tools/execute', async (exec, next) => {
     const cd = exec.name === WORKING_DIRECTORY_TOOL && typeof exec.arguments?.cd === 'string' ? exec.arguments.cd : ''
     const session = exec.agent?.session

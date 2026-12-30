@@ -149,6 +149,7 @@ export const DEFAULT_CORE_TOOLS = Object.freeze([
   'create_group',
   'create_bot',
   'update_bot',
+  'delete_bot',
   'update_group',
   'open_canvas',
   'open_reader',

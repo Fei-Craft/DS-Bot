@@ -1051,6 +1051,15 @@ var init_zh = __esm({
       "A copy with the same job and model, and fresh memory.": "复制分工和模型，记忆从零开始。",
       "Delete {name}?": "删除 {name}？",
       "Delete Bot": "删除 Bot",
+      "Delete {count} Bots?": "删除 {count} 个 Bot？",
+      "Delete {count} Bots": "删除 {count} 个 Bot",
+      "Delete Bots?": "删除 Bot？",
+      "Chat history will be archived. This cannot be undone.": "对话记录会归档，此操作无法撤销。",
+      "Deleting Bots": "正在删除 Bot",
+      "Deleted {name}": "已删除 {name}",
+      "Deleted {count} Bots": "已删除 {count} 个 Bot",
+      "Cancelled deleting Bots": "已取消删除 Bot",
+      "Couldn't delete Bots": "没能删除 Bot",
       "Click again to delete. Its chats are archived.": "再点一次删除，它的对话会归档。",
       "{names} will have no admin.": "{names} 将没有管理员。",
       "Pick a model and {name} can start.": "选好模型，{name} 就能开始工作。",
@@ -5635,6 +5644,15 @@ var init_ja = __esm({
       "A copy with the same job and model, and fresh memory.": "役割とモデルを引き継ぎ、メモリを初期化したコピーを作成します。",
       "Delete {name}?": "{name} を削除しますか？",
       "Delete Bot": "Bot を削除",
+      "Delete {count} Bots?": "{count} 件の Bot を削除しますか？",
+      "Delete {count} Bots": "{count} 件の Bot を削除",
+      "Delete Bots?": "Bot を削除しますか？",
+      "Chat history will be archived. This cannot be undone.": "チャット履歴はアーカイブされます。この操作は取り消せません。",
+      "Deleting Bots": "Bot を削除中",
+      "Deleted {name}": "{name} を削除しました",
+      "Deleted {count} Bots": "{count} 件の Bot を削除しました",
+      "Cancelled deleting Bots": "Bot の削除をキャンセルしました",
+      "Couldn't delete Bots": "Bot を削除できませんでした",
       "Click again to delete. Its chats are archived.": "もう一度クリックすると削除します。チャット履歴はアーカイブされます。",
       "{names} will have no admin.": "{names} の管理者がいなくなります。",
       "Pick a model and {name} can start.": "モデルを選択すると {name} が稼働できるようになります。",
@@ -10535,6 +10553,15 @@ var init_ko = __esm({
       "A copy with the same job and model, and fresh memory.": "동일한 역할과 모델을 가지며 메모리는 초기화된 사본을 만듭니다.",
       "Delete {name}?": "{name}을(를) 삭제하시겠습니까?",
       "Delete Bot": "Bot 삭제",
+      "Delete {count} Bots?": "Bot {count}개를 삭제할까요?",
+      "Delete {count} Bots": "Bot {count}개 삭제",
+      "Delete Bots?": "Bot을 삭제할까요?",
+      "Chat history will be archived. This cannot be undone.": "대화 기록은 보관되며 이 작업은 되돌릴 수 없습니다.",
+      "Deleting Bots": "Bot 삭제 중",
+      "Deleted {name}": "{name} 삭제됨",
+      "Deleted {count} Bots": "Bot {count}개 삭제됨",
+      "Cancelled deleting Bots": "Bot 삭제 취소됨",
+      "Couldn't delete Bots": "Bot을 삭제하지 못했습니다",
       "Click again to delete. Its chats are archived.": "삭제하려면 한 번 더 클릭하세요. 대화 내역은 보관됩니다.",
       "{names} will have no admin.": "{names}에 관리자가 없어집니다.",
       "Pick a model and {name} can start.": "모델을 선택하면 {name}이(가) 작업을 시작할 수 있습니다.",
@@ -15469,6 +15496,15 @@ var init_es = __esm({
       "A copy with the same job and model, and fresh memory.": "Una copia con la misma función y modelo, y la memoria limpia.",
       "Delete {name}?": "¿Eliminar a {name}?",
       "Delete Bot": "Eliminar Bot",
+      "Delete {count} Bots?": "¿Eliminar {count} Bots?",
+      "Delete {count} Bots": "Eliminar {count} Bots",
+      "Delete Bots?": "¿Eliminar Bots?",
+      "Chat history will be archived. This cannot be undone.": "El historial del chat se archivará. Esta acción no se puede deshacer.",
+      "Deleting Bots": "Eliminando Bots",
+      "Deleted {name}": "{name} eliminado",
+      "Deleted {count} Bots": "{count} Bots eliminados",
+      "Cancelled deleting Bots": "Eliminación de Bots cancelada",
+      "Couldn't delete Bots": "No se pudieron eliminar los Bots",
       "Click again to delete. Its chats are archived.": "Haz clic de nuevo para eliminar. Sus chats se archivarán.",
       "{names} will have no admin.": "Sin administrador: {names}.",
       "Pick a model and {name} can start.": "Elige un modelo y {name} podrá empezar.",
@@ -20392,6 +20428,15 @@ var init_fr = __esm({
       "A copy with the same job and model, and fresh memory.": "Crée une copie avec le même rôle et le même modèle, mais une mémoire vierge.",
       "Delete {name}?": "Supprimer {name} ?",
       "Delete Bot": "Supprimer le Bot",
+      "Delete {count} Bots?": "Supprimer {count} Bots ?",
+      "Delete {count} Bots": "Supprimer {count} Bots",
+      "Delete Bots?": "Supprimer les Bots ?",
+      "Chat history will be archived. This cannot be undone.": "L’historique des discussions sera archivé. Cette action est irréversible.",
+      "Deleting Bots": "Suppression des Bots",
+      "Deleted {name}": "{name} supprimé",
+      "Deleted {count} Bots": "{count} Bots supprimés",
+      "Cancelled deleting Bots": "Suppression des Bots annulée",
+      "Couldn't delete Bots": "Impossible de supprimer les Bots",
       "Click again to delete. Its chats are archived.": "Cliquez à nouveau pour supprimer. Ses discussions seront archivées.",
       "{names} will have no admin.": "Sans admin ensuite : {names}.",
       "Pick a model and {name} can start.": "Choisissez un modèle pour que {name} puisse commencer.",
@@ -25292,6 +25337,15 @@ var init_de = __esm({
       "A copy with the same job and model, and fresh memory.": "Eine Kopie mit derselben Aufgabe und demselben Modell, aber leerem Gedächtnis.",
       "Delete {name}?": "{name} löschen?",
       "Delete Bot": "Bot löschen",
+      "Delete {count} Bots?": "{count} Bots löschen?",
+      "Delete {count} Bots": "{count} Bots löschen",
+      "Delete Bots?": "Bots löschen?",
+      "Chat history will be archived. This cannot be undone.": "Der Chatverlauf wird archiviert. Dies kann nicht rückgängig gemacht werden.",
+      "Deleting Bots": "Bots werden gelöscht",
+      "Deleted {name}": "{name} gelöscht",
+      "Deleted {count} Bots": "{count} Bots gelöscht",
+      "Cancelled deleting Bots": "Löschen der Bots abgebrochen",
+      "Couldn't delete Bots": "Bots konnten nicht gelöscht werden",
       "Click again to delete. Its chats are archived.": "Zum Löschen erneut klicken. Seine Chats werden archiviert.",
       "{names} will have no admin.": "Danach ohne Admin: {names}.",
       "Pick a model and {name} can start.": "Wähle ein Modell, damit {name} starten kann.",
@@ -38899,7 +38953,7 @@ var MARK_STATES = ["idle", "thinking", "searching", "working", "sending", "orbit
 var RUNNING_STATES = /* @__PURE__ */ new Set(["thinking", "searching", "working", "sending", "orbit", "done"]);
 var BETWEEN = /* @__PURE__ */ new Set(["waiting", "background", "failed", "replied"]);
 var botState = (running, activity, alert, { failed = false, background = false, replied = false } = {}) => running ? MARK_STATES.includes(activity) && !BETWEEN.has(activity) ? activity : "working" : alert ? "alert" : failed ? "failed" : activity === "waiting" ? "waiting" : background ? "background" : replied ? "replied" : "idle";
-var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
+var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
 var avatarBadge = (state, { main = false, admin = false, badge = true } = {}) => !badge ? null : state === "alert" ? "alert" : RUNNING_STATES.has(state) ? "working" : admin ? "admin" : main ? "main" : null;
 var isBrowserHandoff = (hold) => hold?.callId !== void 0;
 var isComputerHandoff = (hold) => hold != null && (hold.by === "bot" || hold.fromBot === true || hold.callId !== void 0 || typeof hold.reason === "string" && hold.reason !== "" && hold.reason !== "takeover");
@@ -57403,9 +57457,16 @@ function matchApprovalShortcut(event, {
   return null;
 }
 var textOf = (value) => typeof value === "string" && value.trim() !== "" ? value : "";
+var deleteBotsOf = (approval) => (textOf(approval?.tool) || textOf(approval?.toolName)) === "delete_bot" && Array.isArray(approval?.detail?.bots) ? approval.detail.bots.filter((b2) => b2 && typeof b2.name === "string" && b2.name.trim() !== "") : [];
 function approvalQuestionTitle(approval, botName = "") {
   const tool = textOf(approval?.tool) || textOf(approval?.toolName);
   const name = textOf(botName);
+  if (tool === "delete_bot") {
+    const bots = deleteBotsOf(approval);
+    if (bots.length === 1) return t("Delete {name}?", { name: bots[0].name });
+    if (bots.length > 1) return t("Delete {count} Bots?", { count: bots.length });
+    return t("Delete Bots?");
+  }
   if (SHELL_TOOLS.has(tool)) {
     return name ? t("Allow {name} to run this command?", { name }) : t("Allow running this command?");
   }
@@ -57445,6 +57506,9 @@ function ToolApprovalCard({
     return actions?.answerApproval?.(approval.id, choice);
   }, [onAnswer, actions, approval.id, canAlways]);
   const { busy, error, run: answer } = useCardAction(send, { readOnly, keepBusyOnSuccess: true });
+  const isBotDelete = approval.tool === "delete_bot";
+  const deleteBots = deleteBotsOf(approval);
+  const deleteNote = isBotDelete ? textOf(approval.detail?.note) : "";
   const onKeyDown = (0, import_react31.useCallback)((event) => {
     if (!allowShortcuts || busy) return;
     const choice = matchApprovalShortcut(event, {
@@ -57452,15 +57516,15 @@ function ToolApprovalCard({
       composing: composingRef.current,
       compositionEnded: compositionEndedRef.current
     });
-    if (!choice) return;
+    if (!choice || isBotDelete && choice === "allow") return;
     event.preventDefault();
     event.stopPropagation();
     void answer(choice);
-  }, [allowShortcuts, busy, answer]);
+  }, [allowShortcuts, busy, answer, isBotDelete]);
   const code = textOf(approval.detail?.code);
   const detailText = textOf(approval.detail?.text);
-  const reason = cleanApprovalReason(approval, detailText);
-  const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : "";
+  const reason = deleteBots.length > 0 ? "" : cleanApprovalReason(approval, detailText);
+  const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : deleteBots.length > 0 ? t("Chat history will be archived. This cannot be undone.") : "";
   const reviewNote = approval.review ? approval.review.status === "reviewing" ? t("Reviewing this action…") : approval.review.reason || "" : "";
   const shownTitle = title ?? approvalQuestionTitle(approval, icon4 || headMeta ? "" : botName);
   const shownDetail = detailText && (typeof shownTitle !== "string" || detailText.trim() !== shownTitle.trim()) ? detailText : null;
@@ -57502,7 +57566,14 @@ function ToolApprovalCard({
         composingRef.current = false;
         compositionEndedRef.current = true;
       },
-      buttons: answerable ? [
+      buttons: answerable ? isBotDelete ? [
+        { key: "reject", label: t("Cancel"), variant: "secondary", kbd: allowShortcuts ? "Esc" : void 0, disabled: off, onClick: () => {
+          void answer("reject");
+        } },
+        { key: "allow", label: deleteBots.length > 1 ? t("Delete {count} Bots", { count: deleteBots.length }) : t("Delete Bot"), variant: "danger", disabled: off, onClick: () => {
+          void answer("allow");
+        } }
+      ] : [
         { key: "reject", label: t("Reject"), variant: "secondary", kbd: allowShortcuts ? "Esc" : void 0, disabled: off, onClick: () => {
           void answer("reject");
         } },
@@ -57514,6 +57585,13 @@ function ToolApprovalCard({
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
+    deleteBots.length > 0 ? (0, import_react31.createElement)("ul", { className: "bt-approval-list" }, deleteBots.map((bot, idx) => (0, import_react31.createElement)(
+      "li",
+      { key: bot.id ?? `${bot.name}:${idx}`, className: "bt-approval-item" },
+      (0, import_react31.createElement)("span", { className: "bt-approval-item-name" }, bot.name),
+      bot.role ? (0, import_react31.createElement)("span", { className: "bt-approval-item-role" }, bot.role) : null
+    ))) : null,
+    deleteNote ? (0, import_react31.createElement)("p", { className: "bt-approval-reason" }, deleteNote) : null,
     code ? (0, import_react31.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
     reason ? (0, import_react31.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react31.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
@@ -57595,6 +57673,10 @@ var APPROVAL_CARD_CSS = `
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-approval-list{list-style:none;margin:0;padding:4px 0;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--bt-line);border-bottom:1px solid var(--bt-line)}
+.bt-approval-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;font-size:13px;line-height:18px}
+.bt-approval-item-name{color:var(--bt-ink);font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-approval-item-role{color:var(--bt-ink-3);font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval .bt-card-kbd{display:none}
@@ -85398,7 +85480,7 @@ function withBtwRows(items, cards) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,delete_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
@@ -85451,6 +85533,9 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const res = contentText(c.content);
     if (n === "create_bot") {
       if (findBot(roster, arg("name"))) vis += 1;
+    } else if (n === "delete_bot") {
+      if (!res.startsWith("Deleted ")) return false;
+      vis += 1;
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
       if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
@@ -86712,6 +86797,15 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
               preview = joinLabel(t("Updated"), target.name);
               recordBatch(tool, target, entryKey2, changedBotFields(argValue));
             } else homogeneous = false;
+            itemCalls += 1;
+            break;
+          }
+          case "delete_bot": {
+            homogeneous = false;
+            const one = /^Deleted Bot "([^"]+)"/.exec(res);
+            const many = /^Deleted (\d+) Bots:/.exec(res);
+            if (one) preview = t("Deleted {name}", { name: one[1] });
+            else if (many) preview = t("Deleted {count} Bots", { count: Number(many[1]) });
             itemCalls += 1;
             break;
           }
@@ -90252,6 +90346,8 @@ function toolActivity(name, arg, findBot2, self) {
     }
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
+    case "delete_bot":
+      return { label: t("Deleting Bots"), state: "sending" };
     case "update_bot": {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
@@ -90403,6 +90499,20 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       }
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return target ? (0, import_react75.createElement)(EventLine, { prefix: t("Updated"), bots: [target], onOpen: (bot) => actions.openSession(bot.id) }) : (0, import_react75.createElement)(CellEmpty);
+    }
+    case "delete_bot": {
+      if (!done) return (0, import_react75.createElement)(CellEmpty);
+      const result = contentText(call2.content);
+      if (!call2.isError) {
+        const one = /^Deleted Bot "([^"]+)"/.exec(result);
+        if (one) return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Deleted {name}", { name: one[1] }));
+        const many = /^Deleted (\d+) Bots:/.exec(result);
+        if (many) return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Deleted {count} Bots", { count: Number(many[1]) }));
+        if (/^(?:Deletion was declined|The confirmation was cancelled)/.test(result)) {
+          return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Cancelled deleting Bots"));
+        }
+      }
+      return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Couldn't delete Bots"));
     }
     case "group_relay":
       return (0, import_react75.createElement)(GroupReplies, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS });

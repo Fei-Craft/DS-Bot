@@ -77,12 +77,24 @@ export function matchApprovalShortcut(event, {
 
 const textOf = value => (typeof value === 'string' && value.trim() !== '' ? value : '')
 
+const deleteBotsOf = (approval) => (
+  (textOf(approval?.tool) || textOf(approval?.toolName)) === 'delete_bot' && Array.isArray(approval?.detail?.bots)
+    ? approval.detail.bots.filter(b => b && typeof b.name === 'string' && b.name.trim() !== '')
+    : []
+)
+
 /**
  * Natural question title for a tool approval, matching AppAccessCard's exact phrasing.
  */
 export function approvalQuestionTitle(approval, botName = '') {
   const tool = textOf(approval?.tool) || textOf(approval?.toolName)
   const name = textOf(botName)
+  if (tool === 'delete_bot') {
+    const bots = deleteBotsOf(approval)
+    if (bots.length === 1) return t('Delete {name}?', { name: bots[0].name })
+    if (bots.length > 1) return t('Delete {count} Bots?', { count: bots.length })
+    return t('Delete Bots?')
+  }
   if (SHELL_TOOLS.has(tool)) {
     return name
       ? t('Allow {name} to run this command?', { name })
@@ -137,6 +149,9 @@ export function ToolApprovalCard({
   }, [onAnswer, actions, approval.id, canAlways])
   const { busy, error, run: answer } = useCardAction(send, { readOnly, keepBusyOnSuccess: true })
 
+  const isBotDelete = approval.tool === 'delete_bot'
+  const deleteBots = deleteBotsOf(approval)
+  const deleteNote = isBotDelete ? textOf(approval.detail?.note) : ''
   const onKeyDown = useCallback((event) => {
     if (!allowShortcuts || busy) return
     const choice = matchApprovalShortcut(event, {
@@ -144,16 +159,16 @@ export function ToolApprovalCard({
       composing: composingRef.current,
       compositionEnded: compositionEndedRef.current,
     })
-    if (!choice) return
+    if (!choice || (isBotDelete && choice === 'allow')) return
     event.preventDefault()
     event.stopPropagation()
     void answer(choice)
-  }, [allowShortcuts, busy, answer])
+  }, [allowShortcuts, busy, answer, isBotDelete])
 
   const code = textOf(approval.detail?.code)
   const detailText = textOf(approval.detail?.text)
-  const reason = cleanApprovalReason(approval, detailText)
-  const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : ''
+  const reason = deleteBots.length > 0 ? '' : cleanApprovalReason(approval, detailText)
+  const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : (deleteBots.length > 0 ? t('Chat history will be archived. This cannot be undone.') : '')
   const reviewNote = approval.review
     ? (approval.review.status === 'reviewing' ? t('Reviewing this action…') : (approval.review.reason || ''))
     : ''
@@ -186,15 +201,26 @@ export function ToolApprovalCard({
     onCompositionStartCapture: () => { composingRef.current = true; compositionEndedRef.current = false },
     onCompositionEndCapture: () => { composingRef.current = false; compositionEndedRef.current = true },
     buttons: answerable
-      ? [
-          { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: allowShortcuts ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
-          { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: allowShortcuts ? '↵' : undefined, disabled: off, onClick: () => { void answer('allow') } },
-          canAlways ? { key: 'always', label: t('Always allow'), variant: 'secondary', disabled: off, onClick: () => { void answer('always') } } : null,
-        ]
+      ? isBotDelete
+        ? [
+            { key: 'reject', label: t('Cancel'), variant: 'secondary', kbd: allowShortcuts ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
+            { key: 'allow', label: deleteBots.length > 1 ? t('Delete {count} Bots', { count: deleteBots.length }) : t('Delete Bot'), variant: 'danger', disabled: off, onClick: () => { void answer('allow') } },
+          ]
+        : [
+            { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: allowShortcuts ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
+            { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: allowShortcuts ? '↵' : undefined, disabled: off, onClick: () => { void answer('allow') } },
+            canAlways ? { key: 'always', label: t('Always allow'), variant: 'secondary', disabled: off, onClick: () => { void answer('always') } } : null,
+          ]
       : onOpenChat
         ? [{ key: 'open', label: openChatLabel || t('Open chat'), variant: 'secondary', onClick: onOpenChat }]
         : null,
   },
+  deleteBots.length > 0
+    ? h('ul', { className: 'bt-approval-list' }, deleteBots.map((bot, idx) => h('li', { key: bot.id ?? `${bot.name}:${idx}`, className: 'bt-approval-item' },
+      h('span', { className: 'bt-approval-item-name' }, bot.name),
+      bot.role ? h('span', { className: 'bt-approval-item-role' }, bot.role) : null)))
+    : null,
+  deleteNote ? h('p', { className: 'bt-approval-reason' }, deleteNote) : null,
   code ? h(DeepViewCode, { label: null, text: code, copyable: false }) : null,
   reason ? h('p', { className: 'bt-approval-reason' }, reason) : null,
   reviewNote ? h('p', { className: 'bt-approval-review', role: 'status' }, reviewNote) : null,
@@ -275,6 +301,10 @@ export const APPROVAL_CARD_CSS = `
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-approval-list{list-style:none;margin:0;padding:4px 0;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--bt-line);border-bottom:1px solid var(--bt-line)}
+.bt-approval-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;font-size:13px;line-height:18px}
+.bt-approval-item-name{color:var(--bt-ink);font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-approval-item-role{color:var(--bt-ink-3);font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval .bt-card-kbd{display:none}

@@ -13,7 +13,7 @@ const BETWEEN = new Set(['waiting', 'background', 'failed', 'replied'])
 export const botState = (running, activity, alert, { failed = false, background = false, replied = false } = {}) => (running
   ? (MARK_STATES.includes(activity) && !BETWEEN.has(activity) ? activity : 'working')
   : alert ? 'alert' : failed ? 'failed' : activity === 'waiting' ? 'waiting' : background ? 'background' : replied ? 'replied' : 'idle')
-export const toolState = name => (/^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? 'sending'
+export const toolState = name => (/^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? 'sending'
   : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? 'searching' : 'working')
 // One badge at a time, derived from the mark's state: waiting for you > working > admin > Main Bot.
 export const avatarBadge = (state, { main = false, admin = false, badge = true } = {}) => (

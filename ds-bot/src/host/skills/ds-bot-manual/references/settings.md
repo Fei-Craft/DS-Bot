@@ -31,7 +31,7 @@ The pages group domains in the left rail; multi-part domains scroll as one page 
 
 ## Bot configuration map
 
-Use `list_bots` before changing the team. `update_bot` supports own profile settings and Main Bot edits to others. `create_bot` and `create_group` require a Main Bot. `update_group` requires group-admin or Main Bot rights. `list_bot_models` discovers valid model choices. `list_capabilities`, `save_capability`, `attach_capability`, `detach_capability` and `delete_capability` manage capability definitions and attachments subject to their rights; `use_pack` and `drop_pack` load or unload catalog feature packs for the current session. `request_connector` and `request_secret` request user input; they do not supply it.
+Use `list_bots` before changing the team. `update_bot` supports own profile settings and Main Bot edits to others. `create_bot`, `delete_bot` (with mandatory local user confirmation card) and `create_group` require a Main Bot. `update_group` requires group-admin or Main Bot rights. `list_bot_models` discovers valid model choices. `list_capabilities`, `save_capability`, `attach_capability`, `detach_capability` and `delete_capability` manage capability definitions and attachments subject to their rights; `use_pack` and `drop_pack` load or unload catalog feature packs for the current session. `request_connector` and `request_secret` request user input; they do not supply it.
 
 For any setting not exposed by these supported tools, explain the UI steps. Do not rewrite the application's state store or DSH installation. A successful tool result should name the changed object; a pending card is not success. Recheck the resulting team or capability state when available.
 

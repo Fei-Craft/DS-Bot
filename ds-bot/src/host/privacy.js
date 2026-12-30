@@ -6499,6 +6499,11 @@ export function install(rt) {
         checkBotSettingsAccess(botNamed(args.bot), self)
         return
       }
+      case 'delete_bot': {
+        const refs = Array.isArray(args.bots) ? args.bots : (args.bots !== undefined ? [args.bots] : [])
+        for (const ref of refs) checkBotSettingsAccess(botNamed(ref), self)
+        return
+      }
       case 'bot_recall':
       case 'bot_remember':
       case 'bot_forget': {
