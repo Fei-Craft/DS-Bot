@@ -2509,3 +2509,68 @@ test('BotViews keeps uncommitted popups pending with empty url + pendingUrl and 
   assert.ok(blankEvt)
   assert.equal(blankEvt.params.targetInfo.url, 'about:blank')
 })
+
+test('BotViews preserves strict per-child-session FIFO ordering for setup + Runtime.runIfWaitingForDebugger independently of a stalled parent session', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-CHILD-FIFO', url: 'https://parent.example/' })
+  const wc = views[0].webContents
+  const origSend = wc.debugger.sendCommand.bind(wc.debugger)
+  const childOrder = []
+  let releaseNav = null
+  let releasePageEnable = null
+  wc.debugger.sendCommand = async (method, params, sessionId) => {
+    if (sessionId === 'child-oopif-1') {
+      childOrder.push(`start:${method}`)
+      if (method === 'Page.enable') {
+        await new Promise(resolve => { releasePageEnable = resolve })
+      }
+      childOrder.push(`end:${method}`)
+      return {}
+    }
+    if (method === 'Target.attachToTarget' && params?.targetId === 'oopif-target-1') {
+      return { sessionId: 'child-oopif-1' }
+    }
+    if (method === 'Page.navigate') {
+      await new Promise(resolve => { releaseNav = resolve })
+      return { frameId: 'f1', loaderId: 'l1' }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = attached.result.sessionId
+  const childAttached = await request(socket, 2, 'Target.attachToTarget', { targetId: 'oopif-target-1', flatten: true }, rootSessionId)
+  assert.equal(childAttached.result.sessionId, 'child-oopif-1')
+
+  // Stall root session so main socket FIFO queue is busy.
+  const navPromise = request(socket, 3, 'Page.navigate', { url: 'https://parent.example/slow' }, rootSessionId)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(releaseNav, 'parent Page.navigate should hold root FIFO busy')
+
+  // Pipeline 5 child-session commands in a single tick (matching CdpGateway.#handleAttachedToTarget).
+  const p1 = request(socket, 4, 'Page.enable', {}, 'child-oopif-1')
+  const p2 = request(socket, 5, 'DOM.enable', {}, 'child-oopif-1')
+  const p3 = request(socket, 6, 'Network.enable', {}, 'child-oopif-1')
+  const p4 = request(socket, 7, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 'child-oopif-1')
+  const p5 = request(socket, 8, 'Runtime.runIfWaitingForDebugger', {}, 'child-oopif-1')
+
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(releasePageEnable, 'child Page.enable must start immediately without waiting for stalled parent')
+  assert.deepEqual(childOrder, ['start:Page.enable'], 'Runtime.runIfWaitingForDebugger and later setup commands MUST wait behind Page.enable on the child FIFO queue')
+
+  releasePageEnable()
+  await Promise.all([p1, p2, p3, p4, p5])
+  assert.deepEqual(childOrder, [
+    'start:Page.enable', 'end:Page.enable',
+    'start:DOM.enable', 'end:DOM.enable',
+    'start:Network.enable', 'end:Network.enable',
+    'start:Target.setAutoAttach', 'end:Target.setAutoAttach',
+    'start:Runtime.runIfWaitingForDebugger', 'end:Runtime.runIfWaitingForDebugger',
+  ])
+
+  releaseNav()
+  await navPromise
+})

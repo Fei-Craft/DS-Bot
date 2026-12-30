@@ -689,7 +689,7 @@ export class CdpContext extends EventEmitter {
   }
 
   async importCookiesInternal(cookies) {
-    await this.#gateway.importCookiesInternal(cookies)
+    return this.#gateway.importCookiesInternal(cookies)
   }
 
   async exportCookiesForPersistenceInternal() {
@@ -821,6 +821,10 @@ export class CdpContext extends EventEmitter {
     const promotePendingPopup = (targetId, url) => {
       const pending = this.#pendingPopups.get(targetId)
       if (!pending || !url) return
+      const pendingUrl = pending.info?.pendingUrl
+      if (url === 'about:blank' && typeof pendingUrl === 'string' && pendingUrl !== '' && pendingUrl !== 'about:blank') {
+        return
+      }
       this.#surfacePage({ ...pending.info, targetId, url }, pending.page)
     }
 
@@ -983,7 +987,9 @@ export class CdpContext extends EventEmitter {
     gw.on('Browser.downloadWillBegin', (params) => {
       const guid = params?.guid
       if (!guid) return
-      let targetId = params.frameId && lookupPage(params.frameId) ? params.frameId : null
+      let targetId = params.targetId && lookupPage(params.targetId)
+        ? params.targetId
+        : (params.frameId && lookupPage(params.frameId) ? params.frameId : null)
       if (!targetId && params.frameId) {
         for (const rec of gw.listPageRecords()) {
           if (rec.targetId === params.frameId || rec.mainFrameId === params.frameId || rec.frames.has(params.frameId)) {
@@ -999,9 +1005,7 @@ export class CdpContext extends EventEmitter {
           if (targetId) break
         }
       }
-      if (!targetId) targetId = this.pages()[0]?.targetId
       const page = targetId ? lookupPage(targetId) : undefined
-      if (!page) return
 
       let resolveDone
       let rejectDone
@@ -1020,7 +1024,7 @@ export class CdpContext extends EventEmitter {
         donePromise,
         resolveDone,
         rejectDone,
-        targetId,
+        targetId: page ? targetId : null,
       }
       this.#downloads.set(guid, state)
 
@@ -1050,10 +1054,15 @@ export class CdpContext extends EventEmitter {
           if (state.savePath) await unlink(state.savePath).catch(() => {})
         },
       }
-      page.emit('download', downloadObj)
-      // Settle any in-flight navigation request handed off to the DownloadManager (Chromium
-      // often omits Network.loadingFailed/loadingFinished once Browser.downloadWillBegin fires).
-      page._settleDownloadNavigation(state.url)
+      if (page) {
+        page.emit('download', downloadObj)
+        // Settle any in-flight navigation request handed off to the DownloadManager (Chromium
+        // often omits Network.loadingFailed/loadingFinished once Browser.downloadWillBegin fires).
+        page._settleDownloadNavigation(state.url)
+      } else {
+        // Track unmapped downloads at context level without falsely attributing them to pages()[0].
+        this.emit('download', downloadObj)
+      }
     })
 
     gw.on('Browser.downloadProgress', (params) => {

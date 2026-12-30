@@ -6,6 +6,7 @@
 //   with Shadow-DOM-piercing hit-test occlusion verification and OOPIF coordinate translation.
 import { randomUUID } from 'node:crypto'
 import { BROWSER_ERROR_CODES, BrowserEngineError } from './errors.js'
+import { isMissingContextError } from './gateway.js'
 import { parseRefToken } from './ref-registry.js'
 
 const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
@@ -232,61 +233,82 @@ export class ElementResolver {
     ]
 
     for (const frame of framesToCheck) {
-      const world = await this.#gateway.ensureIsolatedWorld(targetId, {
-        sessionId: frame.sessionId,
-        frameId: frame.frameId,
-      })
-      const slotKey = `__dsb_tmp_${randomUUID().replace(/-/g, '')}`
-      const probe = await this.#gateway.send('Runtime.evaluate', {
-        expression: RESOLVE_LOCATOR_EXPR(spec.kind, spec.value, slotKey),
-        contextId: world.executionContextId,
-        returnByValue: true,
-      }, { targetId, sessionId: world.sessionId })
-      const val = probe?.result?.value
-      if (val?.error === 'invalid') {
-        throw new BrowserEngineError(
-          BROWSER_ERROR_CODES.INVALID_ARGUMENT,
-          `Invalid selector "${spec.raw}": ${val.message}`,
-          { retryability: 'permanent' },
-        )
-      }
-      if (val?.error === 'ambiguous') {
-        throw new BrowserEngineError(
-          BROWSER_ERROR_CODES.AMBIGUOUS_TARGET,
-          `Selector "${spec.raw}" matched ${val.count} elements. Narrow the selector or use an explicit [ref=eN].`,
-          { retryability: 'permanent', details: { count: val.count, selector: spec.raw } },
-        )
-      }
-      if (val?.ok) {
-        // Fetch RemoteObject from per-call isolated-world slot so concurrent waitFor/resolve calls never race.
-        const remote = await this.#gateway.send('Runtime.evaluate', {
-          expression: `(() => { const k = ${JSON.stringify(slotKey)}; const el = window[k]; delete window[k]; return el; })()`,
-          contextId: world.executionContextId,
-          returnByValue: false,
-        }, { targetId, sessionId: world.sessionId })
-        const objectId = remote?.result?.objectId
-        if (!objectId) continue
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const world = await this.#gateway.ensureIsolatedWorld(targetId, {
+          sessionId: frame.sessionId,
+          frameId: frame.frameId,
+        })
+        const slotKey = `__dsb_tmp_${randomUUID().replace(/-/g, '')}`
+        let probe
         try {
-          const { node } = await this.#gateway.send('DOM.describeNode', { objectId }, { targetId, sessionId: world.sessionId })
-          if (Number.isInteger(node?.backendNodeId) && node.backendNodeId > 0) {
-            const loaderId = frame.sessionId === record.sessionId
-              ? (record.frames.get(frame.frameId)?.loaderId ?? '')
-              : (record.childSessions.get(frame.sessionId)?.loaderId ?? '')
-            const documentId = `${frame.frameId}:${loaderId || 'doc'}`
-            return {
-              targetId,
-              sessionId: world.sessionId,
-              frameId: frame.frameId,
-              documentId,
-              backendNodeId: node.backendNodeId,
-              frameProvenance: frame.provenance,
-              ref: spec.raw,
-              identity: `${frame.provenance}|${frame.frameId}|${documentId}|${node.backendNodeId}`,
-            }
+          probe = await this.#gateway.send('Runtime.evaluate', {
+            expression: RESOLVE_LOCATOR_EXPR(spec.kind, spec.value, slotKey),
+            contextId: world.executionContextId,
+            returnByValue: true,
+          }, { targetId, sessionId: world.sessionId })
+        } catch (error) {
+          if (attempt === 0 && isMissingContextError(error)) {
+            this.#gateway.invalidateIsolatedWorld?.(world.cacheKey)
+            continue
           }
-        } finally {
-          void this.#gateway.transport.send('Runtime.releaseObject', { objectId }, { sessionId: world.sessionId }).catch(() => {})
+          throw error
         }
+        const val = probe?.result?.value
+        if (val?.error === 'invalid') {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.INVALID_ARGUMENT,
+            `Invalid selector "${spec.raw}": ${val.message}`,
+            { retryability: 'permanent' },
+          )
+        }
+        if (val?.error === 'ambiguous') {
+          throw new BrowserEngineError(
+            BROWSER_ERROR_CODES.AMBIGUOUS_TARGET,
+            `Selector "${spec.raw}" matched ${val.count} elements. Narrow the selector or use an explicit [ref=eN].`,
+            { retryability: 'permanent', details: { count: val.count, selector: spec.raw } },
+          )
+        }
+        if (val?.ok) {
+          // Fetch RemoteObject from per-call isolated-world slot so concurrent waitFor/resolve calls never race.
+          let remote
+          try {
+            remote = await this.#gateway.send('Runtime.evaluate', {
+              expression: `(() => { const k = ${JSON.stringify(slotKey)}; const el = window[k]; delete window[k]; return el; })()`,
+              contextId: world.executionContextId,
+              returnByValue: false,
+            }, { targetId, sessionId: world.sessionId })
+          } catch (error) {
+            if (attempt === 0 && isMissingContextError(error)) {
+              this.#gateway.invalidateIsolatedWorld?.(world.cacheKey)
+              continue
+            }
+            throw error
+          }
+          const objectId = remote?.result?.objectId
+          if (!objectId) break
+          try {
+            const { node } = await this.#gateway.send('DOM.describeNode', { objectId }, { targetId, sessionId: world.sessionId })
+            if (Number.isInteger(node?.backendNodeId) && node.backendNodeId > 0) {
+              const loaderId = frame.sessionId === record.sessionId
+                ? (record.frames.get(frame.frameId)?.loaderId ?? '')
+                : (record.childSessions.get(frame.sessionId)?.loaderId ?? '')
+              const documentId = `${frame.frameId}:${loaderId || 'doc'}`
+              return {
+                targetId,
+                sessionId: world.sessionId,
+                frameId: frame.frameId,
+                documentId,
+                backendNodeId: node.backendNodeId,
+                frameProvenance: frame.provenance,
+                ref: spec.raw,
+                identity: `${frame.provenance}|${frame.frameId}|${documentId}|${node.backendNodeId}`,
+              }
+            }
+          } finally {
+            void this.#gateway.transport.send('Runtime.releaseObject', { objectId }, { sessionId: world.sessionId }).catch(() => {})
+          }
+        }
+        break
       }
     }
 
@@ -364,47 +386,54 @@ export class ElementResolver {
    * (used for wrapped editable containers such as `<div role="textbox"><input></div>`).
    */
   async resolveInner(resolved, selector) {
-    const world = await this.#gateway.ensureIsolatedWorld(resolved.targetId, {
-      sessionId: resolved.sessionId,
-      frameId: resolved.frameId,
-    })
-    let outerObjectId = null
-    let innerObjectId = null
-    try {
-      const res = await this.#gateway.send('DOM.resolveNode', {
-        backendNodeId: resolved.backendNodeId,
-        executionContextId: world.executionContextId,
-      }, { targetId: resolved.targetId, sessionId: world.sessionId })
-      outerObjectId = res?.object?.objectId
-      if (!outerObjectId) return null
-      const callRes = await this.#gateway.send('Runtime.callFunctionOn', {
-        objectId: outerObjectId,
-        functionDeclaration: 'function(sel) { return this.querySelector ? this.querySelector(sel) : null; }',
-        arguments: [{ value: String(selector) }],
-        returnByValue: false,
-      }, { targetId: resolved.targetId, sessionId: world.sessionId })
-      innerObjectId = callRes?.result?.objectId
-      if (!innerObjectId) return null
-      const { node } = await this.#gateway.send('DOM.describeNode', { objectId: innerObjectId }, {
-        targetId: resolved.targetId,
-        sessionId: world.sessionId,
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const world = await this.#gateway.ensureIsolatedWorld(resolved.targetId, {
+        sessionId: resolved.sessionId,
+        frameId: resolved.frameId,
       })
-      if (!Number.isInteger(node?.backendNodeId) || node.backendNodeId <= 0) return null
-      return {
-        ...resolved,
-        backendNodeId: node.backendNodeId,
-        identity: `${resolved.frameProvenance}|${resolved.frameId}|${resolved.documentId}|${node.backendNodeId}`,
-      }
-    } catch {
-      return null
-    } finally {
-      if (innerObjectId) {
-        void this.#gateway.transport.send('Runtime.releaseObject', { objectId: innerObjectId }, { sessionId: world.sessionId }).catch(() => {})
-      }
-      if (outerObjectId) {
-        void this.#gateway.transport.send('Runtime.releaseObject', { objectId: outerObjectId }, { sessionId: world.sessionId }).catch(() => {})
+      let outerObjectId = null
+      let innerObjectId = null
+      try {
+        const res = await this.#gateway.send('DOM.resolveNode', {
+          backendNodeId: resolved.backendNodeId,
+          executionContextId: world.executionContextId,
+        }, { targetId: resolved.targetId, sessionId: world.sessionId })
+        outerObjectId = res?.object?.objectId
+        if (!outerObjectId) return null
+        const callRes = await this.#gateway.send('Runtime.callFunctionOn', {
+          objectId: outerObjectId,
+          functionDeclaration: 'function(sel) { return this.querySelector ? this.querySelector(sel) : null; }',
+          arguments: [{ value: String(selector) }],
+          returnByValue: false,
+        }, { targetId: resolved.targetId, sessionId: world.sessionId })
+        innerObjectId = callRes?.result?.objectId
+        if (!innerObjectId) return null
+        const { node } = await this.#gateway.send('DOM.describeNode', { objectId: innerObjectId }, {
+          targetId: resolved.targetId,
+          sessionId: world.sessionId,
+        })
+        if (!Number.isInteger(node?.backendNodeId) || node.backendNodeId <= 0) return null
+        return {
+          ...resolved,
+          backendNodeId: node.backendNodeId,
+          identity: `${resolved.frameProvenance}|${resolved.frameId}|${resolved.documentId}|${node.backendNodeId}`,
+        }
+      } catch (error) {
+        if (attempt === 0 && isMissingContextError(error)) {
+          this.#gateway.invalidateIsolatedWorld?.(world.cacheKey)
+          continue
+        }
+        return null
+      } finally {
+        if (innerObjectId) {
+          void this.#gateway.transport.send('Runtime.releaseObject', { objectId: innerObjectId }, { sessionId: world.sessionId }).catch(() => {})
+        }
+        if (outerObjectId) {
+          void this.#gateway.transport.send('Runtime.releaseObject', { objectId: outerObjectId }, { sessionId: world.sessionId }).catch(() => {})
+        }
       }
     }
+    return null
   }
 
   async #computeTotalFrameOffset(record, frameId, leafSessionId) {

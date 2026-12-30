@@ -471,6 +471,21 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       </body></html>`)
       return
     }
+    if (pathname === '/same-origin-scroll-parent') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Scrolled Same-Origin Iframe</title></head><body>
+        <div style="height:1400px">spacer</div>
+        <iframe id="so-frame" src="/same-origin-scroll-child" style="width:400px;height:200px;border:1px solid #ccc;margin-left:120px"></iframe>
+      </body></html>`)
+      return
+    }
+    if (pathname === '/same-origin-scroll-child') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body>
+        <button id="so-btn" onclick="this.textContent='SO_CLICKED'">Click Same Origin</button>
+      </body></html>`)
+      return
+    }
     if (pathname === '/pac-worker') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><html><head><title>PAC Worker Guard</title></head><body>
@@ -578,7 +593,11 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
           const r7 = await probe(WebSocket, toctouUrl);
           const frameWS = document.getElementById('blank-frame').contentWindow.WebSocket;
           const r8 = await probe(frameWS, 'ws://external.example/ws');
-          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5, r6, r7, r8, 'c=' + toctouCalls].join('|');
+          const r9 = await probe(WebSocket.prototype.constructor, 'ws://169.254.169.254/ws');
+          const r10 = typeof WebSocketStream === 'function'
+            ? await new WebSocketStream('ws://169.254.169.254/ws').opened.then(() => 'open', () => 'wss-blocked')
+            : 'wss-blocked';
+          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, 'c=' + toctouCalls].join('|');
         })();
       </script>
     </body></html>`)
@@ -625,10 +644,10 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
 
   await session.open(`http://127.0.0.1:${port}/`)
   const snap = await session.snapshotText({
-    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|c=1',
+    waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|close:1008|wss-blocked|c=1',
     waitMs: 5_000,
   })
-  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|c=1/)
+  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|close:1008\|wss-blocked\|c=1/)
 
   await session.open(`http://127.0.0.1:${port}/base-set-ws/page`)
   const baseSnap = await session.snapshotText({
@@ -660,6 +679,14 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
     waitMs: 5_000,
   })
   assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008\|fetch-blocked\|nested-ws:1008/)
+
+  // Scrolled-down same-origin iframe: default viewport snapshot + click must use child frameId/offset, not mainFrameId.
+  await session.open(`http://127.0.0.1:${port}/same-origin-scroll-parent`)
+  const soSnap = await session.snapshotText({ scroll: 'bottom', waitFor: 'Click Same Origin', waitMs: 5_000 })
+  const soBtnMatch = soSnap.match(/button "Click Same Origin" \[ref=(e\d+)\]/)
+  assert.ok(soBtnMatch, `expected same-origin iframe button ref in scrolled viewport snapshot, got:\n${soSnap}`)
+  const afterSoClick = await session.click(soBtnMatch[1])
+  assert.match(afterSoClick, /SO_CLICKED/, 'clicking ref inside scrolled same-origin iframe must click the real iframe button')
 
   // Native CDP web-fetch Tier 2B with strict connect-src CSP + binary ArrayBuffer WebSocket.
   const fetcher = createNativeCdpBrowserFetch({

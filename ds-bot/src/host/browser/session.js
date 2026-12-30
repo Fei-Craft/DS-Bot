@@ -758,16 +758,20 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
           saved = JSON.parse(await readFile(cookieFile, 'utf8'))
         } catch { /* no cookies yet */ }
         if (Array.isArray(saved)) {
+          let importedOk = saved.length === 0
           if (saved.length > 0) {
             try {
-              await context.importCookiesInternal(saved)
+              importedOk = (await context.importCookiesInternal(saved)) !== false
             } catch (error) {
               assertAlive()
+              importedOk = false
               void error
             }
           }
           assertAlive()
-          await unlink(cookieFile).catch(() => {})
+          if (importedOk) {
+            await unlink(cookieFile).catch(() => {})
+          }
         }
       }
       assertAlive()

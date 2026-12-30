@@ -27,6 +27,7 @@ import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { ActionDispatcher } from '../src/host/browser/cdp/actions.js'
 import { ElementResolver } from '../src/host/browser/cdp/resolver.js'
 import { computeWsGuardToken, createWsGuardInitScript } from '../src/host/browser/cdp/launcher.js'
+import { hostResolvesToMetadata } from '../src/host/browser/url-safety.js'
 import { isHeadlessShellExecutable } from '../src/host/browser/executable.js'
 import { createBrowserGuardProxy } from '../src/host/browser/proxy.js'
 import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
@@ -1254,4 +1255,249 @@ test('CdpPage.close() and finishTask() preserve live tab & ledger under user own
   assert.equal(finishRes.closedLabels.length, 1)
   assert.equal(popupPage.isClosed(), true)
   assert.equal(ctx.pages().length, 1)
+})
+
+test('R8 regression: WS constructor leak, WebSocketStream guard, pacOnly fail-closed DNS, same-origin iframe stitching, OOPIF dialog detach, cookie preservation, pendingUrl blank hold, resolver context eviction, and unmapped download isolation', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r8-reg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. P1 #1: WebSocket.prototype.constructor must NOT leak NativeWS, and WebSocketStream must be guarded.
+  let rawWsConstructed = 0
+  let rawWssConstructed = 0
+  class FakeWS {
+    constructor(url) { rawWsConstructed += 1; this.url = url; this.readyState = 1 }
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() { return true }
+  }
+  class FakeWSS {
+    constructor(url) { rawWssConstructed += 1; this.url = url; this.opened = Promise.resolve({}); this.closed = Promise.resolve({}) }
+    close() {}
+  }
+  const nonce = 'r8-nonce'
+  const sandbox = {
+    WebSocket: FakeWS,
+    WebSocketStream: FakeWSS,
+    URL,
+    CloseEvent: class CloseEvent { constructor(type, init) { this.type = type; Object.assign(this, init) } },
+    DOMException,
+    location: { protocol: 'https:', origin: 'https://app.test', href: 'https://app.test/' },
+    fetch: async () => ({ text: async () => 'block' }),
+    Response: { prototype: { text() { return Promise.resolve('block') } } },
+    setTimeout,
+    encodeURIComponent,
+    String,
+    Number,
+    parseInt,
+    Uint8Array,
+    Int32Array,
+    Array,
+    Object,
+    Function,
+    Promise,
+    SyntaxError,
+    TypeError,
+    RegExp,
+    Symbol,
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(createWsGuardInitScript({ allowLoopback: true, hasGuardProxy: false, guardNonce: nonce }), sandbox)
+  assert.equal(sandbox.WebSocket.prototype.constructor, sandbox.WebSocket, 'WebSocket.prototype.constructor must point to GuardedWebSocket, not NativeWS')
+  assert.notEqual(sandbox.WebSocket.prototype.constructor, FakeWS)
+  assert.equal(sandbox.WebSocketStream.prototype.constructor, sandbox.WebSocketStream, 'WebSocketStream.prototype.constructor must point to GuardedWebSocketStream')
+  assert.notEqual(sandbox.WebSocketStream.prototype.constructor, FakeWSS)
+
+  const viaCtor = new sandbox.WebSocket.prototype.constructor('ws://169.254.169.254/latest/meta-data/')
+  assert.ok(viaCtor instanceof sandbox.WebSocket)
+  const blockedStream = new sandbox.WebSocketStream('ws://169.254.169.254/latest/meta-data/')
+  assert.ok(blockedStream instanceof sandbox.WebSocketStream)
+  await assert.rejects(() => blockedStream.opened, /security policy/i)
+  await assert.rejects(() => blockedStream.closed, /security policy/i)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(rawWsConstructed, 0, 'blocked WebSocket via prototype.constructor must never construct NativeWS')
+  assert.equal(rawWssConstructed, 0, 'blocked WebSocketStream must never construct NativeWSS')
+
+  // 2. P2 #3: hostResolvesToMetadata failClosed option for pacOnly mode.
+  const failingLookup = async () => { throw new Error('ENOTFOUND') }
+  const hangingLookup = () => new Promise(() => {})
+  assert.equal(await hostResolvesToMetadata('intranet.corp', failingLookup, 50), false)
+  assert.equal(await hostResolvesToMetadata('intranet.corp', failingLookup, 50, { failClosed: true }), true)
+  assert.equal(await hostResolvesToMetadata('slow-rebind.example', hangingLookup, 30, { failClosed: true }), true)
+
+  // 3. P1 #2: SnapshotEngine prefers dedicated same-origin iframe capture over Chromium's inlined AX subtree.
+  const snapTransport = new EventEmitter()
+  snapTransport.forgetSession = () => {}
+  snapTransport.rejectSessionPending = () => {}
+  snapTransport.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-main' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-main', loaderId: 'L1', url: 'https://same.test/' },
+          childFrames: [{ frame: { id: 'f-child', parentId: 'f-main', loaderId: 'L2', url: 'https://same.test/sub' } }],
+        },
+      }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { layoutViewport: { pageX: 0, pageY: 1200, clientWidth: 1280, clientHeight: 800 } }
+    }
+    if (method === 'DOM.getFrameOwner' && params?.frameId === 'f-child') {
+      return { backendNodeId: 500 }
+    }
+    if (method === 'Accessibility.getFullAXTree' && params?.frameId === 'f-child') {
+      return {
+        nodes: [
+          { nodeId: 'c1', role: { value: 'RootWebArea' }, childIds: ['c2'] },
+          { nodeId: 'c2', role: { value: 'button' }, name: { value: 'Child Submit' }, backendDOMNodeId: 901 },
+        ],
+      }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      // Simulate Chromium inlining the same-origin iframe's RootWebArea directly inside the main AX tree.
+      return {
+        nodes: [
+          { nodeId: 'm1', role: { value: 'RootWebArea' }, childIds: ['m2'] },
+          { nodeId: 'm2', role: { value: 'Iframe' }, backendDOMNodeId: 500, childIds: ['m3'] },
+          { nodeId: 'm3', role: { value: 'RootWebArea' }, childIds: ['m4'] },
+          { nodeId: 'm4', role: { value: 'button' }, name: { value: 'Child Submit' }, backendDOMNodeId: 901 },
+        ],
+      }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') {
+      return {
+        strings: ['', 'IFRAME', 'BUTTON'],
+        documents: [
+          {
+            nodes: { nodeName: [1], backendNodeId: [500] },
+            layout: { nodeIndex: [0], bounds: [[100, 1250, 400, 200]], styles: [[0, 0, 0]] },
+          },
+          {
+            // Child iframe button has iframe-local y=20 (which would fail main-viewport y=1200 clipping if mis-attributed!).
+            nodes: { nodeName: [2], backendNodeId: [901] },
+            layout: { nodeIndex: [0], bounds: [[20, 20, 100, 40]], styles: [[0, 0, 0]] },
+          },
+        ],
+      }
+    }
+    return {}
+  }
+  const snapGw = new CdpGateway(snapTransport)
+  await snapGw.attachPage('t-snap', { url: 'https://same.test/' })
+  const reg = new PageRefRegistry()
+  const snapEngine = new SnapshotEngine(snapGw, reg)
+  const snapRes = await snapEngine.capture('t-snap', { scope: 'only_within_viewport' })
+  assert.match(snapRes.content, /Child Submit/, 'scrolled-in same-origin iframe button must not be dropped by main-viewport clipping')
+  const childRefMatch = snapRes.content.match(/button "Child Submit" \[ref=(e\d+)\]/)
+  assert.ok(childRefMatch, 'same-origin iframe button must receive a ref')
+  const resolvedChildRef = reg.resolve('t-snap', childRefMatch[1])
+  assert.equal(resolvedChildRef.frameId, 'f-child', 'same-origin iframe ref must keep child frameId, not mainFrameId')
+  assert.equal(resolvedChildRef.frameProvenance, 'same-origin')
+  assert.equal(resolvedChildRef.documentId, 'f-child:L2')
+
+  // 4. P1 #4 + P1 #5 + P2 #1 + P2 #2 + P2 #4 on CdpGateway / CdpContext / ElementResolver.
+  const t2 = new EventEmitter()
+  const t2Sent = []
+  let resolveWorldAttempts = 0
+  let storageSetCookiesFail = true
+  t2.forgetSession = () => {}
+  t2.rejectSessionPending = () => {}
+  t2.send = async (method, params, opts) => {
+    t2Sent.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Storage.setCookies' && storageSetCookiesFail) throw new Error('Storage.setCookies unsupported')
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-pop-pending') {
+        return { frameTree: { frame: { id: 'f-pop', loaderId: 'lp', url: 'about:blank' } } }
+      }
+      return { frameTree: { frame: { id: 'f-main', loaderId: 'l1', url: 'https://root.test/' } } }
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      resolveWorldAttempts += 1
+      return { executionContextId: 100 + resolveWorldAttempts }
+    }
+    if (method === 'Runtime.evaluate' && params?.contextId === 101) {
+      throw new Error('Cannot find context with specified id')
+    }
+    if (method === 'Runtime.evaluate' && params?.returnByValue === true) {
+      return { result: { value: { ok: true } } }
+    }
+    if (method === 'Runtime.evaluate' && params?.returnByValue === false) {
+      return { result: { objectId: 'obj-1' } }
+    }
+    if (method === 'DOM.describeNode') return { node: { backendNodeId: 77 } }
+    return {}
+  }
+
+  const gw2 = new CdpGateway(t2)
+  // P1 #5: importCookiesInternal throws (does NOT silently return) when Storage.setCookies fails and no page exists.
+  await assert.rejects(() => gw2.importCookiesInternal([{ name: 'sid', value: '1', domain: 'root.test' }]), /Storage\.setCookies/)
+
+  await gw2.attachPage('t1', { url: 'https://root.test/' })
+  const ctx2 = createCdpContext({ gateway: gw2, botId: 'r8-bot', ledgerDir: dir, browserInstanceId: 'inst-r8' })
+  await ctx2.initializeLedger()
+
+  // P1 #4: OOPIF child session opens a dialog, then detaches -> must clear #openDialogs + cascade grandchild OOPIF.
+  t2.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-t1',
+    params: { sessionId: 's-oopif-1', targetInfo: { targetId: 'oopif-1', type: 'iframe', url: 'https://child.test/' }, waitingForDebugger: false },
+  })
+  t2.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-oopif-1',
+    params: { sessionId: 's-oopif-2', targetInfo: { targetId: 'oopif-2', type: 'iframe', url: 'https://grand.test/' }, waitingForDebugger: false },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  t2.emit('event', {
+    method: 'Page.javascriptDialogOpening',
+    sessionId: 's-oopif-2',
+    params: { type: 'alert', message: 'From grandchild OOPIF' },
+  })
+  assert.equal(gw2.getOpenDialog('t1')?.sessionId, 's-oopif-2')
+  let dialogClosedEv = null
+  gw2.once('dialogClosed', ev => { dialogClosedEv = ev })
+  t2.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-oopif-1' } })
+  assert.equal(gw2.getOpenDialog('t1'), null, 'detaching ancestor OOPIF must clear open dialog owned by descendant OOPIF')
+  assert.equal(dialogClosedEv?.targetId, 't1')
+  assert.equal(gw2.getPageRecord('t1').childSessions.has('s-oopif-2'), false, 'grandchild OOPIF must be evicted on parent OOPIF detach')
+
+  // P2 #1: Electron uncommitted popup with non-blank pendingUrl must NOT be prematurely promoted by refreshFrameTree about:blank.
+  const surfaced = []
+  ctx2.on('page', p => surfaced.push(p.targetId))
+  t2.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-pop-pending',
+      targetInfo: { targetId: 't-pop-pending', type: 'page', openerId: 't1', url: '', pendingUrl: 'https://slow.test/post' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(surfaced.includes('t-pop-pending'), false, 'initial about:blank refreshFrameTree must not prematurely promote popup with non-blank pendingUrl')
+  assert.equal(ctx2.pageByTargetId('t-pop-pending'), undefined)
+  t2.emit('event', {
+    method: 'Target.targetInfoChanged',
+    params: { targetInfo: { targetId: 't-pop-pending', type: 'page', openerId: 't1', url: 'https://slow.test/post' } },
+  })
+  assert.equal(surfaced.includes('t-pop-pending'), true, 'real non-blank commit URL must promote pending popup')
+
+  // P2 #2: ElementResolver.resolve evicts poisoned executionContextId and succeeds on retry.
+  const resolver = new ElementResolver(gw2, new PageRefRegistry())
+  const resolvedCss = await resolver.resolve('t1', 'css=#retry-me')
+  assert.equal(resolvedCss.backendNodeId, 77)
+  assert.equal(resolveWorldAttempts, 2, 'resolver must recreate isolated world after missing-context error')
+
+  // P2 #4: Browser.downloadWillBegin with unmapped frameId must NOT emit on pages()[0].
+  let page1Downloads = 0
+  let ctxDownloads = 0
+  ctx2.pages()[0].on('download', () => { page1Downloads += 1 })
+  ctx2.on('download', () => { ctxDownloads += 1 })
+  t2.emit('event', {
+    method: 'Browser.downloadWillBegin',
+    params: { guid: 'dl-unmapped', frameId: 'f-unknown', url: 'https://other.test/a.zip', suggestedFilename: 'a.zip' },
+  })
+  assert.equal(page1Downloads, 0, 'unmapped download must not be falsely attributed to pages()[0]')
+  assert.equal(ctxDownloads, 1, 'unmapped download should be tracked at context level')
 })

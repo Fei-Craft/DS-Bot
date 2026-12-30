@@ -225,6 +225,8 @@ export function createWsGuardInitScript({
   const NativeCloseEvent = globalThis.CloseEvent;
   const NativeDOMException = typeof globalThis.DOMException === 'function' ? globalThis.DOMException : null;
   const NativeSyntaxError = globalThis.SyntaxError;
+  const NativeTypeError = globalThis.TypeError;
+  const NativePromise = globalThis.Promise;
   const NativeDocument = !isWorkerScope && typeof globalThis.document === 'object' && globalThis.document ? globalThis.document : null;
   const promiseThen = uncurry(Promise.prototype.then);
   const NativePromiseResolve = _bind.call(Promise.resolve, Promise);
@@ -505,30 +507,31 @@ export function createWsGuardInitScript({
     s = strReplace(s, RE_TRAILING_DOT, '');
     return s === '127.0.0.1' || s === 'localhost' || s === '::1' || strEndsWith(s, '.localhost');
   };
-  function GuardedWebSocket(url, protocols) {
-    // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
-    // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
-    const rawUrl = NativeString(url);
-    let safeProtocols;
-    if (protocols !== undefined) {
-      if (typeof protocols === 'string' || protocols === null || (typeof protocols !== 'object' && typeof protocols !== 'function')) {
-        safeProtocols = NativeString(protocols);
-      } else if (NativeArrayIsArray(protocols)) {
-        safeProtocols = [];
-        for (let i = 0; i < protocols.length; i += 1) arrPush(safeProtocols, NativeString(protocols[i]));
-      } else if (symIterator && typeof protocols[symIterator] === 'function') {
-        safeProtocols = [];
-        for (const item of protocols) arrPush(safeProtocols, NativeString(item));
-      } else {
-        safeProtocols = NativeString(protocols);
-      }
+  const coerceProtocols = (protocols) => {
+    if (protocols === undefined) return undefined;
+    if (typeof protocols === 'string' || protocols === null || (typeof protocols !== 'object' && typeof protocols !== 'function')) {
+      return NativeString(protocols);
     }
+    if (NativeArrayIsArray(protocols)) {
+      const out = [];
+      for (let i = 0; i < protocols.length; i += 1) arrPush(out, NativeString(protocols[i]));
+      return out;
+    }
+    if (symIterator && typeof protocols[symIterator] === 'function') {
+      const out = [];
+      for (const item of protocols) arrPush(out, NativeString(item));
+      return out;
+    }
+    return NativeString(protocols);
+  };
+  const parseAndNormalizeWsUrl = (url, ctorName) => {
+    const rawUrl = NativeString(url);
     let parsed;
     try {
       const baseHref = resolveBaseHref();
       parsed = baseHref ? new NativeURL(rawUrl, baseHref) : new NativeURL(rawUrl);
     } catch {
-      throwSyntax("Failed to construct 'WebSocket': The URL '" + rawUrl + "' is invalid.");
+      throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
     }
     // Read native URL properties via pre-captured prototype getters so URL.prototype tampering cannot bypass checks.
     const rawProto = urlProtocol ? urlProtocol(parsed) : '';
@@ -536,14 +539,88 @@ export function createWsGuardInitScript({
     if (proto === 'http:') proto = 'ws:';
     else if (proto === 'https:') proto = 'wss:';
     if (proto !== 'ws:' && proto !== 'wss:') {
-      throwSyntax("Failed to construct 'WebSocket': The URL's scheme must be either 'ws' or 'wss'.");
+      throwSyntax("Failed to construct '" + ctorName + "': The URL's scheme must be either 'ws' or 'wss'.");
     }
     const fullHref = urlHref ? urlHref(parsed) : '';
     const hostname = urlHostname ? urlHostname(parsed) : '';
     if (!fullHref || !hostname) {
-      throwSyntax("Failed to construct 'WebSocket': The URL '" + rawUrl + "' is invalid.");
+      throwSyntax("Failed to construct '" + ctorName + "': The URL '" + rawUrl + "' is invalid.");
     }
     const normalizedHref = proto + strSlice(fullHref, rawProto.length);
+    return { normalizedHref, hostname };
+  };
+  const runWsGuardPreflight = (normalizedHref, hostname, isClosedEarly, onAllow, onBlock) => {
+    if (isMeta(hostname)) { onBlock(); return; }
+    const locProto = getLocProto();
+    const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
+    const base = (locProto === 'http:' || locProto === 'https:')
+      ? getLocOrigin()
+      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (strStartsWith(globalThis.origin, 'http://') || strStartsWith(globalThis.origin, 'https://')))
+        ? globalThis.origin
+        : null;
+    // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
+    if (!base || !NativeFetch || !responseText) { onBlock(); return; }
+
+    const reqId = NativeString(++guardReqSeq);
+    const expectedVerdict = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
+    const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref) + '&r=' + nativeEncodeURI(reqId);
+    let cspBlocked = false;
+    let onCspViolation = null;
+    if (HAS_GUARD_PROXY && NativeAddEventListener && NativeRemoveEventListener) {
+      onCspViolation = (ev) => {
+        const trusted = evIsTrusted ? evIsTrusted(ev) : (ev && ev.isTrusted === true);
+        if (!trusted) return;
+        const effDir = cspEffDir ? cspEffDir(ev) : ev.effectiveDirective;
+        const violDir = cspViolDir ? cspViolDir(ev) : ev.violatedDirective;
+        const blkUri = cspBlockedUri ? cspBlockedUri(ev) : ev.blockedURI;
+        const dir = NativeString(effDir || violDir || '');
+        const uri = NativeString(blkUri || '');
+        if (strIndexOf(dir, 'connect-src') !== -1 && (strIndexOf(uri, '${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
+          cspBlocked = true;
+        }
+      };
+      NativeAddEventListener('securitypolicyviolation', onCspViolation, true);
+    }
+    const clearCspListener = () => {
+      if (onCspViolation && NativeRemoveEventListener) {
+        NativeRemoveEventListener('securitypolicyviolation', onCspViolation, true);
+        onCspViolation = null;
+      }
+    };
+
+    const guardReq = NativeFetch(guardUrl);
+    const textPromise = promiseThen(guardReq, (r) => responseText(r));
+    promiseThen(
+      textPromise,
+      (verdict) => {
+        clearCspListener();
+        if (isClosedEarly()) return;
+        if (verdict !== expectedVerdict) { onBlock(); return; }
+        onAllow();
+      },
+      () => {
+        // Blink dispatches SecurityPolicyViolationEvent as a queued macrotask that can arrive
+        // right after fetch()'s rejection microtask; wait one short macrotask when guardProxy
+        // is active before deciding whether the failure was a trusted connect-src CSP block.
+        const finishReject = () => {
+          clearCspListener();
+          if (isClosedEarly()) return;
+          if (HAS_GUARD_PROXY && cspBlocked) { onAllow(); return; }
+          onBlock();
+        };
+        if (HAS_GUARD_PROXY && !cspBlocked) {
+          nativeSetTimeout(finishReject, 15);
+          return;
+        }
+        finishReject();
+      },
+    );
+  };
+  function GuardedWebSocket(url, protocols) {
+    // Coerce url and protocols strictly ONCE to prevent stateful toString()/iterator TOCTOU bypasses,
+    // preserving native WebIDL string-vs-iterable subprotocol semantics (e.g. Set, Array, generator).
+    const { normalizedHref, hostname } = parseAndNormalizeWsUrl(url, 'WebSocket');
+    const safeProtocols = coerceProtocols(protocols);
     if (ALLOW_LOOPBACK && isLoopback(hostname)) {
       return safeProtocols !== undefined ? new NativeWS(normalizedHref, safeProtocols) : new NativeWS(normalizedHref);
     }
@@ -667,78 +744,106 @@ export function createWsGuardInitScript({
       }, 0);
     };
 
-    if (isMeta(hostname)) { block(); return proxy; }
-
-    const locProto = getLocProto();
-    const isWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
-    const base = (locProto === 'http:' || locProto === 'https:')
-      ? getLocOrigin()
-      : (isWorker && locProto === 'blob:' && typeof globalThis.origin === 'string' && (strStartsWith(globalThis.origin, 'http://') || strStartsWith(globalThis.origin, 'https://')))
-        ? globalThis.origin
-        : null;
-    // Fail-closed for non-http(s) document origins (about:blank, about:srcdoc, data:, blob:).
-    if (!base || !NativeFetch || !responseText) { block(); return proxy; }
-
-    const reqId = NativeString(++guardReqSeq);
-    const expectedVerdict = 'allow:' + sha256Hex(GUARD_NONCE + '|' + normalizedHref + '|' + reqId);
-    const guardUrl = base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(normalizedHref) + '&r=' + nativeEncodeURI(reqId);
-    let cspBlocked = false;
-    let onCspViolation = null;
-    if (HAS_GUARD_PROXY && NativeAddEventListener && NativeRemoveEventListener) {
-      onCspViolation = (ev) => {
-        const trusted = evIsTrusted ? evIsTrusted(ev) : (ev && ev.isTrusted === true);
-        if (!trusted) return;
-        const effDir = cspEffDir ? cspEffDir(ev) : ev.effectiveDirective;
-        const violDir = cspViolDir ? cspViolDir(ev) : ev.violatedDirective;
-        const blkUri = cspBlockedUri ? cspBlockedUri(ev) : ev.blockedURI;
-        const dir = NativeString(effDir || violDir || '');
-        const uri = NativeString(blkUri || '');
-        if (strIndexOf(dir, 'connect-src') !== -1 && (strIndexOf(uri, '${WS_GUARD_PATH}') !== -1 || uri === base || uri === base + '/')) {
-          cspBlocked = true;
-        }
-      };
-      NativeAddEventListener('securitypolicyviolation', onCspViolation, true);
-    }
-    const clearCspListener = () => {
-      if (onCspViolation && NativeRemoveEventListener) {
-        NativeRemoveEventListener('securitypolicyviolation', onCspViolation, true);
-        onCspViolation = null;
-      }
-    };
-
-    const guardReq = NativeFetch(guardUrl);
-    const textPromise = promiseThen(guardReq, (r) => responseText(r));
-    promiseThen(
-      textPromise,
-      (verdict) => {
-        clearCspListener();
-        if (closedEarly) return;
-        if (verdict !== expectedVerdict) { block(); return; }
-        openReal();
-      },
-      () => {
-        // Blink dispatches SecurityPolicyViolationEvent as a queued macrotask that can arrive
-        // right after fetch()'s rejection microtask; wait one short macrotask when guardProxy
-        // is active before deciding whether the failure was a trusted connect-src CSP block.
-        const finishReject = () => {
-          clearCspListener();
-          if (closedEarly) return;
-          if (HAS_GUARD_PROXY && cspBlocked) { openReal(); return; }
-          block();
-        };
-        if (HAS_GUARD_PROXY && !cspBlocked) {
-          nativeSetTimeout(finishReject, 15);
-          return;
-        }
-        finishReject();
-      },
-    );
+    runWsGuardPreflight(normalizedHref, hostname, () => closedEarly, openReal, block);
     return proxy;
   }
   GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;
   GuardedWebSocket.prototype = NativeWS.prototype;
+  try {
+    ObjectDefineProperty(NativeWS.prototype, 'constructor', {
+      value: GuardedWebSocket,
+      writable: true,
+      configurable: true,
+    });
+  } catch {}
   GuardedWebSocket.__dsbGuarded = true;
   globalThis.WebSocket = GuardedWebSocket;
+
+  const NativeWSS = typeof globalThis.WebSocketStream === 'function' ? globalThis.WebSocketStream : null;
+  if (NativeWSS && !NativeWSS.__dsbGuarded) {
+    const wssProto = NativeWSS.prototype;
+    const wssUrl = getterOf(wssProto, 'url');
+    const wssOpened = getterOf(wssProto, 'opened');
+    const wssClosed = getterOf(wssProto, 'closed');
+    const wssClose = wssProto && typeof wssProto.close === 'function' ? uncurry(wssProto.close) : null;
+    function GuardedWebSocketStream(url, options) {
+      if (!(this instanceof GuardedWebSocketStream)) {
+        throw new NativeTypeError("Failed to construct 'WebSocketStream': Please use the 'new' operator.");
+      }
+      const { normalizedHref, hostname } = parseAndNormalizeWsUrl(url, 'WebSocketStream');
+      let safeOptions;
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object') {
+          throw new NativeTypeError("Failed to construct 'WebSocketStream': The provided value is not of type 'WebSocketStreamOptions'.");
+        }
+        safeOptions = {};
+        if (options.protocols !== undefined) safeOptions.protocols = coerceProtocols(options.protocols);
+        if (options.signal !== undefined) safeOptions.signal = options.signal;
+      }
+      if (ALLOW_LOOPBACK && isLoopback(hostname)) {
+        return safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
+      }
+      let real = null;
+      let closedEarly = false;
+      let resolveOpened, rejectOpened, resolveClosed, rejectClosed;
+      const openedPromise = new NativePromise((resolve, reject) => { resolveOpened = resolve; rejectOpened = reject; });
+      const closedPromise = new NativePromise((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject; });
+      const makeBlockedError = () => (NativeDOMException
+        ? new NativeDOMException('WebSocket blocked by security policy.', 'SecurityError')
+        : new NativeSyntaxError('WebSocket blocked by security policy.'));
+      const openReal = () => {
+        if (closedEarly) return;
+        try {
+          real = safeOptions !== undefined ? new NativeWSS(normalizedHref, safeOptions) : new NativeWSS(normalizedHref);
+        } catch (err) {
+          rejectOpened(err);
+          rejectClosed(err);
+          return;
+        }
+        const realOpened = wssOpened ? wssOpened(real) : real.opened;
+        const realClosed = wssClosed ? wssClosed(real) : real.closed;
+        promiseThen(realOpened, resolveOpened, rejectOpened);
+        promiseThen(realClosed, resolveClosed, rejectClosed);
+      };
+      const block = () => {
+        const err = makeBlockedError();
+        rejectOpened(err);
+        rejectClosed(err);
+      };
+      const streamProxy = ObjectCreate(GuardedWebSocketStream.prototype);
+      ObjectDefineProperties(streamProxy, {
+        url: { get() { return real ? (wssUrl ? wssUrl(real) : real.url) : normalizedHref; }, enumerable: true },
+        opened: { get() { return openedPromise; }, enumerable: true },
+        closed: { get() { return closedPromise; }, enumerable: true },
+        close: {
+          value(closeInfo) {
+            closedEarly = true;
+            if (real) {
+              if (wssClose) wssClose(real, closeInfo);
+              else real.close(closeInfo);
+            } else {
+              const err = makeBlockedError();
+              rejectOpened(err);
+              rejectClosed(err);
+            }
+          },
+          enumerable: true,
+        },
+      });
+      runWsGuardPreflight(normalizedHref, hostname, () => closedEarly, openReal, block);
+      return streamProxy;
+    }
+    GuardedWebSocketStream.prototype = NativeWSS.prototype;
+    try {
+      ObjectDefineProperty(NativeWSS.prototype, 'constructor', {
+        value: GuardedWebSocketStream,
+        writable: true,
+        configurable: true,
+      });
+    } catch {}
+    GuardedWebSocketStream.__dsbGuarded = true;
+    globalThis.WebSocketStream = GuardedWebSocketStream;
+  }
 })();`
 }
 
@@ -760,7 +865,7 @@ export function installCdpNavigationGuard(gateway, { dnsLookup, pacOnly = false,
       let host = ''
       try { host = new URL(rawUrl).hostname } catch { return false }
       if (isMetadataBrowserHost(host)) return false
-      if (await hostResolvesToMetadata(host, dnsLookup)) return false
+      if (await hostResolvesToMetadata(host, dnsLookup, 1500, { failClosed: pacOnly })) return false
     }
     return true
   }

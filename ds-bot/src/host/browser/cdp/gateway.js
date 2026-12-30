@@ -29,7 +29,7 @@ function isExtensionUrl(url) {
   return typeof url === 'string' && /^chrome-extension:\/\//i.test(url.trim())
 }
 
-function isMissingContextError(error) {
+export function isMissingContextError(error) {
   const msg = String(error?.cdpMessage ?? error?.message ?? '')
   return /cannot find context|execution context was destroyed|no frame for given id/i.test(msg)
 }
@@ -370,12 +370,16 @@ export class CdpGateway extends EventEmitter {
    * Never exposed to QuickJS scripts or external CDP callers.
    */
   async importCookiesInternal(cookies) {
-    if (!Array.isArray(cookies) || cookies.length === 0) return
-    await this.#transport.send('Storage.setCookies', { cookies }).catch(async () => {
+    if (!Array.isArray(cookies) || cookies.length === 0) return true
+    try {
+      await this.#transport.send('Storage.setCookies', { cookies })
+      return true
+    } catch (storageErr) {
       const first = this.listPageRecords()[0]
-      if (!first) return
+      if (!first) throw storageErr
       await this.#transport.send('Network.setCookies', { cookies }, { sessionId: first.sessionId })
-    })
+      return true
+    }
   }
 
   /**
@@ -437,6 +441,12 @@ export class CdpGateway extends EventEmitter {
     }
     this.#isolatedWorlds.set(cacheKey, executionContextId)
     return { executionContextId, sessionId: effectiveSession, frameId: effectiveFrameId, cacheKey }
+  }
+
+  invalidateIsolatedWorld(cacheKey) {
+    if (typeof cacheKey === 'string' && cacheKey) {
+      this.#isolatedWorlds.delete(cacheKey)
+    }
   }
 
   /**
@@ -532,10 +542,20 @@ export class CdpGateway extends EventEmitter {
         { retryability: 'permanent' },
       )
     }
-    await this.send('Page.handleJavaScriptDialog', {
-      accept: Boolean(accept),
-      ...(promptText !== undefined ? { promptText: String(promptText) } : {}),
-    }, { targetId, sessionId: dlg.sessionId })
+    try {
+      await this.send('Page.handleJavaScriptDialog', {
+        accept: Boolean(accept),
+        ...(promptText !== undefined ? { promptText: String(promptText) } : {}),
+      }, { targetId, sessionId: dlg.sessionId })
+    } catch (error) {
+      const msg = String(error?.cdpMessage ?? error?.message ?? '')
+      if (this.#openDialogs.get(targetId) === dlg
+        && (error?.code === BROWSER_ERROR_CODES.TARGET_CLOSED || /no dialog is showing|unknown target session|session with given id not found/i.test(msg))) {
+        this.#openDialogs.delete(targetId)
+        this.emit('dialogClosed', { targetId, result: false, userInput: '' })
+      }
+      throw error
+    }
     // Only clear #openDialogs if the same dialog is still recorded (a chained alert/confirm
     // opened synchronously by Chromium before this await resumed must NOT be erased).
     if (this.#openDialogs.get(targetId) === dlg) this.#openDialogs.delete(targetId)
@@ -635,20 +655,41 @@ export class CdpGateway extends EventEmitter {
           `CDP session ${detachedSessionId} detached while command was in flight.`,
           { retryability: 'transient' },
         )
-        this.#sessionToTarget.delete(detachedSessionId)
-        this.#workerSessions.delete(detachedSessionId)
-        this.#invalidateIsolatedWorldsFor(detachedSessionId)
-        this.#transport.rejectSessionPending?.(detachedSessionId, detachErr)
-        this.#transport.forgetSession(detachedSessionId)
-        this.#cleanupWorkerDescendants([detachedSessionId], detachErr)
-        if (ownerTargetId) {
-          const record = this.#pageSessions.get(ownerTargetId)
-          if (record?.sessionId === detachedSessionId) {
-            // Root page session detached: evict stale record, children, and open-dialog state
-            // so the next command cleanly auto-reattaches via attachPage().
-            this.#cleanupTarget(ownerTargetId)
-          } else if (record?.childSessions.has(detachedSessionId)) {
-            record.childSessions.delete(detachedSessionId)
+        const record = ownerTargetId ? this.#pageSessions.get(ownerTargetId) : null
+        if (ownerTargetId && record?.sessionId === detachedSessionId) {
+          // Root page session detached: evict stale record, children, and open-dialog state
+          // so the next command cleanly auto-reattaches via attachPage().
+          this.#cleanupTarget(ownerTargetId)
+        } else {
+          // Collect detached child session plus any nested descendant OOPIF child sessions.
+          const detachedSessions = new Set([detachedSessionId])
+          if (record) {
+            let changed = true
+            while (changed) {
+              changed = false
+              for (const [childSid, childInfo] of record.childSessions.entries()) {
+                if (!detachedSessions.has(childSid) && childInfo?.parentSessionId && detachedSessions.has(childInfo.parentSessionId)) {
+                  detachedSessions.add(childSid)
+                  changed = true
+                }
+              }
+            }
+          }
+          for (const sid of detachedSessions) {
+            record?.childSessions.delete(sid)
+            this.#sessionToTarget.delete(sid)
+            this.#workerSessions.delete(sid)
+            this.#invalidateIsolatedWorldsFor(sid)
+            this.#transport.rejectSessionPending?.(sid, detachErr)
+            this.#transport.forgetSession(sid)
+          }
+          this.#cleanupWorkerDescendants([...detachedSessions], detachErr)
+          if (ownerTargetId) {
+            const openDlg = this.#openDialogs.get(ownerTargetId)
+            if (openDlg && detachedSessions.has(openDlg.sessionId)) {
+              this.#openDialogs.delete(ownerTargetId)
+              this.emit('dialogClosed', { targetId: ownerTargetId, result: false, userInput: '' })
+            }
           }
         }
       }
@@ -879,7 +920,11 @@ export class CdpGateway extends EventEmitter {
             await Promise.all(cmds)
             if (!waiting && this.#pageSessions.get(info.targetId) === record) {
               await this.refreshFrameTree(info.targetId).catch(() => {})
-              if (record.url) {
+              const hasNonBlankPending = typeof info.pendingUrl === 'string'
+                && info.pendingUrl !== ''
+                && info.pendingUrl !== 'about:blank'
+              const isBlankPendingCommit = hasNonBlankPending && (!record.url || record.url === 'about:blank')
+              if (record.url && !isBlankPendingCommit) {
                 this.emit('targetInfoChanged', { ...info, url: record.url, title: record.title })
               }
             }

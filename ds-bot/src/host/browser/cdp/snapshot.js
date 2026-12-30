@@ -336,17 +336,32 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
   for (const n of axNodes) byId.set(n.nodeId, n)
 
   const rootAx = axNodes[0]
-  const convert = (axNode, ancestorInViewport = true) => {
+  const convert = (axNode, ancestorInViewport = true, ctx = { frameId, documentId, provenance, clipViewport }) => {
     if (!axNode) return null
     const rawRole = axNode.role?.value ?? ''
     const role = normalizeAxRole(rawRole)
     const backendNodeId = axNode.backendDOMNodeId
     const geo = Number.isInteger(backendNodeId) ? geometryByBackendId.get(backendNodeId) : undefined
 
+    // If Chromium inlines a nested same-origin document inside an AX tree without a separate
+    // stitched capture, propagate its child frame identity and disable parent-viewport clipping
+    // so frame-local geometry is never mis-attributed to mainFrameId or dropped offscreen.
+    let nodeCtx = ctx
+    if (role === 'document' && axNode !== rootAx) {
+      const childFrameId = typeof axNode.frameId === 'string' && axNode.frameId ? axNode.frameId : ctx.frameId
+      const childDocumentId = childFrameId !== ctx.frameId ? `${childFrameId}:inline` : ctx.documentId
+      nodeCtx = {
+        frameId: childFrameId,
+        documentId: childDocumentId,
+        provenance: childFrameId !== frameId ? 'same-origin' : ctx.provenance,
+        clipViewport: false,
+      }
+    }
+
     if (role === 'ignored') {
       const lifted = []
       for (const cid of axNode.childIds ?? []) {
-        const sub = convert(byId.get(cid), ancestorInViewport)
+        const sub = convert(byId.get(cid), ancestorInViewport, nodeCtx)
         if (!sub) continue
         if (Array.isArray(sub)) lifted.push(...sub)
         else lifted.push(sub)
@@ -382,33 +397,41 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
     const url = getAxProp(axNode, 'url') || geo?.href || ''
 
     const hasOwnRect = Boolean(geo?.rect && geo.rect.length >= 4 && geo.rect[2] > 0 && geo.rect[3] > 0)
-    const ownInViewport = !clipViewport
+    const ownInViewport = !nodeCtx.clipViewport
       || role === 'document'
       || (hasOwnRect ? rectsIntersectViewport(geo.rect, viewport) : (role === 'text' ? ancestorInViewport : false))
     const nextAncestorInViewport = hasOwnRect ? ownInViewport : ancestorInViewport
 
-    const children = []
-    for (const cid of axNode.childIds ?? []) {
-      const sub = convert(byId.get(cid), nextAncestorInViewport)
-      if (!sub) continue
-      if (Array.isArray(sub)) children.push(...sub)
-      else children.push(sub)
-    }
-
     // Stitch attached cross-origin OOPIF or same-origin iframe subtree under its host iframe node
     // via DOM.getFrameOwner's session-qualified backendNodeId (supports arbitrary nesting depth).
+    // Always prefer the dedicated per-frame capture over Chromium's inlined same-origin AX subtree
+    // so child nodes receive their true child frameId, documentId, geometry, provenance, and unclipped viewport.
     const ownerKey = role === 'iframe' && Number.isInteger(backendNodeId) ? `${sessionId}:${backendNodeId}` : null
-    const hasInlineDocument = children.some(c => c.role === 'document')
+    const children = []
+    let handledIframeChildren = false
     if (ownerKey && resolveChildTree) {
-      if (clipViewport && !ownInViewport) {
+      if (nodeCtx.clipViewport && !ownInViewport) {
         clippedOwners?.add(ownerKey)
-      } else if (hasInlineDocument) {
-        stitchedOwners?.add(ownerKey)
+        handledIframeChildren = true
       } else {
         const stitched = resolveChildTree(ownerKey)
         if (stitched) {
           stitchedOwners?.add(ownerKey)
           children.push(stitched)
+          handledIframeChildren = true
+        }
+      }
+    }
+    if (!handledIframeChildren) {
+      const childCtx = role === 'iframe'
+        ? { ...nodeCtx, clipViewport: false }
+        : nodeCtx
+      if (!(role === 'iframe' && nodeCtx.clipViewport && !ownInViewport)) {
+        for (const cid of axNode.childIds ?? []) {
+          const sub = convert(byId.get(cid), nextAncestorInViewport, childCtx)
+          if (!sub) continue
+          if (Array.isArray(sub)) children.push(...sub)
+          else children.push(sub)
         }
       }
     }
@@ -417,7 +440,7 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
       && (INTERACTIVE_AX_ROLES.has(role) || (geo?.isClickable === true && role !== 'document'))
       && role !== 'iframe'
 
-    if (clipViewport && !ownInViewport && children.length === 0) {
+    if (nodeCtx.clipViewport && !ownInViewport && children.length === 0) {
       return null
     }
 
@@ -433,10 +456,10 @@ function buildAxTreeFromFlat(axNodes, geometryByBackendId, {
       states,
       interactive,
       backendNodeId: Number.isInteger(backendNodeId) ? backendNodeId : null,
-      frameId: axNode.frameId || frameId,
+      frameId: axNode.frameId || nodeCtx.frameId,
       sessionId,
-      documentId,
-      provenance,
+      documentId: nodeCtx.documentId,
+      provenance: nodeCtx.provenance,
       rect: geo?.rect ?? null,
       ref: null,
       loc: null,
