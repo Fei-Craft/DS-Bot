@@ -10,6 +10,7 @@ import * as milestoneGuard from '../../scripts/check-release-milestone.mjs'
 import {
   RT_CONTRACT_BASELINE_FILE,
   STYLE_DEBT_FILE,
+  UI_ARCH_DEBT_FILE,
   UI_GUARD_ENFORCEMENT_FILES,
   compareSemver,
   evaluatePrMergeGuard,
@@ -2369,6 +2370,79 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
       }),
     })
     assert.equal(coEditOk.ok, true)
+  })
+
+  it('tolerates older pull_request_target callers omitting newer baseline fields while keeping modern callers fail-closed', () => {
+    const baseDebt = { totals: { 'styles.js': { raw: 5 } } }
+    const lowerDebt = { totals: { 'styles.js': { raw: 4 } } }
+    const higherDebt = { totals: { 'styles.js': { raw: 6 } } }
+
+    // Legacy workflow on `main` inspects ui-architecture-debt.json but omits styleDebt* and rtContractBaseline*.
+    const legacyCallerOk = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [UI_ARCH_DEBT_FILE, STYLE_DEBT_FILE, RT_CONTRACT_BASELINE_FILE],
+        debtTouched: true,
+        baseDebt,
+        headDebt: lowerDebt,
+      },
+    })
+    assert.equal(legacyCallerOk.ok, true)
+
+    // Legacy caller still blocks when ui-architecture-debt.json increases.
+    const legacyCallerStillBlocksDebt = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [UI_ARCH_DEBT_FILE, STYLE_DEBT_FILE],
+        debtTouched: true,
+        baseDebt,
+        headDebt: higherDebt,
+      },
+    })
+    assert.equal(legacyCallerStillBlocksDebt.ok, false)
+    assert.equal(legacyCallerStillBlocksDebt.reasons[0].code, 'ui-debt-increase')
+
+    // Modern caller passing styleDebtTouched: false still fails closed if STYLE_DEBT_FILE is touched with missing head JSON.
+    const modernStyleFailClosed = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [STYLE_DEBT_FILE],
+        styleDebtTouched: false,
+        headStyleDebt: null,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(modernStyleFailClosed.ok, false)
+    assert.equal(modernStyleFailClosed.reasons[0].code, 'style-debt-increase')
+
+    // Modern caller passing rtContractBaselineTouched: false still fails closed if RT_CONTRACT_BASELINE_FILE is touched with missing head JSON.
+    const modernRtFailClosed = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: false,
+        headRtContractBaseline: null,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(modernRtFailClosed.ok, false)
+    assert.equal(modernRtFailClosed.reasons[0].code, 'rt-contract-baseline-expansion')
   })
 
   it('keeps .github/workflows/pr-merge-guard.yml in parity with every exported baseline constant and failure code', () => {
