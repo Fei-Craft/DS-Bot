@@ -1336,11 +1336,13 @@ test('addTeamTool looks up pluginDeniedRules at most once per unique botId acros
       },
     },
   })
-  env.rt.chatOwners.set('sess-chief-2', 'chief')
+  env.rt.workerOwners.set('w-chief-1', { id: 'wc1', sessionId: 'w-chief-1', botId: 'chief', status: 'running', model: 'deepseek/chat' })
+  env.rt.workerOwners.set('w-chief-2', { id: 'wc2', sessionId: 'w-chief-2', botId: 'chief', status: 'running', model: 'deepseek/chat' })
+  env.rt.workerOwners.set('w-agy1', { id: 'wa1', sessionId: 'w-agy1', botId: 'agy1', status: 'running', model: 'deepseek/chat' })
 
-  env.rt.hideBotUnusedTools(makeAgent('sess-chief'))
-  env.rt.hideBotUnusedTools(makeAgent('sess-chief-2'))
-  env.rt.hideBotUnusedTools(makeAgent('sess-agy1'))
+  env.rt.hideBotUnusedTools(makeAgent('w-chief-1'))
+  env.rt.hideBotUnusedTools(makeAgent('w-chief-2'))
+  env.rt.hideBotUnusedTools(makeAgent('w-agy1'))
   callsByBot.clear()
 
   env.rt.addTeamTool({
@@ -1352,8 +1354,8 @@ test('addTeamTool looks up pluginDeniedRules at most once per unique botId acros
 
   assert.deepEqual(
     [...registeredSessions].sort(),
-    ['sess-agy1', 'sess-chief', 'sess-chief-2'],
-    'addTeamTool must register the new team tool on both held sessions of chief and on agy1',
+    ['w-agy1', 'w-chief-1', 'w-chief-2'],
+    'addTeamTool must register the new team tool on both held Worker sessions of chief and on agy1',
   )
   assert.equal(callsByBot.get('chief'), 1, 'addTeamTool should query pluginDeniedRules once per unique botId')
   assert.equal(callsByBot.get('agy1'), 1, 'addTeamTool should query pluginDeniedRules once for agy1')

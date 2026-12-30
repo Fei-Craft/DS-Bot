@@ -1187,6 +1187,8 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   assert.equal(typeof connectorVar, 'function')
 
   const botAgent = { id: 'w1', session: { id: 'w1' } }
+  const workerAgent = { id: 'ws', session: { id: 'ws' } }
+  rt.workerOwners.set('ws', { id: 'job', botId: 'w1', sessionId: 'ws', status: 'running', model: 'deepseek/chat' })
   const scopeTeamTools = ctx.listeners.get('system-prompt/assemble').find(fn => fn.name === 'scopeTeamTools')
   assert.equal(typeof scopeTeamTools, 'function')
 
@@ -1201,15 +1203,18 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   await scopeTeamTools({ sections: [], contexts: [], variables: {} }, reusable, async () => ({ sections: [], contexts: [], variables: {} }))
   assert.equal(Object.hasOwn(reusable, 'toolStep'), false, 'restores caller context after waterfall')
 
-  // 2. Re-enabling connector leaves context.toolStep absent so ToolsService declares all tools again.
+  // 2. Re-enabling connector on a non-router local-agent Bot leaves context.toolStep absent so ToolsService declares all tools again.
+  const localAgent = { id: 'm1', session: { id: 'm1' } }
+  rt.botOf('m1').model = 'local-claude-code/default'
   rt.connectorOffFor = () => []
-  connectorVar(reusable)
-  assert.equal(reusable.toolStep, undefined)
+  const localReusable = { agent: localAgent, scope: localAgent }
+  connectorVar(localReusable)
+  assert.equal(localReusable.toolStep, undefined)
 
-  // 3. PTC ToolStep carrying [run_code] keeps exact object identity untouched for WeakMap stepBindings.
+  // 3. PTC ToolStep carrying [run_code] on a Model Worker keeps exact object identity untouched for WeakMap stepBindings.
   rt.connectorOffFor = botId => (botId === 'w1' ? ['mcp__notion__'] : [])
-  const ptcStep = { agent: botAgent, declarations: [runCodeTool], declares: def => def === runCodeTool }
-  const ptcCtx = { agent: botAgent, scope: botAgent, toolStep: ptcStep }
+  const ptcStep = { agent: workerAgent, declarations: [runCodeTool], declares: def => def === runCodeTool }
+  const ptcCtx = { agent: workerAgent, scope: workerAgent, toolStep: ptcStep }
   connectorVar(ptcCtx)
   assert.equal(ptcCtx.toolStep, ptcStep, 'preserves original ToolStep identity when no tool is filtered')
 
@@ -1276,9 +1281,6 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   // With eager connectors and no connector denies, the work role alone
   // still has to filter both DSH generations before schema assembly.
   rt.connectorOffFor = () => []
-  rt.botOf('w1').workMode = 'router'
-  const workerAgent = { id: 'ws', session: { id: 'ws' } }
-  rt.workerOwners.set('ws', { id: 'job', botId: 'w1', sessionId: 'ws', status: 'running' })
   for (const [agent, allowed, denied] of [
     [botAgent, 'worker_start', 'bash'],
     [workerAgent, 'bash', 'worker_start'],

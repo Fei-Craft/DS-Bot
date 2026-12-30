@@ -98,6 +98,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
+  const showAdvanced = advancedOpen || Boolean(presetError)
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? h(SetSection, { key: 'mode', settingId: 'surface-mode' },
@@ -111,13 +112,6 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           onPick: ref => run(actions.setPrefs({ defaultBotModel: ref })),
         }),
         prefs.defaultBotModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotModel: null })) }, t('Reset')) : null),
-      h(SetRow, { label: t('Agent preset'), className: 'bt-set-model', settingId: 'default-agent-preset' },
-        h(AgentPresetMenu, {
-          value: prefs.defaultBotPreset, presets, dsBotDefault, error: presetError,
-          onRefresh: refreshPresets, onPick: defaultBotPreset => run(actions.setPrefs({ defaultBotPreset })),
-          wide: true, disabled: readOnly,
-        }),
-        prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
     h(SetSection, { key: 'basics' },
@@ -153,14 +147,21 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
       h('button', {
         type: 'button',
         className: 'bt-set-row bt-set-collapse',
-        'aria-expanded': advancedOpen,
+        'aria-expanded': showAdvanced,
         'data-tour': 'advanced',
         onClick: () => setAdvancedOpen(open => !open),
       },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),
-      h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
-      h(Collapse, { open: advancedOpen }, advancedOpen ? [
+      h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': showAdvanced || undefined }, h(ChevronDownIcon))),
+      h(Collapse, { open: showAdvanced }, showAdvanced ? [
+        h(SetRow, { key: 'default-agent-preset', label: t('Agent preset'), className: 'bt-set-model', settingId: 'default-agent-preset' },
+          h(AgentPresetMenu, {
+            value: prefs.defaultBotPreset, presets, dsBotDefault, error: presetError,
+            onRefresh: refreshPresets, onPick: defaultBotPreset => run(actions.setPrefs({ defaultBotPreset })),
+            wide: true, disabled: readOnly,
+          }),
+          prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
           h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall })) })),
         roster.memoryReviewAvailable === true ? h(SetRow, { key: 'memory-review', label: t('Automatic memory review'), settingId: 'memory-review' },

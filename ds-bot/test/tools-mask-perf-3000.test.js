@@ -30,11 +30,11 @@ function makeDummyTool(name) {
   }
 }
 
-function makeTeam(botCount) {
+function makeTeam(botCount, { model } = {}) {
   const bots = {}
   for (let i = 0; i < botCount; i++) {
     const id = `b${i}`
-    bots[id] = { id, name: `Bot${i}`, role: 'Worker', sessionId: id }
+    bots[id] = { id, name: `Bot${i}`, role: 'Worker', sessionId: id, ...(model ? { model, appliedModel: model } : {}) }
   }
   return {
     version: 1,
@@ -46,9 +46,9 @@ function makeTeam(botCount) {
   }
 }
 
-function createFakeHost(botCount) {
+function createFakeHost(botCount, options = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-3000-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(makeTeam(botCount)))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(makeTeam(botCount, options)))
   const ctx = fakeContext()
   const emitToolsChange = () => {
     for (const fn of ctx.listeners.get('tools/change') ?? []) fn()
@@ -244,7 +244,7 @@ test('#3000 toolNamesOf prefers prototype definitions() without deep-cloning par
 
 test('#3000 real DSH ToolsService 50-bot startup & 50-tool burst eliminate O(N_bots * N_tools^2) CPU storm', async (t) => {
   const BOT_COUNT = 50
-  const host = createFakeHost(BOT_COUNT)
+  const host = createFakeHost(BOT_COUNT, { model: 'local-codex-cli/default' })
   const root = new Context()
   t.after(async () => {
     await root.fiber.dispose()
@@ -400,6 +400,62 @@ test('#3000 real DSH ToolsService 50-bot startup & 50-tool burst eliminate O(N_b
   assert.equal(b49After.has('other_t8'), true)
 })
 
+test('#3000 unified Router 50-bot startup & 50-tool additive burst stay O(1) without per-bot re-enumeration', async (t) => {
+  const BOT_COUNT = 50
+  const host = createFakeHost(BOT_COUNT)
+  const root = new Context()
+  t.after(async () => {
+    await root.fiber.dispose()
+    await host.stop()
+  })
+  await host.rt.load()
+  await mountAgentLoopTestDependencies(root)
+  for (const name of ['ask_user_question', 'subagent', 'read', 'write']) root.tools.register(makeDummyTool(name))
+  class NoopAdapter extends LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } } }
+    async *stream() { yield { type: 'finish', reason: { kind: 'stop' } } }
+  }
+  root.llm.registerAdapter(['perf-test'], new NoopAdapter())
+  await mountAgentLoopTestHarness(root)
+  host.ctx.tools = root.tools
+  let realDefinitionsCalls = 0
+  let globalDefinitionsCalls = 0
+  const toolsProto = Object.getPrototypeOf(root.tools)
+  const originalGetAll = toolsProto.getAll
+  toolsProto.getAll = function (...args) {
+    if (args[0] === undefined) globalDefinitionsCalls += 1
+    else realDefinitionsCalls += 1
+    return originalGetAll.apply(this, args)
+  }
+  t.after(() => { toolsProto.getAll = originalGetAll })
+  host.rt.refreshShellShadows = () => {}
+  host.rt.notifyLocalAgentToolsChanged = () => {}
+  host.rt.connectorOffFor = () => []
+  root.on('tools/change', () => {
+    for (const fn of host.ctx.listeners.get('tools/change') ?? []) fn()
+  })
+  const agents = []
+  for (let i = 0; i < BOT_COUNT; i++) {
+    agents.push(await createTestAgent(root, SessionId(`b${i}`), { provider: 'perf-test', model: 'test' }))
+  }
+  realDefinitionsCalls = 0
+  for (const agent of agents) host.rt.hideBotUnusedTools(agent)
+  await Promise.resolve()
+  assert.equal(realDefinitionsCalls, BOT_COUNT, `Router startup enumerates each bot once (got ${realDefinitionsCalls})`)
+
+  realDefinitionsCalls = 0
+  globalDefinitionsCalls = 0
+  for (let i = 0; i < 50; i++) root.tools.register(makeDummyTool(`mcp__extra__t${i}`))
+  await Promise.resolve()
+  assert.equal(realDefinitionsCalls, 0, `additive 50-tool burst on 50 Router bots requires zero per-bot enumerations (got ${realDefinitionsCalls})`)
+  assert.equal(globalDefinitionsCalls, 50)
+  const r0 = new Set(originalGetAll.call(root.tools, agents[0]).map(d => d.name))
+  assert.equal(r0.has('mcp__extra__t0'), false)
+  assert.equal(r0.has('mcp__extra__t49'), false)
+  assert.equal(r0.has('read'), false)
+  assert.equal(r0.has('worker_start'), true)
+})
+
 test('#3000 addTeamTool, removeTeamTool, syncScopedTools, and unscope batch synchronous tools/change without fan-out', async (t) => {
   const BOT_COUNT = 20
   const host = createFakeHost(BOT_COUNT)
@@ -416,7 +472,8 @@ test('#3000 addTeamTool, removeTeamTool, syncScopedTools, and unscope batch sync
   host.rt.connectorOffFor = () => []
 
   for (let i = 0; i < BOT_COUNT; i++) {
-    host.rt.hideBotUnusedTools(host.agentOf(`b${i}`))
+    host.rt.workerOwners.set(`w-b${i}`, { id: `wb${i}`, sessionId: `w-b${i}`, botId: `b${i}`, status: 'running', model: 'deepseek/chat' })
+    host.rt.hideBotUnusedTools(host.agentOf(`w-b${i}`))
   }
   await Promise.resolve()
 
@@ -444,9 +501,9 @@ test('#3000 addTeamTool, removeTeamTool, syncScopedTools, and unscope batch sync
   assert.equal(host.getSchemaReads(), 0)
   assert.ok(notifyCalls <= 1)
 
-  // Disposing one agent (unscope) must not fan out reapplyToolMasks() across remaining 19 bots.
+  // Disposing one agent (unscope) must not fan out reapplyToolMasks() across remaining 19 workers.
   notifyCalls = 0
-  for (const fn of host.ctx.listeners.get('agent/disposed') ?? []) fn({ agent: host.agentOf('b19') })
+  for (const fn of host.ctx.listeners.get('agent/disposed') ?? []) fn({ agent: host.agentOf('w-b19') })
   await Promise.resolve()
   assert.equal(shellRefreshCalls, 0, 'unscope on agent/disposed must not fan out reapplyToolMasks()')
   assert.equal(host.getSchemaReads(), 0)
@@ -463,6 +520,8 @@ test('#3000 shared per-agent served reader avoids duplicate reads across overlap
     ? { prefixes: ['acme_'], exact: ['danger_op'], scopedDenied: new Set(), protectedTools: new Set() }
     : { prefixes: [], exact: [], scopedDenied: new Set(), protectedTools: new Set() })
   host.rt.taskOwners.set('b0', { botId: 'b0' })
+  // Test mask clearing on a non-router session (local agent / Worker) so lifting task/connector/plugin clears all masks.
+  host.rt.state.bots.b0.model = 'local-codex-cli/default'
 
   host.resetSchemaReads()
   host.rt.hideBotUnusedTools(host.agentOf('b0'))
@@ -585,7 +644,8 @@ test('#3000 overlapping mask lift keeps tools masked by earlier masks in one pas
     for (const fn of host.ctx.listeners.get('tools/change') ?? []) fn()
   })
 
-  const a0 = await createTestAgent(root, SessionId('b0'), { provider: 'overlap-test', model: 'test' })
+  host.rt.workerOwners.set('w-b0', { id: 'wb0', sessionId: 'w-b0', botId: 'b0', status: 'running', model: 'deepseek/chat' })
+  const a0 = await createTestAgent(root, SessionId('w-b0'), { provider: 'overlap-test', model: 'test' })
   const visible = () => new Set(root.tools.getAll(a0).map(d => d.name))
 
   // Case 1: plugin hides mcp__notion__search -> connector turns off mcp__notion__ -> plugin lifts (full clear).
@@ -618,17 +678,21 @@ test('#3000 overlapping mask lift keeps tools masked by earlier masks in one pas
   assert.equal(visible().has('acme_ping'), true, 'non-connector tool becomes visible after plugin clear')
 
   // Case 2: connector hides schedule_create -> bot enters task mode -> connector turns back on -> task mask keeps schedule_create hidden.
-  host.rt.connectorOffFor = botId => (botId === 'b0' ? ['schedule_'] : [])
+  const b1 = await createTestAgent(root, SessionId('b1'), { provider: 'overlap-test', model: 'test' })
+  const visibleB1 = () => new Set(root.tools.getAll(b1).map(d => d.name))
+  host.rt.state.bots.b1.model = 'local-codex-cli/default'
+  host.rt.hideBotUnusedTools(b1)
+  host.rt.connectorOffFor = botId => (botId === 'b1' ? ['schedule_'] : [])
   host.rt.reapplyToolMasks()
-  assert.equal(visible().has('schedule_create'), false)
+  assert.equal(visibleB1().has('schedule_create'), false)
 
-  host.rt.taskOwners.set('b0', { botId: 'b0' })
+  host.rt.taskOwners.set('b1', { botId: 'b1' })
   host.rt.reapplyToolMasks()
-  assert.equal(visible().has('schedule_create'), false)
+  assert.equal(visibleB1().has('schedule_create'), false)
 
   host.rt.connectorOffFor = () => []
   host.rt.reapplyToolMasks()
-  assert.equal(visible().has('schedule_create'), false, 'lifting connector mask must keep task-hidden global tool masked')
+  assert.equal(visibleB1().has('schedule_create'), false, 'lifting connector mask must keep task-hidden global tool masked')
 })
 
 test('#3000 re-entrant external global tools/change during withToolMutation masks other bots and broadcasts notification', async (t) => {
@@ -673,8 +737,10 @@ test('#3000 re-entrant external global tools/change during withToolMutation mask
     rt.notifyLocalAgentToolsChanged = (sessionId) => { notifiedTargets.push(sessionId) }
     rt.connectorOffFor = botId => (botId === 'b1' ? ['mcp__notion__'] : [])
 
-    const agentA = await createTestAgent(root, SessionId('b0'), { provider: 'reentrant-test', model: 'test' })
-    const agentB = await createTestAgent(root, SessionId('b1'), { provider: 'reentrant-test', model: 'test' })
+    rt.workerOwners.set('w-b0', { id: 'wb0', sessionId: 'w-b0', botId: 'b0', status: 'running', model: 'deepseek/chat' })
+    rt.workerOwners.set('w-b1', { id: 'wb1', sessionId: 'w-b1', botId: 'b1', status: 'running', model: 'deepseek/chat' })
+    const agentA = await createTestAgent(root, SessionId('w-b0'), { provider: 'reentrant-test', model: 'test' })
+    const agentB = await createTestAgent(root, SessionId('w-b1'), { provider: 'reentrant-test', model: 'test' })
 
     // Scope Bot B first with mcp__notion__ connector off.
     rt.hideBotUnusedTools(agentB)
@@ -701,8 +767,9 @@ test('#3000 re-entrant reapplyToolMasks inside notifyLocalAgentToolsChanged runs
   await host.rt.load()
 
   let connectorOff = false
+  host.rt.workerOwners.set('w-b0', { id: 'wb0', sessionId: 'w-b0', botId: 'b0', status: 'running', model: 'deepseek/chat' })
   host.rt.connectorOffFor = botId => (botId === 'b0' && connectorOff ? ['mcp__notion__'] : [])
-  const a0 = host.agentOf('b0')
+  const a0 = host.agentOf('w-b0')
   host.rt.hideBotUnusedTools(a0)
 
   let refreshCount = 0
@@ -736,7 +803,7 @@ test('#3000 re-entrant reapplyToolMasks inside notifyLocalAgentToolsChanged runs
   assert.equal(refreshCount, 2, 'follow-up reapply pass queued inside notifyLocalAgentToolsChanged must execute')
   assert.equal(notifyCount, 2, 'follow-up pass that applied new masks emits its own notification')
   assert.equal(
-    host.restricted.some(e => e.sessionId === 'b0' && e.deny.includes('mcp__notion__from_notify')),
+    host.restricted.some(e => e.sessionId === 'w-b0' && e.deny.includes('mcp__notion__from_notify')),
     true,
     'connector mask toggled inside notifyLocalAgentToolsChanged must be applied before reapplyToolMasks returns',
   )

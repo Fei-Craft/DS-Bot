@@ -320,10 +320,14 @@ test('New Bots settings save, reset, and show refusals for the team Agent preset
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     draw()
     await settle()
-    const tree = draw()
-    const section = findAll(tree, n => n.type === 'section' && n.children.some(c => c.type === 'h3' && textOf(c) === 'New Bots'))[0]
-    assert.match(textOf(section), /Default model/)
-    const trigger = presetButton(section)
+    let tree = draw()
+    const newBots = findAll(tree, n => n.type === 'section' && n.children.some(c => c.type === 'h3' && textOf(c) === 'New Bots'))[0]
+    assert.match(textOf(newBots), /Default model/)
+    const advToggle = findAll(tree, n => n.type === 'button' && n.props['data-tour'] === 'advanced')[0]
+    assert.ok(advToggle, 'General settings folds Agent preset under collapsible Advanced')
+    advToggle.props.onClick()
+    tree = draw()
+    const trigger = presetButton(tree)
     trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 80, right: 360, bottom: 112, width: 200 }) }
     trigger.props.onClick()
     draw()
@@ -366,9 +370,12 @@ test('Create Bot shows the inherited preset but only submits an explicit overrid
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     const create = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
     const open = async () => {
+      let tree = draw()
+      const advToggle = findAll(tree, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+      if (advToggle?.props?.['aria-expanded'] === false) advToggle.props.onClick()
       draw()
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
       assert.equal(presetButton(tree).props['aria-label'], 'Agent preset: Research')
       return tree
     }
@@ -411,6 +418,9 @@ test('Create Bot shows the host default when the inherited preset is unavailable
         roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
       }))
       const presetField = tree => findAll(tree, n => n.props?.className === 'bt-field' && n.children.some(c => c.props?.className === 'bt-field-label' && textOf(c) === 'Agent preset'))[0]
+      const initial = draw()
+      const advToggle = findAll(initial, n => n.type === 'button' && n.props['data-create-advanced'] === '')[0]
+      if (advToggle?.props?.['aria-expanded'] === false) advToggle.props.onClick()
       assert.match(textOf(presetField(draw())), /Loading…/)
       await new Promise(resolve => setImmediate(resolve))
       const tree = draw()

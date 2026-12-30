@@ -226,9 +226,9 @@ test('#2553 system-prompt assembly never throws when schemas is absent', async t
   env.rt.hideBotUnusedTools(agent)
   const listener = env.ctx.listeners.get('system-prompt/assemble').find(fn => fn.name === 'scopeTeamTools')
   assert.ok(listener)
-  const assembled = await listener({}, { agent }, async () => ({ tools: [{ name: 'unrelated' }] }))
-  // Never throws; unrelated assembly shape is preserved.
-  assert.deepEqual(assembled, { tools: [{ name: 'unrelated' }] })
+  const assembled = await listener({}, { agent }, async () => ({ tools: [{ name: 'show_view' }] }))
+  // Never throws; Router assembly shape is preserved.
+  assert.deepEqual(assembled, { tools: [{ name: 'show_view' }] })
 })
 
 // ---------------------------------------------------------------------------
@@ -1227,7 +1227,8 @@ test('#2553 R2b transient enumeration failure preserves existing plugin-prefix r
   t.after(env.stop)
   const { rt } = env
   await rt.load()
-  const agent = env.agentOf('chief')
+  rt.workerOwners.set('w-chief', { id: 'wc', sessionId: 'w-chief', botId: 'chief', status: 'running', model: 'deepseek/chat' })
+  const agent = env.agentOf('w-chief')
   const rules = { prefixes: ['plugx_'], exact: [], scopedDenied: new Set(), protectedTools: new Set() }
   rt.pluginDeniedRules = () => rules
 

@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useRef, useState 
 import { paintCss } from '../shared/inks.js'
 import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
 import { isMainOf } from './sources.js'
-import { PencilIcon, ChevronRightIcon } from './icons.js'
+import { PencilIcon, ChevronRightIcon, ChevronDownIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
@@ -20,7 +20,7 @@ import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
-import { WorkMode } from './work-mode.js'
+import { WorkerModelPicker } from './work-mode.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
@@ -46,7 +46,7 @@ function modelHint(bot, roster) {
 
 // Unified Model & local-agent card in Bot settings: same-engine picks apply immediately;
 // cross-engine picks open an inline confirmation directly beneath the row.
-export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, disabled = false, hint, drawer = false }) {
+export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, disabled = false, hint, drawer = false, onWorkerModel }) {
   const [staged, setStaged] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const confirmGenRef = useRef(0)
@@ -72,7 +72,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   }
   const open = staged !== null
   const modelMenu = h(ModelMenu, {
-    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: bot.workMode !== 'router',
+    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: true,
     onStageEngineSwitch: next => { if (!confirming) setStaged(next ?? null) },
   })
   return h(CardBox, { title: t('Model') },
@@ -91,7 +91,16 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
           bot, roster, target: staged.target, agent: staged.agent, busy: confirming,
           compact: drawer,
           onConfirm: confirm, onCancel: () => setStaged(null),
-        })) : null))
+        })) : null),
+    !currentEngine && !open && typeof onWorkerModel === 'function'
+      ? h('div', { className: 'bt-set-row bt-bs-row', 'data-worker-model-row': '' },
+          h('span', { className: 'bt-set-copy' },
+            h('span', { className: 'bt-bs-label' }, t('Worker model'))),
+          h(WorkerModelPicker, {
+            model: bot.workerModel, actions, roster, disabled: disabled || confirming,
+            onPick: onWorkerModel,
+          }))
+      : null)
 }
 
 // The selection ring of a picker cell follows the shape: a 1px line 3px outside it.
@@ -219,6 +228,9 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const [confirming, setConfirming] = useState(false)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const presetHasError = Boolean(presetError || presetState(bot.agentPreset, presets, dsBotDefault).error)
+  const showAdvanced = advancedOpen || presetHasError
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -259,22 +271,10 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
-    h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
-    !botEngineOf(bot) ? h(Card, { title: t('Work mode') },
-      h(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })) : null,
-    !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
-      h('div', { className: 'bt-set-row bt-bs-row' },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, t('Agent preset')),
-          h('span', {
-            className: 'bt-set-hint',
-            'data-error': (presetError || presetState(bot.agentPreset, presets, dsBotDefault).error) || undefined,
-            role: (presetError || presetState(bot.agentPreset, presets, dsBotDefault).error) ? 'alert' : undefined,
-          }, presetHint(bot, presets, presetError, dsBotDefault))),
-        h(AgentPresetMenu, {
-          value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
-          disabled: readOnly || savingPreset, onPick: savePreset,
-        }))) : null,
+    h(RunModeCard, {
+      bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer,
+      onWorkerModel: !botEngineOf(bot) ? (workerModel => save({ workerModel })) : undefined,
+    }),
     h(BotConnectors, { bot, roster, actions, run, Card, disabled: readOnly }),
     h(Card, { title: t('Working folder') },
       h(WorkingFolders, {
@@ -330,6 +330,29 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     isTile ? null : h(Card, { title: t('Sidebar') },
       h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
       isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden })) })),
+    !botEngineOf(bot) ? h(Card, null,
+      h('button', {
+        type: 'button',
+        className: 'bt-set-row bt-bs-row bt-set-collapse',
+        'aria-expanded': showAdvanced,
+        'data-bot-advanced': '',
+        onClick: () => setAdvancedOpen(open => !open),
+      },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),
+      h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': showAdvanced || undefined }, h(ChevronDownIcon))),
+      h(Collapse, { open: showAdvanced }, showAdvanced ? h('div', { className: 'bt-set-row bt-bs-row' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-bs-label' }, t('Agent preset')),
+          h('span', {
+            className: 'bt-set-hint',
+            'data-error': presetHasError || undefined,
+            role: presetHasError ? 'alert' : undefined,
+          }, presetHint(bot, presets, presetError, dsBotDefault))),
+        h(AgentPresetMenu, {
+          value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
+          disabled: readOnly || savingPreset, onPick: savePreset,
+        })) : null)) : null,
     h(Card, { title: t('Manage') },
       bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Duplicate')), h('span', { className: 'bt-set-hint' }, t('A copy with the same job and model, and fresh memory.'))),

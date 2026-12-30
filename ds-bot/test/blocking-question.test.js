@@ -150,8 +150,8 @@ test('a Bot\'s own chat and its group Session lose dsh\'s blocking question tool
   assert.equal(hiddenIn('room-writer').length, 1)
   assert.deepEqual(hiddenIn('plain'), [])
   assert.deepEqual(hiddenIn('elsewhere'), [])
-  // The mask names only that tool, never ds-bot's own ask_user.
-  for (const [sessionId, deny] of hidden.filter(([id]) => id !== 'plain')) assert.deepEqual([sessionId, deny], [sessionId, [QUESTION]])
+  // The hidden-tool mask names only ask_user_question (Router primary also masks non-router execution tools like `read`).
+  for (const [sessionId, deny] of hidden.filter(([id, d]) => id !== 'plain' && !(d.length === 1 && d[0] === 'read'))) assert.deepEqual([sessionId, deny], [sessionId, [QUESTION]])
 })
 
 test('ds-bot resolving a Bot\'s Agent again does not hide the tool twice', async (t) => {
@@ -164,7 +164,7 @@ test('ds-bot resolving a Bot\'s Agent again does not hide the tool twice', async
 })
 
 test('a profile without the tool gets no mask, which restrict() would refuse', async (t) => {
-  const { agentFor, hidden, guard, stop } = await setup({ served: ['read', 'ask_user'] })
+  const { agentFor, hidden, guard, stop } = await setup({ served: ['ask_user'] })
   t.after(stop)
   await agentFor('writer')
   assert.deepEqual(hidden, [])
@@ -244,7 +244,7 @@ test('a Bot\'s chat and its group Sessions lose the delegation tools; other Sess
   const { agentFor, hidden, stop } = await setup({ served: ['read', 'ask_user', QUESTION, ...servedDelegation] })
   t.after(stop)
   for (const id of ['chief', 'writer', 'room-writer', 'plain', 'elsewhere']) await agentFor(id)
-  for (const id of ['chief', 'writer', 'room-writer']) assert.deepEqual(hidden.filter(([sessionId]) => sessionId === id), [[id, [QUESTION]], [id, servedDelegation]])
+  for (const id of ['chief', 'writer', 'room-writer']) assert.deepEqual(hidden.filter(([sessionId, d]) => sessionId === id && !(d.length === 1 && d[0] === 'read')), [[id, [QUESTION]], [id, servedDelegation]])
   assert.deepEqual(hidden.filter(([sessionId]) => sessionId === 'plain' || sessionId === 'elsewhere'), [])
 })
 
@@ -256,7 +256,7 @@ test('a Bot\'s chat and its group Sessions mask the Agent Teams tools; other Ses
   const { agentFor, hidden, stop } = await setup({ served: ['read', 'ask_user', 'send_message', 'list_agents', ...AGENT_TEAMS] })
   t.after(stop)
   for (const id of ['chief', 'room-writer', 'plain']) await agentFor(id)
-  for (const id of ['chief', 'room-writer']) assert.deepEqual(hidden.filter(([sessionId]) => sessionId === id), [[id, ['send_message', 'list_agents', ...AGENT_TEAMS]]])
+  for (const id of ['chief', 'room-writer']) assert.deepEqual(hidden.filter(([sessionId, d]) => sessionId === id && !(d.length === 1 && d[0] === 'read')), [[id, ['send_message', 'list_agents', ...AGENT_TEAMS]]])
   assert.deepEqual(hidden.filter(([sessionId]) => sessionId === 'plain'), [])
 })
 
@@ -280,11 +280,12 @@ test('a delegation name restrict() cannot mask keeps the other masks and stays r
   const warnings = []
   rt.warn = (...args) => warnings.push(args)
   await agentFor('chief')
-  assert.deepEqual(hidden, [['chief', [QUESTION]], ['chief', ['subagent']]])
+  const nonRouterHidden = () => hidden.filter(([, d]) => !(d.length === 1 && d[0] === 'read'))
+  assert.deepEqual(nonRouterHidden(), [['chief', [QUESTION]], ['chief', ['subagent']]])
   assert.deepEqual(warnings, [])
   // The Session is marked anyway, so resolving it again adds no restrict entries.
   await rt.resolveAgent('chief')
-  assert.deepEqual(hidden, [['chief', [QUESTION]], ['chief', ['subagent']]])
+  assert.deepEqual(nonRouterHidden(), [['chief', [QUESTION]], ['chief', ['subagent']]])
   assert.equal(guard('send_message', 'chief'), DELEGATION_REFUSAL)
 })
 
@@ -309,7 +310,18 @@ test('Bot Sessions filter the hidden tools and their guidance out of the prompt 
   assert.equal(scopedListeners.filter(record => record.event === 'system-prompt/assemble').length, 2)
   const hostAssemble = ctx.listeners.get('system-prompt/assemble').find(listener => listener.name === 'scopeTeamTools')
   assert.ok(hostAssemble)
-  const filtered = await hostAssemble({}, { agent: chief }, async () => ({
+  const filteredRouter = await hostAssemble({}, { agent: chief }, async () => ({
+    sections: [{ name: 'bot-identity' }, { name: 'tool:goal' }, { name: 'tool:workflow' }, { name: 'tool:subagent' }, { name: 'tool:bash' }, { name: 'tool:list_bots' }],
+    contexts: [{ name: 'x' }],
+    tools: [{ name: 'read' }, { name: 'subagent' }, { name: 'workflow' }, { name: 'send_message' }, { name: 'list_bots' }, { name: 'ask_user_question' }],
+    variables: { a: 1 },
+  }))
+  assert.deepEqual(filteredRouter.sections.map(section => section.name), ['bot-identity', 'tool:list_bots'])
+  assert.deepEqual(filteredRouter.tools.map(tool => tool.name), ['list_bots'])
+  assert.deepEqual(filteredRouter.contexts, [{ name: 'x' }])
+  rt.workerOwners.set('w-chief', { id: 'wc', sessionId: 'w-chief', botId: 'chief', status: 'running', model: 'deepseek/chat' })
+  const worker = await agentFor('w-chief')
+  const filtered = await hostAssemble({}, { agent: worker }, async () => ({
     sections: [{ name: 'bot-identity' }, { name: 'tool:goal' }, { name: 'tool:workflow' }, { name: 'tool:subagent' }, { name: 'tool:bash' }],
     contexts: [{ name: 'x' }],
     tools: [{ name: 'read' }, { name: 'subagent' }, { name: 'workflow' }, { name: 'send_message' }, { name: 'message_bot' }, { name: 'ask_user_question' }],

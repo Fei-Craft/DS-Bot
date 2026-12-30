@@ -869,7 +869,13 @@ test('group shells that could background and local CLI sessions receive no vault
   assert.equal(rt.redactGroupVault('group-worker', 'GROUP_TEST_KEY'), '[secret]')
   assert.deepEqual(rt.secretEnvForSession('b2'), { DSH_SECRET_GROUP_TEST_KEY: value })
   assert.equal(rt.hiddenTeamToolsFor('b2').has('vault_shell'), true)
-  assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), false)
+  assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), true, 'normal Router group turn hides vault_shell')
+  rt.live.set('g-b2', { info: { role: 'request' } })
+  try {
+    assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), false, 'peer request turn in group exposes vault_shell')
+  } finally {
+    rt.live.delete('g-b2')
+  }
 })
 
 test('Codex replaces a group CLI process that previously received vault values', async (t) => {
@@ -2050,12 +2056,13 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
     })
   }
 
-  // 1) list_secrets through tools/execute masks raw names/purposes/values and returns an opaque ref for authorized secrets only.
-  rt.botOf('b2').workMode = 'router'
+  // 1) list_secrets through tools/execute masks raw names/purposes/values; on a Router group turn it withholds vault refs,
+  // and on a peer request turn it returns an opaque ref for authorized secrets only.
   const routerList = await runViaPipeline(listTool, {}, 'g-b2')
-  assert.match(routerList.value, /require Direct mode/)
-  assert.doesNotMatch(routerList.value, /vault_shell|DSH_SECRET_0REF_|FORGEJO_TOKEN/)
-  delete rt.botOf('b2').workMode
+  assert.match(routerList.value, /not available in Router mode/)
+  assert.doesNotMatch(routerList.value, /DSH_SECRET_0REF_|FORGEJO_TOKEN/)
+  rt.live.set('g-b2', { info: { role: 'request' } })
+  t.after(() => rt.live.delete('g-b2'))
   const listed = await runViaPipeline(listTool, {}, 'g-b2')
   const listText = listed.value
   for (const forbidden of [name, purpose, value, `DSH_SECRET_${name}`, adminName, adminPurpose, adminValue]) {
@@ -2162,6 +2169,7 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   const evictionRef = (await runViaPipeline(listTool, {}, 'g-b2')).value.match(/\$(?:env:)?(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(evictionRef)
   const fillSession = 'g-b2-fill'
+  rt.live.set(fillSession, { info: { role: 'request' } })
   try {
     for (let i = 0; i < 2048; i++) {
       rt.groupOwners.set(fillSession, { botId: 'b2', roomId: `ref-eviction-room-${i}` })
@@ -2169,6 +2177,7 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
       assert.match(text, /DSH_SECRET_0REF_[0-9A-F]{16}/)
     }
   } finally {
+    rt.live.delete(fillSession)
     rt.groupOwners.delete(fillSession)
   }
   await assertRefused(`: "$${evictionRef}"`)
@@ -2217,7 +2226,11 @@ test('group opaque refs support file mode, groupPrivate request_secret, and shor
     })
   }
 
-  // Short PIN value: opaque ref survives groupVaultMask and injects cleanly while stdout is masked.
+  // Short PIN value: Router group turn withholds opaque ref; peer request turn issues it while stdout stays masked.
+  const routerPinList = await runViaPipeline(listTool, {}, 'g-b2')
+  assert.match(routerPinList.value, /not available in Router mode/)
+  rt.live.set('g-b2', { info: { role: 'request' } })
+  t.after(() => rt.live.delete('g-b2'))
   const pinListed = await runViaPipeline(listTool, {}, 'g-b2')
   const pinRef = pinListed.value.match(/\$(?:env:)?(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(pinRef, `expected opaque ref in: ${pinListed.value}`)

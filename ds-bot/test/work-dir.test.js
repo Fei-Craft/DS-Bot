@@ -1651,10 +1651,21 @@ test('a group Session that cannot be opened still saves the folder', async (t) =
 // them: tools/execute in registration order, approval/request prepended, so the last
 // registered answers first.
 const chain = (listeners, last) => listeners.reduceRight((next, listener) => arg => listener(arg, () => next(arg)), last)
-const writeCall = ({ ctx, agentOf }, sessionId, { name = 'write', args, reason = 'escalate sandbox to danger-full-access: extra folder' } = {}) => {
+const writeCall = async ({ ctx, agentOf }, sessionId, { name = 'write', args, reason = 'escalate sandbox to danger-full-access: extra folder' } = {}) => {
   const exec = { name, arguments: { ...args, sandbox_permissions: 'danger-full-access', justification: 'extra folder' }, callId: `call-${name}`, agent: agentOf(sessionId) }
   const ask = chain([...ctx.listeners.get('approval/request')].reverse(), request => ctx.get('approval').request(request))
-  return chain(ctx.listeners.get('tools/execute'), () => ask({ agent: exec.agent, toolName: name, callId: exec.callId, reason }))(exec)
+  // Model Bots execute file tools either inside a Worker Session or during a peer request turn;
+  // for non-worker Router sessions, mark a temporary peer request turn so direct DSH approval
+  // fallthrough is exercised alongside Worker-session extra-folder checks.
+  const injectedPeerTurn = rt?.workerOwners?.has(sessionId) !== true
+    && rt?.isRouterPrimarySession?.(sessionId) === true
+    && !rt?.live?.has(sessionId)
+  if (injectedPeerTurn) rt.live.set(sessionId, { info: { role: 'request' } })
+  try {
+    return await chain(ctx.listeners.get('tools/execute'), () => ask({ agent: exec.agent, toolName: name, callId: exec.callId, reason }))(exec)
+  } finally {
+    if (injectedPeerTurn) rt.live.delete(sessionId)
+  }
 }
 // A group Session's approval waits for an answer in the group: this one gives it.
 const groupAsks = async (call) => {
@@ -1706,6 +1717,10 @@ test('a file tool writes in an extra folder without asking the user', async (t) 
   // The Main Bot has no extra folders.
   assert.equal(await writeCall(team, 'a', { args: { file_path: join(project, 'x.md'), content: 'x' } }), 'rejected')
   assert.equal(requests.length, 5 + patchRequests)
+  // A Worker Session of Bot b inherits extra folders for auto-approval and brokers outside escalations via approvalsView.
+  rt.workerOwners.set('w-b', { id: 'wb', botId: 'b', sessionId: 'w-b', status: 'running', model: 'deepseek/chat' })
+  assert.equal(await writeCall(team, 'w-b', { args: { file_path: join(project, 'worker-note.md'), content: 'ok' } }), 'allowed-once')
+  assert.equal(await groupAsks(() => writeCall(team, 'w-b', { args: { file_path: join(root, 'elsewhere', 'worker-out.md'), content: 'no' } })), 'rejected')
 })
 
 test('patch approvals inspect indented headers and move destinations as DSH parses them', async (t) => {

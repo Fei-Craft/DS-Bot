@@ -3,7 +3,8 @@ import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { DEFAULT_SHAPES, DEFAULT_COLORS } from '../shared/characters.js'
-import { ChevronLeftIcon, CloseIcon } from './icons.js'
+import { ChevronDownIcon, ChevronLeftIcon, CloseIcon } from './icons.js'
+import { Collapse } from './ui/collapse.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { createPayload, freshBotName, startModel } from './bot-draft.js'
@@ -15,7 +16,7 @@ import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-c
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
-import { WorkMode } from './work-mode.js'
+import { WorkerModelPicker } from './work-mode.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const randomLook = (avoid = {}) => {
@@ -32,9 +33,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
-  const defaultWorkMode = roster.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct'
-  const [routing, setRouting] = useState({})
-  const workMode = routing.workMode ?? defaultWorkMode
+  const [workerModel, setWorkerModel] = useState(undefined)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [model, setModel] = useState(() => startModel(roster))
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
@@ -76,15 +76,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
-      // Omit workMode when untouched (and no custom workerModel) so the host resolves
-      // prefs.defaultWorkMode against the final model; send explicit overrides as chosen.
-      const workPatch = local ? null
-        : routing.workMode !== undefined
-          ? (routing.workMode === 'router'
-            ? { workMode: 'router', ...(routing.workerModel ? { workerModel: routing.workerModel } : {}) }
-            : { workMode: 'direct' })
-          : (workMode === 'router' && routing.workerModel ? { workMode: 'router', workerModel: routing.workerModel } : null)
-      const bot = await actions.createBot(workPatch ? { ...payload, ...workPatch } : payload)
+      const bot = await actions.createBot(!local && workerModel ? { ...payload, workerModel } : payload)
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -107,6 +99,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   }
   const defaultInfo = defaultPreset(presets, dsBotDefault)
   const createPresetError = Boolean(presetError) || (agentPreset === null && defaultInfo.error)
+  const showAdvanced = advancedOpen || createPresetError
   const createPresetNote = presetError
     ? t('The preset list could not be loaded.')
     : pickedPreset === undefined && inheritedPreset.pending
@@ -176,14 +169,24 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
-      !local ? h(WorkMode, {
-        mode: workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
-        change: patch => setRouting(prev => ({ ...prev, ...patch })),
-      }) : null,
-      !local ? h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Agent preset')),
-        h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-        createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null),
+      !local ? h('div', { className: 'bt-create-adv' },
+        h('button', {
+          type: 'button',
+          className: 'bt-create-adv-toggle',
+          'aria-expanded': showAdvanced,
+          'data-create-advanced': '',
+          onClick: () => setAdvancedOpen(open => !open),
+        },
+        h('span', null, t('Advanced')),
+        h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': showAdvanced || undefined }, h(ChevronDownIcon))),
+        h(Collapse, { open: showAdvanced }, showAdvanced ? h('div', { className: 'bt-create-adv-body' },
+          h('div', { className: 'bt-field' },
+            h('span', { className: 'bt-field-label' }, t('Worker model')),
+            h(WorkerModelPicker, { model: workerModel, actions, roster, portalRef, wide: true, disabled: busy, onPick: ref => setWorkerModel(ref || undefined) })),
+          h('div', { className: 'bt-field' },
+            h('span', { className: 'bt-field-label' }, t('Agent preset')),
+            h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+            createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null)) : null)) : null),
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),

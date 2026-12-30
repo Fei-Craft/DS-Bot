@@ -59,14 +59,14 @@ async function setupDirectLocalCodeModeHarness(t) {
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await createLiveSession(ctx, { id: SessionId('b-full') })
+  const session = await createLiveSession(ctx, { id: SessionId('w-full') })
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
   const subMidSession = await createLiveSession(ctx, {
     id: SessionId('sub-mid'),
-    meta: { origin: 'subagent', parentSession: SessionId('b-full') },
+    meta: { origin: 'subagent', parentSession: SessionId('w-full') },
   })
   ctx.permissionPresets.set(subMidSession, 'danger-full-access')
   subMidSession.append('turn/start', { turn: 1 })
@@ -80,11 +80,11 @@ async function setupDirectLocalCodeModeHarness(t) {
   subLeafSession.append('turn/start', { turn: 1 })
   subLeafSession.append('step/start', { turn: 1, step: 1 })
 
-  const agent = { id: 'b-full', session }
+  const agent = { id: 'w-full', session }
   const subMidAgent = { id: 'sub-mid', session: subMidSession }
   const subLeafAgent = { id: 'sub-leaf', session: subLeafSession }
   const agentMap = new Map([
-    ['b-full', agent],
+    ['w-full', agent],
     ['sub-mid', subMidAgent],
     ['sub-leaf', subLeafAgent],
   ])
@@ -94,9 +94,10 @@ async function setupDirectLocalCodeModeHarness(t) {
   const rt = createRuntime(ctx, { home: dir })
   const origResolveAgent = rt.resolveAgent
   rt.resolveAgent = async (id) => (
-    id === 'b-full' ? agent : id === 'sub-mid' ? subMidAgent : id === 'sub-leaf' ? subLeafAgent : origResolveAgent?.(id)
+    id === 'w-full' ? agent : id === 'sub-mid' ? subMidAgent : id === 'sub-leaf' ? subLeafAgent : origResolveAgent?.(id)
   )
   await rt.load()
+  rt.workerOwners.set('w-full', { id: 'wf', botId: 'b-full', sessionId: 'w-full', status: 'running', model: 'deepseek/chat' })
   assert.equal(rt.isFullAccessSession(agent), true)
   assert.equal(rt.isFullAccessSession(subLeafAgent), true)
 

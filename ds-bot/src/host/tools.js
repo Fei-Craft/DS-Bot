@@ -2595,7 +2595,7 @@ export function install(rt) {
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
-  const hiddenTeamToolsFor = (id, scope) => {
+  const hiddenTeamToolsFor = (id, scope, onlyName) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
     if (rt.workerToolAllowed) {
@@ -2626,7 +2626,7 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
-    if (rt.isLazyMcpEnabled?.(id, scope) !== true) {
+    if ((onlyName === undefined || LAZY_MCP_TOOLS.includes(onlyName)) && rt.isLazyMcpEnabled?.(id, scope) !== true) {
       for (const name of LAZY_MCP_TOOLS) hidden.add(name)
     }
     return hidden
@@ -2741,20 +2741,28 @@ export function install(rt) {
     burstPluginRules.clear()
   }
 
+  const taskGlobalMaskKey = (id, isTask, router) => `${isTask ? 1 : 0}:${router ? 1 : 0}:${rt.groupOwners?.has(id) ? 1 : 0}`
+
   const addIncrementalDenials = (agent, names, lifts, denied) => {
-    if (names.length === 0) return
+    if (names.length === 0) return true
     try {
       const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: names }))
       if (typeof lift === 'function') lifts.push(lift)
       for (const name of names) denied.add(name)
+      return true
     } catch {
+      let allApplied = true
       for (const name of names) {
         try {
           const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: [name] }))
           if (typeof lift === 'function') lifts.push(lift)
           denied.add(name)
-        } catch { /* a scoped name cannot be restricted via inherited deny */ }
+        } catch {
+          allApplied = false
+          /* a scoped name cannot be restricted via inherited deny */
+        }
       }
+      return allApplied
     }
   }
 
@@ -2764,6 +2772,7 @@ export function install(rt) {
   // turned-off connector or denied plugin tools are never visible in scoped
   // schema reads or pre-queued SystemPrompt.assemble() calls (#3000).
   const syncMaskAddedGlobalTools = () => {
+    const prevEpoch = externalToolsEpoch - 1
     const current = toolNamesOf(ctx, undefined)
     if (current === undefined) {
       knownGlobalTools = undefined
@@ -2774,6 +2783,9 @@ export function install(rt) {
     const added = before === undefined
       ? [...current]
       : [...current].filter(name => !before.has(name))
+    const pureAdd = before !== undefined
+      && current.size === before.size + added.length
+      && [...before].every(name => current.has(name))
     if (added.length === 0) return
     withToolMutation(undefined, () => {
       for (const [id, held] of scoped.entries()) {
@@ -2808,11 +2820,18 @@ export function install(rt) {
               || (!protectedTools.has(name) && pluginPrefixes.some(prefix => name.startsWith(prefix)))))
             addIncrementalDenials(agent, toDeny, (held.pluginLifts ??= []), denied)
           }
+          const isTask = isTaskGlobalMasked(id)
           const router = rt.isRouterPrimarySession?.(id)
-          if ((router || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
+          if ((router || isTask) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
-            addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
+            const toDeny = fresh.filter(name => !denied.has(name) && (router && !isTask ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
+            const appliedAll = addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
+            if (pureAdd && appliedAll && router && !isTask) {
+              const maskKey = taskGlobalMaskKey(id, isTask, router)
+              if (held.taskGlobalChecked?.key === maskKey && held.taskGlobalChecked.epoch === prevEpoch) {
+                held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
+              }
+            }
           }
         } catch (error) {
           rt.warn('ds-bot: new tool mask failed: %s', error)
@@ -2884,6 +2903,9 @@ export function install(rt) {
     held.added?.delete(name)
     held.unlisted?.delete(name)
     held.pluginExactChecked = undefined
+    if (TASK_HIDDEN_GLOBAL_TOOLS.includes(name) || rt.isRouterPrimarySession?.(held.agent?.session?.id)) {
+      held.taskGlobalChecked = undefined
+    }
     if (typeof dispose === 'function') {
       try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
     }
@@ -2908,6 +2930,7 @@ export function install(rt) {
       for (const lift of held.taskGlobalLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.taskGlobalLifts = []
       held.taskGlobalDenied = new Set()
+      held.taskGlobalChecked = undefined
       for (const lift of held.connectorLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.connectorLifts = []
       held.connectorDenied = new Set()
@@ -3082,6 +3105,7 @@ export function install(rt) {
         if (scopeChanged) {
           held.scopeKey = scopeKey
           held.routerTurn = routerTurn
+          held.taskGlobalChecked = undefined
           for (const name of held.added ?? []) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
@@ -3237,7 +3261,7 @@ export function install(rt) {
           continue
         }
         if (held.relay || held.tools !== true || held.added?.has(def.name) || typeof held.agent?.ctx?.tools?.register !== 'function') continue
-        if (hiddenTeamToolsFor(id, held.agent).has(def.name)) continue
+        if (hiddenTeamToolsFor(id, held.agent, def.name).has(def.name)) continue
         const botId = rt.selfOf(id)
         let deniedByPlugin = false
         if (botId) {
@@ -3258,6 +3282,7 @@ export function install(rt) {
           }
           ;(held.added ??= new Set()).add(def.name)
           held.unlisted.add(def.name)
+          if (held.taskGlobalDenied?.has(def.name)) held.taskGlobalChecked = undefined
         } catch { /* an agent that refuses it simply lacks the tool */ }
       }
     })
@@ -3286,6 +3311,9 @@ export function install(rt) {
         held.unlisted.delete(name)
         held.connectorHiddenScoped?.delete(name)
         held.pluginHiddenScoped?.delete(name)
+        if (TASK_HIDDEN_GLOBAL_TOOLS.includes(name) || rt.isRouterPrimarySession?.(id)) {
+          held.taskGlobalChecked = undefined
+        }
       }
     })
   }
@@ -3591,6 +3619,7 @@ export function install(rt) {
     const isTask = isTaskGlobalMasked(agent.session?.id)
     const router = rt.isRouterPrimarySession?.(agent.session?.id)
     if (!isTask && !router) {
+      held.taskGlobalChecked = undefined
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
       maskingTaskGlobals.add(agent)
       try {
@@ -3605,8 +3634,11 @@ export function install(rt) {
         maskingTaskGlobals.delete(agent)
       }
     }
+    const maskKey = taskGlobalMaskKey(agent.session?.id, isTask, router)
+    if (held.taskGlobalChecked?.key === maskKey && held.taskGlobalChecked?.epoch === externalToolsEpoch) return false
     maskingTaskGlobals.add(agent)
     try {
+      if (router && knownGlobalTools === undefined) knownGlobalTools = toolNamesOf(ctx, undefined)
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // the known hidden names are denied blind — names the Agent never serves,
@@ -3626,16 +3658,20 @@ export function install(rt) {
         ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? [])]
         : TASK_HIDDEN_GLOBAL_TOOLS
       for (const name of candidates) {
-        if (router && rt.workerToolAllowed(agent.session.id, name)) continue
+        if (!isTask && router && rt.workerToolAllowed(agent.session.id, name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()
-      if (deny.size === before.size && [...deny].every(name => before.has(name))) return false
+      if (deny.size === before.size && [...deny].every(name => before.has(name))) {
+        if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
+        return false
+      }
       const prevLifts = held.taskGlobalLifts ?? []
       held.taskGlobalLifts = []
       held.taskGlobalDenied = new Set()
       for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       if (deny.size === 0) {
+        if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
         if (prevLifts.length > 0) servedReader?.invalidate()
         return prevLifts.length > 0 || before.size > 0
       }
@@ -3655,6 +3691,7 @@ export function install(rt) {
         }
       }
       held.taskGlobalDenied = applied
+      if (rawServed !== undefined) held.taskGlobalChecked = { key: maskKey, epoch: externalToolsEpoch }
       if (prevLifts.length > 0) servedReader?.invalidate()
       else if (applied.size > 0) servedReader?.removeDenied(applied)
       return didLiftDenied(before, applied)
@@ -3740,6 +3777,7 @@ export function install(rt) {
     // tool while it was hidden. Re-run earlier masks once on this same agent so
     // overlapping denials converge in O(1) without fanning out across other Bots.
     if (connectorLifted || pluginLifted) {
+      held.taskGlobalChecked = undefined
       run('task tool mask', () => maskTaskGlobalTools(agent, held, servedReader))
     }
     if (pluginLifted) {
@@ -3839,7 +3877,7 @@ export function install(rt) {
         if (NativeToolRegistry && rt.isRouterPrimarySession?.(id, { includePeerTurns: true })) {
           const tools = agent.ctx?.tools
           let ptcRoot = false
-          if (typeof tools?.setRoot === 'function') {
+          if (typeof tools?.setRoot === 'function' && (typeof tools.get !== 'function' || tools.get('run_code', agent) !== undefined)) {
             try { ptcRoot = isPtcToolRoot(tools.getAll(agent)) } catch {}
           }
           if (ptcRoot) {
@@ -5232,6 +5270,25 @@ export function install(rt) {
     }
     return projected
   }
+  const scriptCheckOverlayFor = (agent, id) => {
+    if (id === undefined || !rt.isRouterPrimarySession?.(id)) return undefined
+    const held = scoped.get(id)
+    const botId = rt.selfOf(id)
+    const blockedByPlugin = botId ? rt.pluginToolBlockerFor?.(botId) : undefined
+    const isDenied = name => typeof name !== 'string'
+      || HIDDEN_TOOLS.includes(name)
+      || held?.hiddenDenied?.has(name) === true
+      || held?.connectorDenied?.has(name) === true
+      || held?.pluginDenied?.has(name) === true
+      || (botId !== undefined && isConnectorDeniedTool(botId, name))
+      || blockedByPlugin?.(name) === true
+    const unmaskedGlobals = new Set()
+    for (const name of held?.taskGlobalDenied ?? []) {
+      if (!isDenied(name)) unmaskedGlobals.add(name)
+    }
+    const extraTeamDefs = rt.teamTools.filter(def => def?.name && !isDenied(def.name))
+    return { unmaskedGlobals, extraTeamDefs, isDenied }
+  }
   Object.assign(rt, {
     pickRoom,
     hideBotUnusedTools,
@@ -5241,6 +5298,7 @@ export function install(rt) {
     hiddenSessionTools,
     hiddenToolsFor,
     scopedToolsOf,
+    scriptCheckOverlayFor,
     addTeamTool,
     removeTeamTool,
     reapplyToolMasks,

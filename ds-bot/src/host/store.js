@@ -891,6 +891,11 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         delete bot.codeMode
         migrated = true
       }
+      // LEGACY: Model Bots now unify on Router mode with no Direct/Router toggle; local-agent Bots run natively.
+      if ('workMode' in bot) {
+        delete bot.workMode
+        migrated = true
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -1064,7 +1069,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         migrated = true
       }
     }
-    if (state.prefs.defaultWorkMode !== undefined && state.prefs.defaultWorkMode !== 'router') {
+    if ('defaultWorkMode' in state.prefs) {
       delete state.prefs.defaultWorkMode
       migrated = true
     }

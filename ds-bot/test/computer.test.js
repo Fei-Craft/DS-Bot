@@ -630,14 +630,17 @@ test('masking: non-Bot agents and off Bots lose the tools and the sections', asy
   await rt.load()
   await rt.computerEndpoint('set-enabled', { enabled: true })
   await rt.computerEndpoint('provider-retry', {})
+  rt.workerOwners.set('w-w1', { id: 'ww1', sessionId: 'w-w1', botId: 'w1', status: 'running', model: 'deepseek/chat' })
   const w1 = makeAgent('w1')
+  const workerW1 = makeAgent('w-w1')
   const plain = makeAgent('plain')
   ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
-  services.agents = { list: () => [w1, plain] }
+  services.agents = { list: () => [workerW1, plain] }
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'off' })
-  // both masked: w1 is off, plain is not a Bot
-  assert.deepEqual(denied.map(([id, deny]) => [id, deny]).sort(([a], [b]) => a.localeCompare(b)), [['plain', ['cua']], ['w1', ['cua']]])
-  // w1 at view loses its mask but keeps the handoff tool off until background
+  // both masked: workerW1 is off, plain is not a Bot
+  assert.deepEqual(denied.map(([id, deny]) => [id, deny]).sort(([a], [b]) => a.localeCompare(b)), [['plain', ['cua']], ['w-w1', ['cua']]])
+  // w1 Router primary at view receives computer_handoff while keeping Worker execution clean
+  services.agents = { list: () => [w1, workerW1, plain] }
   const registeredBefore = ctx.registeredTools.size
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'view' })
   assert.equal(ctx.registeredTools.has('computer_handoff'), true)

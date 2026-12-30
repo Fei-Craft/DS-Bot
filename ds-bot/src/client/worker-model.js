@@ -1,5 +1,6 @@
 // What a Worker Session is at, for every surface that shows one: the island pod, the
 // panel list, its own view and the cards in the chat.
+import { botEngineOf } from '../shared/agent-routes.js'
 import { FAILURE_SHORT_LABELS } from '../shared/failure-reason.js'
 import { hostText, t } from './i18n.js'
 import { isWorkerPending, isWorkerWaiting } from './transcript-compaction.js'
@@ -29,7 +30,7 @@ export function workerSummary({ status, report }) {
 }
 
 /** Whether the user can start one themself: a group's Workers belong to its Bots. */
-export const canStartWorker = (bot, roster) => bot?.workMode === 'router' && !roster.readOnly
+export const canStartWorker = (bot, roster) => Boolean(bot && !botEngineOf(bot)) && !roster.readOnly
 
 export const asksUser = worker => isWorkerWaiting(worker) && worker.report?.askRouter !== true
 

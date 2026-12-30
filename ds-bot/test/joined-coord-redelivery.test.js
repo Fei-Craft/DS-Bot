@@ -312,32 +312,13 @@ test('S13-4 (a-real): real ReactLoopAgent redelivers joined coordWorkId delegati
   const chiefReceived = []
 
   const rig = await createRealAgentRig(t, {
-    extraTool: {
-      name: 'hold_step',
-      description: 'Test helper tool that holds step 1 open until released',
-      parameters: {},
-      output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-      async execute(_args, exec) {
-        toolEntered.resolve()
-        await new Promise((resolve) => {
-          if (exec?.signal?.aborted) { resolve(); return }
-          const onAbort = () => resolve()
-          exec?.signal?.addEventListener('abort', onAbort, { once: true })
-          toolRelease.promise.then(() => {
-            exec?.signal?.removeEventListener('abort', onAbort)
-            resolve()
-          })
-        })
-        return { ok: true }
-      },
-    },
     async *streamHandler(options) {
       if (options.sessionId === 'dm-b') {
         writerCall += 1
         if (writerCall === 1) {
           yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-          yield { type: 'tool-call-delta', index: 0, id: 'tc_hold', name: 'hold_step', argumentsDelta: '{}' }
-          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'tc_hold', name: 'hold_step', arguments: '{}' } }
+          yield { type: 'tool-call-delta', index: 0, id: 'tc_hold', name: 'list_bots', argumentsDelta: '{}' }
+          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'tc_hold', name: 'list_bots', arguments: '{}' } }
           yield { type: 'finish', reason: { kind: 'tool-calls' } }
           return
         }
@@ -369,6 +350,22 @@ test('S13-4 (a-real): real ReactLoopAgent redelivers joined coordWorkId delegati
   })
 
   const dmB = rig.agents.get('dm-b')
+  rig.root.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'list_bots' && exec.agent?.id === 'dm-b') {
+      toolEntered.resolve()
+      await new Promise((resolve) => {
+        if (exec?.signal?.aborted) { resolve(); return }
+        const onAbort = () => resolve()
+        exec?.signal?.addEventListener('abort', onAbort, { once: true })
+        toolRelease.promise.then(() => {
+          exec?.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        })
+      })
+      return { isError: false, value: { ok: true }, content: [{ type: 'text', text: '{"ok":true}' }] }
+    }
+    return next()
+  }, { prepend: true })
   dmB.followup(createUserMessage({ source: { kind: 'user' }, content: textBlock('user work in progress') }))
   await toolEntered.promise
 

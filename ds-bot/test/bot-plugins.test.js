@@ -776,8 +776,10 @@ test('real DSH ToolsService + SystemPromptService + Cordis provide contract', as
     inject: ['tools', 'systemPrompt'],
     apply(c) { injectedCtx = c },
   }).await()
-  const agentA = { id: 'bot-1', session: { id: 'bot-1', header: { id: 'bot-1' } } }
-  const agentB = { id: 'bot-2', session: { id: 'bot-2', header: { id: 'bot-2' } } }
+  rt.workerOwners.set('w-bot-1', { id: 'w1', sessionId: 'w-bot-1', botId: 'bot-1', status: 'running', model: 'deepseek/chat' })
+  rt.workerOwners.set('w-bot-2', { id: 'w2', sessionId: 'w-bot-2', botId: 'bot-2', status: 'running', model: 'deepseek/chat' })
+  const agentA = { id: 'w-bot-1', session: { id: 'w-bot-1', header: { id: 'w-bot-1' } } }
+  const agentB = { id: 'w-bot-2', session: { id: 'w-bot-2', header: { id: 'w-bot-2' } } }
   const scopeA = createScope(injectedCtx, agentA)
   const scopeB = createScope(injectedCtx, agentB)
   t.after(() => scopeA.dispose())
@@ -1080,7 +1082,8 @@ test('inactive external DSH browser plugin does not block active built-in browse
     inject: ['tools'],
     apply(c) { injectedCtx = c },
   }).await()
-  const agent = { id: 'bot-1', session: { id: 'bot-1', header: { id: 'bot-1' } } }
+  rt.workerOwners.set('w-bot-1', { id: 'w1', sessionId: 'w-bot-1', botId: 'bot-1', status: 'running', model: 'deepseek/chat' })
+  const agent = { id: 'w-bot-1', session: { id: 'w-bot-1', header: { id: 'w-bot-1' } } }
   const scope = createScope(injectedCtx, agent)
   t.after(() => scope.dispose())
   agent.ctx = scope.ctx

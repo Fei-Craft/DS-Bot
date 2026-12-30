@@ -9,6 +9,7 @@ import {
   projectDirectToolCallsForCodeMode,
   projectMessagesFromScriptRuns,
   projectScriptRunsAsDirectToolCalls,
+  projectUndeclaredToolCallsAsNotes,
 } from '../src/host/code-mode/projection.js'
 
 const toolCallIdOf = message => message.toolCallId ?? message.callId ?? message.source?.callId
@@ -1254,4 +1255,143 @@ test('a hidden call keeps its result when another message separates them (#4868)
   assert.match(JSON.stringify(results[0].content), /late output/)
   assert.match(JSON.stringify(results[1].content), /own output/)
   assert.doesNotMatch(JSON.stringify(results[1].content), /late output/)
+})
+
+test('projectUndeclaredToolCallsAsNotes folds pre-upgrade direct calls while preserving declared Router calls and images', () => {
+  const routerTools = [{ name: 'worker_start' }, { name: 'ask_user' }]
+  const pureRouter = [
+    makeUser('Start work'),
+    makeAssistant([{ type: 'tool-call', id: 'ws-1', name: 'worker_start', arguments: '{"title":"Build","goal":"Build app"}' }]),
+    makeToolResult('ws-1', '{"worker_id":"w1"}'),
+    makeAssistant([{ type: 'text', text: 'Started.' }]),
+  ]
+  assert.equal(projectUndeclaredToolCallsAsNotes(pureRouter, routerTools), pureRouter, 'pure Router history stays byte-identical')
+  assert.equal(projectUndeclaredToolCallsAsNotes(pureRouter, []), pureRouter, 'empty declared tools never strips calls')
+
+  const imgBlock = { type: 'image', attachment: { attachmentId: 'sha256:prior-img' } }
+  const mixed = [
+    makeUser('Inspect and run'),
+    createAssistantMessage({
+      content: [
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool-call', id: 'd1', name: 'read', arguments: '{"path":"a.js"}' },
+        { type: 'tool-call', id: 'r1', name: 'worker_start', arguments: '{"title":"T","goal":"G"}' },
+      ],
+      source: { provider: 'mock', model: 'm', replayState: { token: 'stale' } },
+    }),
+    createToolResultMessage({ callId: 'd1', content: [{ type: 'text', text: 'const x = 1' }, imgBlock], isError: false }),
+    makeToolResult('r1', '{"worker_id":"w2"}'),
+    makeAssistant([{ type: 'tool-call', id: 'd2', name: 'bash', arguments: '{"command":"exit 1"}' }]),
+    makeUser('interleaved'),
+    makeToolResult('d2', 'command failed', true),
+  ]
+  const projected = projectUndeclaredToolCallsAsNotes(mixed, routerTools)
+  assertValidLlmHistory(projected)
+  assert.equal(projected.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' && !['worker_start', 'ask_user'].includes(b.name))), false)
+  const firstAssistant = projected[1]
+  assert.equal(firstAssistant.source?.replayState, undefined, 'strips stale replayState when rewriting assistant turn')
+  assert.equal(firstAssistant.content.some(b => b.type === 'tool-call' && b.id === 'r1' && b.name === 'worker_start'), true)
+  assert.equal(firstAssistant.content.some(b => b.type === 'text' && b.text.includes('[Prior tool read]: const x = 1')), true)
+  assert.equal(projected.some(m => m.role === 'user' && m.content.some(b => b.type === 'image' && b.attachment?.attachmentId === 'sha256:prior-img')), true)
+  assert.equal(projected.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'text' && b.text.includes('[Prior tool bash · error]: command failed'))), true)
+})
+
+test('installBotCodeMode enables Code Mode on Model Workers, keeps Router primary & local-agent Workers off, and projects legacy Router history', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+
+  const sent = []
+  const llmService = {
+    stream(options) {
+      return ctx.waterfall(llmService, 'llm/stream', options, () => {
+        sent.push(options)
+        return (async function* () {
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      })
+    },
+  }
+  ctx.provide('llm')
+  ctx.set('llm', llmService)
+
+  const mounted = new Set()
+  const fakePlugin = {
+    apply(_scopeCtx, _config, options) {
+      mounted.add(options.sessionStore)
+      return { disposeSync() {} }
+    },
+  }
+
+  const routerSessionId = 'bot-dm'
+  const modelWorkerId = 'ws-model'
+  const cliWorkerId = 'ws-cli'
+  const retiredWorkerId = 'ws-retired'
+  const workerOwners = new Map([
+    [modelWorkerId, { id: 'w-model', botId: 'b1', sessionId: modelWorkerId, status: 'running', model: 'deepseek/chat' }],
+    [cliWorkerId, { id: 'w-cli', botId: 'b1', sessionId: cliWorkerId, status: 'running', model: 'local-claude-code/default' }],
+    [retiredWorkerId, { id: 'w-ret', botId: 'b1', sessionId: retiredWorkerId, status: 'retired', model: 'deepseek/chat' }],
+  ])
+
+  const modelWorkerAgent = { status: 'idle', session: { id: modelWorkerId } }
+  const workerScope = createScope(ctx, modelWorkerAgent)
+  modelWorkerAgent.ctx = workerScope.ctx
+  t.after(() => workerScope.dispose())
+
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-worker-code-mode',
+    apply(child) {
+      rt = {
+        ctx: child,
+        workerOwners,
+        isBotSession: id => [routerSessionId, modelWorkerId, cliWorkerId, retiredWorkerId].includes(id),
+        isRouterPrimarySession: id => id === routerSessionId,
+        isLocalAgentRef: ref => typeof ref === 'string' && ref.startsWith('local-'),
+        selfOf: () => 'b1',
+        botOf: () => ({ id: 'b1', model: 'deepseek/chat' }),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: {} })
+    },
+  })
+  await fiber
+
+  assert.equal(rt.codeModeFor(routerSessionId), 'off', 'Router primary stays native')
+  assert.equal(rt.codeModeFor(modelWorkerId), 'on', 'Model Worker enables Code Mode')
+  assert.equal(rt.codeModeFor(cliWorkerId), 'off', 'Local-agent Worker stays native')
+  assert.equal(rt.codeModeFor(retiredWorkerId), 'off', 'Retired Worker stays off')
+
+  rt.scopeCodeMode(modelWorkerAgent)
+  assert.equal(mounted.size, 1, 'Model Worker mounts Code Mode executor')
+
+  // Legacy Direct-mode chat upgraded to Router primary: both run_code and direct bash calls project to notes.
+  const routerHistory = [
+    makeUser('Fix tests'),
+    makeAssistant([{ type: 'tool-call', id: 'rc-old', name: 'run_code', arguments: '{"code":"return 42"}' }]),
+    makeToolResult('rc-old', '42\n[Script completed · 0.1 s · 0 calls]'),
+    makeAssistant([{ type: 'tool-call', id: 'sh-old', name: 'bash', arguments: '{"command":"npm test"}' }]),
+    makeToolResult('sh-old', 'all passed'),
+    makeUser('Now check lint'),
+  ]
+  const chunks = []
+  for await (const chunk of ctx.llm.stream({
+    sessionId: routerSessionId,
+    messages: routerHistory,
+    tools: [{ name: 'worker_start' }, { name: 'ask_user' }],
+  })) { chunks.push(chunk) }
+  assert.equal(chunks.length, 1)
+  assert.equal(sent.length, 1)
+  assertValidLlmHistory(sent[0].messages)
+  assert.equal(
+    sent[0].messages.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call')),
+    false,
+    'upgraded Router primary receives zero undeclared direct or script tool-calls',
+  )
+  assert.equal(
+    sent[0].messages.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'text' && b.text.includes('[Prior tool bash]: all passed'))),
+    true,
+  )
+
+  await fiber.dispose()
 })

@@ -63,6 +63,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'bot_remember', 'bot_forget',
   'group_goal', 'group_task', 'group_todo', 'come_back',
   'mail_send', 'browser_handoff', 'browser_resume', 'computer_handoff',
+  'worker_start', 'worker_batch', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report', 'worker_ask_router',
 ])
 
 const GROUP_DISALLOWED_SCRIPT_TOOLS = new Set(['read_own_chat'])
@@ -713,10 +714,44 @@ export function createScriptSchedules(rt) {
       && hasPtcContainer
       && typeof toolsSvc.registrations?.getAll === 'function'
       && typeof toolsSvc.registrations?.get === 'function'
-    const defs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
-    const effectiveResolve = useScopedRegistrations
+    const baseDefs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
+    const overlay = sessionId === undefined ? undefined : rt.scriptCheckOverlayFor?.(agent, sessionId)
+    const extraTeamByName = new Map((overlay?.extraTeamDefs ?? []).map(def => [def.name, def]))
+    let defs = baseDefs
+    if (overlay !== undefined) {
+      const seen = new Set(baseDefs.map(def => def?.name).filter(Boolean))
+      const combined = [...baseDefs]
+      if (overlay.unmaskedGlobals.size > 0) {
+        const rootDefs = typeof toolsSvc.definitions === 'function'
+          ? toolsSvc.definitions(undefined)
+          : (typeof toolsSvc.getAll === 'function' ? toolsSvc.getAll(undefined) : [])
+        for (const def of rootDefs ?? []) {
+          if (def?.name && overlay.unmaskedGlobals.has(def.name) && !seen.has(def.name)) {
+            seen.add(def.name)
+            combined.push(def)
+          }
+        }
+      }
+      for (const def of overlay.extraTeamDefs) {
+        if (def?.name && !seen.has(def.name)) {
+          seen.add(def.name)
+          combined.push(def)
+        }
+      }
+      defs = combined
+    }
+    const baseResolve = useScopedRegistrations
       ? (name, scope) => toolsSvc.registrations.get(name, scope)
       : resolveTool
+    const effectiveResolve = baseResolve === undefined
+      ? undefined
+      : (name, scope, step) => {
+          const direct = baseResolve(name, scope, step)
+          if (direct !== undefined) return direct
+          if (overlay?.unmaskedGlobals?.has(name)) return baseResolve(name, undefined, step)
+          if (extraTeamByName.has(name)) return extraTeamByName.get(name)
+          return undefined
+        }
     const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
     const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx, { get: effectiveResolve }) : null
     const rootCallId = `sc-run:${randomUUID()}`
@@ -728,6 +763,7 @@ export function createScriptSchedules(rt) {
       if (DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (hidden?.has(def.name)) continue
+      if (overlay?.isDenied?.(def.name)) continue
       if (effectiveResolve !== undefined && !effectiveResolve(def.name, agent)) continue
       const toolName = def.name
       functions[toolName] = async (rawArgs) => scriptCheckScope.run(true, async () => {
@@ -904,7 +940,7 @@ export function createScriptSchedules(rt) {
           throw new Error(`Could not activate target session ${sessionId ?? ''}`.trim())
         }
         await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'read-only'))
-        const toolFunctions = buildToolBindings(agent, sessionId, isGroup, controller.signal)
+        const toolFunctions = scriptCheckScope.run(true, () => buildToolBindings(agent, sessionId, isGroup, controller.signal))
         const stateBox = buildStateBindings(task.state)
         const taskFunctions = Object.assign(Object.create(null), {
           async info() {

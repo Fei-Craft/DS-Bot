@@ -4,7 +4,7 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { fakeContext } from './fake-ctx.js'
 import { installAgentForks } from '../src/client/agent-fork.js'
@@ -454,15 +454,19 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
     },
   })
   await flush()
-  // Main Bot m1 in a team with no groups and no catalog packs omits group-only tools
-  // (keeping create_group), delete_group, group_relay, and catalog pack tools, and
-  // receives the default built-in Bot Browser tools in its scope.
-  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'group_relay', 'delete_group', 'schedule_script', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS, ...WORKER_TOOLS])
+  // Main Router Bot m1 in a team with no groups and no catalog packs omits group-only tools
+  // (keeping create_group), delete_group, group_relay, and Worker-only tools, and receives
+  // Router worker commands plus browser handoff tools in its scope.
+  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'group_relay', 'delete_group', 'schedule_script', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS, ...LAZY_MCP_TOOLS, 'worker_report', 'worker_ask_router'])
+  const routerBrowserTools = botBrowserTools.filter(tool => tool.name === 'browser_handoff' || tool.name === 'browser_resume').map(tool => tool.name)
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
-    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), ...botBrowserTools.map(tool => tool.name)].sort())
+    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), ...routerBrowserTools].sort())
   // In non-app (plugin) mode without a desktop pane relay, default Bot Browser runs in
-  // an external window and masks only the sidebar read_browser/open_browser tools.
-  assert.deepEqual(restricted, [{ sessionId: 'm1', filter: { deny: ['read_browser', 'open_browser'] } }])
+  // an external window and masks the sidebar read_browser/open_browser tools, while Router
+  // primary also denies non-router execution globals (`read`, `write`).
+  const m1Denied = new Set(restricted.filter(entry => entry.sessionId === 'm1').flatMap(entry => entry.filter.deny ?? []))
+  assert.ok(m1Denied.has('read_browser') && m1Denied.has('open_browser'))
+  assert.ok(m1Denied.has('read') && m1Denied.has('write'))
   // An Agent Session is a plain dsh conversation: nothing is scoped onto it and
   // nothing is masked, because the team tools never reach the global layer.
   const agent = (await call('add-agent')).value

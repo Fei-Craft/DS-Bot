@@ -17,6 +17,7 @@ import { Collapse } from './motion.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
 import { useCardAction } from './ui/deep-view-blocks.js'
 import { isWorkerPending } from './transcript-compaction.js'
+import { botEngineOf } from '../shared/agent-routes.js'
 import { plainMarkdownText } from '../shared/text-count.js'
 import { approvalOf, asksUser, endedSteps, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from './worker-model.js'
 
@@ -322,7 +323,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
       h(ApprovalCard, { approval: { ...approval, workerTitle: undefined }, bot, actions, readOnly: Boolean(roster.readOnly) }) : null,
     worker.report ? h(Result, { worker, bot, sessionId: owner?.sessionId ?? owner?.id, actions }) : null,
     worker.pending ? h('div', { className: 'bt-wk-note' }, `${t('Queued')} · ${worker.pending}`) : null),
-    !roster.readOnly && bot?.workMode === 'router' && worker.status !== 'stopping' ? h(Continue, { key: worker.id, worker, roster, actions }) : null)
+    !roster.readOnly && Boolean(bot && !botEngineOf(bot)) && worker.status !== 'stopping' ? h(Continue, { key: worker.id, worker, roster, actions }) : null)
 }
 
 export const WORKER_CSS = `
@@ -378,7 +379,6 @@ export const WORKER_CSS = `
 .bt-wk-note{font-size:12px;line-height:17px;color:var(--bt-ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-wk-by{margin-right:6px;color:var(--bt-ink-3)}
 .bt-icon-btn.bt-wk-open{margin:-4px -8px -4px 0}
-.bt-wk-modes{width:100%}
 .bt-wk-remove{margin-inline-end:auto}
 .bt-wk-card{display:flex;flex-direction:column;gap:8px;margin-top:2px;color:var(--bt-ink)}
 @media (prefers-reduced-motion:reduce){.bt-wk-fold-chev{transition:none}}

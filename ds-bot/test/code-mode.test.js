@@ -16,6 +16,7 @@ import { renderToolsSdk } from '@deepseek-ai/dsh-tool-registry-ptc'
 import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { CodeModeRegistry, Config, capResultText, renderCompactSdk } from '../src/host/code-mode.js'
 import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { toolSchemasOf } from '../src/host/tools.js'
 import { createTestSession } from './test-session.js'
 
@@ -492,20 +493,39 @@ for (const [what, codeModeConfig, expectedOn] of [
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
     execute: async () => 'ok',
   }))
-  const botAgent = { id: 'a', session: { id: 'a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  const routerAgent = { id: 'a', session: { id: 'a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  const botAgent = { id: 'w1', session: { id: 'w1', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] }, status: 'idle', followup() {}, steer() {}, inject() {}, cancel() {}, async whenIdle() {}, inbox: { nextStep: [], nextTurn: [], remove() {} } }
+  let routerScope
   let botScope
-  await root.plugin({ inject: ['tools', 'systemPrompt'], apply(loopCtx) { botScope = createScope(loopCtx, botAgent) } })
+  await root.plugin({
+    inject: ['tools', 'systemPrompt'],
+    apply(loopCtx) {
+      routerScope = createScope(loopCtx, routerAgent)
+      botScope = createScope(loopCtx, botAgent)
+    },
+  })
+  routerAgent.ctx = routerScope.ctx
   botAgent.ctx = botScope.ctx
   t.after(() => botScope.dispose())
+  t.after(() => routerScope.dispose())
+  await registerTestAgent(root, routerAgent)
   await registerTestAgent(root, botAgent)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['a'],
-    bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+    bots: {
+      a: {
+        id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', model: 'deepseek/chat', createdAt: 1,
+      },
+    },
     rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
   }))
+  const seedDb = openCoordinationDb({ home })
+  const { worker } = seedDb.workers.accept({ botId: 'a', title: 'Background run', input: ['Run check'], model: 'deepseek/chat' }, 'seed-w1')
+  seedDb.workers.change(worker, ['queued'], { sessionId: 'w1', status: 'running' })
+  seedDb.close()
   let route
   for (const [svc, impl] of Object.entries({
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async () => ({ agent: botAgent }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sid => ({ agent: sid === 'a' ? routerAgent : botAgent }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
     sessionTitle: { rename: async () => {} },
     workspaceRegistry: { get: () => undefined, list: () => [], resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
     connection: { fetch: { register: def => { if (def.path === '/api/bot') route = def; return () => {} } } },
@@ -521,7 +541,8 @@ for (const [what, codeModeConfig, expectedOn] of [
     method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }),
   }))).json()
   assert.equal((await checkTeam()).ok, true)
-  // CodeModeRegistry mounts immediately on Bot Agents without needing ctx.ptcRuntime.
+  // Router primary sessions stay native (never mount CodeModeRegistry); execution sessions mount CodeModeRegistry directly.
+  assert.equal(currentCodeMode(root, routerAgent), undefined, 'Router primary session stays on native router tools')
   if (!expectedOn) {
     await new Promise(resolve => setTimeout(resolve, 100))
     assert.ok(currentCodeMode(root, botAgent) === undefined)

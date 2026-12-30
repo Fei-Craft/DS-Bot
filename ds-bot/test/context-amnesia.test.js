@@ -817,6 +817,13 @@ async function bootRealDshBot(t, { contextWindow = 100_000, defaultMaxTokens = 4
 
   const rt = createRuntime(root, { home, checkRatio })
   await rt.load()
+  root.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'read_own_chat' && exec.arguments?.query !== undefined) {
+      const value = `inspected ${exec.arguments.query}: ok`
+      return { isError: false, value, content: [{ type: 'text', text: value }] }
+    }
+    return next()
+  }, { prepend: true })
   const { agent } = await agents.create({
     sessionId: 'm1',
     agentOptions: { provider: 'mock', model: 'm', maxTokens: defaultMaxTokens, reasoningEffort: 'high' },
@@ -848,7 +855,7 @@ test('real DSH BasicCompactionEngine: idle compactNow commits checkpoint carryin
     checkRatio: 0.45, // usable=46,000, check=20,700
     onTurn(step) {
       if (step === 1) return { text: `TURN1_PLAN: Option A uses cache, Option B uses refresh.\n${big}`, usage: { inputTokens: 2_000, outputTokens: 10_000 } }
-      if (step === 2) return { toolCall: { id: 'tc-real-1', name: 'inspect_file', args: { path: 'src/auth.js' } }, usage: { inputTokens: 13_000, outputTokens: 200 } }
+      if (step === 2) return { toolCall: { id: 'tc-real-1', name: 'read_own_chat', args: { query: 'src/auth.js' } }, usage: { inputTokens: 13_000, outputTokens: 200 } }
       if (step === 3) return { text: `TURN2_FINAL: src/auth.js verified.\n${big}`, usage: { inputTokens: 14_000, outputTokens: 10_000 } }
       return { text: 'TURN3_OK', usage: { inputTokens: 5_000, outputTokens: 100 } }
     },
@@ -875,7 +882,7 @@ test('real DSH BasicCompactionEngine: idle compactNow commits checkpoint carryin
   assert.match(ckptText, /## Recent exchanges, word for word \(oldest first\)/)
   assert.match(ckptText, /TURN1_PLAN: Option A uses cache, Option B uses refresh\./, 'idle checkpoint must keep prior Bot reply verbatim')
   assert.match(ckptText, /## Recent tool activity \(oldest first\)/)
-  assert.match(ckptText, /inspect_file\(src\/auth\.js\) -> ok/, 'idle checkpoint must record real tool call and result')
+  assert.match(ckptText, /read_own_chat\(src\/auth\.js\) -> ok/, 'idle checkpoint must record real tool call and result')
   assert.doesNotMatch(ckptText, /You: TURN2_FINAL: src\/auth\.js verified\./, 'idle checkpoint must not duplicate the tail message already kept on surface')
 })
 
@@ -890,7 +897,7 @@ test('real DSH BasicCompactionEngine: mid-turn compactRegion keeps recent verbat
       if (step === 2) return { text: `STEP2_OLD_WORK\n${big}`, usage: { inputTokens: 8_500, outputTokens: 6_300 } }
       if (step === 3) return { text: `STEP3_OLD_WORK\n${big}`, usage: { inputTokens: 15_000, outputTokens: 6_300 } }
       // Turn 4 calls a tool and crosses hard line (43,700) BEFORE step 5!
-      if (step === 4) return { toolCall: { id: 'tc-mid-1', name: 'inspect_file', args: { path: 'src/session.js' } }, usage: { inputTokens: 44_000, outputTokens: 300 } }
+      if (step === 4) return { toolCall: { id: 'tc-mid-1', name: 'read_own_chat', args: { query: 'src/session.js' } }, usage: { inputTokens: 44_000, outputTokens: 300 } }
       return { text: 'TURN4_DONE', usage: { inputTokens: 15_000, outputTokens: 200 } }
     },
   })
@@ -905,7 +912,7 @@ test('real DSH BasicCompactionEngine: mid-turn compactRegion keeps recent verbat
   const msgs = finalTurnReq.messages
   const hasCheckpoint = msgs.some(m => m.role === 'user' && (m.content ?? []).some(b => String(b.text ?? '').includes('[Checkpoint 1]')))
   assert.ok(hasCheckpoint, 'next model step must see committed [Checkpoint 1]')
-  assert.ok(msgs.some(m => m.role === 'assistant' && (m.content ?? []).some(b => b.type === 'tool-call' && b.name === 'inspect_file')), 'mid-turn retained tail must keep real assistant tool-call message intact on surface')
+  assert.ok(msgs.some(m => m.role === 'assistant' && (m.content ?? []).some(b => b.type === 'tool-call' && b.name === 'read_own_chat')), 'mid-turn retained tail must keep real assistant tool-call message intact on surface')
   assert.ok(msgs.some(m => m.role === 'tool' && (m.content ?? []).some(b => String(b.text ?? '').includes('inspected src/session.js: ok'))), 'mid-turn retained tail must keep real tool result verbatim on surface')
   assert.ok(msgs.some(m => m.role === 'user' && (m.content ?? []).some(b => String(b.text ?? '').includes('Phase 4 live prompt'))), 'mid-turn retained tail must keep current turn user message intact on surface')
   assert.equal(agent.session.id, 'm1', 'bot must stay on same part after mid-turn compaction')

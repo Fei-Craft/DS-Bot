@@ -13,6 +13,7 @@ import {
   hasUndeclaredToolCalls,
   projectDirectToolCallsForCodeMode,
   projectMessagesFromScriptRuns,
+  projectUndeclaredToolCallsAsNotes,
 } from './code-mode/projection.js'
 import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
 import { serviceOf } from './services.js'
@@ -34,6 +35,7 @@ const PERMANENT_LOG_CLEANUP_REASONS = new Set([
   'group-new-part',
   'task-archived',
   'task-pruned',
+  'worker-retired',
 ])
 
 function emptyStopRetryReminder(declaredTools) {
@@ -190,7 +192,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const effectiveModeFor = id => {
     if (!defaultOn) return 'off'
     if (!rt.isBotSession(id)) return 'off'
-    if (routerSession(id) || rt.workerOwners?.has(id)) return 'off'
+    if (routerSession(id)) return 'off'
+    const worker = rt.workerOwners?.get?.(id)
+    if (worker !== undefined) {
+      // Model Workers execute workspace/MCP tools inside Code Mode; local-agent Workers run their CLI natively.
+      if (worker.status === 'retired' || rt.isLocalAgentRef?.(worker.model) === true) return 'off'
+      return 'on'
+    }
     const self = rt.selfOf?.(id)
     const bot = self === undefined ? undefined : rt.botOf?.(self)
     if (bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return 'off'
@@ -307,6 +315,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const sanitizeStoreKey = raw => String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
 
   const storeKeyFor = id => {
+    const workerOwner = rt.workerOwners?.get?.(id)
+    if (workerOwner?.id) return `worker-${workerOwner.id}`
     const taskOwner = rt.taskOwners?.get?.(id)
     if (taskOwner?.taskId) return `task-${taskOwner.taskId}`
     const groupOwner = rt.groupOwners?.get?.(id)
@@ -372,6 +382,14 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     for (const sid of rt.chatOwners?.keys?.() ?? []) keep(sid)
     for (const sid of rt.groupOwners?.keys?.() ?? []) keep(sid)
     for (const sid of rt.taskOwners?.keys?.() ?? []) keep(sid)
+    for (const [sid, w] of rt.workerOwners?.entries?.() ?? []) {
+      if (w?.status !== 'retired') keep(sid)
+    }
+    for (const w of rt.existingCoordDb?.()?.workers?.list?.() ?? []) {
+      if (!w || w.status === 'retired') continue
+      keep(w.sessionId)
+      for (const prevSid of w.previousSessions ?? []) keep(prevSid)
+    }
     for (const sid of rt.roomOwners?.keys?.() ?? []) keep(sid)
     for (const [id, bot] of Object.entries(rt.state?.bots ?? {})) {
       const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : id
@@ -639,7 +657,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const effectiveConfig = { ...config }
     const canYieldOnSteer = (sessionId) => {
       if (sessionId === undefined || rt.readOnly?.() !== undefined) return false
-      if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
+      if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId) || rt.workerOwners?.has(sessionId)) return false
       const botId = rt.chatOwners?.get(sessionId)
       if (botId === undefined) return rt.agentOf?.(sessionId) !== undefined
       if (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId) return false
@@ -716,15 +734,21 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const toolsKey = toolNamesFingerprint(options.tools)
     if (mode === 'off') {
       clearEmptyStopState(sessionId)
-      if (Array.isArray(options.tools) && options.tools.some(tool => tool?.name === 'run_code')) return undefined
-      if (!hasScriptToolCalls(incoming)) return undefined
-      const events = collectPtcDispatchEvents(resolveSession(sessionId))
-      const projector = typeof rt.projectCodeModeHistory === 'function' ? rt.projectCodeModeHistory : projectCodeModeHistory
-      const projected = projector(incoming, events)
-      if (projected === incoming) return undefined
-      projectedMessages.set(projected, toolsKey)
-      rt.carryUsageTag?.(incoming, projected)
-      return carryPrefixReusableCompaction(options, { ...options, messages: projected })
+      const declaredTools = Array.isArray(options.tools) ? options.tools : []
+      const hasRunCode = declaredTools.some(tool => tool?.name === 'run_code')
+      let nextMessages = incoming
+      if (!hasRunCode && hasScriptToolCalls(nextMessages)) {
+        const events = collectPtcDispatchEvents(resolveSession(sessionId))
+        const projector = typeof rt.projectCodeModeHistory === 'function' ? rt.projectCodeModeHistory : projectCodeModeHistory
+        nextMessages = projector(nextMessages, events)
+      }
+      if (routerSession(sessionId) && declaredTools.length > 0) {
+        nextMessages = projectUndeclaredToolCallsAsNotes(nextMessages, declaredTools)
+      }
+      if (nextMessages === incoming) return undefined
+      projectedMessages.set(nextMessages, toolsKey)
+      rt.carryUsageTag?.(incoming, nextMessages)
+      return carryPrefixReusableCompaction(options, { ...options, messages: nextMessages })
     }
     const declaredTools = Array.isArray(options.tools) ? options.tools : []
     const hasRunCode = declaredTools.some(tool => tool?.name === 'run_code')

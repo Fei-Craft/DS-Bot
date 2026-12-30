@@ -568,6 +568,7 @@ export function install(rt) {
       const workers = rt.publicWorkersOf?.(bot.id)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
+        ...(rt.isRouterBot?.(state.bots[bot.id]) ? { workMode: 'router' } : {}),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(workers?.length ? { workers } : {}),
@@ -1255,8 +1256,8 @@ export function install(rt) {
       }
     }
     if (body.defaultWorkMode !== undefined) {
-      if (body.defaultWorkMode === 'router') state.prefs.defaultWorkMode = 'router'
-      else if (body.defaultWorkMode === 'direct' || body.defaultWorkMode === null) delete state.prefs.defaultWorkMode
+      if (body.defaultWorkMode === 'router' || body.defaultWorkMode === null) delete state.prefs.defaultWorkMode
+      else if (body.defaultWorkMode === 'direct') throw invalid('Model Bots always run in Router mode')
       else throw invalid('Unknown Bot work mode')
     }
     if (body.thinking !== undefined) {
@@ -2461,8 +2462,6 @@ export function install(rt) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
-    const transition = rt.workModeTransition?.(rt.chatOwners.get(resolveTarget()))
-    if (transition) await transition
     const sessionId = resolveTarget()
     const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {
       if (typeof sid !== 'string' || sid === '') return

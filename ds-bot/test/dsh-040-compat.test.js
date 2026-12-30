@@ -569,13 +569,19 @@ test('privacy.js fences Private Bot office-kit/outputs while allowing Bots to re
   // Use mixed-case session IDs to confirm hashing uses raw session IDs before case-folding.
   const vaultSid = 'Sess_Vault_Upper_01'
   const pubSid = 'Sess_Public_Upper_02'
+  const vaultWorkerSid = 'Sess_Vault_Worker_01'
+  const pubWorkerSid = 'Sess_Public_Worker_02'
   const vaultOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(vaultSid), '11111111-1111-4111-8111-111111111111')
-  const pubOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(pubSid), '22222222-2222-4222-8222-222222222222')
+  const vaultWorkerOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(vaultWorkerSid), '44444444-4444-4444-8444-444444444444')
+  const pubOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(pubWorkerSid), '22222222-2222-4222-8222-222222222222')
   mkdirSync(vaultOutDir, { recursive: true })
+  mkdirSync(vaultWorkerOutDir, { recursive: true })
   mkdirSync(pubOutDir, { recursive: true })
   const vaultPdf = join(vaultOutDir, 'secret.pdf')
+  const vaultWorkerPdf = join(vaultWorkerOutDir, 'worker-secret.pdf')
   const pubPdf = join(pubOutDir, 'report.pdf')
   writeFileSync(vaultPdf, '%PDF-1.7 private')
+  writeFileSync(vaultWorkerPdf, '%PDF-1.7 private worker')
   writeFileSync(pubPdf, '%PDF-1.7 public')
 
   writeFileSync(join(home, 'state.json'), JSON.stringify({
@@ -604,6 +610,8 @@ test('privacy.js fences Private Bot office-kit/outputs while allowing Bots to re
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   await rt.load()
+  rt.workerOwners.set(pubWorkerSid, { id: 'w-pub', botId: 'bot-pub-1', sessionId: pubWorkerSid, status: 'running', model: 'deepseek/chat' })
+  rt.workerOwners.set(vaultWorkerSid, { id: 'w-vault', botId: 'bot-vault-2', sessionId: vaultWorkerSid, status: 'running', model: 'deepseek/chat' })
 
   const middleware = ctx.listeners.get('tools/execute') ?? []
   const runTool = async (agentId, cwd, name, args) => {
@@ -626,28 +634,34 @@ test('privacy.js fences Private Bot office-kit/outputs while allowing Bots to re
   // Manifest tracks office-kit under dsh-home as bot-region.
   assert.equal(manifestEntry('office-kit', 'dsh-home')?.privacyTier, 'bot-region')
 
-  // Normal Bot CAN read and copy its OWN office-kit output even while a Private Bot exists.
-  const pubRead = await runTool(pubSid, pubWorkDir, 'read', { file_path: pubPdf })
+  // Normal Bot Worker CAN read and copy its OWN office-kit output even while a Private Bot exists.
+  const pubRead = await runTool(pubWorkerSid, pubWorkDir, 'read', { file_path: pubPdf })
   assert.equal(pubRead.ran, true, pubRead.error)
-  const pubCp = await runTool(pubSid, pubWorkDir, 'bash', { command: `cp "${pubPdf}" ./report.pdf` })
+  const pubCp = await runTool(pubWorkerSid, pubWorkDir, 'bash', { command: `cp "${pubPdf}" ./report.pdf` })
   assert.equal(pubCp.ran, true, pubCp.error)
 
-  // Private Bot CAN read and copy its OWN office-kit output.
-  const vaultRead = await runTool(vaultSid, vaultWorkDir, 'read', { file_path: vaultPdf })
+  // Private Bot Worker CAN read and copy its OWN DM and Worker office-kit outputs.
+  const vaultRead = await runTool(vaultWorkerSid, vaultWorkDir, 'read', { file_path: vaultPdf })
   assert.equal(vaultRead.ran, true, vaultRead.error)
-  const vaultCp = await runTool(vaultSid, vaultWorkDir, 'bash', { command: `cp "${vaultPdf}" ./secret.pdf` })
+  const vaultWorkerRead = await runTool(vaultWorkerSid, vaultWorkDir, 'read', { file_path: vaultWorkerPdf })
+  assert.equal(vaultWorkerRead.ran, true, vaultWorkerRead.error)
+  const vaultCp = await runTool(vaultWorkerSid, vaultWorkDir, 'bash', { command: `cp "${vaultWorkerPdf}" ./secret.pdf` })
   assert.equal(vaultCp.ran, true, vaultCp.error)
 
-  // Normal Bot CANNOT read, glob, or shell-access Private Bot's office-kit output or the shared outputs root.
-  const blockedRead = await runTool(pubSid, pubWorkDir, 'read', { file_path: vaultPdf })
+  // Normal Bot Worker CANNOT read, glob, or shell-access Private Bot's DM or Worker office-kit outputs.
+  const blockedRead = await runTool(pubWorkerSid, pubWorkDir, 'read', { file_path: vaultPdf })
   assert.equal(blockedRead.ran, false)
   assert.match(blockedRead.error, /private Bot/i)
 
-  const blockedBash = await runTool(pubSid, pubWorkDir, 'bash', { command: `cat "${vaultPdf}"` })
+  const blockedWorkerRead = await runTool(pubWorkerSid, pubWorkDir, 'read', { file_path: vaultWorkerPdf })
+  assert.equal(blockedWorkerRead.ran, false)
+  assert.match(blockedWorkerRead.error, /private Bot/i)
+
+  const blockedBash = await runTool(pubWorkerSid, pubWorkDir, 'bash', { command: `cat "${vaultPdf}"` })
   assert.equal(blockedBash.ran, false)
   assert.match(blockedBash.error, /private Bot/i)
 
-  const blockedGlob = await runTool(pubSid, pubWorkDir, 'glob', { path: join(dshHome, 'office-kit', 'outputs'), pattern: '**/*.pdf' })
+  const blockedGlob = await runTool(pubWorkerSid, pubWorkDir, 'glob', { path: join(dshHome, 'office-kit', 'outputs'), pattern: '**/*.pdf' })
   assert.equal(blockedGlob.ran, false)
   assert.match(blockedGlob.error, /private Bot/i)
 

@@ -407,13 +407,28 @@ test('L2: system-prompt/assemble keeps only CLI-compatible sections for local CL
   )
   assert.deepEqual(localOut.sections.map(s => s.name), ['bot-team-rules', 'tool:list_bots', 'bot-identity', 'bot-memory', 'feature-packs'])
 
-  // API model Bot (b2 -> deepseek/v4): keeps DSH built-in tool sections intact.
-  const modelOut = await assembleHook(
+  // API model Bot Worker (w-b2 -> deepseek/v4): keeps DSH built-in tool sections intact
+  // (dropping non-worker Router team tool `tool:list_bots`), while Router primary (b2)
+  // drops non-router execution tool sections (`tool:read`, `tool:bash`).
+  host.rt.workerOwners.set('w-b2', { id: 'wb2', sessionId: 'w-b2', botId: 'b2', status: 'running', model: 'deepseek/v4' })
+  const workerOut = await assembleHook(
+    {},
+    { agent: { id: 'w-b2', session: { id: 'w-b2', requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4' } }) } } },
+    async () => sampleAssembled,
+  )
+  assert.deepEqual(
+    workerOut.sections.map(s => s.name),
+    sampleAssembled.sections.map(s => s.name).filter(name => name !== 'tool:list_bots'),
+  )
+  const routerOut = await assembleHook(
     {},
     { agent: { id: 'b2', session: { id: 'b2', requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4' } }) } } },
     async () => sampleAssembled,
   )
-  assert.deepEqual(modelOut, sampleAssembled)
+  assert.deepEqual(
+    routerOut.sections.map(s => s.name),
+    sampleAssembled.sections.map(s => s.name).filter(name => name !== 'tool:read' && name !== 'tool:bash'),
+  )
 })
 
 test('#3534: local PDF and skill guidance matches the route and chat scope', async (t) => {
@@ -442,7 +457,9 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
 
   const nativeById = new Map()
   for (const id of ['m1', 'b3', 'gm1', 'gb3']) {
+    host.rt.live.set(id, { info: { role: 'request' } })
     const native = await promptFor(id, 'deepseek', 'v4')
+    host.rt.live.delete(id)
     nativeById.set(id, native)
     assert.ok(native.sections.some(item => item.name === officeTool))
     const rules = teamRulesOf(native)
@@ -497,7 +514,10 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   }
 
   for (const [id, baseline] of nativeById) {
-    assert.deepEqual(await promptFor(id, 'deepseek', 'v4'), baseline)
+    host.rt.live.set(id, { info: { role: 'request' } })
+    const rechecked = await promptFor(id, 'deepseek', 'v4')
+    host.rt.live.delete(id)
+    assert.deepEqual(rechecked, baseline)
   }
 })
 

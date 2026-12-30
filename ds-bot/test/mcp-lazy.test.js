@@ -142,10 +142,11 @@ test('pure helpers: parseMcpToolName, renderLazyMcpCatalog, and searchMcpTools',
 test('lazy MCP folding dramatically reduces tools schema payload and hides meta tools when no MCP tools exist', async (t) => {
   const { rt, assembleHook } = startFakeHost(t)
   await rt.load()
+  rt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
 
   const botAgent = {
-    id: 'a',
-    session: { id: 'a' },
+    id: 'w-a',
+    session: { id: 'w-a' },
     ctx: {
       tools: { register: () => () => {}, restrict: () => () => {} },
       effect: () => {},
@@ -153,20 +154,20 @@ test('lazy MCP folding dramatically reduces tools schema payload and hides meta 
     },
   }
 
-  // 1. Bot with NO MCP tools: zero meta tools, zero catalog section.
+  // 1. Model Worker with NO MCP tools: zero meta tools, zero catalog section.
   const coreTools = [
     { name: 'read', description: 'Read file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
-    { name: 'list_bots', description: 'List bots', parameters: { type: 'object', properties: {} } },
+    { name: 'worker_report', description: 'Report', parameters: { type: 'object', properties: {} } },
   ]
   const emptyAssembled = await assembleHook(
     { tools: coreTools, sections: [] },
     { agent: botAgent },
     async () => ({ tools: [...coreTools, ...LAZY_MCP_TOOLS.map(name => ({ name, description: name, parameters: {} }))], sections: [] }),
   )
-  assert.deepEqual(emptyAssembled.tools.map(tool => tool.name), ['read', 'list_bots'])
+  assert.deepEqual(emptyAssembled.tools.map(tool => tool.name), ['read', 'worker_report'])
   assert.equal(emptyAssembled.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION), false)
 
-  // 2. Bot with 60 MCP tools across 3 servers: all 60 folded into mcp_search + mcp_call + compact catalog.
+  // 2. Model Worker with 60 MCP tools across 3 servers: all 60 folded into mcp_search + mcp_call + compact catalog.
   const mcpTools = [
     ...makeLargeMcpTools('github', 30),
     ...makeLargeMcpTools('linear', 20),
@@ -183,7 +184,7 @@ test('lazy MCP folding dramatically reduces tools schema payload and hides meta 
   const foldedNames = folded.tools.map(tool => tool.name)
   assert.equal(foldedNames.some(name => name.startsWith('mcp__')), false, 'no raw mcp__* schemas remain in assembled.tools')
   assert.ok(foldedNames.includes('read'))
-  assert.ok(foldedNames.includes('list_bots'))
+  assert.ok(foldedNames.includes('worker_report'))
   assert.ok(foldedNames.includes('mcp_search'))
   assert.ok(foldedNames.includes('mcp_call'))
 
@@ -204,12 +205,13 @@ test('lazy MCP folding dramatically reduces tools schema payload and hides meta 
 test('prefix cache stability: slow MCP arrival and transient disconnect keep tools header and node-0 catalog stable', async (t) => {
   const { rt, assembleHook } = startFakeHost(t)
   await rt.load()
+  rt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
 
   let committed = false
   const botAgent = {
-    id: 'a',
+    id: 'w-a',
     session: {
-      id: 'a',
+      id: 'w-a',
       surface: { get nodes() { return committed ? [0] : [] } },
       eventAt: seq => (seq === 0 && committed ? { type: 'system/message' } : undefined),
     },
@@ -277,6 +279,8 @@ test('opt-out, code-mode coexistence, local CLI, and Classic session exemptions'
     }),
   })
   await rt.load()
+  rt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
+  rt.workerOwners.set('w-eager', { id: 'we', sessionId: 'w-eager', botId: 'eager', status: 'running', model: 'deepseek/chat' })
 
   const mcpTool = makeLargeMcpTools('github', 2)
   const makeAgent = id => ({
@@ -285,10 +289,10 @@ test('opt-out, code-mode coexistence, local CLI, and Classic session exemptions'
     ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
   })
 
-  // 1. Per-Bot `mcpToolLoading: 'eager'` passes raw MCP tools through untouched.
+  // 1. Per-Bot `mcpToolLoading: 'eager'` passes raw MCP tools through untouched on its Model Worker.
   const eagerRes = await assembleHook(
     { tools: mcpTool, sections: [] },
-    { agent: makeAgent('eager') },
+    { agent: makeAgent('w-eager') },
     async () => ({ tools: mcpTool, sections: [] }),
   )
   assert.deepEqual(eagerRes.tools.map(tool => tool.name), mcpTool.map(tool => tool.name))
@@ -298,7 +302,7 @@ test('opt-out, code-mode coexistence, local CLI, and Classic session exemptions'
   const codeModeTools = [{ name: 'run_code' }, { name: 'mcp_search' }, { name: 'mcp_call' }, ...mcpTool]
   const codeRes = await assembleHook(
     { tools: codeModeTools, sections: [] },
-    { agent: makeAgent('a') },
+    { agent: makeAgent('w-a') },
     async () => ({ tools: codeModeTools, sections: [] }),
   )
   assert.deepEqual(codeRes.tools.map(tool => tool.name), ['run_code', ...mcpTool.map(tool => tool.name)])
@@ -544,24 +548,25 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   // 2. Blocked plugin MCP tools must NOT enter catalog or latch session (both Path 1 and Path 2).
   const { rt, assembleHook } = startFakeHost(t)
   await rt.load()
+  rt.workerOwners.set('w-b', { id: 'wb', sessionId: 'w-b', botId: 'b', status: 'running', model: 'deepseek/chat' })
   rt.isPluginToolBlockedForBot = (botId, name) => botId === 'b' && name.startsWith('mcp__dsbp-blocked__')
 
   const blockedPluginTool = { name: 'mcp__dsbp-blocked__run', description: 'Blocked plugin tool', parameters: {} }
   const coreTool = { name: 'read', description: 'Read', parameters: {} }
   const botB = {
-    id: 'b',
-    session: { id: 'b' },
+    id: 'w-b',
+    session: { id: 'w-b' },
     ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
   }
 
   // Path 1 (`filterLazyMcpDefinitions` + `foldLazyMcpAssembly`): blocked plugin tool dropped,
   // session NOT latched, and `mcp_search`/`mcp_call` stripped even if re-injected via `held.unlisted`.
   const ctxObj = { agent: botB, scope: botB }
-  const filteredDefs = rt.filterLazyMcpDefinitions('b', [coreTool, blockedPluginTool, { name: 'mcp_search' }, { name: 'mcp_call' }], ctxObj)
+  const filteredDefs = rt.filterLazyMcpDefinitions('w-b', [coreTool, blockedPluginTool, { name: 'mcp_search' }, { name: 'mcp_call' }], ctxObj)
   assert.deepEqual(filteredDefs.map(tool => tool.name), ['read'])
 
   // Simulate `scopeTeamTools` draining `held.unlisted` right after `next()` re-injecting meta tools.
-  const foldedPath1 = rt.foldLazyMcpAssembly(botB, 'b', {
+  const foldedPath1 = rt.foldLazyMcpAssembly(botB, 'w-b', {
     tools: [coreTool, { name: 'mcp_search' }, { name: 'mcp_call' }],
     sections: [],
   }, ctxObj)
@@ -780,9 +785,9 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   // Latched session whose next step lacks meta tools must clear its pinned node-0 catalog immediately.
   let bCommitted = false
   const botBPinned = {
-    id: 'b',
+    id: 'w-b',
     session: {
-      id: 'b',
+      id: 'w-b',
       surface: { get nodes() { return bCommitted ? [0] : [] } },
       eventAt: seq => (seq === 0 && bCommitted ? { type: 'system/message' } : undefined),
     },
@@ -797,7 +802,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   bCommitted = true
   const bFallbackCtx = { agent: botBPinned, scope: botBPinned }
   const bFallbackSlot = rt.beginLazyMcpAssembly(bFallbackCtx)
-  const bKept = rt.filterLazyMcpDefinitions('b', [coreTool, ghTool], bFallbackSlot)
+  const bKept = rt.filterLazyMcpDefinitions('w-b', [coreTool, ghTool], bFallbackSlot)
   const bFallbackRes = await assembleHook(
     { tools: bKept, sections: [], contexts: [] },
     bFallbackCtx,
@@ -810,11 +815,12 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   )
 
   // 7. Mid-session switch from lazy -> eager (and lazy -> code-mode) explicitly clears pinned node-0 catalog immediately.
+  rt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
   let pinnedCommitted = false
   const switchAgent = {
-    id: 'a',
+    id: 'w-a',
     session: {
-      id: 'a',
+      id: 'w-a',
       surface: { get nodes() { return pinnedCommitted ? [0] : [] } },
       eventAt: seq => (seq === 0 && pinnedCommitted ? { type: 'system/message' } : undefined),
     },
@@ -868,8 +874,8 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const linearTool = { name: 'mcp__linear__list', description: 'List Linear', parameters: {} }
   const metaPair = [{ name: 'mcp_search' }, { name: 'mcp_call' }]
   const slotA = rt.beginLazyMcpAssembly(sharedCtx)
-  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], slotA)
-  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], slotA)
+  rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, ghTool], slotA)
+  rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, ghTool], slotA)
   let releaseA
   const promiseA = assembleHook(
     { tools: [coreTool, ...metaPair], sections: [], contexts: [] },
@@ -878,7 +884,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   )
   // While A is suspended, B reuses `sharedCtx` with a different MCP server.
   const slotB = rt.beginLazyMcpAssembly(sharedCtx)
-  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, linearTool], slotB)
+  rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, linearTool], slotB)
   const resultB = await assembleHook(
     { tools: [coreTool, ...metaPair], sections: [], contexts: [] },
     sharedCtx,
@@ -980,10 +986,11 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     rmSync(synthHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   await synthRt.load()
+  synthRt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
   const prevSynthOff = synthRt.connectorOffFor
   synthRt.connectorOffFor = botId => (botId === 'a' ? ['mcp__secret__'] : [])
   const connectorVar030 = vars030.get('ds_bot_connector_scope')
-  const synthAgent = { id: 'a', session: { id: 'a' } }
+  const synthAgent = { id: 'w-a', session: { id: 'w-a' } }
   const synthAssembleCtx = { agent: synthAgent, scope: synthAgent }
   connectorVar030(synthAssembleCtx)
   synthRt.connectorOffFor = prevSynthOff
@@ -1031,8 +1038,8 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
 
   // 12. Permanent MCP disconnect retires latch & meta tools after the 2-step grace window.
   const permAgent = {
-    id: 'a',
-    session: { id: 'a' },
+    id: 'w-a',
+    session: { id: 'w-a' },
     ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
   }
   const permStep1 = await assembleHook(
@@ -1102,6 +1109,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     rmSync(dsh022Home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   await dsh022Rt.load()
+  dsh022Rt.workerOwners.set('w-a', { id: 'wa', sessionId: 'w-a', botId: 'a', status: 'running', model: 'deepseek/chat' })
   const dsh022Search = dsh022Rt.teamTools.find(tool => tool.name === 'mcp_search')
   const dsh022Call = dsh022Rt.teamTools.find(tool => tool.name === 'mcp_call')
   dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing, dsh022Denied]
@@ -1120,7 +1128,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   dsh022Ctx.logger = { warn() {} }
   const prev022Off = dsh022Rt.connectorOffFor
   dsh022Rt.connectorOffFor = botId => (botId === 'a' ? ['mcp__secret__'] : [])
-  const dsh022Agent = { id: 'a', session: { id: 'a' } }
+  const dsh022Agent = { id: 'w-a', session: { id: 'w-a' } }
   const dsh022AssembleCtx = { agent: dsh022Agent, scope: dsh022Agent }
   vars022.get('ds_bot_connector_scope')(dsh022AssembleCtx)
   const filteredToolSet022 = dsh022AssembleCtx.toolSet
@@ -1184,9 +1192,9 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   //     tools and pinned catalog clear in lockstep (no premature clear while meta tools stay).
   let concCommitted = false
   const concAgent = {
-    id: 'a',
+    id: 'w-a',
     session: {
-      id: 'a',
+      id: 'w-a',
       surface: { get nodes() { return concCommitted ? [0] : [] } },
       eventAt: seq => (seq === 0 && concCommitted ? { type: 'system/message' } : undefined),
     },
@@ -1194,7 +1202,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   }
   const concInitCtx = { agent: concAgent, scope: concAgent }
   const concInitSlot = rt.beginLazyMcpAssembly(concInitCtx)
-  const concInitKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], concInitSlot)
+  const concInitKept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, ghTool], concInitSlot)
   const concInitRes = await assembleHook(
     { tools: concInitKept, sections: [], contexts: [] },
     concInitCtx,
@@ -1205,19 +1213,19 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   // Grace step 1: zeroSteps 0 -> 1.
   const g1Ctx = { agent: concAgent, scope: concAgent }
   const g1Slot = rt.beginLazyMcpAssembly(g1Ctx)
-  const g1Kept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g1Slot)
+  const g1Kept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair], g1Slot)
   assert.ok(g1Kept.some(t => t.name === 'mcp_search'), 'grace step 1 keeps meta tools')
   await assembleHook({ tools: g1Kept, sections: [], contexts: [] }, g1Ctx, async () => ({ tools: g1Kept, sections: [], contexts: [] }))
   // Two overlapping assemblies both enter filterLazyMcpDefinitions while zeroSteps === 1:
   const g2ACtx = { agent: concAgent, scope: concAgent }
   const g2ASlot = rt.beginLazyMcpAssembly(g2ACtx)
-  const g2AKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g2ASlot)
+  const g2AKept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair], g2ASlot)
   const g2BCtx = { agent: concAgent, scope: concAgent }
   const g2BSlot = rt.beginLazyMcpAssembly(g2BCtx)
-  const g2BKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g2BSlot)
+  const g2BKept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair], g2BSlot)
   assert.ok(g2AKept.some(t => t.name === 'mcp_search') && g2BKept.some(t => t.name === 'mcp_search'))
-  const g2ARes = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g2AKept, sections: [], contexts: [] }, g2ACtx)
-  const g2BRes = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g2BKept, sections: [], contexts: [] }, g2BCtx)
+  const g2ARes = rt.foldLazyMcpAssembly(concAgent, 'w-a', { tools: g2AKept, sections: [], contexts: [] }, g2ACtx)
+  const g2BRes = rt.foldLazyMcpAssembly(concAgent, 'w-a', { tools: g2BKept, sections: [], contexts: [] }, g2BCtx)
   assert.equal(
     g2ARes.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION),
     false,
@@ -1231,9 +1239,9 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   // Next step (zeroSteps === 2): filterLazyMcpDefinitions strips meta tools AND foldLazyMcpAssembly clears catalog in lockstep.
   const g3Ctx = { agent: concAgent, scope: concAgent }
   const g3Slot = rt.beginLazyMcpAssembly(g3Ctx)
-  const g3Kept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g3Slot)
+  const g3Kept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair], g3Slot)
   assert.deepEqual(g3Kept.map(t => t.name), ['read'], 'step after grace strips meta tools from provider tools')
-  const g3Folded = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g3Kept, sections: [], contexts: [] }, g3Ctx)
+  const g3Folded = rt.foldLazyMcpAssembly(concAgent, 'w-a', { tools: g3Kept, sections: [], contexts: [] }, g3Ctx)
   assert.equal(
     g3Folded.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text,
     '',
@@ -1338,14 +1346,14 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const graceInitCtx = { agent: dsh022Agent, scope: dsh022Agent }
   vars022.get('ds_bot_connector_scope')(graceInitCtx)
   graceInitCtx.toolSet.view(dsh022Agent)
-  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceInitCtx)
+  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'w-a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceInitCtx)
   // Step 2: 0 MCP tools during grace window.
   dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call]
   const graceZeroCtx = { agent: dsh022Agent, scope: dsh022Agent }
   vars022.get('ds_bot_connector_scope')(graceZeroCtx)
   const graceFilteredToolSet = graceZeroCtx.toolSet
   graceFilteredToolSet.view(dsh022Agent)
-  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceZeroCtx)
+  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'w-a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceZeroCtx)
   // Mid-step: switch Bot to eager AND reconnect MCP tool -> step snapshot still had 0 MCP tools!
   dsh022Rt.state.bots.a.mcpToolLoading = 'eager'
   dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
@@ -1529,7 +1537,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   //     staying in lockstep with `createSystemPromptPinner`.
   const staleTime = Date.now() - 2 * 60 * 60 * 1000
   const coldSession = {
-    id: 'a',
+    id: 'w-a',
     seq: 2,
     surface: { nodes: [0, 1] },
     eventAt: (seq) => {
@@ -1539,7 +1547,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     },
   }
   const coldAgent = {
-    id: 'a',
+    id: 'w-a',
     session: coldSession,
     ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
   }
@@ -1552,14 +1560,14 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   // Step 2: 0 MCP tools on a cold prefix -> must strip meta tools immediately (no 2-step warm grace).
   const coldCtx = { agent: coldAgent, scope: coldAgent }
   const coldSlot = rt.beginLazyMcpAssembly(coldCtx)
-  const coldKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], coldSlot)
+  const coldKept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair], coldSlot)
   assert.deepEqual(coldKept.map(tool => tool.name), ['read'], 'cold-prefix 0-MCP step retires meta tools immediately')
 
   // 27. `scopeTeamTools` with a missed/expired token never steals a later concurrent
   //     assembly's `assemblySlots` entry after `await next()`.
   const stealAgent = {
-    id: 'a',
-    session: { id: 'a' },
+    id: 'w-a',
+    session: { id: 'w-a' },
     ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
   }
   const stealCtx = { agent: stealAgent, scope: stealAgent }
@@ -1577,7 +1585,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   await stealANextReached
   // While A is suspended after missing its explicit token, B begins on `stealCtx`:
   const stealSlotB = rt.beginLazyMcpAssembly(stealCtx)
-  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, linearTool], stealSlotB)
+  rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, linearTool], stealSlotB)
   releaseStealA()
   await stealPromiseA
   // B's slot must still be intact and unclaimed!
@@ -1682,13 +1690,13 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   //     instead of dropping both meta tools and direct MCP schemas for that turn.
   const midSwitchCtx = { agent: switchAgent, scope: switchAgent }
   const midSwitchSlot = rt.beginLazyMcpAssembly(midSwitchCtx)
-  const midSwitchKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], midSwitchSlot)
+  const midSwitchKept = rt.filterLazyMcpDefinitions('w-a', [coreTool, ...metaPair, ghTool], midSwitchSlot)
   const midSwitchClaimed = rt.claimLazyMcpSnapshot(midSwitchCtx, midSwitchSlot.token)
   rt.state.bots.a.mcpToolLoading = 'eager'
   try {
     const midSwitched = rt.foldLazyMcpAssembly(
       switchAgent,
-      'a',
+      'w-a',
       { tools: midSwitchKept.filter(tool => !LAZY_MCP_TOOLS.includes(tool.name)), sections: [] },
       undefined,
       midSwitchClaimed,

@@ -12,7 +12,7 @@ import { FAILURE_SHORT_LABELS } from '../src/shared/failure-reason.js'
 import { endedSteps, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from '../src/client/worker-model.js'
 
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/client/worker-result.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkMode } from './src/client/work-mode.js'; export { GoalIsland } from './src/client/goal.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export * from './src/client/worker-result.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkerModelPicker } from './src/client/work-mode.js'; export { GoalIsland } from './src/client/goal.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
   external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
 })
@@ -20,7 +20,7 @@ const load = createRequire(import.meta.url)
 const host = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : name === 'MarkdownText' ? ({ text }) => text : () => null) })
 const client = { exports: {} }
 new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), client, client.exports)
-const { GoalIsland, WorkMode, WorkerDetail, WorkerPane, WorkerFiles, WorkerInspectorView, WorkerIslandPod, WorkerQuestionTail, WorkerRoutingSection, WorkerTurnTail } = client.exports
+const { GoalIsland, WorkerModelPicker, WorkerDetail, WorkerPane, WorkerFiles, WorkerInspectorView, WorkerIslandPod, WorkerQuestionTail, WorkerRoutingSection, WorkerTurnTail } = client.exports
 
 const render = (type, props) => renderToStaticMarkup(h(type, props))
 const row = patch => ({ id: 'w', botId: 'b', title: 'Draft', status: 'running', model: 'p/m', revision: 1, updatedAt: 1, pending: 0, ...patch })
@@ -106,7 +106,7 @@ test('the list groups by need and names only abnormal results', () => {
 test('a detail offers a follow-up only while its Bot routes and the window may write', () => {
   const detail = (bot, roster = {}) => render(WorkerDetail, { worker: settled('w', 'completed'), owner: bot, roster: { ...rosterOf(bot), ...roster }, actions, useWork: workOf({}), onBack() {} })
   assert.match(detail(owner), /<textarea/)
-  assert.doesNotMatch(detail({ ...owner, workMode: undefined }), /<textarea/)
+  assert.doesNotMatch(detail({ ...owner, model: 'local-codex-cli/default', engine: 'local-codex-cli' }), /<textarea/)
   assert.doesNotMatch(detail(owner, { readOnly: true }), /<textarea/)
   assert.match(detail(owner), /w summary/)
 })
@@ -128,7 +128,7 @@ test('settings name models, never raw refs or profile ids', () => {
   const page = render(WorkerRoutingSection, { roster, actions, run: value => value })
   assert.match(page, /Code/)
   assert.doesNotMatch(page, /coding|>p\/m</)
-  assert.match(render(WorkMode, { mode: 'router', existing: true, roster, actions, change() {} }), /Worker model/)
+  assert.match(render(WorkerModelPicker, { roster, actions, onPick() {} }), /Model M/)
 })
 
 test('files are offered as files only when the report names nothing else', () => {
@@ -229,7 +229,7 @@ test('a failure code reads as words and a report keeps its own text', () => {
 })
 
 test('the Bot form names a default model that is gone, and a CLI by its own name', () => {
-  const form = defaultModel => render(WorkMode, { mode: 'router', roster: { ...rosterOf(owner), prefs: { workerConfig: { defaultModel } } }, actions, change() {} })
+  const form = defaultModel => render(WorkerModelPicker, { roster: { ...rosterOf(owner), prefs: { workerConfig: { defaultModel } } }, actions, onPick() {} })
   assert.match(form('gone/old-model'), /old-model/)
   assert.doesNotMatch(form('local-claude-code/default'), />(?:CLI default|default)</)
 })

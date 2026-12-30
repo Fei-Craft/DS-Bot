@@ -221,16 +221,18 @@ test('the drawer `···` lists browser, a side chat, and the column tabs', () =
   }
   const browseRoster = { ...roster, browser: true }
   const withBrowser = drawer('a', actions, browseRoster)
-  assert.deepEqual(menuKeys(withBrowser), ['browser', 'side', 'sep', 'terminal', 'files'])
+  assert.deepEqual(menuKeys(withBrowser), ['browser', 'side', 'worker', 'sep', 'terminal', 'files'])
   for (const key of ['browser', 'side', 'terminal', 'files']) {
     const action = { browser: 'openBrowser', side: 'newSideChat', terminal: 'newTerminal', files: 'openFiles' }[key]
     menuItem(withBrowser, key).onPick()
     assert.equal(picks[action], 1, `${key} runs ${action}`)
   }
+  const cliRoster = { ...browseRoster, byId: { a: { ...bot, model: 'local-claude-code/default' } } }
+  assert.deepEqual(menuKeys(drawer('a', actions, cliRoster)), ['browser', 'side', 'sep', 'terminal', 'files'])
 })
 
 test('a bot in a window without a browser still gets Side chat in the `···`', () => {
-  assert.deepEqual(menuKeys(drawer('a', {})), ['side'])
+  assert.deepEqual(menuKeys(drawer('a', {})), ['side', 'worker'])
 })
 
 test('Start page follows the sidebar tabs when the host supports it', () => {
@@ -242,7 +244,7 @@ test('Start page follows the sidebar tabs when the host supports it', () => {
     openRightStart: () => { picks += 1 },
   }
   const bot = drawer('a', actions)
-  assert.deepEqual(menuKeys(bot), ['side', 'sep', 'terminal', 'files', 'start'])
+  assert.deepEqual(menuKeys(bot), ['side', 'worker', 'sep', 'terminal', 'files', 'start'])
   assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'files', 'start'])
   assert.equal(moreButton(drawer('plain', actions)), null)
   const start = menuItem(bot, 'start')

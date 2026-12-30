@@ -1117,6 +1117,12 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
     })
   }
 
+  const routerListed = await runViaPipeline(listTool, {})
+  assert.match(routerListed.value, /not available in Router mode/)
+  assert.equal(fakeOp.readCalls().length, 0, 'listing secrets must not resolve external secrets')
+
+  rt.live.set('g-b2', { info: { role: 'request' } })
+  t.after(() => rt.live.delete('g-b2'))
   const listed = await runViaPipeline(listTool, {})
   assert.equal(fakeOp.readCalls().length, 0, 'listing secrets must not resolve external secrets')
   const refKey = listed.value.match(/\$(?:env:)?(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
