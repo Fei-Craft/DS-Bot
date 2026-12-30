@@ -870,6 +870,7 @@ export function createScreenCapture({
       const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels, { theme }))}`
 
       for (const item of overlayTargets) {
+        if (settled) break
         const win = new BrowserWindow({
           ...(wayland
             ? {
@@ -906,6 +907,20 @@ export function createScreenCapture({
           },
         })
 
+        const entry = {
+          ...item,
+          win,
+          initialized: false,
+          readyToShow: false,
+          previewReady: false,
+          shown: false,
+        }
+        if (settled) {
+          closeOverlays([entry])
+          break
+        }
+        session.overlays.push(entry)
+
         // Re-assert exact display bounds after creation to avoid DPI placement drift
         // on Windows/Linux X11 multi-monitor layouts with negative coordinates.
         if (!wayland) {
@@ -932,16 +947,6 @@ export function createScreenCapture({
             }
           })
         } catch {}
-
-        const entry = {
-          ...item,
-          win,
-          initialized: false,
-          readyToShow: false,
-          previewReady: false,
-          shown: false,
-        }
-        session.overlays.push(entry)
 
         // If the overlay is reloaded (e.g. via macOS app menu Reload / Cmd+R),
         // allow the fresh page to re-request its frozen backdrop and metadata.
@@ -983,6 +988,8 @@ export function createScreenCapture({
           entry.readyToShow = true
           session.showEntry(entry)
         })
+
+        if (settled) break
 
         Promise.resolve(win.loadURL(pageUrl)).catch((error) => {
           log.warn?.(`DS Bot: screen capture overlay did not load: ${error instanceof Error ? error.message : String(error)}`)
@@ -1529,7 +1536,12 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         if (event.key === 'Escape') {
           event.preventDefault();
           cancelCapture();
-        } else if (event.key === 'Enter' && selection && selection.width >= 4 && selection.height >= 4) {
+        } else if (
+          event.key === 'Enter'
+          && !event.target?.closest?.('#actionBar')
+          && !event.target?.closest?.('button')
+          && selection && selection.width >= 4 && selection.height >= 4
+        ) {
           event.preventDefault();
           confirmCapture();
         }

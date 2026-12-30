@@ -2738,3 +2738,170 @@ test('overlay backdrop.onload starts decode() only once per init payload on cach
   await new Promise(r => setImmediate(r))
   assert.equal(h.getPreviewReadyCalls(), 2)
 })
+
+test('multi-display overlay creation loop stops and cleans up without leaking orphans on mid-loop settlement', async () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+    { id: 2, bounds: { x: 1280, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  ]
+  const createdWindows = []
+  let controllerRef = null
+
+  // 1. Synchronous settlement during iteration 0's loadURL stops iteration 1 from creating an orphan window
+  class SyncSettleOnLoadWindow {
+    constructor(options) {
+      this.options = options
+      this.destroyed = false
+      this.listeners = new Map()
+      this.wcListeners = new Map()
+      this.webContents = {
+        mainFrame: { id: `frame-${createdWindows.length}` },
+        setWindowOpenHandler: () => {},
+        on: (ev, fn) => { (this.wcListeners.get(ev) ?? this.wcListeners.set(ev, []).get(ev)).push(fn) },
+      }
+      createdWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    setBounds() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on(ev, fn) { (this.listeners.get(ev) ?? this.listeners.set(ev, []).get(ev)).push(fn) }
+    once() {}
+    destroy() { this.destroyed = true }
+    loadURL() {
+      // Simulate synchronous session settlement (e.g. closed / cancelActive) during iteration 0
+      controllerRef.cancelActive()
+      return Promise.resolve()
+    }
+  }
+
+  controllerRef = createScreenCapture({
+    BrowserWindow: SyncSettleOnLoadWindow,
+    desktopCapturer: {
+      getSources: async (opts) => displays.map(d => ({
+        id: `screen:${d.id}:0`,
+        display_id: String(d.id),
+        thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height),
+      })),
+    },
+    screen: {
+      getAllDisplays: () => displays,
+      getPrimaryDisplay: () => displays[0],
+      getCursorScreenPoint: () => ({ x: 10, y: 10 }),
+      getDisplayNearestPoint: () => displays[0],
+    },
+    ipcMain: { on: () => {}, removeListener: () => {} },
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    preload: '/app/src/screen-capture-preload.cjs',
+    hideDelayMs: 0,
+    log: { warn: () => {} },
+  })
+
+  const res1 = await controllerRef.capture()
+  assert.deepEqual(res1, { ok: false, canceled: true })
+  assert.equal(createdWindows.length, 1, 'must not construct second overlay BrowserWindow after session settled in iteration 0')
+  assert.equal(createdWindows[0].destroyed, true, 'first overlay window must be destroyed on settlement')
+
+  // 2. Synchronous settlement inside new BrowserWindow(...) destroys that window immediately without leaking
+  const createdWindows2 = []
+  let controllerRef2 = null
+  class SyncSettleInCtorWindow {
+    constructor(options) {
+      this.options = options
+      this.destroyed = false
+      this.loadUrlCalls = 0
+      this.webContents = { mainFrame: { id: 'f0' }, setWindowOpenHandler: () => {}, on: () => {} }
+      createdWindows2.push(this)
+      controllerRef2.cancelActive()
+    }
+    isDestroyed() { return this.destroyed }
+    setBounds() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on() {}
+    once() {}
+    destroy() { this.destroyed = true }
+    loadURL() { this.loadUrlCalls += 1; return Promise.resolve() }
+  }
+
+  controllerRef2 = createScreenCapture({
+    BrowserWindow: SyncSettleInCtorWindow,
+    desktopCapturer: {
+      getSources: async (opts) => displays.map(d => ({
+        id: `screen:${d.id}:0`,
+        display_id: String(d.id),
+        thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height),
+      })),
+    },
+    screen: {
+      getAllDisplays: () => displays,
+      getPrimaryDisplay: () => displays[0],
+      getCursorScreenPoint: () => ({ x: 10, y: 10 }),
+      getDisplayNearestPoint: () => displays[0],
+    },
+    ipcMain: { on: () => {}, removeListener: () => {} },
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    preload: '/app/src/screen-capture-preload.cjs',
+    hideDelayMs: 0,
+    log: { warn: () => {} },
+  })
+
+  const res2 = await controllerRef2.capture()
+  assert.deepEqual(res2, { ok: false, canceled: true })
+  assert.equal(createdWindows2.length, 1, 'must stop loop after settlement inside constructor')
+  assert.equal(createdWindows2[0].destroyed, true, 'window created during settling constructor must be destroyed immediately')
+  assert.equal(createdWindows2[0].loadUrlCalls, 0, 'must not call loadURL on already-destroyed window')
+})
+
+test('overlay Enter keydown ignores focused actionBar buttons so Cancel button does not trigger confirmCapture', () => {
+  const h = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2 })
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,abc', scaleFactor: 2 })
+
+  // Create a >= 4x4 selection so #actionBar becomes visible
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true)
+
+  // 1. Pressing Enter while #btnCancel has focus must NOT preventDefault or invoke confirmCapture
+  let cancelEnterPrevented = false
+  h.dispatchWindow('keydown', {
+    key: 'Enter',
+    target: h.elements.get('btnCancel'),
+    preventDefault: () => { cancelEnterPrevented = true },
+  })
+  assert.equal(cancelEnterPrevented, false, 'Enter on focused #btnCancel must not be prevented so native button click can cancel')
+  assert.equal(h.confirmed.length, 0, 'Enter on focused #btnCancel must not trigger confirmCapture')
+
+  // 2. Pressing Enter while #btnConfirm has focus also defers to native button click (no duplicate confirm from window keydown)
+  let confirmEnterPrevented = false
+  h.dispatchWindow('keydown', {
+    key: 'Enter',
+    target: h.elements.get('btnConfirm'),
+    preventDefault: () => { confirmEnterPrevented = true },
+  })
+  assert.equal(confirmEnterPrevented, false, 'Enter on focused #btnConfirm must defer to native button activation')
+  assert.equal(h.confirmed.length, 0)
+
+  // 3. Pressing Enter on a generic <button> outside #actionBar is also ignored by window keydown
+  let genericButtonPrevented = false
+  h.dispatchWindow('keydown', {
+    key: 'Enter',
+    target: { closest: (sel) => (sel === 'button' ? {} : null) },
+    preventDefault: () => { genericButtonPrevented = true },
+  })
+  assert.equal(genericButtonPrevented, false)
+  assert.equal(h.confirmed.length, 0)
+
+  // 4. Pressing Enter outside buttons/actionBar still confirms the selection
+  let stageEnterPrevented = false
+  h.dispatchWindow('keydown', {
+    key: 'Enter',
+    target: h.elements.get('stage'),
+    preventDefault: () => { stageEnterPrevented = true },
+  })
+  assert.equal(stageEnterPrevented, true)
+  assert.equal(h.confirmed.length, 1, 'Enter on stage must still confirm selection')
+})
