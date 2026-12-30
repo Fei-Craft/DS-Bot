@@ -490,7 +490,8 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   tree = draw()
   tree = draw()
   assert.equal(currentPage, 'general')
-  const advBtn = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'advanced')[0]
+  const advSection = findAll(tree, n => n.type === 'section' && n.props?.['data-tour'] === 'advanced')[0]
+  const advBtn = advSection ? findAll(advSection, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-set-collapse'))[0] : null
   assert.equal(advBtn?.props?.['aria-expanded'], true, 'General Advanced auto-expanded when picking Group memory size')
   assert.ok(focusedAttrs.some(entry => entry.top === 780), 'memory-limit-group anchor received data-search-focus highlight')
 
