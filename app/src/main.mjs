@@ -171,7 +171,7 @@ const preferredSystemLanguage = () => pickPreferredLanguageTag(
 // Loaded once the start window is up (loadModules).
 let BotBrowserGuests, partitionOf, BotViews, isBotId, formatDiagnosticViews, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
-let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
+let copySessions, findTeam, importTeam, recoverImportJournals, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
 let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, defaultUpdateChannel, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, writeUpdatePrefs, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
@@ -409,6 +409,7 @@ const shell = createShell({
   build: () => rebuildWindow(),
   reveal: (target) => {
     if (startWindow?.focus() || failed) return
+    if (settingsImporting || copying !== undefined) return
     if (showPendingRecoveryFailure?.(target)) return
     // macOS: the application menu's Hide hides the app itself, so it comes back first.
     if (process.platform === 'darwin') app.show()
@@ -525,6 +526,10 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
   // and ignore subsequent retry probes from an updating handoff.
   app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
     if (shell.isQuitting() || additionalData?.handoffRetry === true) return
+    if (settingsImporting || copying !== undefined) {
+      startWindow.focus()
+      return
+    }
     if (!startWindow.focus()) shell.open()
   })
   // An error that nothing caught would get Electron's own message box (start-window §7: nothing
@@ -869,7 +874,7 @@ async function loadModules() {
   ;({ downloadSaver } = downloads)
   ;({ chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx } = firstRun)
   ;({ HostProcess } = hostProcess)
-  ;({ copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome } = imports)
+  ;({ copySessions, findTeam, importTeam, recoverImportJournals, restoreSessions, teamInUse, teamSizes, userDshHome } = imports)
   ;({ ImportFlow } = flows)
   ;({ copyData, copyReason, moveProblem } = moves)
   ;({ BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES } = profile)
@@ -1203,6 +1208,10 @@ function newHost() {
   chatgptGates.set(child, chatgptGate)
   child.onMessage(message => {
     if (message?.type === 'ds-bot:chatgpt') chatgptGate.handle(message)
+    if (message?.type === 'ds-bot:team-workspace-changed' && mine === attempt && places !== undefined && typeof message.path === 'string' && isAbsolute(message.path)) {
+      places = { ...places, workspace: message.path }
+      if (!process.env.DS_BOT_HOME) saveLocations(places)
+    }
     webFetch?.handle(message, response => child.send(response))
   })
   return child
@@ -1220,6 +1229,15 @@ function newCheck(home, list) {
  *   during the copy, or when a retry during the copy starts the engine itself
  */
 async function startEngine(mine) {
+  try {
+    const recovered = await recoverImportJournals(places.dataDir)
+    if (recovered.recovered > 0) {
+      console.log(`DS Bot: recovered ${String(recovered.recovered)} interrupted import(s) before starting the engine`)
+    }
+  } catch (error) {
+    if (error?.rollbackFailed) await showImportRollbackError(error)
+    throw error
+  }
   let warm
   if (importOffer !== undefined) {
     const imported = await importStep(mine)
@@ -1337,7 +1355,9 @@ async function importStep(mine) {
     if (await importElsewhere(signal)) return undefined
   }
   if (result?.rollbackError !== undefined) {
+    startWindow.card(undefined)
     await showImportRollbackError(result.rollbackError)
+    if (mine === attempt && !stopping) throw result.rollbackError
     return undefined
   }
   if (result.outcome === 'gone' || signal.aborted || mine !== attempt) return undefined
@@ -2061,8 +2081,8 @@ function handleIpc() {
   }
 }
 
-// The window that a dialog belongs to: the start window while it shows, then the team window.
-const owner = () => startWindow.owner() ?? mainWindow
+// The window that a dialog belongs to: the start window while it shows, then the visible team window.
+const owner = () => startWindow.owner() ?? (settingsImporting || copying !== undefined || mainWindow?.isVisible?.() === false ? undefined : mainWindow)
 const setProgress = (value) => { owner()?.setProgressBar(value) }
 
 // Before the copy, the app's own DSH reads every chat of the team once, in a DSH home of its own

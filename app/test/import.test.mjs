@@ -13,7 +13,7 @@ import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { parse } from 'yaml'
 import { createWinProcessTimeProbe as hostCreateWinProcessTimeProbe, processStartDefault as hostProcessStart, procStatStart as hostProcStatStart, psLstart as hostPsLstart, WIN_NATIVE_UNAVAILABLE as HOST_WIN_NATIVE_UNAVAILABLE } from '../../ds-bot/src/host/home-lock.js'
 import { disk } from '../src/copy-tree.mjs'
-import { copySessions, createWinProcessTimeProbe, findTeam, importTeam, processStartDefault, procStatStart, psLstart, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome, WIN_NATIVE_UNAVAILABLE } from '../src/import.mjs'
+import { copySessions, createWinProcessTimeProbe, findTeam, importTeam, processStartDefault, procStatStart, psLstart, recoverImportJournals, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome, WIN_NATIVE_UNAVAILABLE } from '../src/import.mjs'
 
 const write = (path, text) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -2748,5 +2748,103 @@ describe('finding the team', () => {
     assert.equal(journal.status, 'rollback-failed')
     assert.equal(journal.keys.some(entry => entry.target === targetCreds && entry.restoreOnly === true), true)
     assert.ok(existsSync(join(journal.keysBackupDir, '.credentials.yaml')), 'original key backup preserved in keysBackupDir')
+  })
+
+  test('sessionIdsOf rejects trailing dots, trailing spaces, and colon segments', () => {
+    const ids = sessionIdsOf({
+      bots: {
+        b1: { id: 'ok-bot', sessionId: 'session-ok' },
+        b2: { id: '.. ', sessionId: '...' },
+        b3: { id: '. ', sessionId: 'session-a.' },
+        b4: { id: 'session-a ', sessionId: 'bad:id' },
+      },
+      rooms: {
+        r1: { id: 'room-ok', sessionId: 'nested/.. /child' },
+      },
+    })
+    assert.deepEqual(ids.sort(), ['ok-bot', 'room-ok', 'session-ok'])
+  })
+
+  test('replace: true rollback without prior bot folder does not format backupPath as undefined', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-no-backup-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: m1\n')
+    mkdirSync(to, { recursive: true })
+
+    const targetBot = join(to, 'bot')
+    const realWriteFile = disk.promises.writeFile
+    const realRm = disk.promises.rm
+    t.mock.method(disk.promises, 'writeFile', async (path, ...rest) => {
+      if (typeof path === 'string' && path.includes('.cordis.patch.yml.import-')) {
+        throw Object.assign(new Error('simulated patch ENOSPC'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, ...rest)
+    })
+    t.mock.method(disk.promises, 'rm', async (path, ...rest) => {
+      if (path === targetBot && existsSync(targetBot)) {
+        throw Object.assign(new Error('simulated targetBot EBUSY'), { code: 'EBUSY' })
+      }
+      return realRm(path, ...rest)
+    })
+    const { importTeam: importWithNoBackupFail } = await import('../src/import.mjs?no-backup-rollback-msg')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithNoBackupFail({ from, to, workspace, profile: 'desktop', replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /failed to revert swapped bot folder/)
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught.message.includes('from undefined'), false, 'must never interpolate undefined backupPath')
+  })
+
+  test('recoverImportJournals restores bot, sessions, and keys from an interrupted journal and respects restoreOnly', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-journal-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const backupBot = join(to, 'bot-backup-2026-01-01')
+    const sessionsBackupDir = `${backupBot}-sessions`
+    const keysBackupDir = `${backupBot}-keys`
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    // Simulate interrupted replace import: new partial bot in place, old bot in backup,
+    // replaced session in sessionsBackupDir, and a restoreOnly key where target already exists.
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { new1: { id: 'new1', name: 'Partial' } }, rooms: {} }))
+    write(join(backupBot, 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Original' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'interrupted-new')
+    write(join(sessionsBackupDir, 'g', 's1', 'log.txt'), 'original-chat')
+    write(join(to, '.credentials.yaml'), 'concurrent-user-creds')
+    write(join(keysBackupDir, '.credentials.yaml'), 'old-host-creds')
+    write(journalPath, JSON.stringify({
+      status: 'in-progress',
+      backupPath: backupBot,
+      botBackedUp: true,
+      botSwapped: true,
+      sessionsBackupDir,
+      sessions: [{ target: join(to, 'sessions', 'g', 's1'), saved: join(sessionsBackupDir, 'g', 's1') }],
+      keysBackupDir,
+      keys: [{ target: join(to, '.credentials.yaml'), saved: join(keysBackupDir, '.credentials.yaml'), restoreOnly: true }],
+    }))
+
+    const result = await recoverImportJournals(to)
+    assert.equal(result.recovered, 1)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Original')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-chat')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), 'concurrent-user-creds', 'restoreOnly must not overwrite existing target')
+    assert.equal(existsSync(journalPath), false, 'journal deleted after clean recovery')
+    assert.equal(existsSync(backupBot), false)
+    assert.equal(existsSync(sessionsBackupDir), false)
+    assert.equal(existsSync(keysBackupDir), false)
   })
 })

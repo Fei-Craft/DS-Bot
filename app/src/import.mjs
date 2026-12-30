@@ -36,31 +36,44 @@ export function userDshHome(env = process.env) {
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/iu
+
 function isSafeSessionSegment(value) {
-  return typeof value === 'string'
-    && value !== ''
-    && value !== '.'
-    && value !== '..'
-    && !/[/\\\0]/u.test(value)
+  if (typeof value !== 'string' || value === '' || value === '.' || value === '..') return false
+  if (/[/\\\0:]/u.test(value) || /[. ]$/u.test(value)) return false
+  if (process.platform === 'win32' && (/[<>|?*"]/u.test(value) || /\p{Cc}/u.test(value) || WINDOWS_RESERVED_NAME.test(value))) {
+    return false
+  }
+  return true
 }
 
 function isSafeSessionId(value) {
   if (typeof value !== 'string' || value === '' || value.includes('\0')) return false
   if (isAbsolute(value) || value.startsWith('/') || value.startsWith('\\')) return false
   const parts = value.split(/[\\/]/u)
-  return parts.length > 0 && parts.every(part => part !== '' && part !== '.' && part !== '..')
+  return parts.length > 0 && parts.every(isSafeSessionSegment)
 }
 
 function assertSafeSessionPath(sessionsRoot, group, id) {
   if (!isSafeSessionSegment(group) || !isSafeSessionId(id)) {
     throw new Error(`Invalid session path: ${String(group)}/${String(id)}`)
   }
-  const targetDir = resolve(sessionsRoot, group)
+  const resolvedRoot = resolve(sessionsRoot)
+  const targetDir = resolve(resolvedRoot, group)
   const target = resolve(targetDir, id)
-  if (!within(targetDir, sessionsRoot) || targetDir === resolve(sessionsRoot)) {
+  if (!within(targetDir, resolvedRoot) || targetDir === resolvedRoot) {
     throw new Error(`Invalid session path: ${group}/${id}`)
   }
   if (!within(target, targetDir) || target === targetDir) {
+    throw new Error(`Invalid session path: ${group}/${id}`)
+  }
+  const realRoot = real(resolvedRoot)
+  const realDir = real(targetDir)
+  const realTarget = real(target)
+  if (!within(realDir, realRoot) || realDir === realRoot) {
+    throw new Error(`Invalid session path: ${group}/${id}`)
+  }
+  if (!within(realTarget, realDir) || realTarget === realDir) {
     throw new Error(`Invalid session path: ${group}/${id}`)
   }
 }
@@ -1132,17 +1145,26 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       }
     }
     let botRestoreFailed = false
-    try {
-      if (rollback.botSwapped) {
+    if (rollback.botSwapped) {
+      try {
         if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
         else await rm(targetBot, { recursive: true, force: true })
+      } catch (restoreError) {
+        botRestoreFailed = true
+        const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        restoreErrors.push(`failed to revert swapped bot folder at ${targetBot}: ${restoreMessage}`)
+        console.error(restoreError)
       }
-      if (rollback.botBackedUp) await rename(backupPath, targetBot)
-    } catch (restoreError) {
-      botRestoreFailed = true
-      const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
-      restoreErrors.push(`failed to restore backup from ${backupPath}: ${restoreMessage}`)
-      console.error(restoreError)
+    }
+    if (rollback.botBackedUp && backupPath !== undefined && !botRestoreFailed) {
+      try {
+        await rename(backupPath, targetBot)
+      } catch (restoreError) {
+        botRestoreFailed = true
+        const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        restoreErrors.push(`failed to restore backup from ${backupPath}: ${restoreMessage}`)
+        console.error(restoreError)
+      }
     }
     await cleanupCreated(rollback.attachmentsCreated)
     let sessionsRestoreFailed = false
@@ -1219,4 +1241,190 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     await rm(journalPath, { force: true }).catch(() => {})
   }
   return summary
+}
+
+const JOURNAL_NAME_RE = /^\.import-journal-.+\.json$/u
+
+function isPathInsideDir(candidate, dir) {
+  if (typeof candidate !== 'string' || candidate === '') return false
+  const realDir = real(dir)
+  const realCandidate = real(candidate)
+  return within(realCandidate, realDir) && realCandidate !== realDir
+}
+
+/**
+ * Recovers any unfinished or rollback-failed replace-import transaction journals in `dataDir`
+ * before the Host starts or `restoreSessions` runs.
+ * Restores backed-up `bot/`, `sessions/`, and key files, deleting the journal on clean recovery.
+ * Throws a `rollbackFailed` error with `backupPaths` and `journalPath` if recovery fails.
+ * @param {string} dataDir
+ * @returns {Promise<{ recovered: number }>}
+ */
+export async function recoverImportJournals(dataDir) {
+  if (typeof dataDir !== 'string' || dataDir === '' || !existsSync(dataDir)) return { recovered: 0 }
+  const names = readdirSync(dataDir).filter(entry => JOURNAL_NAME_RE.test(entry)).sort().reverse()
+  if (names.length === 0) return { recovered: 0 }
+  let recovered = 0
+  const targetBot = join(dataDir, 'bot')
+  for (const name of names) {
+    const journalPath = join(dataDir, name)
+    let journal
+    try {
+      journal = readJson(journalPath)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const err = new Error(`Could not read interrupted import journal ${journalPath}: ${message}`, { cause: error })
+      err.rollbackFailed = true
+      err.restoreErrors = [`failed to read import journal ${journalPath}: ${message}`]
+      err.backupPaths = []
+      err.journalPath = journalPath
+      throw err
+    }
+    const restoreErrors = []
+    const backupPath = typeof journal?.backupPath === 'string' && isPathInsideDir(journal.backupPath, dataDir)
+      ? journal.backupPath
+      : undefined
+    const sessionsBackupDir = typeof journal?.sessionsBackupDir === 'string' && isPathInsideDir(journal.sessionsBackupDir, dataDir)
+      ? journal.sessionsBackupDir
+      : undefined
+    const keysBackupDir = typeof journal?.keysBackupDir === 'string' && isPathInsideDir(journal.keysBackupDir, dataDir)
+      ? journal.keysBackupDir
+      : undefined
+    let botRestoreFailed = false
+    const hasBotBackup = backupPath !== undefined && existsSync(backupPath)
+    if (journal?.botSwapped === true || (journal?.botBackedUp === true && hasBotBackup)) {
+      if (existsSync(targetBot)) {
+        try {
+          await rm(targetBot, { recursive: true, force: true })
+        } catch (restoreError) {
+          botRestoreFailed = true
+          const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+          restoreErrors.push(`failed to revert swapped bot folder at ${targetBot}: ${restoreMessage}`)
+          console.error(restoreError)
+        }
+      }
+      if (journal?.botBackedUp === true && hasBotBackup && !botRestoreFailed) {
+        try {
+          await rename(backupPath, targetBot)
+        } catch (restoreError) {
+          botRestoreFailed = true
+          const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+          restoreErrors.push(`failed to restore backup from ${backupPath}: ${restoreMessage}`)
+          console.error(restoreError)
+        }
+      } else if (journal?.botBackedUp === true && !hasBotBackup && !existsSync(targetBot)) {
+        botRestoreFailed = true
+        restoreErrors.push(`bot backup is missing at ${String(journal?.backupPath ?? 'unknown')}`)
+      }
+    }
+    let sessionsRestoreFailed = false
+    const sessionEntries = Array.isArray(journal?.sessions) ? journal.sessions : []
+    for (let i = sessionEntries.length - 1; i >= 0; i -= 1) {
+      const entry = sessionEntries[i]
+      if (!entry || !isPathInsideDir(entry.target, dataDir)) continue
+      const saved = typeof entry.saved === 'string' && isPathInsideDir(entry.saved, dataDir) ? entry.saved : undefined
+      if (entry.restoreOnly) {
+        if (saved !== undefined && existsSync(saved) && !existsSync(entry.target)) {
+          try {
+            await mkdir(dirname(entry.target), { recursive: true })
+            await rename(saved, entry.target)
+          } catch (restoreError) {
+            sessionsRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to restore session backup from ${saved}: ${restoreMessage}`)
+            console.error(restoreError)
+          }
+        }
+      } else {
+        if (existsSync(entry.target)) {
+          await rm(entry.target, { recursive: true, force: true }).catch((restoreError) => {
+            sessionsRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to remove interrupted session at ${entry.target}: ${restoreMessage}`)
+            console.error(restoreError)
+          })
+        }
+        if (saved !== undefined && existsSync(saved)) {
+          try {
+            await mkdir(dirname(entry.target), { recursive: true })
+            await rename(saved, entry.target)
+          } catch (restoreError) {
+            sessionsRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to restore session backup from ${saved}: ${restoreMessage}`)
+            console.error(restoreError)
+          }
+        }
+      }
+    }
+    if (sessionsBackupDir !== undefined && !sessionsRestoreFailed && existsSync(sessionsBackupDir)) {
+      await rm(sessionsBackupDir, { recursive: true, force: true }).catch(() => {})
+    }
+    let keysRestoreFailed = false
+    const keyEntries = Array.isArray(journal?.keys) ? journal.keys : []
+    for (let i = keyEntries.length - 1; i >= 0; i -= 1) {
+      const entry = keyEntries[i]
+      if (!entry || !isPathInsideDir(entry.target, dataDir)) continue
+      const saved = typeof entry.saved === 'string' && isPathInsideDir(entry.saved, dataDir) ? entry.saved : undefined
+      if (entry.restoreOnly) {
+        if (saved !== undefined && existsSync(saved) && !existsSync(entry.target)) {
+          try {
+            await mkdir(dirname(entry.target), { recursive: true })
+            await rename(saved, entry.target)
+          } catch (restoreError) {
+            keysRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to restore key backup from ${saved}: ${restoreMessage}`)
+            console.error(restoreError)
+          }
+        }
+      } else {
+        if (existsSync(entry.target)) {
+          await rm(entry.target, { force: true }).catch((restoreError) => {
+            keysRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to remove interrupted key at ${entry.target}: ${restoreMessage}`)
+            console.error(restoreError)
+          })
+        }
+        if (saved !== undefined && existsSync(saved)) {
+          try {
+            await mkdir(dirname(entry.target), { recursive: true })
+            await rename(saved, entry.target)
+          } catch (restoreError) {
+            keysRestoreFailed = true
+            const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            restoreErrors.push(`failed to restore key backup from ${saved}: ${restoreMessage}`)
+            console.error(restoreError)
+          }
+        }
+      }
+    }
+    if (keysBackupDir !== undefined && !keysRestoreFailed && existsSync(keysBackupDir)) {
+      await rm(keysBackupDir, { recursive: true, force: true }).catch(() => {})
+    }
+    if (restoreErrors.length > 0) {
+      const backupPaths = [
+        ...(botRestoreFailed && backupPath !== undefined && existsSync(backupPath) ? [backupPath] : []),
+        ...(sessionsRestoreFailed && sessionsBackupDir !== undefined && existsSync(sessionsBackupDir) ? [sessionsBackupDir] : []),
+        ...(keysRestoreFailed && keysBackupDir !== undefined && existsSync(keysBackupDir) ? [keysBackupDir] : []),
+      ]
+      await writeImportJournal(journalPath, {
+        ...journal,
+        updatedAt: new Date().toISOString(),
+        status: 'rollback-failed',
+        restoreErrors,
+        backupPaths,
+      })
+      const err = new Error(`Could not recover interrupted import (${restoreErrors.join('; ')})`)
+      err.rollbackFailed = true
+      err.restoreErrors = restoreErrors
+      err.backupPaths = backupPaths
+      err.journalPath = journalPath
+      throw err
+    }
+    await rm(journalPath, { force: true })
+    recovered += 1
+  }
+  return { recovered }
 }

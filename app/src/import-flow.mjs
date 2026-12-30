@@ -296,21 +296,21 @@ export class ImportFlow {
         if (this.#io.inUse()) {
           const away = await this.#waitFree()
           if (away !== undefined) return away
-          if (typeof this.#io.refreshOffer === 'function') {
-            const refreshed = await this.#io.refreshOffer()
-            signal.throwIfAborted()
-            if (refreshed === undefined) return { outcome: 'gone' }
-            if (this.#offerChanged(this.#offer, refreshed)) {
-              this.#offer = refreshed
-              this.#sizes = refreshed.sizes
-              this.#models = modelChoices(refreshed.profiles)
-              if (!this.#models.some(entry => entry.id === this.#profile)) {
-                this.#profile = this.#models[0]?.id
-              }
-              this.#check = undefined
-              this.#copyCard = undefined
-              return { outcome: 'reconfirm' }
+        }
+        if (typeof this.#io.refreshOffer === 'function') {
+          const refreshed = await this.#io.refreshOffer()
+          signal.throwIfAborted()
+          if (refreshed === undefined) return { outcome: 'gone' }
+          if (this.#offerChanged(this.#offer, refreshed)) {
+            this.#offer = refreshed
+            this.#sizes = refreshed.sizes
+            this.#models = modelChoices(refreshed.profiles)
+            if (!this.#models.some(entry => entry.id === this.#profile)) {
+              this.#profile = this.#models[0]?.id
             }
+            this.#check = undefined
+            this.#copyCard = undefined
+            return { outcome: 'reconfirm' }
           }
         }
         this.#startCheck()

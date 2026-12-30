@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { state } from './helpers/fake-electron.mjs'
+import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { answerCard, handOff, startApp, startState, startWindows, waitFor, window, windowCards } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
@@ -41,14 +41,23 @@ test('Settings Locations import relaunches into the untouched team when the user
   win.webContents.mainFrame.url = win.url
   const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
 
+  // Workspace updated via a non-desktop browser client syncs back from Host over private IPC.
+  const updatedWorkspace = join(home, 'browser-updated-workspace')
+  mkdirSync(updatedWorkspace, { recursive: true })
+  hostState.emitFromHost({ type: 'ds-bot:team-workspace-changed', path: updatedWorkspace })
+  assert.equal(JSON.parse(readFileSync(join(paths.userData, 'locations.json'), 'utf8')).workspace, updatedWorkspace)
+
   const importRun = state.ipc.get('ds-bot:import-team')(event, workspace)
   await waitFor(() => windowCards(win).length === 1, 'show confirmation card')
   answerCard(0, win)
 
   await waitFor(() => startWindows().length >= 2 && startState()?.card?.kind === 'import', 'open start window with import card')
   // Closing the start window emits 'closed' -> onClose, canceling Settings import and relaunching
-  // back into the untouched team.
+  // back into the untouched team. While settingsImporting is still active, a second-instance
+  // probe must not reveal the hidden about:blank main window.
   startWindows().at(-1).destroy()
+  app.emit('second-instance', {}, [], '', {})
+  assert.equal(win.isVisible(), false, 'must not expose hidden about:blank mainWindow during settingsImporting')
   assert.equal(await importRun, true)
 
   assert.equal(state.relaunches.length, 1, 'relaunches cleanly back into the untouched team')

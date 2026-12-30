@@ -400,3 +400,37 @@ test('non-aborted copy with rollbackFailed returns gone + rollbackError without 
   assert.equal(tries, 1, 'must not retry when rollbackFailed is set')
   assert.equal(cards.some(card => card.kind === 'importFailed'), false, 'must not show importFailed card claiming team is unchanged')
 })
+
+test('refreshOffer runs and reconfirms when DSH acquires and releases lock before user clicks Copy', async () => {
+  let busy = false
+  let triggerLock
+  const { io, cards, answer } = harness({
+    inUse: () => busy,
+  })
+  io.until = (pred) => pred() ? Promise.resolve() : new Promise((resolve) => { triggerLock = resolve })
+  let refreshed = 0
+  io.refreshOffer = async () => {
+    refreshed += 1
+    return {
+      ...io.offer,
+      bots: 8,
+      names: ['Chief', 'NewBot'],
+    }
+  }
+  const run = new ImportFlow(io).run()
+  await tick()
+  assert.equal(cards[0].bots, 6)
+  // Simulate DSH acquiring and releasing state.lock while the import card is shown.
+  busy = true
+  triggerLock()
+  await tick()
+  busy = false
+  // User clicks Copy after DSH has already released the lock (inUse() === false).
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(refreshed, 1, 'refreshOffer must run even when inUse() is already false')
+  assert.equal(cards[1].kind, 'import')
+  assert.equal(cards[1].bots, 8, 'card updates with refreshed bot count for reconfirmation')
+  answer('copy')
+  assert.equal((await run).outcome, 'copied')
+})
