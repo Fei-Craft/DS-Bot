@@ -6168,6 +6168,8 @@ export function install(rt) {
     const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
     const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedInboxIds, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, rested, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
+    // Input already queued is on the move from now on.
+    rt.notifyLive?.('sessionQueues')
     cancelRestNote(agent.id)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -6183,6 +6185,8 @@ export function install(rt) {
       })
       .finally(async () => {
         switches.delete(agent.id)
+        // Input that stayed behind is no longer on the move.
+        rt.notifyLive?.('sessionQueues')
         if (job.moved) {
           switchFailures.delete(agent.id)
           const retainedOrigin = job.kept === true && job.resumeOrigin !== undefined && (
