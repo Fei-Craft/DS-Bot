@@ -3371,8 +3371,9 @@ export function install(rt) {
       return text
     }
     // A local agent CLI answers in a one-off read-only session; a fallback never
-    // leaves the Bot's run mode. Pass `promptForRoute` so quota failover to another
-    // account selects the cross-provider payload (or aborts when forbidden) per attempt.
+    // leaves the Bot's run mode. Pass `promptForRoute` so an in-place account
+    // change on the same route selects the cross-provider payload (or aborts when
+    // forbidden) per attempt.
     if (rt.isLocalAgentRoute?.(route.provider) === true) {
       const promptForRoute = (crossProviderText !== undefined || forbidCrossProvider)
         ? actualRoute => payloadFor({ provider: actualRoute })
