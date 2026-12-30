@@ -611,5 +611,5 @@ export function homeLock(path, {
     return false
   }
 
-  return { claim, owns, release, read }
+  return { claim, owns, release, read, token: () => token }
 }

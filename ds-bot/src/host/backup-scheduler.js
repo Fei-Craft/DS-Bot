@@ -158,6 +158,7 @@ export function createBackupScheduler({
   readSecrets = () => ({}),
   writeSecret = async () => {},
   deleteSecret = async () => {},
+  isSecretsLocked = () => false,
   isReadOnly = () => false,
   assertWriteLease = null,
   ownLockToken = () => null,
@@ -359,9 +360,28 @@ export function createBackupScheduler({
     if (typeof patch.s3SecretKey === 'string') validateCredentialValue(patch.s3SecretKey, 'S3 backup secret access key')
 
     const prevSecrets = resolvedSecrets()
+    const secretsLocked = isSecretsLocked() === true
     const nextConfig = normalizeConfig(mergeConfigPatch(config, patch), home)
     const webdavOriginChanged = urlOriginOrEmpty(nextConfig.webdav.url) !== urlOriginOrEmpty(config.webdav.url)
     const s3OriginChanged = urlOriginOrEmpty(nextConfig.s3.endpoint) !== urlOriginOrEmpty(config.s3.endpoint)
+    const hasNewWebdavPassword = typeof patch.webdavPassword === 'string' && patch.webdavPassword !== ''
+    const hasNewS3AccessKey = typeof patch.s3AccessKey === 'string' && patch.s3AccessKey !== ''
+    const hasNewS3SecretKey = typeof patch.s3SecretKey === 'string' && patch.s3SecretKey !== ''
+    // While the secrets vault is locked, saved credentials for the previous origin
+    // cannot be inspected or cleared, so fail closed on origin changes rather than
+    // persisting a new origin that would inherit old credentials upon unlock.
+    if (secretsLocked && webdavOriginChanged && !hasNewWebdavPassword) {
+      throw Object.assign(
+        new Error('Cannot change WebDAV server origin while the secrets vault is locked. Unlock Secrets first so saved credentials for the previous origin can be cleared.'),
+        { code: 'bot/secrets-locked' },
+      )
+    }
+    if (secretsLocked && s3OriginChanged && !(hasNewS3AccessKey && hasNewS3SecretKey)) {
+      throw Object.assign(
+        new Error('Cannot change S3 endpoint origin while the secrets vault is locked. Unlock Secrets first so saved credentials for the previous origin can be cleared.'),
+        { code: 'bot/secrets-locked' },
+      )
+    }
     const effectivePatchVal = (val, originChanged, hasPrev) => (
       typeof val === 'string' && val !== ''
         ? val
@@ -569,7 +589,8 @@ export function createBackupScheduler({
         warn('ds-bot: %s', pruneWarning)
       }
 
-      const combinedWarning = [secretsWarning, pruneWarning].filter(Boolean).join(' ')
+      const archiveWarnings = Array.isArray(archive.warnings) ? archive.warnings : []
+      const combinedWarning = [secretsWarning, ...archiveWarnings, pruneWarning].filter(Boolean).join(' ')
       const entry = {
         filename: archive.filename,
         target: effectiveConfig.target,
@@ -877,10 +898,11 @@ export function install(rt) {
       }
     },
     deleteSecret: async (name) => {
-      if (typeof rt.secretEndpoint === 'function' && rt.secretValue?.(name) !== undefined) {
+      if (typeof rt.secretEndpoint === 'function' && (rt.secretStoreStatus?.()?.locked === true || rt.secretValue?.(name) !== undefined)) {
         await rt.secretEndpoint('secret-delete', { name })
       }
     },
+    isSecretsLocked: () => rt.secretStoreStatus?.()?.locked === true,
     isReadOnly: () => rt.readOnly?.() !== undefined
       || (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() === undefined),
     assertWriteLease: (context) => {
@@ -888,7 +910,7 @@ export function install(rt) {
         rt.assertTeamWriteLease(rt.teamWriteLease(), context)
       }
     },
-    ownLockToken: () => null,
+    ownLockToken: () => (typeof rt.homeLockToken === 'function' ? rt.homeLockToken() : null),
     ensureWorkspace: () => rt.ensureWorkspace?.(),
     reloadHost: async ({ secretsRestored = false, passphrase = '' } = {}) => {
       if (typeof rt.reloadStateFromDisk === 'function') await rt.reloadStateFromDisk()
@@ -906,6 +928,7 @@ export function install(rt) {
 
   async function backupEndpoint(name, body = {}) {
     await rt.load?.()
+    await rt.loadSecrets?.()
     switch (name) {
       case 'backup-status': {
         const bots = Object.values(rt.state?.bots ?? {}).map(bot => ({ id: bot.id, name: bot.name, kind: 'bot' }))

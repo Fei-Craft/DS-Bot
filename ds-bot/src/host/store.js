@@ -611,6 +611,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     if (!owned) lockOwned = false
     return owned
   }
+  const homeLockToken = () => (ownsLock() ? lock.token() : null)
   const trackLockClaim = () => {
     if (holder !== undefined) {
       lockOwned = false
@@ -2332,7 +2333,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, reloadStateFromDisk, withStateWriteLock, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
+    state, load, save, refresh, reloadStateFromDisk, withStateWriteLock, readOnly, homeLockToken, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
     registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,

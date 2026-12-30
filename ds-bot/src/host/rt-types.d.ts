@@ -896,6 +896,8 @@ export interface HostRuntime {
   holdWork: any
   /** @owner index.js */
   home: any
+  /** @owner src/host/store.js */
+  homeLockToken: any
   /** @owner src/host/models.js */
   hostClosing: any
   /** @owner src/host/turns.js */

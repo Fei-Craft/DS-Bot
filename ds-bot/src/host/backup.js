@@ -14,7 +14,7 @@ import { homeLock, pidAlive, processStartDefault } from './home-lock.js'
 import { expandHome, within } from './folders.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from './secrets-crypto.js'
 import { replaceFile, writeFileFlushed } from './files.js'
-import { parseSessionLogBuffer } from './session-log-repair.js'
+import { isTailTruncationIssue, parseSessionLogBuffer } from './session-log-repair.js'
 import { createZipFile, normalizeZipPath, readZipFile, verifyZipFile } from './zip.js'
 
 export const BACKUP_MANIFEST_VERSION = 1
@@ -169,10 +169,15 @@ async function validateStagedSessionFile(filePath, { groupDir, sessionDirName, f
   } catch (err) {
     throw new Error(`Invalid session log "${archivePath}": ${err?.message ?? err}`)
   }
-  if (Array.isArray(parsed.frameIssues) && parsed.frameIssues.length > 0) {
-    const first = parsed.frameIssues[0]
+  const rawIssues = Array.isArray(parsed.frameIssues) ? parsed.frameIssues : []
+  const fatalIssues = rawIssues.filter(issue => !isTailTruncationIssue(issue))
+  if (fatalIssues.length > 0) {
+    const first = fatalIssues[0]
     throw new Error(`Invalid session log "${archivePath}": ${first?.message ?? first?.code ?? 'corrupt frames or event records'}`)
   }
+  const warnings = rawIssues
+    .filter(isTailTruncationIssue)
+    .map(issue => `Session log "${archivePath}" has a recoverable truncated tail (${issue.code}): ${issue.message}`)
   const { header } = parsed
   if (!isPlainObject(header) || header.type !== 'session') {
     throw new Error(`Invalid session log "${archivePath}": first line must be a session header with type "session"`)
@@ -195,7 +200,7 @@ async function validateStagedSessionFile(filePath, { groupDir, sessionDirName, f
   if (headerVersion !== expectedVersion) {
     throw new Error(`Invalid session log "${archivePath}": header version ${String(headerVersion)} does not match filename "${fileName}"`)
   }
-  return { sessionId: header.id, groupDir, sessionDirName }
+  return { sessionId: header.id, groupDir, sessionDirName, warnings }
 }
 
 /**
@@ -500,6 +505,10 @@ export async function createBackupArchive({
   let includedSessions = false
   const strippedFields = ['workspaceId']
   const tempFilesToClean = []
+  const backupWarnings = []
+  let sessionValidationFailed = false
+  const backedUpSessionGroups = new Map() // sessionId -> groupDir
+  let sessionSnapSeq = 0
 
   try {
     for (const item of portable) {
@@ -565,6 +574,39 @@ export async function createBackupArchive({
         collectDirectoryFiles(fullPath, item.name, zipPrefix, isExcluded, zipEntries)
         if (item.scope === 'dsh-home' && item.name === 'sessions' && zipEntries.length > before) {
           includedSessions = true
+          // Snapshot each canonical session log into tempWorkDir before validating
+          // and zipping so live appends cannot cause TOCTOU drift between validation
+          // and archive creation, and so verified backups always pass restore checks.
+          for (let i = before; i < zipEntries.length; i += 1) {
+            const entry = zipEntries[i]
+            const rel = entry.name.slice('dsh-home/'.length)
+            const parsedSession = parseCanonicalSessionRelPath(rel)
+            if (!parsedSession || !entry.filePath) continue
+            sessionSnapSeq += 1
+            const snapPath = join(tempWorkDir, `session-snap-${sessionSnapSeq}-${parsedSession.fileName}`)
+            await copyFile(entry.filePath, snapPath)
+            tempFilesToClean.push(snapPath)
+            const snapStat = statSync(snapPath)
+            entry.filePath = snapPath
+            entry.size = snapStat.size
+            try {
+              const validated = await validateStagedSessionFile(snapPath, {
+                ...parsedSession,
+                archivePath: entry.name,
+              })
+              if (validated.warnings.length > 0) {
+                backupWarnings.push(...validated.warnings)
+              }
+              const prevGroup = backedUpSessionGroups.get(validated.sessionId)
+              if (prevGroup !== undefined && prevGroup !== validated.groupDir) {
+                throw new Error(`Duplicate session ID "${validated.sessionId}" appears in multiple project directories ("${prevGroup}" and "${validated.groupDir}")`)
+              }
+              backedUpSessionGroups.set(validated.sessionId, validated.groupDir)
+            } catch (err) {
+              sessionValidationFailed = true
+              backupWarnings.push(err?.message ?? String(err))
+            }
+          }
         }
         continue
       }
@@ -622,6 +664,9 @@ export async function createBackupArchive({
         throw new Error(`Backup archive self-verification failed: ${verification.error}`)
       }
 
+      const verified = !sessionValidationFailed
+      const warningsField = backupWarnings.length > 0 ? { warnings: backupWarnings } : {}
+
       if (finalZipPath) {
         await replaceFile(stagingZipPath, finalZipPath)
         deliveredZipPath = finalZipPath
@@ -631,7 +676,8 @@ export async function createBackupArchive({
           filename,
           archivePath: finalZipPath,
           sizeBytes,
-          verified: true,
+          verified,
+          ...warningsField,
           manifest,
         }
       }
@@ -643,7 +689,8 @@ export async function createBackupArchive({
           filename,
           archivePath: stagingZipPath,
           sizeBytes,
-          verified: true,
+          verified,
+          ...warningsField,
           manifest,
         }
       }
@@ -654,7 +701,8 @@ export async function createBackupArchive({
         filename,
         buffer,
         sizeBytes: buffer.length,
-        verified: true,
+        verified,
+        ...warningsField,
         manifest,
       }
     } finally {
@@ -1597,6 +1645,9 @@ async function restoreBackupArchiveUnlocked({
             isZstd,
             archivePath: safePath,
           })
+          if (validated.warnings.length > 0) {
+            report.warnings.push(...validated.warnings)
+          }
           const prevGroup = stagedSessionGroups.get(validated.sessionId)
           if (prevGroup !== undefined && prevGroup !== validated.groupDir) {
             throw new Error(`Duplicate session ID "${validated.sessionId}" appears in multiple project directories ("${prevGroup}" and "${validated.groupDir}")`)

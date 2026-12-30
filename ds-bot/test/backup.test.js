@@ -2490,11 +2490,11 @@ test('restore validates multi-frame zstd session logs and every JSONL event row'
       /Invalid session log.*envelope/i,
     )
 
-    // 4. Plain JSONL with corrupt event line or unterminated trailing record must be rejected.
+    // 4. Plain JSONL with corrupt non-tail event line must be rejected.
     const badPlainZip = createZipBuffer([
       { name: 'manifest.json', data: manifest },
       { name: 'bot-home/state.json', data: baseState },
-      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl', data: `${headerLine}${validEventLine}{corrupt` },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl', data: `${headerLine}{corrupt\n${validEventLine}` },
     ])
     await assert.rejects(
       () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badPlainZip, mode: 'merge' }),
@@ -4671,6 +4671,207 @@ test('mergeStates preserves session metadata for task.inheritedSegments', () => 
   assert.deepEqual(merged.contextParts['sess-task-inherited'], { gen: 4 })
   assert.deepEqual(merged.closedCards['sess-task-inherited'], { cardInherited: 'closed' })
   assert.deepEqual(merged.closedCardSeqs['sess-task-inherited'], { 'cardInherited@5': 'closed' })
+})
+
+test('saveConfig fails closed on WebDAV/S3 origin change when secrets vault is locked', async () => {
+  const home = makeTempHome()
+  try {
+    let locked = false
+    const secretStore = new Map()
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => (locked ? {} : {
+        webdavPassword: secretStore.get(BACKUP_SECRET_NAMES.webdavPassword) ?? '',
+        s3AccessKey: secretStore.get(BACKUP_SECRET_NAMES.s3AccessKey) ?? '',
+        s3SecretKey: secretStore.get(BACKUP_SECRET_NAMES.s3SecretKey) ?? '',
+      }),
+      writeSecret: async (name, value) => {
+        if (locked) throw new Error('The secrets store is locked.')
+        secretStore.set(name, value)
+      },
+      deleteSecret: async (name) => {
+        if (locked) throw new Error('The secrets store is locked.')
+        secretStore.delete(name)
+      },
+      isSecretsLocked: () => locked,
+    })
+
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.provider-a.example/ds-bot', username: 'alice' },
+      webdavPassword: 'secret-a',
+      s3: { endpoint: 'https://s3.provider-a.example', bucket: 'b', region: 'us-east-1' },
+      s3AccessKey: 'ak-a',
+      s3SecretKey: 'sk-a',
+    })
+
+    // Lock the vault (in-memory secrets cleared, secretValue returns undefined).
+    locked = true
+
+    // Changing WebDAV origin without new credentials must fail closed and NOT persist origin B.
+    await assert.rejects(
+      () => scheduler.saveConfig({ webdav: { url: 'https://dav.provider-b.example/ds-bot' } }),
+      err => err?.code === 'bot/secrets-locked' && /WebDAV.*locked/i.test(err.message),
+    )
+    assert.equal(scheduler.status().config.webdav.url, 'https://dav.provider-a.example/ds-bot')
+    assert.equal(JSON.parse(readFileSync(join(home, 'backup-config.json'), 'utf8')).webdav.url, 'https://dav.provider-a.example/ds-bot')
+
+    // Changing S3 origin without both new credentials must also fail closed.
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'https://s3.provider-b.example' } }),
+      err => err?.code === 'bot/secrets-locked' && /S3.*locked/i.test(err.message),
+    )
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'https://s3.provider-b.example' }, s3AccessKey: 'ak-b' }),
+      err => err?.code === 'bot/secrets-locked',
+    )
+    assert.equal(scheduler.status().config.s3.endpoint, 'https://s3.provider-a.example')
+
+    // Same-origin path edit or non-origin schedule toggle must still succeed while locked.
+    const sameOrigin = await scheduler.saveConfig({
+      webdav: { url: 'https://dav.provider-a.example/ds-bot-v2' },
+      schedule: { enabled: false },
+    })
+    assert.equal(sameOrigin.config.webdav.url, 'https://dav.provider-a.example/ds-bot-v2')
+
+    // Explicit credential deletion while locked must also fail closed via install(rt) deleteSecret.
+    const rt = {
+      home,
+      dshHome: dirname(home),
+      ctx: { effect: () => {} },
+      state: { bots: {}, rooms: {} },
+      load: async () => {},
+      loadSecrets: async () => {},
+      secretValue: () => undefined,
+      secretStoreStatus: () => ({ mode: 'encrypted', locked: true, source: null }),
+      secretEndpoint: async (ep) => {
+        throw new Error(`Locked vault rejected ${ep}`)
+      },
+      readOnly: () => undefined,
+      homeLockToken: () => 'tok-1',
+    }
+    installBackupScheduler(rt)
+    await assert.rejects(
+      () => rt.backupEndpoint('backup-config', { webdav: { url: 'https://dav.provider-c.example/ds-bot' } }),
+      err => err?.code === 'bot/secrets-locked',
+    )
+    await assert.rejects(
+      () => rt.backupEndpoint('backup-config', { webdavPassword: null }),
+      /Locked vault rejected secret-delete/i,
+    )
+    await rt.backupScheduler.dispose()
+    await scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive and restoreBackupArchive handle recoverable tail truncation consistently and mark fatal session corruption unverified', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    const headerLine = id => `${JSON.stringify({ type: 'session', version: 4, id, createdAt: 1736931600000 })}\n`
+    const validEventLine = `${JSON.stringify({
+      seq: 0,
+      type: 'user/message',
+      time: 1736931600001,
+      data: { content: [{ type: 'text', text: 'hello' }] },
+    })}\n`
+
+    // 1. Recoverable JSONL tail truncation + recoverable Zstd tail truncation (>=1 complete event):
+    // both createBackupArchive and restoreBackupArchive tolerate with warnings and stay verified/restorable.
+    const plainDir = join(srcRoot, 'sessions', '_no-cwd', 'sess-jsonl-tail')
+    mkdirSync(plainDir, { recursive: true })
+    writeFileSync(join(plainDir, 'session.v4.jsonl'), `${headerLine('sess-jsonl-tail')}${validEventLine}{"seq":1,"type":"partial`)
+
+    const zstdDir = join(srcRoot, 'sessions', '_no-cwd', 'sess-zstd-tail')
+    mkdirSync(zstdDir, { recursive: true })
+    const f0 = zstdCompressSync(Buffer.from(headerLine('sess-zstd-tail'), 'utf8'))
+    const f1 = zstdCompressSync(Buffer.from(validEventLine, 'utf8'))
+    const f2 = zstdCompressSync(Buffer.from(validEventLine, 'utf8'))
+    writeFileSync(
+      join(zstdDir, 'session.v4.jsonl.zstd'),
+      Buffer.concat([f0, f1, f2.subarray(0, Math.max(1, f2.length - 5))]),
+    )
+
+    const recoverableBackup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+    assert.equal(recoverableBackup.verified, true, 'recoverable tail truncation must remain verified and restorable')
+    assert.ok(Array.isArray(recoverableBackup.warnings) && recoverableBackup.warnings.length >= 2)
+    assert.ok(recoverableBackup.warnings.some(w => /jsonl-tail-truncated/i.test(w)))
+    assert.ok(recoverableBackup.warnings.some(w => /zstd-tail-corrupt/i.test(w)))
+
+    const restored = await restoreBackupArchive({
+      home: dstHome,
+      dshHome: dstRoot,
+      archiveBuffer: recoverableBackup.buffer,
+      mode: 'merge',
+    })
+    assert.equal(restored.ok, true)
+    assert.equal(existsSync(join(dstRoot, 'sessions', '_no-cwd', 'sess-jsonl-tail', 'session.v4.jsonl')), true)
+    assert.equal(existsSync(join(dstRoot, 'sessions', '_no-cwd', 'sess-zstd-tail', 'session.v4.jsonl.zstd')), true)
+    assert.ok(restored.warnings.some(w => /jsonl-tail-truncated/i.test(w)))
+    assert.ok(restored.warnings.some(w => /zstd-tail-corrupt/i.test(w)))
+
+    // 2. Fatal session log corruption (unrestorable): createBackupArchive must mark verified: false.
+    const fatalDir = join(srcRoot, 'sessions', '_no-cwd', 'sess-fatal')
+    mkdirSync(fatalDir, { recursive: true })
+    writeFileSync(join(fatalDir, 'session.v4.jsonl'), `${headerLine('sess-fatal')}{not-valid-json\n${validEventLine}`)
+
+    const fatalBackup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+    assert.equal(fatalBackup.verified, false, 'backup containing a fatally corrupt session log must NOT be marked verified')
+    assert.ok(Array.isArray(fatalBackup.warnings) && fatalBackup.warnings.some(w => /Invalid session log.*sess-fatal/i.test(w)))
+
+    await assert.rejects(
+      () => restoreBackupArchive({ home: dstHome, dshHome: dstRoot, archiveBuffer: fatalBackup.buffer, mode: 'merge' }),
+      /Invalid session log.*sess-fatal/i,
+    )
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('install(rt) propagates rt.homeLockToken so live backups recognize own state.lock after hostname change', async () => {
+  const root = makeTempHome()
+  const home = join(root, 'bot')
+  const backupDir = join(root, 'backups')
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    // Simulate a state.lock acquired before the OS hostname changed (host !== hostname()).
+    const ownToken = 'live-lock-token-abc'
+    writeFileSync(
+      join(home, 'state.lock'),
+      JSON.stringify({ pid: process.pid, host: 'renamed-previous-host.local', token: ownToken, since: Date.now() }),
+    )
+
+    const rt = {
+      home,
+      dshHome: root,
+      ctx: { effect: () => {} },
+      state: { bots: {}, rooms: {} },
+      load: async () => {},
+      loadSecrets: async () => {},
+      secretValue: () => undefined,
+      secretStoreStatus: () => ({ mode: 'plaintext', locked: false, source: null }),
+      readOnly: () => undefined,
+      homeLockToken: () => ownToken,
+    }
+    installBackupScheduler(rt)
+    await rt.backupEndpoint('backup-config', { target: 'local', local: { dir: backupDir } })
+    const result = await rt.backupEndpoint('backup-now', {})
+    assert.equal(result.ok, true, 'backup-now must recognize own lock via homeLockToken even when hostname changed')
+    assert.equal(result.deferred, false)
+    await rt.backupScheduler.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 
