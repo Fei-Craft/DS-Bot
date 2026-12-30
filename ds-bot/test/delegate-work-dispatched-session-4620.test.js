@@ -907,7 +907,8 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
 
   // 3) R3-P1-4: activity renewal persists updated deadlineAt to SQLite and caps it at since + 4 * timeoutMs.
-  rt.configureDispatchedSessions({ timeoutMs: 120, settleGraceMs: 25 })
+  // Keep delay (> timeoutMs/4 persistInterval) with >1s headroom before timeoutMs so Windows timer jitter cannot expire rev-act.
+  rt.configureDispatchedSessions({ timeoutMs: 1_600, settleGraceMs: 25 })
   await tool('delegate_work', { to: 'Writer', goal: 'Persisted activity renewal', deliver_to: 'me' }, 'a')
   await settled(() => followupsOf('b').length >= 3)
   const w3Msg = followupsOf('b')[2]
@@ -919,11 +920,11 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   emit('b', 'assistant/message', assistantText('Waiting on rev-act.'))
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   const initialEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
-  await delay(45)
+  await delay(450)
   emit('rev-act', 'tool/call', { callId: 'child-tool-1', name: 'read_file', arguments: '{}' })
   const renewedEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
   assert.ok(renewedEntry.deadlineAt > initialEntry.deadlineAt, 'child activity must persist renewed deadlineAt to SQLite')
-  assert.ok(renewedEntry.deadlineAt <= initialEntry.since + 120 * 4 + 20, 'renewed deadlineAt must respect bounded hard cap')
+  assert.ok(renewedEntry.deadlineAt <= initialEntry.since + 1_600 * 4 + 20, 'renewed deadlineAt must respect bounded hard cap')
   await tool('cancel_work', { target: 'W3', reason: 'cleanup' }, 'a')
 
   // 4) R3-P1-3: hydrateDispatchedSessions restores active dispatchedSessions on a queued work across restart.
