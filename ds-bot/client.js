@@ -1204,6 +1204,7 @@ var init_zh = __esm({
       "Launch at login is not supported on this platform.": "当前系统不支持开机自启动。",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "请在系统设置 → 登录项中批准 DS Bot 以完成启用。",
       "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
+      "Could not check launch at login.": "无法检查开机自启动状态。",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
       "New part after a break (hours)": "久未对话后换新的一段（小时）",
@@ -5796,6 +5797,7 @@ var init_ja = __esm({
       "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "有効化を完了するには、システム設定 → ログイン項目で DS Bot を許可してください。",
       "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
+      "Could not check launch at login.": "ログイン時の起動状態を確認できませんでした。",
       "Enter sends message": "Enter キーでメッセージを送信",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
@@ -10720,6 +10722,7 @@ var init_ko = __esm({
       "Launch at login is not supported on this platform.": "이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "활성화를 완료하려면 시스템 설정 → 로그인 항목에서 DS Bot을 허용해 주세요.",
       "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+      "Could not check launch at login.": "로그인 시 자동 실행 상태를 확인할 수 없습니다.",
       "Enter sends message": "Enter 키로 메시지 전송",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
@@ -15670,6 +15673,7 @@ var init_es = __esm({
       "Launch at login is not supported on this platform.": "El inicio al iniciar sesión no es compatible con esta plataforma.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Aprueba DS Bot en Ajustes del Sistema → Ítems de inicio de sesión para completar la activación.",
       "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
+      "Could not check launch at login.": "No se pudo comprobar el inicio automático.",
       "Enter sends message": "Enter envía el mensaje",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
@@ -20601,6 +20605,7 @@ var init_fr = __esm({
       "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
       "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
+      "Could not check launch at login.": "Impossible de vérifier le lancement à la connexion.",
       "Enter sends message": "Entrée envoie le message",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
@@ -25525,6 +25530,7 @@ var init_de = __esm({
       "Launch at login is not supported on this platform.": "Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.",
       "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
+      "Could not check launch at login.": "Die Autostart-Einstellung konnte nicht geprüft werden.",
       "Enter sends message": "Enter sendet Nachricht",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
@@ -117150,7 +117156,10 @@ function refreshLoginItem() {
   }, () => {
     if (loginItemRefresh === entry) loginItemRefresh = null;
     if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
-    loginItemState = { ...loginItemState, loaded: true };
+    loginItemState = {
+      ...loginItemState,
+      error: loginItemState.loaded ? loginItemState.error : t("Could not check launch at login.")
+    };
     notifyLoginItem();
     return loginItemState;
   });
@@ -120691,11 +120700,15 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       busy: li.busy === true,
       reason: li.reason ?? null,
       save: async (enabled) => {
-        const result = await setLoginItemEnabled(enabled);
-        if (enabled && result?.reason === "requires-approval") {
-          return { pending: t("Approve DS Bot in System Settings → Login Items to finish enabling.") };
+        try {
+          const result = await setLoginItemEnabled(enabled);
+          if (enabled && result?.reason === "requires-approval") {
+            return { pending: t("Approve DS Bot in System Settings → Login Items to finish enabling.") };
+          }
+          return void 0;
+        } catch {
+          throw new Error(t("Could not update launch at login. Try again."));
         }
-        return void 0;
       }
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
@@ -121043,9 +121056,12 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (phase !== "done" && phase !== "plan" || changes.length === 0) return;
     if (changes.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
     setPhase("saving");
-    void commit(changes, ({ failed }) => {
-      if (failed.length > 0) {
-        setRows(failed.map(({ control, value }) => ({ id: control.id, proposed: value })));
+    void commit(changes, ({ pending, failed }) => {
+      if (failed.length > 0 || pending.length > 0) {
+        setRows([
+          ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
+          ...pending.map(({ control }) => ({ id: control.id }))
+        ]);
         setDone(null);
         setPhase("plan");
         return;

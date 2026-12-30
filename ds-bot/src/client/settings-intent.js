@@ -419,11 +419,15 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       busy: li.busy === true,
       reason: li.reason ?? null,
       save: async (enabled) => {
-        const result = await setLoginItemEnabled(enabled)
-        if (enabled && result?.reason === 'requires-approval') {
-          return { pending: t('Approve DS Bot in System Settings → Login Items to finish enabling.') }
+        try {
+          const result = await setLoginItemEnabled(enabled)
+          if (enabled && result?.reason === 'requires-approval') {
+            return { pending: t('Approve DS Bot in System Settings → Login Items to finish enabling.') }
+          }
+          return undefined
+        } catch {
+          throw new Error(t('Could not update launch at login. Try again.'))
         }
-        return undefined
       },
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
@@ -786,10 +790,14 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if ((phase !== 'done' && phase !== 'plan') || changes.length === 0) return
     if (changes.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
     setPhase('saving')
-    void commit(changes, ({ failed }) => {
-      if (failed.length > 0) {
-        // What could not go back opens again, with its old value ready for another try.
-        setRows(failed.map(({ control, value }) => ({ id: control.id, proposed: value })))
+    void commit(changes, ({ pending, failed }) => {
+      if (failed.length > 0 || pending.length > 0) {
+        // What could not go back opens again, with its old value ready for another try;
+        // pending rows (e.g. macOS Login Items approval) open in their live state with their status hint.
+        setRows([
+          ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
+          ...pending.map(({ control }) => ({ id: control.id })),
+        ])
         setDone(null)
         setPhase('plan')
         return

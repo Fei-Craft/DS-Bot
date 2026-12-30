@@ -1246,6 +1246,7 @@ export const DE = {
   'Launch at login is not supported on this platform.': 'Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.',
   'Approve DS Bot in System Settings → Login Items to finish enabling.': 'Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.',
   'Could not update launch at login. Try again.': 'Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.',
+  'Could not check launch at login.': 'Die Autostart-Einstellung konnte nicht geprüft werden.',
   'Enter sends message': 'Enter sendet Nachricht',
   'Bring up related memory': 'Verwandte Erinnerungen automatisch einbeziehen',
   'Group memory size': 'Kapazität des Gruppengedächtnisses',

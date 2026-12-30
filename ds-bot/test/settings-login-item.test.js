@@ -774,3 +774,57 @@ test('refreshLoginItem() called while setLoginItemEnabled() is in flight does no
   }
 }))
 
+test('initial refreshLoginItem() rejection keeps loaded false, disables switch, shows localized error, and recovers on retry', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let shouldFail = true
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => {
+        if (shouldFail) throw new Error('IPC failed')
+        return { enabled: true, supported: true, reason: null }
+      },
+      set: async (next) => ({ enabled: next, supported: true, reason: null }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage, readLoginItemState, refreshLoginItem } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = render()
+
+    assert.equal(readLoginItemState().loaded, false, 'initial api.get() rejection must not mark loaded=true')
+    assert.match(readLoginItemState().error, /Could not check launch at login\./)
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
+    assert.equal(toggleSwitch.props.disabled, true, 'switch stays disabled when initial get() fails')
+    const alert = collectNodes(launchRow, n => n.props?.role === 'alert')[0]
+    assert.ok(alert, 'inline alert rendered on initial get() failure')
+    assert.match(textOf(alert), /Could not check launch at login\./)
+
+    // Subsequent successful refresh recovers state and clears error.
+    shouldFail = false
+    await refreshLoginItem()
+    tree = render()
+    assert.equal(readLoginItemState().loaded, true)
+    assert.equal(readLoginItemState().enabled, true)
+    assert.equal(readLoginItemState().error, '')
+    const recoveredRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const recoveredSwitch = collectNodes(recoveredRow, n => n.props?.role === 'switch')[0]
+    assert.equal(recoveredSwitch.props.disabled, false)
+    assert.equal(recoveredSwitch.props['aria-checked'], true)
+    assert.equal(collectNodes(recoveredRow, n => n.props?.role === 'alert').length, 0)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+

@@ -618,7 +618,12 @@ test('Linux reconcile() does not overwrite externally altered desktop entry when
     })
     assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, lastExecPath: execPath })
+
+    // A second reconcile() with the same execPath must stay idempotent and not overwrite customEntry.
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, lastExecPath: execPath })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1438,6 +1443,159 @@ test('set() preserves an existing unfinished pendingTarget WAL when autostart re
       { openAtLogin: false, pendingTarget: false, pendingDesktopContent: hiddenContent },
       'failed set() must not erase prior unfinished pendingTarget / pendingDesktopContent WAL',
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('parseDesktopExecArgv0 rejects empty quoted Exec="" and buildLinuxDesktopEntry escapes TryExec edge spaces', () => {
+  const dir = makeTempDir()
+  try {
+    assert.equal(parseDesktopExecArgv0('""'), null)
+    assert.equal(parseDesktopExecArgv0('"" --minimized'), null)
+
+    const edgeSpaceEntry = buildLinuxDesktopEntry(' /opt/dsbot ')
+    assert.match(edgeSpaceEntry, /^TryExec=\\s\/opt\/dsbot\\s$/mu)
+
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-empty-quoted')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const emptyQuotedDesktop = '[Desktop Entry]\nType=Application\nName=DS Bot\nExec=""\n'
+    writeFileSync(desktopPath, emptyQuotedDesktop)
+    writeLoginItemPrefs(prefsFile, false)
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), emptyQuotedDesktop, 'Exec="" must not be promoted to enabled-stale')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('DS_BOT_SHELL_DATA blocks set() and reconcile() WAL recovery from touching shared OS autostart', () => {
+  const dir = makeTempDir()
+  try {
+    const xdgHome = join(dir, 'xdg-iso-wal')
+    const isolatedData = join(dir, 'isolated-wal-data')
+    const prefsFile = join(isolatedData, LOGIN_ITEM_PREFS_FILE)
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const realEntry = buildLinuxDesktopEntry('/opt/dsbot-main.AppImage')
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, realEntry)
+    writeLoginItemPrefs(prefsFile, false, null, { pendingTarget: false })
+
+    const linuxManager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot-isolated',
+      env: { XDG_CONFIG_HOME: xdgHome, DS_BOT_SHELL_DATA: isolatedData },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(linuxManager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'isolated WAL recovery must not delete shared .desktop')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, pendingTarget: false })
+
+    assert.deepEqual(linuxManager.set(true), { enabled: false, supported: false, reason: 'isolated' })
+    assert.deepEqual(linuxManager.set(false), { enabled: false, supported: false, reason: 'isolated' })
+    assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'isolated set() must not overwrite or delete shared .desktop')
+
+    const winPrefs = join(dir, 'isolated-win-wal', LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(winPrefs, false, null, { pendingTarget: false })
+    const winApp = makeFakeApp({ packaged: true, initialOpenAtLogin: true })
+    const winManager = createLoginItemManager({
+      app: winApp,
+      prefsFile: winPrefs,
+      platform: 'win32',
+      execPath: 'D:\\Isolated\\DS Bot.exe',
+      env: { DS_BOT_SHELL_DATA: join(dir, 'isolated-win-wal') },
+    })
+    assert.deepEqual(winManager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(winManager.set(false), { enabled: false, supported: false, reason: 'isolated' })
+    assert.equal(winApp.calls.some(c => c.method === 'set'), false, 'isolated Windows instance must never call setLoginItemSettings')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Windows get() and relocation check respect executableWillLaunchAtLogin and WAL recovery verifies live get()', () => {
+  const dir = makeTempDir()
+  try {
+    // Windows Task Manager disabled via StartupApproved\Run: openAtLogin=true but executableWillLaunchAtLogin=false.
+    const oldPath = 'C:\\Apps\\DS Bot v1\\DS Bot.exe'
+    const newPath = 'C:\\Apps\\DS Bot v2\\DS Bot.exe'
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const calls = []
+    const winApp = {
+      isPackaged: true,
+      getLoginItemSettings(options) {
+        calls.push({ method: 'get', options })
+        if (options?.path === oldPath) {
+          return { openAtLogin: true, executableWillLaunchAtLogin: false }
+        }
+        return { openAtLogin: false, executableWillLaunchAtLogin: false }
+      },
+      setLoginItemSettings(settings) {
+        calls.push({ method: 'set', settings })
+      },
+    }
+    const oldManager = createLoginItemManager({ app: winApp, prefsFile, platform: 'win32', execPath: oldPath, env: {} })
+    assert.deepEqual(oldManager.get(), { enabled: false, supported: true, reason: null })
+
+    writeLoginItemPrefs(prefsFile, true, oldPath)
+    const newManager = createLoginItemManager({ app: winApp, prefsFile, platform: 'win32', execPath: newPath, env: {} })
+    assert.deepEqual(newManager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(calls.some(c => c.method === 'set'), false, 'must not re-register when previous path has executableWillLaunchAtLogin: false')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Windows WAL recovery throws and preserves pendingTarget when OS silently rejects applyOs(target).
+    const silentPrefs = join(dir, 'win-wal-silent.json')
+    writeLoginItemPrefs(silentPrefs, true, newPath, { pendingTarget: true })
+    const silentWinApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: false, executableWillLaunchAtLogin: false }),
+      setLoginItemSettings: () => {},
+    }
+    const silentWinManager = createLoginItemManager({
+      app: silentWinApp,
+      prefsFile: silentPrefs,
+      platform: 'win32',
+      execPath: newPath,
+      env: {},
+    })
+    assert.throws(() => silentWinManager.reconcile(), /OS did not apply login item change/)
+    assert.deepEqual(readLoginItemPrefs(silentPrefs), { openAtLogin: true, lastExecPath: newPath, pendingTarget: true })
+
+    // macOS WAL recovery verifies live get() and returns requires-approval when SMAppService is pending approval.
+    const macPrefs = join(dir, 'mac-wal-approval.json')
+    writeLoginItemPrefs(macPrefs, true, '/Applications/DS Bot.app/Contents/MacOS/DS Bot', { pendingTarget: true })
+    const macApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: false, status: 'requires-approval' }),
+      setLoginItemSettings: () => {},
+    }
+    const macManager = createLoginItemManager({
+      app: macApp,
+      prefsFile: macPrefs,
+      platform: 'darwin',
+      execPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+    assert.deepEqual(macManager.reconcile(), { enabled: false, supported: true, reason: 'requires-approval' })
+    assert.deepEqual(readLoginItemPrefs(macPrefs), {
+      openAtLogin: true,
+      lastExecPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+    })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

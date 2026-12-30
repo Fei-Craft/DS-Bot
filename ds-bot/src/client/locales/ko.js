@@ -1246,6 +1246,7 @@ export const KO = {
   'Launch at login is not supported on this platform.': '이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.',
   'Approve DS Bot in System Settings → Login Items to finish enabling.': '활성화를 완료하려면 시스템 설정 → 로그인 항목에서 DS Bot을 허용해 주세요.',
   'Could not update launch at login. Try again.': '로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.',
+  'Could not check launch at login.': '로그인 시 자동 실행 상태를 확인할 수 없습니다.',
   'Enter sends message': 'Enter 키로 메시지 전송',
   'Bring up related memory': '관련 메모리 자동으로 불러오기',
   'Group memory size': '그룹 메모리 용량',

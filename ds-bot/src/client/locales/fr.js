@@ -1251,6 +1251,7 @@ export const FR = {
   "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
   "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
   "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
+  "Could not check launch at login.": "Impossible de vérifier le lancement à la connexion.",
   "Enter sends message": "Entrée envoie le message",
   "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
   "Group memory size": "Capacité de mémoire du groupe",

@@ -1659,6 +1659,67 @@ test('SettingsIntent surfaces macOS requires-approval guidance instead of report
   }
 })
 
+test('SettingsIntent undo() handles macOS requires-approval pending state and localizes loginItem save errors', async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: true, supported: true, reason: null }
+  let failSet = false
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        if (failSet) throw new Error('DS Bot: raw OS failure')
+        current = next
+          ? { enabled: false, supported: true, reason: 'requires-approval' }
+          : { enabled: false, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    // 1. Disable launch at login -> done; then click Undo -> re-enabling returns requires-approval.
+    const ui = await openCompact({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: false }] }),
+    })
+    await ui.wait(10)
+    await ui.type('turn off launch at login')
+    await ui.enter()
+    await ui.wait(10)
+    await ui.click('.bt-intent-apply')
+    await ui.wait(10)
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'done')
+
+    await ui.click('.bt-intent-drop button')
+    await ui.wait(10)
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan', 'undo returning requires-approval must stay in plan instead of jumping to done')
+    const status = ui.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(status, 'undo returning requires-approval renders inline status hint')
+    assert.match(status.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui.close()
+
+    // 2. Underlying English exception from loginItem.set is replaced by the localized message.
+    failSet = true
+    current = { enabled: false, supported: true, reason: null }
+    const ui2 = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+    })
+    await ui2.wait(10)
+    await ui2.type('turn on launch at login')
+    await ui2.enter()
+    await ui2.wait(10)
+    await ui2.click('.bt-intent-apply')
+    await ui2.wait(10)
+    const alert = ui2.$('[data-setting="intent:launch-at-login"] [role="alert"]')
+    assert.ok(alert, 'failed loginItem save renders inline alert')
+    assert.match(alert.textContent, /Could not update launch at login\. Try again\./)
+    assert.equal(alert.textContent.includes('raw OS failure'), false, 'must not leak raw English exception text')
+    await ui2.close()
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
 test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
   const brokenPluginsView = {
     managerAvailable: true,

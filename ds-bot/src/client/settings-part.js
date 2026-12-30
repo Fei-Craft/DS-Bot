@@ -265,7 +265,10 @@ export function refreshLoginItem() {
   }, () => {
     if (loginItemRefresh === entry) loginItemRefresh = null
     if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState
-    loginItemState = { ...loginItemState, loaded: true }
+    loginItemState = {
+      ...loginItemState,
+      error: loginItemState.loaded ? loginItemState.error : t('Could not check launch at login.'),
+    }
     notifyLoginItem()
     return loginItemState
   })

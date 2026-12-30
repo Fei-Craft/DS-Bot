@@ -86,12 +86,20 @@ export function resolveExecutablePath({ platform = process.platform, execPath = 
   return execPath
 }
 
-function escapeDesktopString(value) {
-  return String(value ?? '')
+function escapeDesktopString(value, { escapeEdgeSpaces = false } = {}) {
+  let escaped = String(value ?? '')
     .replace(/\\/gu, '\\\\')
     .replace(/\n/gu, '\\n')
     .replace(/\r/gu, '\\r')
     .replace(/\t/gu, '\\t')
+  if (escapeEdgeSpaces) {
+    // Per FreeDesktop Desktop Entry spec, leading and trailing spaces in string values
+    // are stripped by keyfile parsers unless escaped as \s.
+    escaped = escaped
+      .replace(/^ +/u, spaces => '\\s'.repeat(spaces.length))
+      .replace(/ +$/u, spaces => '\\s'.repeat(spaces.length))
+  }
+  return escaped
 }
 
 /** Quote and escape an executable path for a Linux XDG .desktop Exec= line. */
@@ -113,7 +121,7 @@ export function buildLinuxDesktopEntry(execPath) {
     'Type=Application',
     'Name=DS Bot',
     'Comment=Start DS Bot automatically when you sign in',
-    `TryExec=${escapeDesktopString(execPath)}`,
+    `TryExec=${escapeDesktopString(execPath, { escapeEdgeSpaces: true })}`,
     `Exec=${formatDesktopExec(execPath)}`,
     'Icon=dsbot',
     'Terminal=false',
@@ -191,7 +199,7 @@ export function parseDesktopExecArgv0(rawExec) {
       if (ch === '"') {
         i++
         if (i < unescaped.length && unescaped[i] !== ' ' && unescaped[i] !== '\t') return null
-        return token.replace(/%%/gu, '%')
+        return token === '' ? null : token.replace(/%%/gu, '%')
       }
       if (ch === '\\') {
         if (i + 1 >= unescaped.length) return null
@@ -278,6 +286,14 @@ function restoreLinuxDesktopFileSnapshot(file, snapshot) {
   return false
 }
 
+function isWindowsLoginItemEnabled(settings) {
+  if (!settings?.openAtLogin) return false
+  if (typeof settings.executableWillLaunchAtLogin === 'boolean') {
+    return settings.executableWillLaunchAtLogin
+  }
+  return true
+}
+
 /**
  * Create a cross-platform login-item manager bound to an Electron `app` instance and
  * preference file path (or getter returning the path).
@@ -292,6 +308,7 @@ export function createLoginItemManager({
 }) {
   const resolvePrefsFile = () => (typeof prefsFile === 'function' ? prefsFile() : prefsFile)
   const supportedPlatform = SUPPORTED_PLATFORMS.has(platform)
+  const isIsolatedShellData = () => typeof env?.DS_BOT_SHELL_DATA === 'string' && env.DS_BOT_SHELL_DATA.trim() !== ''
 
   const unsupportedState = () => {
     if (!supportedPlatform) return { enabled: false, supported: false, reason: 'unsupported' }
@@ -335,7 +352,7 @@ export function createLoginItemManager({
     if (platform === 'win32') {
       const targetPath = resolveExecutablePath({ platform, execPath, env })
       const settings = app.getLoginItemSettings({ path: targetPath })
-      return { enabled: Boolean(settings?.openAtLogin), supported: true, reason: null }
+      return { enabled: isWindowsLoginItemEnabled(settings), supported: true, reason: null }
     }
     const settings = app.getLoginItemSettings()
     const status = typeof settings?.status === 'string' ? settings.status : null
@@ -352,6 +369,9 @@ export function createLoginItemManager({
     }
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
+    if (isIsolatedShellData()) {
+      return { enabled: false, supported: false, reason: 'isolated' }
+    }
     const prefsPath = resolvePrefsFile()
     let previousPrefs = readLoginItemPrefs(prefsPath)
     if (typeof previousPrefs.pendingTarget === 'boolean') {
@@ -448,10 +468,15 @@ export function createLoginItemManager({
   const reconcile = () => {
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
+    if (isIsolatedShellData()) {
+      // An isolated DS_BOT_SHELL_DATA runtime has its own userData prefs while sharing
+      // OS-level autostart registration; never overwrite/delete shared OS entries or
+      // mutate isolated prefs during startup reconciliation or WAL recovery.
+      return get()
+    }
     const prefsPath = resolvePrefsFile()
     const saved = readLoginItemPrefs(prefsPath)
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
-    const isolatedShellData = typeof env?.DS_BOT_SHELL_DATA === 'string' && env.DS_BOT_SHELL_DATA.trim() !== ''
 
     // Finish any interrupted rollback recorded by a failed set() before normal reconciliation.
     if (typeof saved.pendingTarget === 'boolean') {
@@ -476,6 +501,13 @@ export function createLoginItemManager({
         applyOs(target)
       } else {
         applyOs(target)
+        const live = get()
+        const pendingApproval = platform === 'darwin' && target && live.reason === 'requires-approval'
+        if (live.enabled !== target && !pendingApproval) {
+          throw new Error('DS Bot: OS did not apply login item change')
+        }
+        writeLoginItemPrefs(prefsPath, target, target ? currentExecPath : null)
+        return live
       }
       const nextExecPath = target ? currentExecPath : null
       writeLoginItemPrefs(prefsPath, target, nextExecPath)
@@ -488,27 +520,25 @@ export function createLoginItemManager({
       if (platform === 'linux') {
         const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
         if (entry.status === 'enabled-stale') {
-          // An isolated DS_BOT_SHELL_DATA runtime has its own empty userData prefs while sharing
-          // the user's XDG autostart directory; never overwrite another installation's entry.
-          if (isolatedShellData) return { enabled: false, supported: true, reason: null }
+          // If we already backed off from an externally altered entry at this same execPath,
+          // stay idempotent instead of overwriting the user's custom entry on the next launch.
+          if (saved.lastExecPath === currentExecPath) {
+            return { enabled: false, supported: true, reason: null }
+          }
           applyOs(true)
           writeLoginItemPrefs(prefsPath, true, currentExecPath)
           return { enabled: true, supported: true, reason: null }
         }
         if (entry.status === 'enabled-current') {
-          if (!isolatedShellData) {
-            writeLoginItemPrefs(prefsPath, true, currentExecPath)
-          }
+          writeLoginItemPrefs(prefsPath, true, currentExecPath)
           return { enabled: true, supported: true, reason: null }
         }
         return { enabled: false, supported: true, reason: null }
       }
       const current = get()
       if (current.enabled) {
-        if (!isolatedShellData) {
-          applyOs(true)
-          writeLoginItemPrefs(prefsPath, true, currentExecPath)
-        }
+        applyOs(true)
+        writeLoginItemPrefs(prefsPath, true, currentExecPath)
         return { enabled: true, supported: true, reason: null }
       }
       return current
@@ -532,18 +562,16 @@ export function createLoginItemManager({
         return { enabled: false, supported: true, reason: null }
       }
       // When the executable path has not changed, align with Windows/macOS: treat
-      // externally altered entries as disabled instead of overwriting them.
+      // externally altered entries as disabled instead of overwriting them, and keep
+      // lastExecPath so subsequent reconcile() runs with the same execPath stay idempotent.
       if (hasRecordedPath && !pathChanged && entry.status !== 'enabled-current') {
-        writeLoginItemPrefs(prefsPath, false)
+        writeLoginItemPrefs(prefsPath, false, saved.lastExecPath)
         return { enabled: false, supported: true, reason: null }
       }
       if (entry.status !== 'enabled-current') {
-        if (isolatedShellData) {
-          return { enabled: false, supported: true, reason: null }
-        }
         applyOs(true)
       }
-      if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
+      if (!hasRecordedPath || pathChanged) {
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
       }
       return { enabled: true, supported: true, reason: null }
@@ -554,7 +582,7 @@ export function createLoginItemManager({
     // relocation so an external disable followed by install-directory change is respected.
     const current = get()
     if (platform === 'darwin' && current.reason === 'requires-approval') {
-      if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
+      if (!hasRecordedPath || pathChanged) {
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
       }
       return current
@@ -565,20 +593,15 @@ export function createLoginItemManager({
     }
     if (platform === 'win32' && !current.enabled && pathChanged) {
       const previousSettings = app.getLoginItemSettings({ path: saved.lastExecPath })
-      if (!previousSettings?.openAtLogin) {
-        if (!isolatedShellData) {
-          writeLoginItemPrefs(prefsPath, false)
-        }
+      if (!isWindowsLoginItemEnabled(previousSettings)) {
+        writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
     }
     if (!current.enabled || pathChanged) {
-      if (isolatedShellData) {
-        return current
-      }
       applyOs(true)
     }
-    if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
+    if (!hasRecordedPath || pathChanged) {
       writeLoginItemPrefs(prefsPath, true, currentExecPath)
     }
     return { enabled: true, supported: true, reason: null }
