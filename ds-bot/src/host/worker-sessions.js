@@ -72,6 +72,10 @@ export function install(rt) {
     || retiring.has(retiringScope(botId)) || (roomId && retiring.has(retiringScope(botId, roomId)))
   let scheduled = false
   let recovering = false
+  let recoverPending = false
+  let retiringPending = false
+  let retiringPendingAgain = false
+  let retireRetryAfterOwner = false
   let scheduleRetry
   const settlementRetries = new Map()
   const jobChecks = new Map()
@@ -162,10 +166,17 @@ export function install(rt) {
   }
   ctx.on('tools/execute', async function guardWorkerTools(exec, next) {
     const id = exec.agent?.id ?? exec.agent?.session?.id
-    // Scheduled check scripts run their read-only policy preflight (`sc-policy:*`)
-    // through `tools/execute` on the owning Bot/Router session as synthetic `run_code`.
-    if (rt.inScheduledCheck?.() === true && exec.name === 'run_code' && typeof exec.callId === 'string' && exec.callId.startsWith('sc-policy:')) {
-      return next()
+    // Scheduled check scripts run on the owning Bot/Router session inside an
+    // AsyncLocalStorage `scriptCheckScope`. Allow their read-only policy preflight
+    // (`sc-policy:*` synthetic `run_code`) and non-disallowed script check tools
+    // without ever lifting Worker session isolation.
+    if (rt.inScheduledCheck?.() === true && !owners.has(id) && !rt.taskOwners?.has(id)) {
+      if (exec.name === 'run_code' && typeof exec.callId === 'string' && exec.callId.startsWith('sc-policy:')) {
+        return next()
+      }
+      if (rt.isScheduledCheckToolAllowed?.(exec.name, { isGroup: rt.groupOwners?.has(id) === true }) === true) {
+        return next()
+      }
     }
     if (!allowed(id, exec.name, { executing: true })) throw new Error('This tool is not available in this session.')
     if (owners.has(id) && workerOf(id).status !== 'running') throw new Error('Worker is not running.')
@@ -568,14 +579,56 @@ export function install(rt) {
   }
   async function recoverWorkers() {
     index()
-    if (disposed || recovering || rt.readOnly() !== undefined) return
-    if (owners.size > 0) void rt.rehomeWorkerSchedules?.()
+    if (disposed || rt.readOnly() !== undefined) return
+    if (recovering) {
+      recoverPending = true
+      return
+    }
     recovering = true
     try {
-      await reconcileWorkers()
+      do {
+        recoverPending = false
+        if (owners.size > 0) await rt.rehomeWorkerSchedules?.()
+        await reconcileWorkers()
+      } while (recoverPending && !disposed && rt.readOnly() === undefined)
     } finally {
       recovering = false
       schedule()
+    }
+  }
+  async function retirePendingWorkers() {
+    if (disposed || rt.readOnly() !== undefined) return
+    if (recovering) {
+      recoverPending = true
+      return
+    }
+    if (retiringPending) {
+      retiringPendingAgain = true
+      return
+    }
+    retiringPending = true
+    try {
+      do {
+        retiringPendingAgain = false
+        const ledger = rt.existingCoordDb?.()?.workers
+        if (!ledger) return
+        const retired = []
+        for (const w of ledger.list()) {
+          if (retiringOwner(w.botId, w.roomId)) {
+            if (w.status === 'retired' || !hasOwner(w)) retireRetryAfterOwner = true
+            continue
+          }
+          if (w.status !== 'retired' && hasOwner(w)) continue
+          const row = ledger.retire(w)
+          if (!row) continue
+          remember(row)
+          retired.push(row)
+        }
+        if (retired.length === 0) return
+        await archiveRetired(ledger, retired)
+      } while (retiringPendingAgain && !disposed && rt.readOnly() === undefined)
+    } finally {
+      retiringPending = false
     }
   }
   async function recoverRetirements() {
@@ -590,11 +643,14 @@ export function install(rt) {
     }
     await archiveRetired(ledger, retired)
   }
-  async function archiveRetired(ledger, retired) {
+  async function archiveRetired(ledger, retired, { dropSchedules = false } = {}) {
     // Never resolve a cold orphan into a new Agent. Archive with stopActivity
     // and keep a failed cleanup invisible and retryable on the next adoption.
     const writable = () => !disposed && rt.readOnly() === undefined && rt.existingCoordDb()?.workers === ledger
     for (const w of retired) {
+      const keepSchedules = !dropSchedules && hasOwner(w)
+        && !rt.deletingBots?.has(w.botId)
+        && !(w.roomId && rt.deletingRooms?.has(w.roomId))
       const sessions = [w.sessionId, ...(w.previousSessions ?? [])].filter(Boolean)
       let complete = true
       for (const sid of sessions) {
@@ -606,11 +662,17 @@ export function install(rt) {
           if (!writable()) return
           await rt.closeLocalAgentSession?.(sid, 'Worker retired')
           if (!writable()) return
+          let finishMove
+          if (keepSchedules) {
+            finishMove = await rt.rehomeWorkerSession?.(sid, w)
+            if (!writable()) return
+          }
           try {
             await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
           } catch (error) {
             if (error?.name !== 'WorkspaceUnknownSessionError') throw error
           }
+          if (typeof finishMove === 'function') await finishMove()
         } catch (error) {
           complete = false
           rt.warn('ds-bot: pending Worker retirement: %s', error.message)
@@ -669,7 +731,7 @@ export function install(rt) {
     for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: redact(w, edit) })
     return lines
   }
-  async function retireWorkers(botId, roomId) {
+  async function retireWorkers(botId, roomId, { dropSchedules = false } = {}) {
     const ledger = rt.existingCoordDb?.()?.workers
     const all = (ledger?.list(botId) ?? []).filter(w => !roomId || w.roomId === roomId)
     if (!all.length) return []
@@ -694,13 +756,17 @@ export function install(rt) {
         live.forget(row)
         retired.push(row)
       }
-      await archiveRetired(ledger, retired)
+      await archiveRetired(ledger, retired, { dropSchedules })
       return retired.flatMap(w => [w.sessionId, ...(w.previousSessions ?? [])]).filter(Boolean)
     } finally {
       const remaining = retiring.get(scope) - 1
       if (remaining) retiring.set(scope, remaining)
       else {
         retiring.delete(scope)
+        if (retireRetryAfterOwner) {
+          retireRetryAfterOwner = false
+          void retirePendingWorkers()
+        }
         schedule()
       }
     }
@@ -971,7 +1037,7 @@ export function install(rt) {
   Object.assign(rt, {
     workerWorkView, noteWorkerActivity,
     redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
-    isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
+    isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers, retirePendingWorkers,
     startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
     publicWorkersOf, publicWorkerOf,
   })

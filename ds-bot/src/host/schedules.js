@@ -8,7 +8,7 @@
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isContextOnlySource } from './context-messages.js'
-import { createScriptSchedules, isScriptTaskId } from './script-schedules.js'
+import { createScriptSchedules, isScheduledCheckToolAllowed, isScriptTaskId } from './script-schedules.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -244,6 +244,7 @@ export function install(rt) {
       if (disposed) return
       void rt.retireParts?.()
       void rt.retireTasks?.()
+      void rt.retirePendingWorkers?.()
       void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
     }, wait)
     scheduleGraceTimer.unref?.()
@@ -275,7 +276,9 @@ export function install(rt) {
     void rt.retireParts?.()
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
-    void rehomeWorkerSchedules()
+    void rehomeWorkerSchedules().finally(() => {
+      if (!disposed) void rt.retirePendingWorkers?.()
+    })
   }
   const offPartRetirement = rt.registerPartRetirementHook?.({
     isPending: () => rt.schedulesPending?.() === true,
@@ -352,6 +355,7 @@ export function install(rt) {
 
   const scripts = createScriptSchedules(rt)
   rt.inScheduledCheck = scripts.inScheduledCheck
+  rt.isScheduledCheckToolAllowed = isScheduledCheckToolAllowed
   rt.canScriptSchedule = (sessionId) => {
     if (!scripts.isAvailable() || rt.readOnly?.() !== undefined || rt.isBotSession?.(sessionId) !== true || rt.taskOwners?.has(sessionId)) return false
     if (rt.chatOwners?.has(sessionId)) return rt.botOf(rt.chatOwners.get(sessionId)) !== undefined
@@ -930,26 +934,43 @@ export function install(rt) {
     return move
   }
 
+  async function rehomeWorkerSession(workerSid, worker) {
+    if (disposed || rt.readOnly?.() !== undefined || typeof workerSid !== 'string' || workerSid === '') return
+    const targetId = liveSessionForWorker(worker)
+    if (targetId === undefined || targetId === workerSid) return
+    return moveSchedules(workerSid, targetId, {
+      stopActivity: true,
+      resolveTarget: () => liveSessionForWorker(rt.workerOwners?.get(workerSid) ?? worker),
+    })
+  }
+
   async function rehomeWorkerSchedulesOnce() {
     if (disposed || service === null || rt.hasLoaded?.() !== true || rt.readOnly?.() !== undefined) return
     if (!rt.workerOwners || rt.workerOwners.size === 0) return
     const schedule = service
-    let entries
-    try {
-      entries = await schedule.catalog()
-    } catch (error) {
-      rt.warn('ds-bot: reading schedules to re-home Worker tasks failed: %s', error?.message ?? error)
-      return
-    }
-    if (disposed || service !== schedule || rt.readOnly?.() !== undefined) return
     const moves = new Map()
-    for (const entry of entries) {
-      if (entry.status === 'ended') continue
-      const workerSid = sessionOf(entry)
-      if (workerSid === undefined || moves.has(workerSid)) continue
-      const worker = rt.workerOwners?.get(workerSid)
-      const targetId = liveSessionForWorker(worker)
-      if (targetId !== undefined && targetId !== workerSid) moves.set(workerSid, targetId)
+    if (!hostWide(schedule)) {
+      for (const [workerSid, worker] of rt.workerOwners.entries()) {
+        const targetId = liveSessionForWorker(worker)
+        if (targetId !== undefined && targetId !== workerSid) moves.set(workerSid, targetId)
+      }
+    } else {
+      let entries
+      try {
+        entries = await schedule.catalog()
+      } catch (error) {
+        rt.warn('ds-bot: reading schedules to re-home Worker tasks failed: %s', error?.message ?? error)
+        return
+      }
+      if (disposed || service !== schedule || rt.readOnly?.() !== undefined) return
+      for (const entry of entries) {
+        if (entry.status === 'ended') continue
+        const workerSid = sessionOf(entry)
+        if (workerSid === undefined || moves.has(workerSid)) continue
+        const worker = rt.workerOwners?.get(workerSid)
+        const targetId = liveSessionForWorker(worker)
+        if (targetId !== undefined && targetId !== workerSid) moves.set(workerSid, targetId)
+      }
     }
     for (const [workerSid, targetId] of moves) {
       if (disposed || service !== schedule || rt.readOnly?.() !== undefined) return
@@ -1241,6 +1262,6 @@ export function install(rt) {
     return blocked
   }
 
-  Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, rehomeWorkerSchedules, schedulesPending,
+  Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, rehomeWorkerSchedules, rehomeWorkerSession, schedulesPending,
     blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

@@ -1324,3 +1324,255 @@ test('Router-mode Bot can create and run a scheduled check script without exposi
   assert.ok(seenToolNames.includes('read'), 'read tool stays available to Router check scripts')
   assert.ok(!seenToolNames.includes('worker_start'), 'worker_* tools must never be exposed inside read-only check scripts')
 })
+
+test('Router-mode schedule_script preserves web, MCP, and team read tools across setHosts and maskTaskGlobalTools while keeping disabled tools and live Router turns locked down', async (t) => {
+  const routerTeam = structuredClone(TEAM)
+  routerTeam.bots.m1.workMode = 'router'
+  const called = []
+  const makeTool = (name, value) => ({
+    name,
+    description: `Mock ${name}`,
+    parameters: { type: 'object', properties: {} },
+    execute: async (args) => {
+      called.push({ name, args })
+      return value
+    },
+  })
+  const globalTools = [
+    makeTool('read', 'local-file'),
+    makeTool('web_fetch', { status: 200, body: 'web-ok' }),
+    makeTool('mcp__github__list_issues', [{ id: 42 }]),
+    makeTool('mcp__blocked__query', 'must-not-run'),
+    makeTool('bash', 'shell-nope'),
+  ]
+  const teamMailSearch = makeTool('mail_search', [{ subject: 'CI alert' }])
+  const teamMailRead = makeTool('mail_read', 'connector-off-secret')
+  const teamMailSend = makeTool('mail_send', 'mutating-nope')
+
+  let seenToolNames = []
+  let scriptOutputs = null
+  const fakeRuntime = {
+    programFormat: 'scoped-repl',
+    async run(spec) {
+      const toolsBinding = spec.bindings.find(b => b.global === 'tools')
+      seenToolNames = Object.keys(toolsBinding?.functions ?? {}).sort()
+      const web = await toolsBinding.functions.web_fetch({ url: 'https://example.com' })
+      const gh = await toolsBinding.functions.mcp__github__list_issues({ repo: 'ds-bot' })
+      const mail = await toolsBinding.functions.mail_search({ query: 'CI' })
+      scriptOutputs = { web, gh, mail }
+      return { value: { wake: true, prompt: `fetched:${web.body}:${gh[0].id}:${mail[0].subject}` }, output: [] }
+    },
+  }
+
+  // Case 1: Host without setHosts where maskTaskGlobalTools restricts non-routerTools on agent.ctx.tools.
+  const deniedOnAgent = new Set()
+  const env = setupHost(t, { ptcRuntime: fakeRuntime, team: routerTeam, tools: globalTools })
+  const agent = env.agentsMap.get('m1')
+  agent.ctx = {
+    effect() {},
+    tools: {
+      restrict({ deny = [] } = {}) {
+        for (const name of deny) deniedOnAgent.add(name)
+        return () => { for (const name of deny) deniedOnAgent.delete(name) }
+      },
+    },
+  }
+  // Scope-aware tools service: agent scope honors agent.ctx.tools.restrict; root scope (undefined) serves global host tools.
+  const listForScope = (scope) => (scope === agent
+    ? globalTools.filter(def => !deniedOnAgent.has(def.name))
+    : globalTools)
+  env.ctx.tools.definitions = listForScope
+  env.ctx.tools.schemas = listForScope
+  // Also enforce connector-off on mail_read and plugin-block on mcp__blocked__query.
+  env.rt.teamTools.push(teamMailSearch, teamMailRead, teamMailSend)
+  const origConnectorOff = env.rt.connectorOffFor
+  env.rt.connectorOffFor = botId => (botId === 'm1' ? ['mail_read'] : (origConnectorOff?.(botId) ?? []))
+  const origPluginBlocked = env.rt.isPluginToolBlockedForBot
+  env.rt.isPluginToolBlockedForBot = (botId, name) => (
+    (botId === 'm1' && name === 'mcp__blocked__query') || origPluginBlocked?.(botId, name) === true
+  )
+
+  await env.rt.load()
+  await env.rt.hideBotUnusedTools(agent)
+
+  // Before the check: Router agent has web_fetch & MCP masked on agent.ctx.tools AND guardWorkerTools rejects them.
+  assert.ok(deniedOnAgent.has('web_fetch'), 'maskTaskGlobalTools denies web_fetch on live Router agent')
+  assert.ok(deniedOnAgent.has('mcp__github__list_issues'), 'maskTaskGlobalTools denies MCP tools on live Router agent')
+  assert.equal(env.ctx.tools.definitions(agent).some(d => d.name === 'web_fetch'), false)
+  await assert.rejects(
+    () => env.ctx.waterfall('tools/execute', { name: 'web_fetch', arguments: {}, agent }, async () => ({ isError: false, value: 'ok' })),
+    /not available in this session/,
+    'normal Router chat turns must still reject web_fetch',
+  )
+
+  // During the check: script discovers and executes web_fetch, MCP, and team mail_search cleanly.
+  const tool = env.rt.teamTools.find(d => d.name === 'schedule_script')
+  const created = await tool.execute({
+    action: 'create',
+    title: 'Router MCP+Web check',
+    script: 'return "ok";',
+    when: { kind: 'every', minutes: 10 },
+  }, { agent })
+  const run = await tool.execute({ action: 'run', id: created.id, dry_run: true }, { agent })
+  assert.equal(run.outcome, 'triggered', run.error)
+  assert.equal(run.prompt, 'fetched:web-ok:42:CI alert')
+  assert.deepEqual(scriptOutputs, {
+    web: { status: 200, body: 'web-ok' },
+    gh: [{ id: 42 }],
+    mail: [{ subject: 'CI alert' }],
+  })
+  assert.ok(seenToolNames.includes('read'))
+  assert.ok(seenToolNames.includes('web_fetch'))
+  assert.ok(seenToolNames.includes('mcp__github__list_issues'))
+  assert.ok(seenToolNames.includes('mail_search'))
+  assert.ok(!seenToolNames.includes('mail_read'), 'connector-off tool stays hidden in Router check scripts')
+  assert.ok(!seenToolNames.includes('mcp__blocked__query'), 'plugin-blocked tool stays hidden in Router check scripts')
+  assert.ok(!seenToolNames.includes('mail_send'), 'mutating team tools stay disallowed in check scripts')
+  assert.ok(!seenToolNames.includes('bash'), 'shell tools stay disallowed in check scripts')
+  assert.ok(!seenToolNames.includes('worker_start'), 'worker tools stay disallowed in check scripts')
+
+  // After the check: live Router agent was never mutated and still blocks web_fetch & MCP.
+  assert.ok(deniedOnAgent.has('web_fetch'), 'live Router agent mask must remain intact after check')
+  assert.equal(env.ctx.tools.definitions(agent).some(d => d.name === 'web_fetch'), false)
+  await assert.rejects(
+    () => env.ctx.waterfall('tools/execute', { name: 'mcp__github__list_issues', arguments: {}, agent }, async () => ({ isError: false, value: 'ok' })),
+    /not available in this session/,
+  )
+
+  // Case 2: Group Router check script keeps read_own_chat blocked while allowing web_fetch.
+  const groupAgent = env.agentsMap.get('g1-m1')
+  let groupTools = []
+  fakeRuntime.run = async (spec) => {
+    const toolsBinding = spec.bindings.find(b => b.global === 'tools')
+    groupTools = Object.keys(toolsBinding?.functions ?? {}).sort()
+    const web = await toolsBinding.functions.web_fetch({ url: 'https://example.com/group' })
+    return { value: { wake: true, prompt: `group:${web.body}` }, output: [] }
+  }
+  const groupCreated = await tool.execute({
+    action: 'create',
+    title: 'Group router check',
+    script: 'return "ok";',
+    when: { kind: 'every', minutes: 10 },
+  }, { agent: groupAgent })
+  const groupRun = await tool.execute({ action: 'run', id: groupCreated.id, dry_run: true }, { agent: groupAgent })
+  assert.equal(groupRun.outcome, 'triggered', groupRun.error)
+  assert.equal(groupRun.prompt, 'group:web-ok')
+  assert.ok(groupTools.includes('web_fetch'))
+  assert.ok(!groupTools.includes('read_own_chat'), 'group Router check script must never expose read_own_chat')
+
+  // Case 3: Real DSH Agent + ToolsService + ToolExecutionPipeline (both with setHosts AND fallback maskTaskGlobalTools without setHosts).
+  const [
+    { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness },
+    { LlmAdapter },
+    { SessionId },
+    { defineTool },
+    { NativeToolRegistry },
+  ] = await Promise.all([
+    import('@deepseek-ai/dsh-agent-loop-testkit'),
+    import('@deepseek-ai/dsh-llm'),
+    import('@deepseek-ai/dsh-session'),
+    import('@deepseek-ai/dsh-tools'),
+    import('@deepseek-ai/dsh-tools/pipeline'),
+  ])
+  for (const withSetHosts of [true, false]) {
+    const dshRoot = new Context()
+    await mountAgentLoopTestDependencies(dshRoot)
+    dshRoot.llm.registerAdapter(['router-script-test'], new class extends LlmAdapter {
+      async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } } }
+    }())
+    await mountAgentLoopTestHarness(dshRoot)
+    if (!withSetHosts) dshRoot.tools.setHosts(new NativeToolRegistry())
+    t.after(async () => { await dshRoot.fiber.dispose() })
+    const dshHome = mkdtempSync(join(tmpdir(), `dsb-script-dsh-${withSetHosts ? 'hosts' : 'mask'}-`))
+    writeFileSync(join(dshHome, 'state.json'), JSON.stringify(routerTeam))
+    dshRoot.tools.register(defineTool({
+      name: 'web_fetch',
+      description: 'Fetch URL',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'real-web-ok',
+    }))
+    dshRoot.tools.register(defineTool({
+      name: 'mcp__blocked__query',
+      description: 'Disabled plugin tool',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'blocked-nope',
+    }))
+    const realAgent = await createTestAgent(dshRoot, SessionId('m1'), { provider: 'router-script-test', model: 'test' })
+    realAgent.ctx.tools.register(defineTool({
+      name: 'mcp__github__list_issues',
+      description: 'Per-agent MCP capability',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'real-mcp-ok',
+    }))
+    const realServices = {
+      agents: { get: id => (id === 'm1' ? realAgent : undefined), list: () => [realAgent] },
+      approval: { async request() { return 'allowed-once' } },
+      ptcRuntime: {
+        programFormat: 'scoped-repl',
+        async run(spec) {
+          const fns = spec.bindings.find(b => b.global === 'tools')?.functions ?? {}
+          const w = await fns.web_fetch({})
+          const m = await fns.mcp__github__list_issues({})
+          const tRes = await fns.mail_search({})
+          return { value: { wake: true, prompt: `${w}+${m}+${tRes}`, summary: Object.keys(fns).sort().join(',') }, output: [] }
+        },
+      },
+    }
+    const realCtx = fakeContext({ services: realServices })
+    realCtx.tools = dshRoot.tools
+    realCtx.get = name => (name === 'tools' ? realCtx.tools : realServices[name])
+    realCtx.events = dshRoot.events
+    realCtx.waterfall = (...args) => dshRoot.waterfall(...args)
+    const origOn = realCtx.on.bind(realCtx)
+    realCtx.on = (event, listener, options) => {
+      origOn(event, listener, options)
+      return dshRoot.on(event, listener, options)
+    }
+    const realRt = createRuntime(realCtx, { home: dshHome, memoryReview: false })
+    realRt.resolveAgent = async id => (id === 'm1' ? realAgent : undefined)
+    realRt.withSessionLease = async (_id, fn) => fn()
+    realRt.teamTools.push(defineTool({
+      name: 'mail_search',
+      description: 'Search mail',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'real-mail-ok',
+    }))
+    realRt.isPluginToolBlockedForBot = (botId, name) => botId === 'm1' && name === 'mcp__blocked__query'
+    t.after(async () => {
+      await realCtx.dispose()
+      rmSync(dshHome, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await realRt.load()
+    await realRt.hideBotUnusedTools(realAgent)
+
+    const readAgentToolNames = () => (typeof dshRoot.tools.definitions === 'function'
+      ? dshRoot.tools.definitions(realAgent)
+      : dshRoot.tools.getAll(realAgent)).map(d => d.name)
+    // Outside scheduled check: Router hides global web_fetch (and setHosts also hides per-agent MCP).
+    assert.equal(readAgentToolNames().includes('web_fetch'), false, `withSetHosts=${withSetHosts}: web_fetch hidden on live Router`)
+    if (withSetHosts) {
+      assert.equal(readAgentToolNames().includes('mcp__github__list_issues'), false, 'setHosts hides per-agent MCP on live Router')
+    }
+
+    const realSchedTool = realRt.teamTools.find(d => d.name === 'schedule_script')
+    const realCreated = await realSchedTool.execute({
+      action: 'create',
+      title: `Real DSH check (${withSetHosts ? 'setHosts' : 'mask'})`,
+      script: 'return "ok";',
+      when: { kind: 'every', minutes: 10 },
+    }, { agent: realAgent })
+    const realRun = await realSchedTool.execute({ action: 'run', id: realCreated.id, dry_run: true }, { agent: realAgent })
+    assert.equal(realRun.outcome, 'triggered', `withSetHosts=${withSetHosts}: ${realRun.error}`)
+    assert.equal(realRun.prompt, 'real-web-ok+real-mcp-ok+real-mail-ok')
+    assert.equal(String(realRun.summary).includes('mcp__blocked__query'), false, `withSetHosts=${withSetHosts}: disabled plugin tool stays blocked`)
+    // Outside scheduled check again: still hidden on live Router turns.
+    assert.equal(readAgentToolNames().includes('web_fetch'), false)
+    if (withSetHosts) {
+      assert.equal(readAgentToolNames().includes('mcp__github__list_issues'), false)
+    }
+  }
+})

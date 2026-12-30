@@ -1967,7 +1967,7 @@ export function install(rt) {
     // A member who leaves and comes back starts from a fresh look at the log.
     const noteCleanups = []
     for (const member of removed) {
-      if (rt.retireWorkers) noteCleanups.push(rt.retireWorkers(member, room.id))
+      if (rt.retireWorkers) noteCleanups.push(rt.retireWorkers(member, room.id, { dropSchedules: true }))
       const bot = rt.botOf(member)
       if (bot?.blocked?.roomId === room.id) delete bot.blocked
       if (room.seen) delete room.seen[member]
@@ -2127,7 +2127,7 @@ export function install(rt) {
     await rt.forgetRoomReports?.(room).catch(error => rt.warn('ds-bot: settling reports of deleted group %s failed: %s', room.name, error))
     // Atomically stop all coordination works/calls/waits tied to this group and notify upstream.
     await stopCoordWorks({ roomId: room.id, reason: `Group "${room.name}" was deleted before it finished.`, by: 'roster:deleteRoom' })
-    for (const member of room.members) await rt.retireWorkers?.(member, room.id)
+    for (const member of room.members) await rt.retireWorkers?.(member, room.id, { dropSchedules: true })
     await rt.stopRoomTasks?.(room.id, 'group deleted')
       .catch(error => rt.warn('ds-bot: stopping tasks of deleted group %s failed: %s', room.name, error))
     // Archive every Session of the group BEFORE anything is deleted from the state,
@@ -2442,7 +2442,7 @@ export function install(rt) {
       // belong to a dead roster entry) while cascade-stopped children of other, living
       // bots still re-anchor their reports normally.
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
-      const workerParts = await rt.retireWorkers?.(id) ?? []
+      const workerParts = await rt.retireWorkers?.(id, undefined, { dropSchedules: true }) ?? []
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.

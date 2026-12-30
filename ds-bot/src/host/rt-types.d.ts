@@ -1054,6 +1054,8 @@ export interface HostRuntime {
   isRouterPrimarySession: any
   /** @owner src/host/parts.js */
   isSamePartStalledSwitch: any
+  /** @owner src/host/schedules.js */
+  isScheduledCheckToolAllowed: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
   /** @owner src/host/dsh-adapter.js */
@@ -1632,6 +1634,8 @@ export interface HostRuntime {
   registerStorageMigration: any
   /** @owner src/host/schedules.js */
   rehomeWorkerSchedules: any
+  /** @owner src/host/schedules.js */
+  rehomeWorkerSession: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */
@@ -1730,6 +1734,8 @@ export interface HostRuntime {
   retireGroupSession: any
   /** @owner src/host/store.js */
   retireParts: any
+  /** @owner src/host/worker-sessions.js */
+  retirePendingWorkers: any
   /** @owner src/host/bot-tasks.js */
   retireSettledTasksAfterIdle: any
   /** @owner src/host/bot-tasks.js */
@@ -1836,6 +1842,8 @@ export interface HostRuntime {
   scanPendingDirectContinuations: any
   /** @owner src/host/capabilities.js */
   scheduleCapabilitiesReconcile: any
+  /** @owner src/host/tools.js */
+  scheduledCheckRouterTools: any
   /** @owner src/host/schedules.js */
   scheduleEndpoint: any
   /** @owner src/host/schedules.js */

@@ -69,6 +69,10 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
 const GROUP_DISALLOWED_SCRIPT_TOOLS = new Set(['read_own_chat'])
 const FORBIDDEN_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
+export const isScheduledCheckToolAllowed = (name, { isGroup = false } = {}) => typeof name === 'string'
+  && !DISALLOWED_SCRIPT_TOOLS.has(name)
+  && !(isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(name))
+
 // Comment- and string-aware stripping so static escape checks never false-positive
 // on ordinary text like `"Message from 'CI'"` or `// import (later)`.
 function stripCommentsAndStrings(code) {
@@ -702,7 +706,13 @@ export function createScriptSchedules(rt) {
     const resolveTool = typeof toolsSvc.executable === 'function'
       ? (name, scope, step) => toolsSvc.executable(name, scope, step)
       : (typeof toolsSvc.get === 'function' ? (name, scope) => toolsSvc.get(name, scope) : undefined)
-    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
+    const isRouterPrimary = sessionId !== undefined
+      && rt.isRouterPrimarySession?.(sessionId, { includePeerTurns: true }) === true
+    const hidden = sessionId === undefined
+      ? undefined
+      : (isRouterPrimary
+          ? rt.hiddenToolsFor?.(sessionId, agent, { ignoreRouterFilter: true })
+          : rt.hiddenToolsFor?.(sessionId, agent))
     const rawDefs = listTools()
     const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
     // On DSH 0.3.0 when an agent's active root is PTC (`run_code` / `cua_run_code`),
@@ -714,10 +724,33 @@ export function createScriptSchedules(rt) {
       && hasPtcContainer
       && typeof toolsSvc.registrations?.getAll === 'function'
       && typeof toolsSvc.registrations?.get === 'function'
-    const defs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
-    const effectiveResolve = useScopedRegistrations
+    const agentDefs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
+    const baseResolve = useScopedRegistrations
       ? (name, scope) => toolsSvc.registrations.get(name, scope)
       : resolveTool
+    const routerExtras = isRouterPrimary
+      ? rt.scheduledCheckRouterTools?.(agent, sessionId, toolsSvc)
+      : undefined
+    const seenNames = new Set()
+    const defs = []
+    for (const def of agentDefs ?? []) {
+      if (!def || typeof def.name !== 'string' || seenNames.has(def.name)) continue
+      if (routerExtras?.isBlocked?.(def.name)) continue
+      seenNames.add(def.name)
+      defs.push(def)
+    }
+    for (const def of routerExtras?.extras ?? []) {
+      if (!def || typeof def.name !== 'string' || seenNames.has(def.name)) continue
+      seenNames.add(def.name)
+      defs.push(def)
+    }
+    const effectiveResolve = baseResolve !== undefined
+      ? (name, scope, step) => {
+          const direct = baseResolve(name, scope, step)
+          if (direct !== undefined) return direct
+          return routerExtras?.resolveExtra?.(name)
+        }
+      : undefined
     const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
     const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx, { get: effectiveResolve }) : null
     const rootCallId = `sc-run:${randomUUID()}`
@@ -905,7 +938,7 @@ export function createScriptSchedules(rt) {
           throw new Error(`Could not activate target session ${sessionId ?? ''}`.trim())
         }
         await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'read-only'))
-        const toolFunctions = buildToolBindings(agent, sessionId, isGroup, controller.signal)
+        const toolFunctions = scriptCheckScope.run(true, () => buildToolBindings(agent, sessionId, isGroup, controller.signal))
         const stateBox = buildStateBindings(task.state)
         const taskFunctions = Object.assign(Object.create(null), {
           async info() {

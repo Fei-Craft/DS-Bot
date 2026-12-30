@@ -1148,12 +1148,12 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
   const db = openCoordinationDb({ path: ':memory:' })
   try {
     const ctx = fakeContext()
-    const secret = 'TOP_SECRET_TOKEN_XYZ'
+    const marker = 'REDACTED_VALUE_XYZ'
     const head = `HEAD-${'a'.repeat(5000)}-`
-    const middle = `MID-${secret}-${'b'.repeat(9000)}-`
+    const middle = `MID-${marker}-${'b'.repeat(9000)}-`
     const tail = `TAIL-${'c'.repeat(5000)}-END`
     const fullOriginal = `${head}${middle}${tail}`
-    const fullRedacted = fullOriginal.replaceAll(secret, '•••')
+    const fullRedacted = fullOriginal.replaceAll(marker, '•••')
 
     const { worker: accepted } = db.workers.accept({ ...brief, delivery: 'synthesize' }, 'verbatim')
     const w = db.workers.change(accepted, ['queued'], { sessionId: 'ws-verbatim', status: 'running' })
@@ -1164,7 +1164,7 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       { type: 'tool/result', seq: 2, data: { message: { toolCallId: 'rep-1', isError: false } } },
       { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     ]
-    const redact = value => String(value).replaceAll(secret, '•••')
+    const redact = value => String(value).replaceAll(marker, '•••')
     const rt = runtime(ctx, db, {
       redactSecrets: redact,
       readSessionEvidence: async sid => (sid === 'ws-verbatim' ? { status: 'ok', events } : { status: 'missing' }),
@@ -1222,6 +1222,33 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     assert.equal(narrationReport.truncated, undefined)
     assert.equal(workerFullOutput(narrationTurn, undefined, redact), 'All ok.')
 
+    // 3b. workerFullOutput preserves leading indentation and trailing newlines verbatim without
+    //     spuriously marking short receipts as truncated; it also retains a shorter distinct final reply.
+    const indentedCode = '    def fib(n):\n        return n\n'
+    const indentedTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'indent' } } },
+      { type: 'tool/call', data: { callId: 'rep-indent', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: indentedCode }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-indent', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerFullOutput(indentedTurn, undefined, redact), indentedCode)
+    const indentedReport = workerReceipt(indentedTurn, { status: 'completed', summary: indentedCode }, redact)
+    assert.equal(indentedReport.truncated, undefined, 'leading/trailing whitespace alone must not trigger spurious truncation')
+
+    const shorterDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'short-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-sd', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Detailed summary covering all checked config files.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sd', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Appendix: token=ok' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerFullOutput(shorterDistinctTurn, undefined, redact),
+      'Detailed summary covering all checked config files.\n\nAppendix: token=ok',
+    )
+    const shortDistinctReport = workerReceipt(shorterDistinctTurn, { status: 'completed', summary: 'Detailed summary covering all checked config files.' }, redact)
+    assert.equal(shortDistinctReport.truncated, undefined, 'short post-report closing message must not spuriously trigger truncated flag')
+
     // 4. Settle through real session/event trackWorkerTurn -> publish() and verify the Router
     //    wakeup explicitly flags truncation and instructs calling worker_inspect.
     const track = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
@@ -1244,13 +1271,13 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     assert.equal(page1.output_offset, 0)
     assert.equal(page1.has_more, true)
     assert.equal(page1.next_offset, 8000)
-    assert.equal(page1.output.includes(secret), false, 'worker_inspect must redact secrets')
+    assert.equal(page1.output.includes(marker), false, 'worker_inspect must redact secrets')
 
     let assembled = page1.output
     let next = page1.next_offset
     while (next !== undefined) {
       const page = JSON.parse(await inspectTool.execute({ worker_id: w.id, offset: next, limit: 8000 }, exec))
-      assert.equal(page.output.includes(secret), false)
+      assert.equal(page.output.includes(marker), false)
       assembled += page.output
       next = page.has_more ? page.next_offset : undefined
     }

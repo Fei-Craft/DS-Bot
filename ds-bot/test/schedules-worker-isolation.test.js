@@ -545,3 +545,99 @@ test('rehomeWorkerSchedules migrates active and paused legacy Worker tasks to th
   assert.deepEqual(schedule.tasks.get('t-group-active').target, { kind: 'session', sessionId: 'g-m1' })
   assert.deepEqual(schedule.tasks.get('t-former-member').target, { kind: 'session', sessionId: 'ws-former' }, 'former group members are never re-homed into the group')
 })
+
+test('retireWorkers and recoverWorkers migrate legacy Worker schedules before archiving or forgetting Worker sessions', async (t) => {
+  const ops = []
+  const schedule = hostSchedule()
+  schedule.edit = async (request) => {
+    schedule.edits.push(request)
+    const entry = schedule.tasks.get(request.id)
+    if (entry === undefined) return { id: request.id, code: 'schedule_not_found' }
+    if (request.patch?.target !== undefined) {
+      entry.target = request.patch.target
+      ops.push(`rehome:${request.id}->${request.patch.target.sessionId}`)
+    }
+    return { ...entry.record, target: entry.target, status: entry.status, updatedAt: entry.updatedAt }
+  }
+  schedule.tasks.set('t-pending-active', {
+    record: { id: 't-pending-active', kind: 'at', title: 'Pending active', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-pending-1' },
+    status: 'active',
+  })
+  schedule.tasks.set('t-pending-paused', {
+    record: { id: 't-pending-paused', kind: 'at', title: 'Pending paused', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-pending-1' },
+    status: 'paused',
+  })
+  schedule.tasks.set('t-crash-retired', {
+    record: { id: 't-crash-retired', kind: 'at', title: 'Crash retired', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-crash-1' },
+    status: 'active',
+  })
+
+  // 1. Living Bot + schedulesPending() === true: retireWorkers defers archive & forget until schedule attaches.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-schedules-retire-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  let attachSchedule
+  const ctx = fakeContext({ services: {} })
+  ctx.inject = (deps, cb) => {
+    if (Array.isArray(deps) && deps.includes('schedule')) attachSchedule = cb
+  }
+  ctx.workspaceRegistry = {
+    async archiveSession(sid) {
+      ops.push(`archive:${sid}`)
+    },
+  }
+  const rt = createRuntime(ctx, { home, browserPlugin: false, scheduleAttachWaitMs: 60_000 })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  assert.equal(rt.schedulesPending(), true, 'schedule service has not attached yet')
+
+  const journal = rt.coordDb.workers
+  const w1 = journal.accept({ botId: 'm1', title: 'Legacy worker', model: 'm', workDir: home, input: ['x'], attachments: [] }, 'w-pending').worker
+  const w1Live = journal.change(w1, ['queued'], { status: 'completed', sessionId: 'ws-pending-1' })
+  rt.workerOwners.set('ws-pending-1', w1Live)
+
+  await rt.retireWorkers('m1')
+  assert.equal(ops.includes('archive:ws-pending-1'), false, 'must NOT archive Worker session while schedulesPending() is true')
+  assert.equal(rt.workerOwners.has('ws-pending-1'), true, 'Worker session stays mapped in workerOwners until schedules are migrated')
+  assert.equal(journal.get(w1.id)?.status, 'retired', 'Worker stays retired (not forgotten) so attach can finish migration')
+
+  // Destructive teardown (e.g. Bot/room deletion) with dropSchedules:true must NOT defer on schedulesPending().
+  const wDel = journal.accept({ botId: 'w1', title: 'Deleted bot worker', model: 'm', workDir: home, input: ['x'], attachments: [] }, 'w-del').worker
+  const wDelLive = journal.change(wDel, ['queued'], { status: 'completed', sessionId: 'ws-del-1' })
+  rt.workerOwners.set('ws-del-1', wDelLive)
+  await rt.retireWorkers('w1', undefined, { dropSchedules: true })
+  assert.equal(ops.includes('archive:ws-del-1'), true, 'dropSchedules teardown archives immediately')
+  assert.equal(journal.get(wDel.id), undefined, 'dropSchedules teardown forgets immediately')
+  assert.equal(rt.workerOwners.has('ws-del-1'), false)
+
+  // Now attach DSH schedule service: active & paused legacy schedules migrate BEFORE archiveSession runs.
+  attachSchedule({ schedule, effect: () => {} })
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline && journal.get(w1.id) !== undefined) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(journal.get(w1.id), undefined, 'Worker is forgotten after schedules are migrated and session archived')
+  assert.equal(rt.workerOwners.has('ws-pending-1'), false)
+  assert.deepEqual(schedule.tasks.get('t-pending-active').target, { kind: 'session', sessionId: 'm1' })
+  assert.deepEqual(schedule.tasks.get('t-pending-paused').target, { kind: 'session', sessionId: 'm1' })
+  const archiveIdx = ops.indexOf('archive:ws-pending-1')
+  assert.ok(archiveIdx > ops.indexOf('rehome:t-pending-active->m1'), 'active schedule migrated before archiveSession')
+  assert.ok(archiveIdx > ops.indexOf('rehome:t-pending-paused->m1'), 'paused schedule migrated before archiveSession')
+
+  // 2. Restart recovery with a pre-retired Worker row: recoverWorkers awaits migration BEFORE archiving.
+  const wCrash = journal.accept({ botId: 'm1', title: 'Crash worker', model: 'm', workDir: home, input: ['x'], attachments: [] }, 'w-crash').worker
+  const wCrashLive = journal.change(wCrash, ['queued'], { status: 'completed', sessionId: 'ws-crash-1' })
+  journal.retire(wCrashLive)
+  await rt.recoverWorkers()
+  assert.deepEqual(schedule.tasks.get('t-crash-retired').target, { kind: 'session', sessionId: 'm1' })
+  assert.equal(journal.get(wCrash.id), undefined)
+  assert.equal(rt.workerOwners.has('ws-crash-1'), false)
+  const crashArchiveIdx = ops.indexOf('archive:ws-crash-1')
+  const crashRehomeIdx = ops.indexOf('rehome:t-crash-retired->m1')
+  assert.ok(crashRehomeIdx >= 0 && crashArchiveIdx > crashRehomeIdx, 'recoverWorkers migrates legacy schedule strictly before archiving retired Worker')
+})

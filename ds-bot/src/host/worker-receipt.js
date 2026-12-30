@@ -137,8 +137,12 @@ const closingText = (content) => {
 
 // Extract the full, untruncated Worker output from the turn so worker_inspect can
 // page through verbatim deliverables without losing content to receipt caps.
-export function workerFullOutput(turn, candidate, redact = value => value) {
-  const normalize = value => typeof value === 'string' ? redact(stripReasoning(value)).trim() : ''
+function extractFullOutputParts(turn, candidate, redact = value => value) {
+  const preserve = value => {
+    if (typeof value !== 'string') return ''
+    const text = redact(stripReasoning(value))
+    return text.trim() === '' ? '' : text
+  }
   const reportCalls = new Map()
   let lastReportText = ''
   let lastReportIndex = -1
@@ -155,7 +159,7 @@ export function workerFullOutput(turn, candidate, redact = value => value) {
         if (!call || !succeeded(e)) continue
         const parsed = parseToolArgs(call.args)
         const raw = call.name === 'worker_ask_router' ? parsed?.question : parsed?.summary
-        const text = normalize(raw)
+        const text = preserve(raw)
         if (text) {
           lastReportText = text
           lastReportIndex = call.index
@@ -163,8 +167,8 @@ export function workerFullOutput(turn, candidate, redact = value => value) {
       }
     }
   }
-  const reportText = normalize(candidate?.summary) || lastReportText
-  const answerOf = event => normalize(closingText(event?.data?.message?.content))
+  const reportText = preserve(candidate?.summary) || lastReportText
+  const answerOf = event => preserve(closingText(event?.data?.message?.content))
   const lastAssistantIndex = Array.isArray(turn)
     ? turn.findLastIndex(e => e.type === 'assistant/message' && !replaced(e))
     : -1
@@ -187,12 +191,28 @@ export function workerFullOutput(turn, candidate, redact = value => value) {
     }
   }
   const bestAnswer = stepAnswer.length >= lastAnswer.length ? stepAnswer : lastAnswer
-  if (!reportText) return bestAnswer
-  if (!bestAnswer) return reportText
-  if (reportText.includes(bestAnswer)) return reportText
-  if (bestAnswer.includes(reportText)) return bestAnswer
-  if (bestAnswer.length > reportText.length) return `${reportText}\n\n${bestAnswer}`
-  return reportText
+  const reportTrim = reportText.trim()
+  const answerTrim = bestAnswer.trim()
+  let fullOutput
+  let hasLongerUnreportedAnswer = false
+  if (!reportText) {
+    fullOutput = bestAnswer
+  } else if (!bestAnswer) {
+    fullOutput = reportText
+  } else if (reportTrim.includes(answerTrim)) {
+    fullOutput = reportText
+  } else if (answerTrim.includes(reportTrim)) {
+    fullOutput = bestAnswer
+    hasLongerUnreportedAnswer = answerTrim.length > reportTrim.length
+  } else {
+    fullOutput = `${reportText}\n\n${bestAnswer}`
+    hasLongerUnreportedAnswer = answerTrim.length > reportTrim.length
+  }
+  return { fullOutput, hasLongerUnreportedAnswer }
+}
+
+export function workerFullOutput(turn, candidate, redact = value => value) {
+  return extractFullOutputParts(turn, candidate, redact).fullOutput
 }
 
 // The host observes execution. Conclusions, checks and artifact references
@@ -210,7 +230,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
-  const fullOutput = workerFullOutput(turn, candidate, redact)
+  const { fullOutput, hasLongerUnreportedAnswer } = extractFullOutputParts(turn, candidate, redact)
   const finalRaw = normalize(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
   const summaryRaw = normalize(candidate?.summary) || finalRaw
   const summary = summaryRaw.slice(0, RECEIPT_SUMMARY_MAX)
@@ -253,7 +273,8 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
   }
   const jobOverridesSummary = Boolean(job && !waiting)
   const fullChars = Math.max(summaryRaw.length, fullOutput.length)
-  const truncated = !jobOverridesSummary && Boolean(summary) && fullChars > summary.length
+  const truncated = !jobOverridesSummary && Boolean(summary)
+    && (summaryRaw.length > summary.length || (hasLongerUnreportedAnswer && fullOutput.trim().length > summary.length))
   return {
     status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
     ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),

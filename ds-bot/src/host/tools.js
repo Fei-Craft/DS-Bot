@@ -2596,10 +2596,10 @@ export function install(rt) {
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
-  const hiddenTeamToolsFor = (id, scope) => {
+  const hiddenTeamToolsFor = (id, scope, { ignoreRouterFilter = false } = {}) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
-    if (rt.workerToolAllowed) {
+    if (!ignoreRouterFilter && rt.workerToolAllowed) {
       for (const def of rt.teamTools) if (!rt.workerToolAllowed(id, def.name)) hidden.add(def.name)
     }
     const s = scopeOf(id)
@@ -2632,8 +2632,8 @@ export function install(rt) {
     }
     return hidden
   }
-  const hiddenSessionTools = (id, scope) => {
-    const hidden = hiddenTeamToolsFor(id, scope)
+  const hiddenSessionTools = (id, scope, options) => {
+    const hidden = hiddenTeamToolsFor(id, scope, options)
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
@@ -3201,6 +3201,10 @@ export function install(rt) {
       const id = scope?.session?.id ?? scope?.id
       if (id === undefined) return false
       if (rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)) return true
+      if (rt.inScheduledCheck?.() === true && !rt.workerOwners?.has(id) && !rt.taskOwners?.has(id)) {
+        const botId = rt.selfOf(id)
+        return Boolean(botId && rt.isPluginToolBlockedForBot?.(botId, name) === true)
+      }
       return (rt.isBotSession(id) || rt.workerOwners?.has(id) === true) && rt.workerToolAllowed?.(id, name) === false
     }
     try {
@@ -5225,7 +5229,61 @@ export function install(rt) {
     }))
   }
 
-  const hiddenToolsFor = (id, scope) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
+  const hiddenToolsFor = (id, scope, options) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope, options)])
+  // Expose the Bot's non-Router read/query tools to unattended `schedule_script` checks
+  // on Router primary sessions without mutating live `agent.ctx.tools` (zero race with
+  // concurrent Router chat turns). Still enforces every non-Router hidden, plugin, and
+  // connector boundary and never applies to Worker sessions.
+  const scheduledCheckRouterTools = (agent, sessionId, toolsSvc) => {
+    if (rt.inScheduledCheck?.() !== true
+      || rt.workerOwners?.has(sessionId) === true
+      || rt.isRouterPrimarySession?.(sessionId, { includePeerTurns: true }) !== true) {
+      return undefined
+    }
+    const botId = rt.selfOf(sessionId)
+    const hidden = hiddenToolsFor(sessionId, agent, { ignoreRouterFilter: true })
+    const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
+    const isBlocked = (name) => hidden.has(name)
+      || Boolean(botId && (rt.isPluginToolBlockedForBot?.(botId, name) === true || scopedDenied.has(name) || isConnectorDeniedTool(botId, name)))
+    const extraMap = new Map()
+    const held = scoped.get(sessionId)
+    if (held?.taskGlobalDenied?.size > 0 && toolsSvc !== undefined) {
+      try {
+        const listHost = typeof toolsSvc.definitions === 'function'
+          ? () => toolsSvc.definitions(undefined)
+          : (typeof toolsSvc.getAll === 'function' ? () => toolsSvc.getAll(undefined) : undefined)
+        const rawHostDefs = listHost ? listHost() : []
+        const hostHasPtc = Array.isArray(rawHostDefs) && rawHostDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
+        const useHostRegs = typeof toolsSvc.definitions !== 'function'
+          && hostHasPtc
+          && typeof toolsSvc.registrations?.getAll === 'function'
+          && typeof toolsSvc.registrations?.get === 'function'
+        const hostDefs = useHostRegs ? toolsSvc.registrations.getAll(undefined) : rawHostDefs
+        const resolveHost = useHostRegs
+          ? name => toolsSvc.registrations.get(name, undefined)
+          : (typeof toolsSvc.executable === 'function'
+              ? (name, _scope, step) => toolsSvc.executable(name, undefined, step)
+              : (typeof toolsSvc.get === 'function' ? name => toolsSvc.get(name, undefined) : undefined))
+        for (const def of hostDefs ?? []) {
+          if (!def || typeof def.name !== 'string') continue
+          if (!held.taskGlobalDenied.has(def.name) || isBlocked(def.name)) continue
+          const resolved = resolveHost ? resolveHost(def.name, undefined) : def
+          if (!resolved) continue
+          extraMap.set(def.name, { def, resolved })
+        }
+      } catch { /* host scope enumeration unavailable on this harness */ }
+    }
+    for (const def of rt.teamTools) {
+      if (!def || typeof def.name !== 'string' || extraMap.has(def.name)) continue
+      if (isBlocked(def.name)) continue
+      extraMap.set(def.name, { def, resolved: def })
+    }
+    return {
+      extras: [...extraMap.values()].map(entry => entry.def),
+      resolveExtra: name => extraMap.get(name)?.resolved,
+      isBlocked,
+    }
+  }
   const scopedToolsOf = (id) => {
     const held = scoped.get(id)
     if (held?.added === undefined || held.added.size === 0) return []
@@ -5247,6 +5305,7 @@ export function install(rt) {
     hiddenTeamToolsFor,
     hiddenSessionTools,
     hiddenToolsFor,
+    scheduledCheckRouterTools,
     scopedToolsOf,
     addTeamTool,
     removeTeamTool,
