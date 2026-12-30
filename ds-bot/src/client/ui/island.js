@@ -293,7 +293,7 @@ export const ISLAND_CSS = `
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
-:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
+:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate var(--bt-spring-tap)}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
@@ -302,7 +302,7 @@ export const ISLAND_CSS = `
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}
 :where(.bt-island-page-btn:hover){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-island-page-btn:active){scale:.92}
+:where(.bt-island-page-btn:active){scale:var(--bt-press-icon)}
 :where(.bt-island-page-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:4px;padding:0 2px}
 :where(.bt-island-page-dot){width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, 'width')}}
@@ -348,7 +348,7 @@ export const ISLAND_CSS = `
 :where(.bt-live-acts){flex:none;display:inline-flex;align-items:center;gap:2px;margin-left:auto}
 :where(.bt-live-act){width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}
 :where(.bt-live-act:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
-:where(.bt-live-act:active:not(:disabled)){scale:.92}
+:where(.bt-live-act:active:not(:disabled)){scale:var(--bt-press-icon)}
 :where(.bt-live-act:disabled){opacity:.4;cursor:default}
 :where(.bt-live-act:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-live-act[data-active]){background:var(--bt-hover);color:var(--bt-ink)}
