@@ -317,13 +317,18 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   gitOk(repo, ['checkout', '--', 'LICENSE'])
 
   // 9c. Staging symlinks (120000) matching FORBIDDEN_FILES must be blocked by pre-commit consistently with CI scan.mjs.
-  for (const forbiddenLink of ['.env', 'spec', 'node_modules', '.scan-extra']) {
+  const forbiddenLinks = ['.env', 'spec', 'node_modules', '.scan-extra']
+  for (const forbiddenLink of forbiddenLinks) {
     gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${targetSha},${forbiddenLink}`])
-    const forbiddenLinkCommit = runGit(repo, ['commit', '-m', `add forbidden symlink ${forbiddenLink}`])
-    assert.notEqual(forbiddenLinkCommit.status, 0, `staged symlink ${forbiddenLink} must be blocked by pre-commit leak scan`)
-    assert.match(`${forbiddenLinkCommit.stdout}\n${forbiddenLinkCommit.stderr}`, /forbidden-file/)
-    gitOk(repo, ['reset', 'HEAD', forbiddenLink])
   }
+  const forbiddenLinkCommit = runGit(repo, ['commit', '-m', 'add forbidden symlinks'])
+  assert.notEqual(forbiddenLinkCommit.status, 0, 'staged forbidden symlinks must be blocked by pre-commit leak scan')
+  const forbiddenLinkOut = `${forbiddenLinkCommit.stdout}\n${forbiddenLinkCommit.stderr}`
+  assert.match(forbiddenLinkOut, /- forbidden-file: 4 in 4 files/)
+  for (const forbiddenLink of forbiddenLinks) {
+    assert.match(forbiddenLinkOut, new RegExp(`^\\s+${forbiddenLink.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'm'))
+  }
+  gitOk(repo, ['reset', 'HEAD', '--', ...forbiddenLinks])
 
   // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
   writeFileSync(join(repo, 'intent-only.js'), '')
@@ -499,11 +504,11 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
 
   // Empty-string command-scope env override must also fail closed without mutating local/worktree config.
+  // Use GIT_CONFIG_PARAMETERS (non-empty env var) rather than GIT_CONFIG_VALUE_0="" so Windows MSVCRT
+  // getenv() does not drop the empty env var before Git parses it.
   const emptyEnvOverride = {
     ...gitEnv(),
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'core.hooksPath',
-    GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_PARAMETERS: "'core.hooksPath='",
   }
   for (const setupArgs of [['scripts/setup-hooks.mjs'], ['scripts/setup-hooks.mjs', '--force']]) {
     const failEmptyEnv = spawnSync(process.execPath, setupArgs, {
@@ -529,6 +534,8 @@ test('check.sh, pre-commit, and test.yml include format, build-link, trap, and s
   assert.match(checkSh, /scripts\/scan\.mjs/)
   assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?scripts\/check-format\.mjs/)
   assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?trap 'rm -rf "\$tmp"' EXIT/)
+  assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?trap 'rm -rf "\$tmp"; exit 130' INT/)
+  assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?trap 'rm -rf "\$tmp"; exit 143' TERM/)
 
   const testYml = readFileSync(join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')
   assert.match(testYml, /name:\s*Check formatting\s*\n\s*if:\s*github\.event_name != 'workflow_dispatch' \|\| inputs\.ref == '' \|\| hashFiles\('scripts\/check-format\.mjs'\) != ''\s*\n\s*run:\s*node scripts\/check-format\.mjs/)

@@ -92,7 +92,8 @@ step_scan() {
   tmpbase="${tmpbase%/}"
   tmp="$(mktemp -d "${tmpbase:-/tmp}/ds-bot-check-scan.XXXXXX")" || return 1
   trap 'rm -rf "$tmp"' EXIT
-  trap 'rm -rf "$tmp"; exit 130' INT TERM
+  trap 'rm -rf "$tmp"; exit 130' INT
+  trap 'rm -rf "$tmp"; exit 143' TERM
   status=1
   if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --format=tar HEAD > "$tmp/tree.tar" && (cd "$tmp/tree" && tar -xf -) < "$tmp/tree.tar"; then
     # scan.mjs inspects the clean HEAD archive; check-format.mjs checks tracked files in the working tree.
