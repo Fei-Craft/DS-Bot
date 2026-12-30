@@ -1286,14 +1286,12 @@ export function install(rt) {
       const lease = rt.teamWriteLease?.()
       rt.assertTeamWriteLease?.(lease, 'Bot settings')
       const { modelRef, effortRef, avatar, presetId, effortId, workerModel } = modelEdit
-      const { agentPreset: presetBefore, name: nameBefore, workDir: workDirBefore, role: roleBefore, instructions: instructionsBefore } = bot
-      const moved = moving && workDir !== bot.workDir
       const modelChanged = patch.model !== undefined || patch.effort !== undefined
-      const modelRouteChanged = patch.model !== undefined && (modelRef ?? undefined) !== bot.model
       const editsEffort = patch.effort !== undefined && effortRef !== undefined
       const interrupted = modelChanged && applyingModels.has(bot)
       let finishRetries
       function armRetries() {
+        const moved = moving && workDir !== bot.workDir
         const route = {
           model: patch.model === undefined ? bot.model : modelRef ?? undefined,
           effort: patch.effort === undefined ? bot.effort : effortId ?? undefined,
@@ -1305,7 +1303,7 @@ export function install(rt) {
         }
       }
 
-      function editProfile(bot) {
+      function editProfile(bot, { presetBefore, moved, modelRouteChanged }) {
         if (patch.workMode === 'router') bot.workMode = 'router'
         if (patch.workMode === 'direct') delete bot.workMode
         if (patch.workerModel !== undefined) {
@@ -1381,12 +1379,17 @@ export function install(rt) {
       }
 
       let publish
+      let staged
       const renamedRooms = []
       let revertDraft
       // The store reverts before I/O. A wrapper may leave the draft installed.
       const stage = () => {
         revertDraft?.()
         validate()
+        const { agentPreset: presetBefore, name: nameBefore, workDir: workDirBefore, role: roleBefore, instructions: instructionsBefore } = bot
+        const moved = moving && workDir !== bot.workDir
+        const modelRouteChanged = patch.model !== undefined && (modelRef ?? undefined) !== bot.model
+        staged = { presetBefore, nameBefore, workDirBefore, roleBefore, instructionsBefore, moved }
         // Earlier queued writes may have replaced these collections or created
         // a policy. Only restore references this particular stage swapped out.
         const draft = { ...bot }
@@ -1410,7 +1413,7 @@ export function install(rt) {
           state.bots[id] = draft
           const sections = state.sections
           if (patch.section !== undefined || patch.sectionId !== undefined) replace('sections', [...(sections ?? [])])
-          editProfile(draft)
+          editProfile(draft, { presetBefore, moved, modelRouteChanged })
           let resumed
           if (patch.duty !== undefined) {
             // Over what it is by now, not what it was before the waits above.
@@ -1519,12 +1522,13 @@ export function install(rt) {
         revertDraft?.()
         for (const rollback of undo ?? []) rollback()
         const attempted = finishRetries?.()
-        if (!committed && rt.botOf(id) === bot) {
-          const warn = retryError => rt.warn('ds-bot: model for %s not restored: %s', bot.name, retryError)
+        const current = rt.botOf(id)
+        if (!committed && current !== undefined) {
+          const warn = retryError => rt.warn('ds-bot: model for %s not restored: %s', current.name, retryError)
           if (attempted && interrupted) {
             // A failed superseding edit owes the entire interrupted pass,
             // including group sync even if no Session retried during the save.
-            await rt.applyModel(bot, { force: true }).catch(warn)
+            await rt.applyModel(current, { force: true }).catch(warn)
           } else {
             for (const sessionId of attempted ?? []) await rt.retryModel(id, sessionId).catch(warn)
           }
@@ -1538,7 +1542,7 @@ export function install(rt) {
         }
         throw error
       }
-      return { presetBefore, nameBefore, workDirBefore, roleBefore, instructionsBefore, moved, modelChanged, renamedRooms }
+      return { ...staged, modelChanged, renamedRooms }
     }
     const { modelScope, engineChanged, presetId } = modelEdit
     const { presetBefore, nameBefore, workDirBefore, roleBefore, instructionsBefore, moved, modelChanged, renamedRooms } = saved

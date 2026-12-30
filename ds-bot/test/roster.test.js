@@ -4468,3 +4468,219 @@ for (const [change, patch, mutate, reason] of [
   })
 }
 
+test('issue #3496 R6 concurrent updateBot captures workDir and before-state inside stage', async t => {
+  const { rt, home, savedBot } = await permissionEditHost(t)
+  const dirA = await rt.cleanWorkDir(mkdtempSync(join(tmpdir(), 'ds-bot-r6-dir-a-')))
+  const dirB = await rt.cleanWorkDir(mkdtempSync(join(tmpdir(), 'ds-bot-r6-dir-b-')))
+  t.after(() => {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  })
+  await rt.updateBot('b', { workDir: dirA, role: 'R1', instructions: 'I1' })
+  assert.equal(savedBot().workDir, dirA)
+
+  const followed = []
+  const followFolder = rt.followFolder
+  rt.followFolder = async opts => {
+    followed.push(opts)
+    return followFolder?.(opts)
+  }
+  const updates = []
+  rt.onBotUpdate(({ bot, prev }) => {
+    updates.push({
+      prev: { workDir: prev.workDir, role: prev.role, instructions: prev.instructions },
+      next: { workDir: bot.workDir, role: bot.role, instructions: bot.instructions },
+    })
+  })
+  const delivered = []
+  const deliver = rt.deliver
+  rt.deliver = async opts => {
+    delivered.push(opts)
+    return deliver?.(opts)
+  }
+
+  const file = join(home, 'state.json')
+  const write = fsp.writeFile
+  const firstWriting = Promise.withResolvers()
+  const releaseFirst = Promise.withResolvers()
+  let paused = false
+  fsp.writeFile = async (target, ...args) => {
+    if (!paused && String(target).startsWith(file + '.')) {
+      paused = true
+      firstWriting.resolve()
+      await releaseFirst.promise
+    }
+    return write(target, ...args)
+  }
+  syncBuiltinESMExports()
+
+  const save = rt.save
+  const secondEntered = Promise.withResolvers()
+  let stagedCalls = 0
+  rt.save = options => {
+    if (options?.stage && ++stagedCalls === 2) secondEntered.resolve()
+    return save(options)
+  }
+
+  try {
+    const first = rt.updateBot('b', { workDir: dirB, role: 'R2', instructions: 'I2' })
+    await firstWriting.promise
+    assert.equal(rt.botOf('b').workDir, dirA, 'revertDraft keeps live workDir at dirA while Call 1 awaits disk write')
+    const second = rt.updateBot('b', { workDir: dirA, role: 'R1', instructions: 'I1' })
+    await secondEntered.promise
+    releaseFirst.resolve()
+    await Promise.all([first, second])
+  } finally {
+    releaseFirst.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+    rt.save = save
+  }
+
+  assert.equal(rt.botOf('b').workDir, dirA)
+  assert.equal(savedBot().workDir, dirA)
+  assert.equal(rt.botOf('b').role, 'R1')
+  assert.equal(rt.botOf('b').instructions, 'I1')
+  assert.equal(followed.filter(entry => entry?.botId === 'b').length, 2)
+  assert.equal(updates.length, 2)
+  assert.deepEqual(updates[1].prev, { workDir: dirB, role: 'R2', instructions: 'I2' })
+  assert.deepEqual(updates[1].next, { workDir: dirA, role: 'R1', instructions: 'I1' })
+  assert.ok(delivered.some(entry => entry.toId === 'b' && entry.role === 'update'
+    && entry.text.includes('Your role is now "R1"') && entry.text.includes('I1')))
+})
+
+test('issue #3496 R6 concurrent updateBot clearing agentPreset captures presetBefore inside stage', async t => {
+  const { rt, ctx, home, savedBot } = await permissionEditHost(t)
+  const presets = [{ id: 'standard', name: 'Standard' }, { id: 'research', name: 'Research' }]
+  const get = ctx.get
+  ctx.get = name => {
+    if (name === 'agentPresets') return {
+      __rows: () => presets,
+      list: async () => presets,
+      presetForSession: () => null,
+      serviceFor: () => undefined,
+      acquireScope: async id => ({ key: { id }, [Symbol.asyncDispose]: async () => {} }),
+      defaultId: 'standard',
+    }
+    if (name === 'systemPrompt') return {
+      assemble: async () => ({ sections: [{ name: 'harness:identity' }, { name: 'bot-identity' }] }),
+    }
+    return get(name)
+  }
+
+  const appliedPresets = []
+  rt.applyBotPreset = async bot => { appliedPresets.push(bot.agentPreset ?? null) }
+
+  const file = join(home, 'state.json')
+  const write = fsp.writeFile
+  const firstWriting = Promise.withResolvers()
+  const releaseFirst = Promise.withResolvers()
+  let paused = false
+  fsp.writeFile = async (target, ...args) => {
+    if (!paused && String(target).startsWith(file + '.')) {
+      paused = true
+      firstWriting.resolve()
+      await releaseFirst.promise
+    }
+    return write(target, ...args)
+  }
+  syncBuiltinESMExports()
+
+  const save = rt.save
+  const secondEntered = Promise.withResolvers()
+  let stagedCalls = 0
+  rt.save = options => {
+    if (options?.stage && ++stagedCalls === 2) secondEntered.resolve()
+    return save(options)
+  }
+
+  try {
+    const first = rt.updateBot('b', { agentPreset: 'research' })
+    await firstWriting.promise
+    assert.equal(rt.botOf('b').agentPreset, undefined)
+    const second = rt.updateBot('b', { agentPreset: null })
+    await secondEntered.promise
+    releaseFirst.resolve()
+    await Promise.all([first, second])
+  } finally {
+    releaseFirst.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+    rt.save = save
+  }
+
+  assert.equal(savedBot().agentPreset, undefined)
+  assert.equal(savedBot().agentPresetDefault, true)
+  assert.deepEqual(savedBot().agentPresetDefaultPending, ['b'])
+  assert.deepEqual(appliedPresets, ['research', null])
+})
+
+for (const interrupted of [false, true]) {
+  test(`issue #3496 R6 failed save after adoption restores ${interrupted ? 'interrupted applyModel' : 'transient retried session'} on adopted Bot`, async t => {
+    const { rt, ctx, selected, savedBot, reload } = await permissionEditHost(t)
+    const oldModel = 'deepseek/v4-flash'
+    const nextModel = 'deepseek/v4-pro'
+    rt.botOf('b').model = oldModel
+    ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+    ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+    rt.dropCatalog()
+    await rt.save({ required: true })
+
+    const original = rt.botOf('b')
+    const applyModel = rt.applyModel
+    const appliedCalls = []
+    const inApply = Promise.withResolvers()
+    const releaseApply = Promise.withResolvers()
+    let pausedApply = false
+    rt.applyModel = async (bot, options) => {
+      appliedCalls.push({ bot, force: options?.force })
+      if (interrupted && !pausedApply) {
+        pausedApply = true
+        inApply.resolve()
+        await releaseApply.promise
+      }
+      return applyModel(bot, options)
+    }
+
+    let priorUpdate
+    if (interrupted) {
+      priorUpdate = rt.updateBot('b', { model: oldModel })
+      await inApply.promise
+    }
+
+    const save = rt.save
+    let intercepted = false
+    rt.save = async options => {
+      if (!intercepted && options?.stage) {
+        intercepted = true
+        if (!interrupted) {
+          await rt.retryModel('b', 'b')
+          assert.equal(selected.at(-1)?.model, 'v4-pro')
+        }
+        await reload()
+      }
+      return save(options)
+    }
+
+    try {
+      await assert.rejects(rt.updateBot('b', { model: nextModel }), { code: 'ELOCKLOST' })
+    } finally {
+      rt.save = save
+      releaseApply.resolve()
+      await priorUpdate
+    }
+
+    const adopted = rt.botOf('b')
+    assert.notEqual(adopted, original)
+    assert.equal(adopted.model, oldModel)
+    assert.equal(savedBot().model, oldModel)
+    if (interrupted) {
+      assert.ok(appliedCalls.some(call => call.bot === adopted && call.force === true),
+        'interrupted superseding edit must call applyModel on the adopted Bot')
+    } else {
+      assert.equal(selected.at(-1)?.model, 'v4-flash',
+        'transiently switched session must roll back to the adopted Bot model on ELOCKLOST')
+    }
+  })
+}
+
