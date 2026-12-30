@@ -142,7 +142,9 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
       settled = true
       cleanup()
       killProcessTree(child)
-      reject(err)
+      // Wait for the killed candidate to release Chromium's profile SingletonLock before
+      // rejecting so launchNativeBrowser's next candidate does not collide on userDataDir.
+      void waitForChildExit(child, 1_500).finally(() => reject(err))
     }
 
     const onData = chunk => {

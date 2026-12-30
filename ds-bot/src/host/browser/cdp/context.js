@@ -334,8 +334,7 @@ export class CdpPage extends EventEmitter {
    */
   async evaluateFocusedWriteTarget(inspectFn, fallbackUrl) {
     const gw = this.#context.gateway
-    const record = gw.getPageRecord(this.#targetId)
-    if (!record) return { action: null, frameId: '', sessionId: null }
+    const record = gw.getPageRecord(this.#targetId) ?? await gw.attachPage(this.#targetId)
 
     const inspectDeepExpr = (urlArg) => `(() => {
       let cur = document.activeElement;
@@ -560,9 +559,11 @@ export class CdpPage extends EventEmitter {
 
   async setInterceptFileChooserDialog(enabled) {
     const gw = this.#context.gateway
-    const record = gw.getPageRecord(this.#targetId)
-    if (!record) return
     const flag = Boolean(enabled)
+    const record = flag
+      ? (gw.getPageRecord(this.#targetId) ?? await gw.attachPage(this.#targetId))
+      : gw.getPageRecord(this.#targetId)
+    if (!record) return
     const sends = [
       gw.send('Page.setInterceptFileChooserDialog', { enabled: flag }, {
         targetId: this.#targetId,

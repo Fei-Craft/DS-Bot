@@ -5001,3 +5001,137 @@ test('R31 regression: pacOnly guard failure terminates & closes sequentially BEF
   assert.ok(focusRpcSessions.some(r => r.method === 'DOM.describeNode' && r.sessionId === 's-r31-focus-2'))
   assert.ok(focusRpcSessions.some(r => r.method === 'Runtime.releaseObject' && r.sessionId === 's-r31-focus-2'))
 })
+
+test('R32 regression: navigate/back settle immediately on beforeunload dialogs and download ERR_ABORTED, and evaluateFocusedWriteTarget/setInterceptFileChooserDialog reattach after transient root detach', async () => {
+  // 1. P1 #1a: navigate() returns promptly when beforeunload dialog holds Page.navigate open.
+  const trDlg = new EventEmitter()
+  trDlg.closed = false
+  trDlg.isSessionFresh = () => true
+  trDlg.forgetSession = () => {}
+  trDlg.rejectSessionPending = () => {}
+  trDlg.send = async (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-r32-dlg' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r32-dlg', loaderId: 'L1', url: 'https://r32.example/dirty' }, childFrames: [] } }
+    }
+    if (method === 'Page.navigate') {
+      setTimeout(() => {
+        trDlg.emit('event', {
+          sessionId: 's-r32-dlg',
+          method: 'Page.javascriptDialogOpening',
+          params: { type: 'beforeunload', message: 'Leave site?', url: 'https://r32.example/dirty' },
+        })
+      }, 15)
+      // Simulate Chromium holding Page.navigate response until the beforeunload dialog is answered:
+      return new Promise(() => {})
+    }
+    if (method === 'Page.getNavigationHistory') {
+      return { currentIndex: 1, entries: [{ id: 10, url: 'https://r32.example/prev' }, { id: 11, url: 'https://r32.example/dirty' }] }
+    }
+    if (method === 'Page.navigateToHistoryEntry') {
+      setTimeout(() => {
+        trDlg.emit('event', {
+          sessionId: 's-r32-dlg',
+          method: 'Page.javascriptDialogOpening',
+          params: { type: 'beforeunload', message: 'Leave back?', url: 'https://r32.example/dirty' },
+        })
+      }, 15)
+      return new Promise(() => {})
+    }
+    if (method === 'Page.handleJavaScriptDialog') {
+      trDlg.emit('event', {
+        sessionId: 's-r32-dlg',
+        method: 'Page.javascriptDialogClosed',
+        params: { result: Boolean(params?.accept), userInput: '' },
+      })
+      return {}
+    }
+    return {}
+  }
+  const gwDlg = new CdpGateway(trDlg)
+  await gwDlg.attachPage('t-r32-dlg', { url: 'https://r32.example/dirty' })
+  const actDlg = new ActionDispatcher(gwDlg, new ElementResolver(gwDlg, new PageRefRegistry()))
+  const tNav0 = Date.now()
+  const navRes = await actDlg.navigate('t-r32-dlg', 'https://r32.example/away', { timeoutMs: 5_000 })
+  assert.ok(Date.now() - tNav0 < 1_000, 'navigate() must return immediately when beforeunload opens')
+  assert.equal(navRes.interruptedByDialog, true)
+  assert.equal(gwDlg.getOpenDialog('t-r32-dlg')?.type, 'beforeunload')
+  // Dismiss beforeunload and verify back() also returns promptly on beforeunload:
+  await gwDlg.handleDialog('t-r32-dlg', { accept: false })
+  const tBack0 = Date.now()
+  const backRes = await actDlg.back('t-r32-dlg')
+  assert.ok(Date.now() - tBack0 < 1_000, 'back() must return immediately when beforeunload opens')
+  assert.equal(backRes, true)
+  assert.equal(gwDlg.getOpenDialog('t-r32-dlg')?.type, 'beforeunload')
+
+  // 2. P1 #1b: navigate() does not throw net::ERR_ABORTED when Browser.downloadWillBegin fires for a direct download URL.
+  const trDl = new EventEmitter()
+  trDl.closed = false
+  trDl.isSessionFresh = () => true
+  trDl.forgetSession = () => {}
+  trDl.rejectSessionPending = () => {}
+  trDl.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-r32-dl' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r32-dl', loaderId: 'L1', url: 'https://r32.example/' }, childFrames: [] } }
+    }
+    if (method === 'Page.navigate') {
+      // Simulate Chromium returning errorText: net::ERR_ABORTED right before Browser.downloadWillBegin arrives:
+      setTimeout(() => {
+        trDl.emit('event', {
+          method: 'Browser.downloadWillBegin',
+          params: { frameId: 'f-r32-dl', guid: 'dl-r32', url: 'https://r32.example/report.pdf', suggestedFilename: 'report.pdf' },
+        })
+      }, 15)
+      return { frameId: 'f-r32-dl', loaderId: 'L2', errorText: 'net::ERR_ABORTED' }
+    }
+    return {}
+  }
+  const gwDl = new CdpGateway(trDl)
+  await gwDl.attachPage('t-r32-dl', { url: 'https://r32.example/' })
+  const actDl = new ActionDispatcher(gwDl, new ElementResolver(gwDl, new PageRefRegistry()))
+  await actDl.navigate('t-r32-dl', 'https://r32.example/report.pdf', { timeoutMs: 3_000 })
+
+  // 3. P1 #2: evaluateFocusedWriteTarget() and setInterceptFileChooserDialog(true) reattach after transient root detach instead of failing open.
+  let reattachSeq = 0
+  let interceptedOnSession = null
+  const trRe = new EventEmitter()
+  trRe.closed = false
+  trRe.isSessionFresh = () => true
+  trRe.forgetSession = () => {}
+  trRe.rejectSessionPending = () => {}
+  trRe.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      reattachSeq += 1
+      return { sessionId: `s-r32-re-${reattachSeq}` }
+    }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-r32-re', loaderId: 'L1', url: 'https://r32.example/pay' }, childFrames: [] } }
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 808 }
+    if (method === 'Runtime.evaluate') {
+      return { result: { value: { kind: 'result', action: { kind: 'payment', label: 'Pay now' } } } }
+    }
+    if (method === 'Page.setInterceptFileChooserDialog') {
+      interceptedOnSession = opts?.sessionId
+      return {}
+    }
+    return {}
+  }
+  const gwRe = new CdpGateway(trRe)
+  await gwRe.attachPage('t-r32-re', { url: 'https://r32.example/pay' })
+  const ctxRe = createCdpContext({ gateway: gwRe, botId: 'b-r32' })
+  const pageRe = ctxRe.pageByTargetId('t-r32-re')
+  // Transiently detach root session S1 (without Target.targetDestroyed):
+  trRe.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r32-re-1' } })
+  assert.equal(gwRe.getPageRecord('t-r32-re'), null)
+  const focused = await pageRe.evaluateFocusedWriteTarget(() => null, 'https://r32.example/pay')
+  assert.equal(focused.action?.kind, 'payment', 'evaluateFocusedWriteTarget must reattach and preserve payment guard after transient detach')
+  assert.equal(reattachSeq, 2)
+  // Transiently detach S2 again and verify setInterceptFileChooserDialog(true) reattaches to S3:
+  trRe.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-r32-re-2' } })
+  assert.equal(gwRe.getPageRecord('t-r32-re'), null)
+  await pageRe.setInterceptFileChooserDialog(true)
+  assert.equal(reattachSeq, 3)
+  assert.equal(interceptedOnSession, 's-r32-re-3', 'setInterceptFileChooserDialog(true) must reattach and arm interception')
+})

@@ -601,6 +601,7 @@ export class ActionDispatcher {
   }
 
   async navigate(targetId, url, { timeoutMs = 30_000, waitUntil = 'domcontentloaded' } = {}) {
+    this.#gateway.assertNoOpenDialog(targetId, 'navigating')
     if (!this.#gateway.getPageRecord(targetId)) await this.#gateway.attachPage(targetId)
     const targetEvent = waitUntil === 'load' ? 'Page.loadEventFired' : 'Page.domContentEventFired'
     const startedAt = Date.now()
@@ -788,8 +789,45 @@ export class ActionDispatcher {
     this.#gateway.on('disconnected', onDisconnected)
     let timer = null
     try {
-      const nav = await this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs: totalTimeoutMs })
+      // Race Page.navigate against loadedPromise so beforeunload JS dialogs (dialogOpening)
+      // or direct download handoffs (Browser.downloadWillBegin) settle immediately instead of
+      // stalling until totalTimeoutMs while Chromium holds the Page.navigate response open.
+      const navPromise = this.#gateway.send('Page.navigate', { url }, { targetId, timeoutMs: totalTimeoutMs })
+      navPromise.catch(() => {})
+      const navRace = await Promise.race([
+        navPromise.then(nav => ({ kind: 'nav', nav })),
+        loadedPromise.then(reason => ({ kind: 'settled', reason })),
+      ])
+      if (navRace.kind === 'settled') {
+        if (navRace.reason !== 'dialog') {
+          await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+        }
+        return { interruptedByDialog: navRace.reason === 'dialog', settledEarly: navRace.reason }
+      }
+      const nav = navRace.nav
       if (nav?.errorText) {
+        if (nav.errorText === 'net::ERR_ABORTED') {
+          if (sawDownload) {
+            await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+            return nav
+          }
+          // Brief grace in case Browser.downloadWillBegin arrives right after Page.navigate's ERR_ABORTED.
+          let dlGraceTimer = null
+          const dlSettled = await Promise.race([
+            loadedPromise.then(reason => ({ kind: 'settled', reason })).catch(() => ({ kind: 'timeout' })),
+            new Promise(resolve => {
+              dlGraceTimer = setTimeout(() => resolve({ kind: 'timeout' }), 150)
+              dlGraceTimer.unref?.()
+            }),
+          ])
+          if (dlGraceTimer !== null) clearTimeout(dlGraceTimer)
+          if (sawDownload || dlSettled.kind === 'settled') {
+            if (dlSettled.reason !== 'dialog') {
+              await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+            }
+            return nav
+          }
+        }
         const navErr = new Error(`Navigation to ${url} failed: ${nav.errorText}`)
         navErr.errorText = nav.errorText
         throw navErr
@@ -822,7 +860,9 @@ export class ActionDispatcher {
         timer.unref?.()
         loadedPromise.then(resolve, reject)
       })
-      await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      if (!this.#gateway.getOpenDialog(targetId)) {
+        await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      }
       return nav
     } finally {
       clearAbortGrace()
@@ -840,12 +880,20 @@ export class ActionDispatcher {
   }
 
   async back(targetId) {
+    this.#gateway.assertNoOpenDialog(targetId, 'navigating back')
     const history = await this.#gateway.send('Page.getNavigationHistory', {}, { targetId })
     const idx = history?.currentIndex ?? 0
     if (idx > 0 && Array.isArray(history?.entries) && history.entries[idx - 1]) {
-      await this.#gateway.send('Page.navigateToHistoryEntry', { entryId: history.entries[idx - 1].id }, { targetId })
+      const outcome = await this.#raceWithDialog(targetId, () => this.#gateway.send(
+        'Page.navigateToHistoryEntry',
+        { entryId: history.entries[idx - 1].id },
+        { targetId },
+      ))
+      if (outcome.interruptedByDialog) return true
       await sleep(120)
-      await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      if (!this.#gateway.getOpenDialog(targetId)) {
+        await this.#gateway.refreshFrameTree(targetId).catch(() => {})
+      }
       return true
     }
     return false

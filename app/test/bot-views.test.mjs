@@ -3020,3 +3020,46 @@ test('R31 regression: user takeover hold() finishes promptly when Target.detachF
   assert.equal(sawDetach, true, 'hold() must attempt Target.detachFromTarget on the child route')
   assert.ok(Date.now() - t0 < 2_000, 'hold() must bound stalled child Target.detachFromTarget and close the CDP socket promptly')
 })
+
+test('R32 regression: Target.createTarget validates allowedNavigation before loadURL, and dormant resurrection rollback stays synced with closed state', async t => {
+  const { manager, views } = fixture({ maxLiveViews: 1 })
+  t.after(() => manager.dispose())
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+
+  // 1. P2 #2: Target.createTarget rejects disallowed schemes and host loopback origin before creating any view.
+  const viewsBefore = views.length
+  for (const [id, badUrl] of [[1, 'file:///etc/passwd'], [2, 'javascript:alert(1)'], [3, 'http://127.0.0.1:43117/admin']]) {
+    const res = await request(socket, id, 'Target.createTarget', { url: badUrl })
+    assert.ok(res.error, `Target.createTarget must reject ${badUrl}`)
+    assert.match(res.error.message, /not allowed/i)
+  }
+  assert.equal(views.length, viewsBefore, 'rejected Target.createTarget must not allocate WebContentsView')
+
+  // about:blank and valid https URL still succeed:
+  const blankRes = await request(socket, 4, 'Target.createTarget', { url: 'about:blank' })
+  assert.ok(blankRes.result?.targetId)
+  const validRes = await request(socket, 5, 'Target.createTarget', { url: 'https://r32.example/' })
+  assert.ok(validRes.result?.targetId)
+
+  // 2. P2 #3: Resurrecting a dormant tab that fails inside #attachEntry after partial insertion
+  // must NOT leave an orphaned dormant entry out of sync with sync()/UI closed state.
+  const f2 = fixture({ maxLiveViews: 1 })
+  t.after(() => f2.manager.dispose())
+  const tab1 = f2.manager.create('b', { tabId: 'D1', url: 'https://first.example/' })
+  f2.manager.create('b', { tabId: 'D2', url: 'https://second.example/' })
+  assert.equal(f2.views[0].webContents.closedCount, 1, 'D1 view should be evicted to dormant')
+  assert.equal(f2.manager.place('D1', { left: 0, top: 0, width: 400, height: 300 }, false), true, 'dormant D1 should exist in #dormant before resurrection')
+  f2.setWindow({
+    webContents: { getZoomFactor: () => 1 },
+    contentView: {
+      addChildView() { throw new Error('simulated attach failure') },
+      removeChildView() {},
+    },
+  })
+  assert.throws(() => f2.manager.create('b', { tabId: 'D1' }), /simulated attach failure/)
+  assert.ok(f2.changes.some(c => c.type === 'closed' && c.tabId === 'D1'))
+  // Calling create(adopt:true) or hidden place() confirms D1 is NOT lingering orphaned in #dormant:
+  assert.equal(f2.manager.create('b', { tabId: 'D1', adopt: true }), null)
+  assert.equal(f2.manager.place('D1', { left: 0, top: 0, width: 400, height: 300 }, false), false)
+})

@@ -258,10 +258,10 @@ export class BotViews {
         const wc = view?.webContents
         try { if (wc && !wc.isDestroyed?.()) wc.close?.({ waitForBeforeUnload: false }) } catch {}
         try { if (wc && !wc.isDestroyed?.()) wc.destroy?.() } catch {}
-      }
-      if (wasDormant && !this.#views.has(tabId)) {
-        this.#dormant.set(tabId, dormant)
-        this.#persist()
+        if (wasDormant && !this.#views.has(tabId)) {
+          this.#dormant.set(tabId, dormant)
+          this.#persist()
+        }
       }
       throw error
     }
@@ -2349,7 +2349,11 @@ export class BotViews {
           return
         }
         if (method === 'Target.createTarget') {
-          const entry = this.create(botId, { url: params.url ?? 'about:blank', createdByBot: true })
+          const url = typeof params?.url === 'string' && params.url.trim() !== '' ? params.url.trim() : 'about:blank'
+          if (url !== 'about:blank' && !allowedNavigation(url, this.#origin())) {
+            throw new Error('This address is not allowed')
+          }
+          const entry = this.create(botId, { url, createdByBot: true })
           reply({ targetId: entry.tabId }); return
         }
         if (method === 'Target.closeTarget') { await this.close(botId, params.targetId); reply({ success: true }); return }
