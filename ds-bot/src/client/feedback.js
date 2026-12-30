@@ -137,6 +137,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   const [issueLink, setIssueLink] = useState(null)
   const openIssue = () => {
     const target = issueWindow()
+    let navigated = false
     run(fetchReport().then(async (next) => {
       if (!next) {
         target.close()
@@ -145,6 +146,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
       const copied = await copy(next.markdown)
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown })
       if (target.go(url)) {
+        navigated = true
         setIssueLink(null)
         setNote(inline
           ? t('Opened a new GitHub issue with the diagnostics filled in. Check it before you submit.')
@@ -156,8 +158,8 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         setNote(t('The browser blocked the new window.'))
       }
       if (!inline && !copied) setPreview(true)
-    }, (failure) => {
-      target.close()
+    }).catch((failure) => {
+      if (!navigated) target.close()
       throw failure
     }))
   }

@@ -494,6 +494,17 @@ test('FeedbackPage Report on GitHub closes reserved window when diagnostics fail
     assert.equal(reservedWindows[3].closed, true, 'reserved window must close when fetchReport rejects after report is loaded')
     assert.equal(reservedWindows[3].location.href, '')
     assert.equal(mounted.getOuterError(), 'Post-load diagnostics timeout')
+
+    // 4. If fetchReport resolves with a partial object missing markdown so issueUrl() throws in the fulfillment handler,
+    //    the chained .catch() must still close the reserved window and report via outer run.
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 5)
+    assert.equal(deferred.length, 6)
+    deferred[5].resolve({ issuesUrl: `${ISSUES}?${'x'.repeat(8000)}` })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[4].closed, true, 'reserved window must close when openIssue fulfillment handler throws')
+    assert.equal(reservedWindows[4].location.href, '')
+    assert.ok(mounted.getOuterError().length > 0, 'fulfillment error must still propagate to outer run')
   } finally {
     mounted.unmount()
   }

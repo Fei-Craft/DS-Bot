@@ -266,6 +266,66 @@ test('SchedulesPage catches synchronous throws and falsy/missing schedules() res
   assert.match(textOf(recovered), /Scheduled tasks · /)
 })
 
+test('SchedulesPage retry() keeps the error and Retry button visible when document.hidden is true', async (t) => {
+  const prevDocument = globalThis.document
+  const listeners = new Map()
+  const fakeDoc = {
+    hidden: false,
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type) { listeners.delete(type) },
+  }
+  globalThis.document = fakeDoc
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => {
+    try { harness.unmount() } finally {
+      if (prevDocument === undefined) delete globalThis.document
+      else globalThis.document = prevDocument
+    }
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  let calls = 0
+  const actions = {
+    schedules: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('Initial schedules failure')
+      return { available: true, canPause: true, tasks: [] }
+    },
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  harness.render(el())
+  await tick()
+  await tick()
+  const failed = harness.render(el())
+  assert.equal(calls, 1)
+  assert.match(textOf(failed), /Initial schedules failure/)
+  const retryBtn = findAll(failed, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryBtn)
+
+  // Triggering retry while document.hidden is true must skip the fetch AND preserve the error UI.
+  fakeDoc.hidden = true
+  retryBtn.props.onClick()
+  const stillFailed = harness.render(el())
+  assert.equal(calls, 1, 'retry must not fetch while document.hidden is true')
+  assert.match(textOf(stillFailed), /Initial schedules failure/, 'error must remain visible when retry is skipped due to document.hidden')
+  assert.ok(findAll(stillFailed, n => n.type === 'button' && textOf(n) === 'Retry')[0], 'Retry button must remain available')
+
+  // Once visible again, retry clears the error, fetches, and recovers.
+  fakeDoc.hidden = false
+  retryBtn.props.onClick()
+  await tick()
+  await tick()
+  const recovered = harness.render(el())
+  assert.equal(calls, 2)
+  assert.match(textOf(recovered), /Scheduled tasks · /)
+})
+
 test('SchedulesPage enables a disabled DSH schedule plugin in one click and opens TaskForm when started for a Bot', async (t) => {
   const prevWindow = globalThis.window
   const prevRaf = globalThis.requestAnimationFrame

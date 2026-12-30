@@ -41,9 +41,10 @@ export function useSchedulesState(actions) {
       if (!stopped && !inFlight && nextView?.pending === true) schedule(nextView)
     }
     rescheduleListeners.add(onPublish)
-    const load = () => {
+    const load = ({ clearError = false } = {}) => {
       if (stopped || inFlight) return
       if (typeof document !== 'undefined' && document.hidden) return
+      if (clearError) setError('')
       inFlight = true
       const seq = publishSeq
       let latest = shared
@@ -91,7 +92,7 @@ export function useSchedulesState(actions) {
       rescheduleListeners.delete(onPublish)
     }
   }, [])
-  return { view, error, retry: () => { setError(''); loadRef.current?.() } }
+  return { view, error, retry: () => { loadRef.current?.({ clearError: true }) } }
 }
 export function useSchedules(actions) {
   return useSchedulesState(actions).view

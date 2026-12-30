@@ -79484,9 +79484,10 @@ function useSchedulesState(actions) {
       if (!stopped && !inFlight && nextView?.pending === true) schedule(nextView);
     };
     rescheduleListeners.add(onPublish);
-    const load = () => {
+    const load = ({ clearError = false } = {}) => {
       if (stopped || inFlight) return;
       if (typeof document !== "undefined" && document.hidden) return;
+      if (clearError) setError("");
       inFlight = true;
       const seq = publishSeq;
       let latest = shared;
@@ -79535,8 +79536,7 @@ function useSchedulesState(actions) {
     };
   }, []);
   return { view, error, retry: () => {
-    setError("");
-    loadRef.current?.();
+    loadRef.current?.({ clearError: true });
   } };
 }
 function useSchedules(actions) {
@@ -95628,6 +95628,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const [issueLink, setIssueLink] = (0, import_react84.useState)(null);
   const openIssue = () => {
     const target = issueWindow();
+    let navigated = false;
     run2(fetchReport().then(async (next) => {
       if (!next) {
         target.close();
@@ -95636,6 +95637,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       const copied = await copy(next.markdown);
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown });
       if (target.go(url)) {
+        navigated = true;
         setIssueLink(null);
         setNote(inline ? t("Opened a new GitHub issue with the diagnostics filled in. Check it before you submit.") : copied ? t("Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.") : t("Opened a new GitHub issue. Copy the diagnostics below into it."));
       } else {
@@ -95643,8 +95645,8 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         setNote(t("The browser blocked the new window."));
       }
       if (!inline && !copied) setPreview(true);
-    }, (failure) => {
-      target.close();
+    }).catch((failure) => {
+      if (!navigated) target.close();
       throw failure;
     }));
   };
