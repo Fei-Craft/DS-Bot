@@ -6442,3 +6442,218 @@ test('host PR4910 R9 P1: confirmStaleActionReceipt matching THIS open question/v
   assert.ok(s.fake.edits.length > editsBeforeV, 'matching stale proof must settle IM view card')
   assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r9:msg-r9-v')), true)
 })
+
+test('host PR4910 R12 P1: post-restart checkPriorImAdmission and cardKey-less consumedCardAction finalize matching open cards, reject on read error, and protect unrelated newer cards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r12' })
+
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'foreground', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  const openWaitFor = (targetId) => s.rt.coordDb
+    .listWaits({ workId: work.workId, status: 'open' })
+    .find(item => item.targetId === targetId)
+
+  // 1) Post-restart shadowed `"1"` entering `checkPriorImAdmission`:
+  // Open question `q-r12-shadow` on session `a`, shadowed by a newer approval card `a:<id>`
+  // so `onMessage` does NOT enter `answerQuestionCard` and hits `checkPriorImAdmission` instead.
+  s.imTurn('a')
+  s.rt.state.questions.a = {
+    id: 'q-r12-shadow',
+    callId: 'call-r12-q',
+    question: 'R12 shadowed question?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r12-shadow', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R12 shadowed question?'))))
+
+  const emitApproval = (reason) => {
+    const fns = s.ctx.listeners.get('approval/request') ?? []
+    const req = { agent: { id: 'a' }, toolName: 'bash', reason, signal: new AbortController().signal }
+    const hang = () => new Promise(() => {})
+    return [...fns].reduce((rest, listener) => () => listener(req, rest), hang)()
+  }
+
+  // Emit a newer approval card on the same chat so `newestOpenCard` picks `a:<id>` over `q:q-r12-shadow`.
+  const appr1Promise = emitApproval('Shadow R12 step 1')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Shadow R12 step 1')), 100),
+    'newer approval card must shadow the open question card')
+  const appr1Id = s.rt.approvalsView().find(entry => entry.reason === 'Shadow R12 step 1')?.id
+  assert.ok(appr1Id !== undefined)
+  t.after(async () => {
+    for (const appr of s.rt.approvalsView()) s.rt.answerApproval(appr.id, 'reject')
+    await appr1Promise.catch(() => {})
+  })
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-q`
+  const qReceiptEvent = {
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r12-q',
+        questions: [{ id: 'q-r12-shadow', question: 'R12 shadowed question?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+        answers: [{ id: 'q-r12-shadow', selected: ['Yes'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r12-q', rpcId: typedReqQ },
+    },
+  }
+
+  // Simulate cold post-restart session where readSessionEvidence first fails transiently.
+  const origCtxGet = s.ctx.get
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  const origReadEvidence = s.rt.readSessionEvidence
+  let failEvidenceRead = true
+  let coldEvents = [qReceiptEvent]
+  s.ctx.get = name => (name === 'agents' ? new Map() : origCtxGet(name))
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqQ) return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    return origFindAdmitted(args)
+  }
+  s.rt.readSessionEvidence = async (sid) => {
+    if (sid !== 'a') return { status: 'not_found', events: [], persisted: true }
+    if (failEvidenceRead) return { status: 'error', error: new Error('transient disk read error') }
+    return { status: 'ok', events: [...coldEvents], persisted: true }
+  }
+  t.after(() => {
+    s.ctx.get = origCtxGet
+    s.rt.findAdmittedForSend = origFindAdmitted
+    s.rt.readSessionEvidence = origReadEvidence
+  })
+
+  // 1a) Transient read error during `receiptMatchesCard` must reject `durable: false` and NOT ack `seenInbound`.
+  const editsBeforeQ = s.fake.edits.length
+  await assert.rejects(
+    dm(s, 'u1', '1', { messageId: 'msg-r12-q' }),
+    error => error?.durable === false,
+    'transient evidence read failure must reject durable: false instead of acking seenInbound',
+  )
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-q')), false,
+    'seenInbound must NOT persist when evidence lookup failed')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r12-shadow', 'question card stays open on read failure')
+  assert.ok(openWaitFor('question:q-r12-shadow') !== undefined)
+
+  // 1b) Once evidence read succeeds, shadowed redelivery via `checkPriorImAdmission` finalizes state.json, wait, and data.cards.
+  failEvidenceRead = false
+  await dm(s, 'u1', '1', { messageId: 'msg-r12-q' })
+  assert.equal(s.rt.state.questions.a, undefined, 'checkPriorImAdmission must delete matching open question')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'checkPriorImAdmission must persist question deletion to state.json')
+  assert.equal(openWaitFor('question:q-r12-shadow'), undefined, 'checkPriorImAdmission must resolve SQLite user_question wait')
+  assert.ok(s.fake.edits.length > editsBeforeQ, 'checkPriorImAdmission must settle open q: card in data.cards')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-q')), true,
+    'seenInbound persists after card & wait are durably finalized')
+
+  // 2) Post-restart `!card V99 ok` entering `consumedCardAction(..., undefined, ...)`:
+  // View `v-r12-code` exists in state.views.a (and SQLite wait) while data.cards has NO V99 entry.
+  s.rt.state.views.a = {
+    id: 'v-r12-code',
+    callId: 'call-r12-v',
+    title: 'R12 form view',
+    view: { type: 'confirm', id: 'r12-confirm' },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r12-code', required: true })
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-v`
+  coldEvents = [{
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r12-v',
+        views: [{ id: 'v-r12-code', title: 'R12 form view', view: { type: 'confirm', id: 'r12-confirm' } }],
+        answers: [{ id: 'v-r12-code', action: 'r12-confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r12-v', rpcId: typedReqV },
+    },
+  }]
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqV) return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    return origFindAdmitted(args)
+  }
+
+  await dm(s, 'u1', '!card V99 ok', { messageId: 'msg-r12-v' })
+  assert.equal(s.rt.state.views.a, undefined, 'cardKey-less consumedCardAction must clear matching live view')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'cardKey-less consumedCardAction must persist view deletion to state.json')
+  assert.equal(openWaitFor('view:v-r12-code'), undefined, 'cardKey-less consumedCardAction must resolve SQLite view wait')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-v')), true)
+
+  // 3) Unrelated newer question `q-r12-new` and view `v-r12-new` on session `a` must NOT be touched
+  // when redelivered receipts from older cards `q-r12-old` / `v-r12-old` hit those exact same paths.
+  s.rt.state.questions.a = {
+    id: 'q-r12-new',
+    callId: 'call-r12-qnew',
+    question: 'Unrelated newer question?',
+    options: [{ label: 'Keep' }],
+  }
+  s.rt.state.views.a = {
+    id: 'v-r12-new',
+    callId: 'call-r12-vnew',
+    title: 'Unrelated newer view?',
+    view: { type: 'confirm', id: 'keep-confirm' },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r12-new', required: true })
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r12-new', required: true })
+  const typedReqOldQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-oldq`
+  const typedReqOldV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-oldv`
+  coldEvents = [
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_question',
+          tool: 'ask_user',
+          callId: 'call-r12-qold',
+          questions: [{ id: 'q-r12-old', question: 'Old?', options: [{ label: 'Old' }], multiSelect: false }],
+          answers: [{ id: 'q-r12-old', selected: ['Old'] }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r12-qold', rpcId: typedReqOldQ },
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_view',
+          tool: 'show_view',
+          callId: 'call-r12-vold',
+          views: [{ id: 'v-r12-old', title: 'Old view?', view: { type: 'confirm', id: 'old-confirm' } }],
+          answers: [{ id: 'v-r12-old', action: 'old-confirm', values: { confirmed: true } }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r12-vold', rpcId: typedReqOldV },
+      },
+    },
+  ]
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqOldQ || args?.requestId === typedReqOldV) {
+      return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    }
+    return origFindAdmitted(args)
+  }
+
+  // Re-shadow with an even newer approval card so `"1"` hits `checkPriorImAdmission`.
+  const appr2Promise = emitApproval('Shadow R12 step 3')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Shadow R12 step 3')), 100))
+  t.after(async () => {
+    for (const appr of s.rt.approvalsView()) s.rt.answerApproval(appr.id, 'reject')
+    await appr2Promise.catch(() => {})
+  })
+
+  const editsBeforeOld = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r12-oldq' })
+  await dm(s, 'u1', '!card V88 old', { messageId: 'msg-r12-oldv' })
+
+  assert.equal(s.rt.state.questions.a?.id, 'q-r12-new', 'unrelated newer question must stay open')
+  assert.equal(s.rt.state.views.a?.id, 'v-r12-new', 'unrelated newer view must stay open')
+  assert.ok(openWaitFor('question:q-r12-new') !== undefined, 'unrelated newer question wait must stay open')
+  assert.ok(openWaitFor('view:v-r12-new') !== undefined, 'unrelated newer view wait must stay open')
+  assert.equal(s.fake.edits.length, editsBeforeOld, 'unrelated newer IM cards must NOT be settled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldq')), true)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldv')), true)
+})

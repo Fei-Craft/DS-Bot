@@ -2813,9 +2813,6 @@ export function install(rt) {
     }
     pendingImCardClaims.delete(requestId)
   }
-  const saveAfterImCardClaim = claim => Promise.resolve().then(() => rt.save()).catch(error => {
-    rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
-  })
   const resolveImCardWaitOnce = claim => {
     if (claim.waitResolved === true) return
     claim.waitResolved = true
@@ -3480,10 +3477,23 @@ export function install(rt) {
     if (typeof card?.id !== 'string' || card.id === '') return
     for (const [rpcId, claim] of pendingImCardClaims) {
       if (claim.kind !== kind || claim.cardId !== card.id || claim.sessionId !== sessionId) continue
-      claim.settled = true
       claim.waitResolved = true
-      pendingImCardClaims.delete(rpcId)
-      claim.settledPromise = outcome === 'replied' ? saveAfterImCardClaim(claim) : Promise.resolve()
+      if (outcome !== 'replied') {
+        claim.settled = true
+        pendingImCardClaims.delete(rpcId)
+        claim.settledPromise = Promise.resolve()
+        continue
+      }
+      claim.flushed = true
+      if (!pendingImCardFlushes.has(rpcId)) {
+        const run = settleImCardClaim(rpcId, claim).finally(() => {
+          if (pendingImCardFlushes.get(rpcId) === run) pendingImCardFlushes.delete(rpcId)
+        })
+        pendingImCardFlushes.set(rpcId, run)
+      } else {
+        claim.recheckFlush = true
+        claim.recheckAlreadyDurable = true
+      }
     }
   })
   const offCardSnapshots = rt.registerCardSnapshotProvider?.(unconfirmedCardSnapshots)

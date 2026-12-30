@@ -3747,7 +3747,7 @@ export function install(rt) {
   // with a newly opened card: only when we can positively prove from the
   // pending claim, live inbox/events, or persisted session evidence that
   // `requestId` answered `(kind, cardId)` may we finalize/settle this card.
-  const receiptMatchesCard = async (sessionId, requestId, kind, cardId, { claimMatched = false } = {}) => {
+  const receiptMatchesCard = async (sessionId, requestId, kind, cardId, { claimMatched = false, throwOnReadError = false } = {}) => {
     if (claimMatched === true) return true
     if (typeof requestId !== 'string' || requestId === '' || typeof cardId !== 'string' || cardId === '') return false
     if (rt.matchesPendingImCardClaim?.(requestId, kind, cardId) === true) return true
@@ -3776,7 +3776,13 @@ export function install(rt) {
         if (read?.status === 'ok' && eventsMatchCardReply(read.events, requestId, kind, cardId) === 'match') {
           return true
         }
-      } catch {
+        if (throwOnReadError && read?.status === 'error' && !rt.isCorruptSessionError?.(read.error)) {
+          throw undurableActionError()
+        }
+      } catch (error) {
+        if (throwOnReadError && !rt.isCorruptSessionError?.(error)) {
+          throw error?.durable === false ? error : undurableActionError()
+        }
         // Fail closed below when persisted evidence cannot be read.
       }
     }
@@ -3812,7 +3818,7 @@ export function install(rt) {
     const claimMatched = rt.matchesPendingImCardClaim?.(proof.requestId, kind, cardId) === true
     await confirmDurableCardClaim(proof, conn, expectedEpoch, expectedRunner)
     assertDurableProof(proof)
-    const matches = await receiptMatchesCard(proof.sessionId, proof.requestId, kind, cardId, { claimMatched })
+    const matches = await receiptMatchesCard(proof.sessionId, proof.requestId, kind, cardId, { claimMatched, throwOnReadError: true })
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (matches) {
       await finalizeConfirmedCardState({
@@ -3828,6 +3834,87 @@ export function install(rt) {
     assertDurableProof(proof)
     if (proofRef !== undefined) proofRef.proof = proof
     return 'answered'
+  }
+  const finalizeConfirmedOpenCardForProof = async (proof, { conn, chatKey, expectedEpoch, expectedRunner }) => {
+    const candidateSids = []
+    if (typeof proof?.sessionId === 'string' && proof.sessionId !== '') {
+      candidateSids.push(proof.sessionId)
+      const past = rt.pastOwners?.get?.(proof.sessionId)
+      const rotatedSid = past?.roomId !== undefined
+        ? rt.roomOf?.(past.roomId)?.sessions?.[past.botId]
+        : (past?.botId !== undefined ? rt.botOf?.(past.botId)?.sessionId : undefined)
+      if (typeof rotatedSid === 'string' && rotatedSid !== '' && !candidateSids.includes(rotatedSid)) {
+        candidateSids.push(rotatedSid)
+      }
+    }
+    const candidates = []
+    const seenCardKeys = new Set()
+    for (const sid of candidateSids) {
+      for (const { kind, bag, prefix } of [
+        { kind: 'question', bag: state.questions, prefix: 'q:' },
+        { kind: 'view', bag: state.views, prefix: 'v:' },
+      ]) {
+        const card = rt.own(bag, sid)
+        if (card === undefined || typeof card.id !== 'string' || card.id === '') continue
+        const cardKey = `${prefix}${card.id}`
+        if (seenCardKeys.has(cardKey)) continue
+        seenCardKeys.add(cardKey)
+        candidates.push({
+          sessionId: sid,
+          kind,
+          cardId: card.id,
+          cardKey,
+          claimMatched: rt.matchesPendingImCardClaim?.(proof.requestId, kind, card.id) === true,
+        })
+      }
+    }
+    if (chatKey !== undefined) {
+      const data = runtimes.get(conn.id)?.data
+      for (const [cardKey, entries] of Object.entries(data?.cards ?? {})) {
+        if (seenCardKeys.has(cardKey) || !Array.isArray(entries)) continue
+        const kind = cardKey.startsWith('q:') ? 'question' : cardKey.startsWith('v:') ? 'view' : undefined
+        if (kind === undefined) continue
+        if (!entries.some(entry => entry?.chatKey === chatKey && entry.answer === undefined)) continue
+        const cardId = cardKey.slice(2)
+        if (cardId === '') continue
+        seenCardKeys.add(cardKey)
+        const found = kind === 'view' ? viewById(cardId) : questionById(cardId)
+        candidates.push({
+          sessionId: found?.sessionId,
+          kind,
+          cardId,
+          cardKey,
+          claimMatched: rt.matchesPendingImCardClaim?.(proof.requestId, kind, cardId) === true,
+        })
+      }
+    }
+    await confirmDurableCardClaim(proof, conn, expectedEpoch, expectedRunner)
+    assertDurableProof(proof)
+    let settledAny = false
+    for (const candidate of candidates) {
+      const matches = await receiptMatchesCard(
+        proof.sessionId,
+        proof.requestId,
+        candidate.kind,
+        candidate.cardId,
+        { claimMatched: candidate.claimMatched, throwOnReadError: true },
+      )
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (!matches) continue
+      if (candidate.sessionId !== undefined) {
+        await finalizeConfirmedCardState({
+          sessionId: candidate.sessionId,
+          kind: candidate.kind,
+          cardId: candidate.cardId,
+          resolution: { outcome: 'replied' },
+        }, conn, expectedEpoch, expectedRunner)
+      }
+      await settleCard(conn.id, candidate.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      settledAny = true
+    }
+    if (settledAny) await settledEdits(conn)
+    assertDurableProof(proof)
   }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
@@ -3935,13 +4022,20 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
-    const cardKind = cardKey?.startsWith('v:') ? 'view' : cardKey?.startsWith('q:') ? 'question' : undefined
-    const cardId = cardKind !== undefined ? cardKey.slice(2) : undefined
-    const claimMatched = cardKind !== undefined && rt.matchesPendingImCardClaim?.(verdict.proof.requestId, cardKind, cardId) === true
-    await confirmDurableCardClaim(verdict.proof, conn, expectedEpoch, expectedRunner)
-    if (cardKey !== undefined) {
+    if (cardKey === undefined) {
+      await finalizeConfirmedOpenCardForProof(verdict.proof, {
+        conn,
+        chatKey: chat?.key,
+        expectedEpoch,
+        expectedRunner,
+      })
+    } else {
+      const cardKind = cardKey.startsWith('v:') ? 'view' : cardKey.startsWith('q:') ? 'question' : undefined
+      const cardId = cardKind !== undefined ? cardKey.slice(2) : undefined
+      const claimMatched = cardKind !== undefined && rt.matchesPendingImCardClaim?.(verdict.proof.requestId, cardKind, cardId) === true
+      await confirmDurableCardClaim(verdict.proof, conn, expectedEpoch, expectedRunner)
       const matches = cardKind === undefined
-        || await receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardId, { claimMatched })
+        || await receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardId, { claimMatched, throwOnReadError: true })
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (matches) {
         if (cardKind !== undefined) {
@@ -4479,8 +4573,12 @@ export function install(rt) {
           )
         }
         if (verdict?.status === 'confirmed') {
-          await confirmDurableCardClaim(verdict.proof, conn, inboundEpoch, inboundRunner)
-          assertDurableProof(verdict.proof)
+          await finalizeConfirmedOpenCardForProof(verdict.proof, {
+            conn,
+            chatKey: msg.chat.key,
+            expectedEpoch: inboundEpoch,
+            expectedRunner: inboundRunner,
+          })
           await persistInboundSeen()
           return true
         }

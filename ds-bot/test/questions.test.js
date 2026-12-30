@@ -1725,3 +1725,69 @@ test('R11 P1-2: confirmAlreadyEnqueuedFlush never matches bare run-level source.
   assert.equal(rt.state.questions.writer, undefined)
   assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
 })
+
+test('R12 P2: offCardClosed with outcome=replied propagates rt.save() failures to confirmImCardClaim(throwOnSaveError) and retries cleanly', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R12 offCardClosed save error'), source: { kind: 'user' } })
+  await ask('writer', 'call-r12-close')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-r12-close-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-r12-close')
+  const prevDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = prevDb })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+
+  const origSave = rt.save
+  let saveGate
+  const saveEntered = new Promise(resolve => { saveGate = { entered: resolve } })
+  let finishSave
+  const savePromise = new Promise((resolve, reject) => { finishSave = { resolve, reject } })
+  let failSaves = true
+  let saveCalls = 0
+  rt.save = async (...args) => {
+    saveCalls += 1
+    if (saveCalls === 1) {
+      saveGate.entered()
+      return savePromise
+    }
+    if (failSaves) throw new Error('disk full on retry save')
+    return origSave.apply(rt, args)
+  }
+  t.after(() => { rt.save = origSave })
+
+  // Trigger offCardClosed with outcome === 'replied' while rt.save() fails.
+  rt.closeCard('writer', asked, 'replied')
+  await saveEntered
+  assert.equal(wait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1)
+
+  // Concurrent confirmImCardClaim(throwOnSaveError: true) joins the in-flight save and MUST receive the rejection.
+  const concurrentConfirm = rt.confirmImCardClaim(imReqId, { sessionId: 'writer', throwOnSaveError: true, alreadyDurable: true })
+  finishSave.reject(new Error('disk full on close save'))
+  await assert.rejects(() => concurrentConfirm, /disk full on close save/)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true,
+    'failed rt.save() in offCardClosed must keep claim pending instead of deleting it')
+
+  // Subsequent retry while rt.save() still fails also propagates the save error.
+  await assert.rejects(
+    () => rt.confirmImCardClaim(imReqId, { sessionId: 'writer', throwOnSaveError: true, alreadyDurable: true }),
+    /disk full on retry save/,
+  )
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), true)
+
+  // Once rt.save() recovers, retry persists state.json deletion, clears claim, and does NOT double-resolve wait.
+  failSaves = false
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer', throwOnSaveError: true, alreadyDurable: true }), true)
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', asked.id), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(resolvedWaits.length, 1)
+})
