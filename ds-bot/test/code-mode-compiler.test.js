@@ -501,8 +501,9 @@ describe('code-mode sdk-gen.js', () => {
     assert.ok(sdk.includes(`read(input: { path: string; limit?: number; lineNumbers?: boolean; offset?: number }): Promise<${ADAPTED_RETURN_TYPES.read}>;`))
     assert.ok(sdk.includes(`apply_patch(input: string | { input: string }): Promise<${ADAPTED_RETURN_TYPES.apply_patch}>;`))
     assert.ok(sdk.includes(`glob(input: { pattern: string }): Promise<${ADAPTED_RETURN_TYPES.glob}>;`))
-    // Hot-data parameter docs included; long-tail MCP tools stay in compact namespace index
-    assert.ok(sdk.includes('// - path: Workspace-relative file path'))
+    // Static Tier-2 SDK omits verbose per-param comments (kept in on-demand delta/describe docs); long-tail MCP stays in compact index
+    assert.ok(!sdk.includes('// - path: Workspace-relative file path'))
+    assert.ok(renderDeltaBindings([SAMPLE_TOOLS[0]]).includes('// - path: Workspace-relative file path'))
     assert.ok(sdk.includes('- mcp.github (1 tool): list_issues'))
     assert.ok(!sdk.includes('list_issues(input:'))
     // Top-level control-plane tools excluded
@@ -801,5 +802,84 @@ describe('code-mode preflight.js', () => {
     assert.ok(msgs.some(m => m.includes('property "count" expects integer, got string')))
     assert.ok(msgs.some(m => m.includes('missing required property "label"')))
     assert.ok(msgs.some(m => m.includes('unknown property "extra"')))
+  })
+
+  test('layered SDK adapts read/grep docs, compacts Tier-2 prose, lists up to 16 MCP samples, and renders outputSchema/MCP union return types', () => {
+    const layeredTools = [
+      {
+        name: 'read',
+        description: 'Read a UTF-8 text file and return line-numbered content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            file_path: { type: 'string', description: 'Workspace file path to inspect.' },
+            limit: { type: 'integer', description: 'Max lines (defaults to 2000).' },
+          },
+          required: ['file_path'],
+        },
+      },
+      {
+        name: 'grep',
+        description: 'Search files and return output grouped by file.',
+        parameters: {
+          type: 'object',
+          properties: { pattern: { type: 'string', description: 'Regex pattern.' } },
+          required: ['pattern'],
+        },
+      },
+      {
+        name: 'mcp__billing__list_invoices',
+        description: 'List billing invoices.',
+        parameters: { type: 'object', properties: { account: { type: 'string' } }, required: ['account'] },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            content: { type: 'array' },
+            structuredContent: {
+              type: 'object',
+              properties: {
+                invoices: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { id: { type: 'string' }, cents: { type: 'integer' } },
+                    required: ['id', 'cents'],
+                  },
+                },
+                next_cursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+              },
+              required: ['invoices', 'next_cursor'],
+            },
+          },
+        },
+      },
+      ...Array.from({ length: 15 }, (_, i) => ({
+        name: `mcp__demo__op_${String(i + 1).padStart(2, '0')}`,
+        description: `Demo op ${i + 1}.`,
+        parameters: { type: 'object', properties: {} },
+      })),
+      { name: 'ask_user', description: 'Ask the user.', parameters: { type: 'object', properties: {} } },
+      { name: 'todo_write', description: 'Update todos.', parameters: { type: 'object', properties: {} } },
+      { name: 'schedule_create', description: 'Create schedule.', parameters: { type: 'object', properties: {} } },
+    ]
+
+    const sdk = renderScriptSdk(layeredTools)
+    assert.match(sdk, /Call control-plane tools \([^)]*`ask_user`[^)]*`todo_write`[^)]*`schedule_create`[^)]*\) directly/)
+    assert.match(sdk, /raw string.*lineNumbers: true.*16 MiB/i)
+    assert.doesNotMatch(sdk, /return line-numbered content/i)
+    assert.doesNotMatch(sdk, /\/\/ - file_path:/)
+    assert.match(sdk, /\{ path, lineNumber, line \}/)
+    // External namespace index lists up to 16 samples without premature truncation
+    assert.match(sdk, /mcp\.demo \(15 tools\):.*op_15/)
+
+    const delta = renderDeltaBindings([layeredTools[2]], undefined, {
+      includeFingerprint: false,
+      compact: true,
+    })
+    assert.doesNotMatch(delta, /Script tools loaded:|sha256:/)
+    assert.match(
+      delta,
+      /tools\.mcp\.billing\.list_invoices\(input: \{ account: string \}\): Promise<\{ invoices: \{ cents: number; id: string \}\[\]; next_cursor: string \| null \} \| \{ content: unknown\[\]; structuredContent\?: \{ invoices: \{ cents: number; id: string \}\[\]; next_cursor: string \| null \} \}>;/,
+    )
   })
 })
