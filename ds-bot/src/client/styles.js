@@ -187,6 +187,21 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 @media (prefers-reduced-motion:reduce){.bt-pill-mem,.bt-pill-mem-in{transition:none!important}.bt-pill-mem-in{filter:none;transform:none}.bt-pill[data-memory=updated] .bt-pill-mem-ico{animation:none}}
 .bt-swap{color:var(--bt-ink-3);font-size:12px}
+.bt-pill-work{--bt-work-w:0px;flex:0 1000 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;margin-left:4px;color:var(--bt-ink-2);font-size:13px}
+.bt-pill-work-dot{flex:none;position:relative;width:8px;height:8px;border-radius:50%;background:var(--bt-accent)}
+.bt-pill-work[data-tone=ask]{color:var(--bt-ink);font-weight:500}
+.bt-pill-work[data-tone=ask] .bt-pill-work-dot{background:var(--bt-star)}
+.bt-pill-work[data-tone=idle] .bt-pill-work-dot{background:var(--bt-ink-3)}
+/* The mark sends out a ring that slows as it spreads, the way a ripple loses speed. */
+.bt-pill-work:not([data-tone=idle]) .bt-pill-work-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;animation:bt-work-ripple 2.2s ease-out infinite}
+@keyframes bt-work-ripple{0%{transform:scale(1);opacity:.5}80%,100%{transform:scale(2.2);opacity:0}}
+.bt-pill-work-label{flex:0 1 auto;width:0;min-width:0;max-width:240px;margin-left:-6px;overflow:hidden;white-space:nowrap;text-align:left;mask-image:linear-gradient(to right,#000 calc(100% - 8px),transparent);transition:${spring(SPRING_SHAPE, 'width', 'margin')}}
+.bt-pill-work-text{display:inline-block;padding-right:8px;opacity:0;filter:blur(6px);transform:translateX(-6px);transition:opacity .18s ease,filter .18s ease,${spring(SPRING_SHAPE, 'transform')}}
+.bt-pill:is(:hover,:focus-visible) .bt-pill-work-label{width:var(--bt-work-w);margin-inline:0 -4px}
+.bt-pill:is(:hover,:focus-visible) .bt-pill-work-text{opacity:1;filter:none;transform:none}
+.bt-pill-work-count{flex:none;color:var(--bt-ink-3);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-pill-work-dot::after{display:none}
+@media (prefers-reduced-motion:reduce){.bt-pill-work-label,.bt-pill-work-text{transition:none}.bt-pill-work-text{filter:none;transform:none}.bt-pill-work-dot::after{display:none}}
 .bt-pill-go{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:0;margin-left:-8px;overflow:hidden;opacity:0;filter:blur(6px);transform:translateX(-6px);color:var(--bt-ink-2);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},margin-left ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},opacity .18s ease,filter .18s ease}
 .bt-pill-go svg{flex:none;transition:transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-pill:hover .bt-pill-go,.bt-pill:focus-visible .bt-pill-go,.bt-pill[aria-expanded=true] .bt-pill-go{width:18px;margin-left:0;opacity:1;filter:none;transform:none}
