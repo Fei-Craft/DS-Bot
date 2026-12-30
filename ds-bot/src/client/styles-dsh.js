@@ -128,8 +128,8 @@ export const DSH_CONVERSATION_CSS = `
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
 header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(var(--bt-island-height,40px) + 34px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(var(--bt-island-height,40px) - 12px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(var(--bt-island-height,40px) + 12px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
-body[data-bt-goal]{--bt-island-height:70px}
-body[data-bt-goal="2"]{--bt-island-height:100px}
+body[data-bt-goal]{--bt-island-height:76px}
+body[data-bt-goal="2"]{--bt-island-height:108px}
 header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"]{position:absolute;left:12px;top:10px;z-index:1;pointer-events:auto}
 header[class*="_header"] .bt-head{flex:1 1 auto;width:100%}
 /* The phone host already insets the root vertically. Its floating buttons

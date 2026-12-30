@@ -375,7 +375,7 @@ export function DynamicIsland({
     const next = event.relatedTarget
     if (next && island.current?.contains?.(next)) return
     const target = event.target
-    if (target === moreBtnRef.current && !moreBtnRef.current?.isConnected) return
+    if (focusTrackRef.current?.kind === 'more' && !target?.isConnected) return
     const podItem = typeof target?.closest === 'function' ? target.closest('.bt-island-pod-item') : null
     if (podItem && (podItem.hidden || !podItem.isConnected)) return
     focusTrackRef.current = null

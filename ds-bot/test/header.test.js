@@ -2348,4 +2348,22 @@ test('DynamicIsland restores focus to +N more when a focused pod moves into hidd
   assert.equal(document.activeElement, document.querySelector('button[data-pod-btn="goal"]'), 'pill-less island restores focus to first visible pod button when +N more unmounts')
 })
 
+test('pill-shell keeps focus-visible ring unclipped and DSH fallback heights match collapsed island geometry', async () => {
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  const { DSH_CONVERSATION_CSS } = await import('../src/client/styles-dsh.js')
+  assert.match(
+    SHELL_CSS,
+    /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\) \.bt-pill\{[^}]*height:100%/,
+    '.bt-pill fills .bt-pill-shell height so inset focus ring is unclipped on all edges',
+  )
+  assert.match(
+    SHELL_CSS,
+    /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\) \.bt-pill:focus-visible\{outline:2px solid var\(--bt-accent\);outline-offset:-2px\}/,
+    '.bt-pill inside overflow:hidden .bt-pill-shell uses inset outline-offset:-2px',
+  )
+  assert.match(DSH_CONVERSATION_CSS, /body\[data-bt-goal\]\{--bt-island-height:76px\}/)
+  assert.match(DSH_CONVERSATION_CSS, /body\[data-bt-goal="2"\]\{--bt-island-height:108px\}/)
+})
+
+
 

@@ -1,4 +1,5 @@
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { BotAvatar, BotMark } from './mark.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
@@ -221,7 +222,7 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
 // active whenever the island first mounts expanded or while its lazy chunk is loading.
 function useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice }) {
   const measuredSessionRef = useRef(null)
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
     const head = headRef?.current
     const body = document.body
@@ -260,7 +261,7 @@ function useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotic
       if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
         body.style.setProperty('--bt-island-height', next)
       }
-      if (body.dataset.btIslandMeasured !== '') {
+      if (body.dataset && body.dataset.btIslandMeasured !== '') {
         body.dataset.btIslandMeasured = ''
       }
     }

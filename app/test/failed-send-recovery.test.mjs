@@ -5063,6 +5063,91 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
   const syncInner = syncRetryable.type(syncRetryable.props)
   assert.equal(syncInner.type, preloadedNotice, 'preloaded IslandNotice renders resolved component synchronously without Suspense')
 
-  const goalLazySrc = readFileSync(toPath(new URL('../ui/src/lazy-client/goal-lazy.js', import.meta.url)), 'utf8')
-  assert.match(goalLazySrc, /IslandNotice\.preload/, 'goal-lazy preloads IslandNotice when GoalIsland chunk loads')
+  // Bundle and execute goal-lazy.js with stubbed goal.js and island-lazy.js modules
+  // to verify GoalIsland's lazy loader awaits IslandNotice.preload before resolving.
+  let goalLoadCalls = 0
+  let preloadCalls = 0
+  let resolvePreload = null
+  const goalBundled = await build({
+    entryPoints: [toPath(new URL('../ui/src/lazy-client/goal-lazy.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    logLevel: 'silent',
+    external: ['react'],
+    plugins: [{
+      name: 'stub-goal-and-island-lazy',
+      setup(bundler) {
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/goal\.js$/ }, args => ({ path: args.path, namespace: 'stub-goal' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-goal' }, () => ({
+          contents: `
+            globalThis.__goalLoadCalls += 1
+            export function GoalIsland() { return 'GoalIslandStub' }
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/goal-model\.js$/ }, args => ({ path: args.path, namespace: 'stub-goal-model' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-goal-model' }, () => ({
+          contents: `
+            export const canSetGoal = () => false
+            export const goalEventText = () => ''
+            export const goalView = () => null
+            export const hasGoalAdmin = () => false
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /^\.\/island-lazy\.js$/ }, args => ({ path: args.path, namespace: 'stub-island-lazy' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-island-lazy' }, () => ({
+          contents: `
+            export const IslandNotice = {
+              preload() {
+                globalThis.__preloadCalls += 1
+                return globalThis.__makePreloadPromise()
+              },
+            }
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const goalModObj = { exports: {} }
+  const goalCtx = {
+    module: goalModObj,
+    exports: goalModObj.exports,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+    get __goalLoadCalls() { return goalLoadCalls },
+    set __goalLoadCalls(v) { goalLoadCalls = v },
+    get __preloadCalls() { return preloadCalls },
+    set __preloadCalls(v) { preloadCalls = v },
+    __makePreloadPromise: () => new Promise((resolve) => { resolvePreload = resolve }),
+    require: (name) => {
+      if (name === 'react') return lazyReact
+      throw new Error(`unexpected require: ${name}`)
+    },
+  }
+  goalCtx.globalThis = goalCtx
+  runInNewContext(goalBundled.outputFiles[0].text, goalCtx)
+  const { GoalIsland } = goalModObj.exports
+  const goalEl = callWithHooks(GoalIsland, { pill: pillEl }, [])
+  const goalRetryable = goalEl.props.children[0]
+  const goalLazyEl = goalRetryable.type(goalRetryable.props)
+  let goalSettled = false
+  const goalLoadPromise = goalLazyEl.type._factory().then((res) => {
+    goalSettled = true
+    return res
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(goalLoadCalls, 1, 'goal-lazy loads goal.js chunk')
+  assert.equal(preloadCalls, 1, 'goal-lazy invokes IslandNotice.preload before resolving')
+  assert.equal(goalSettled, false, 'goal-lazy must wait for IslandNotice.preload to finish before resolving')
+  assert.equal(typeof resolvePreload, 'function')
+  resolvePreload()
+  const resolvedGoal = await goalLoadPromise
+  assert.equal(resolvedGoal.default(), 'GoalIslandStub', 'goal-lazy resolves GoalIsland after IslandNotice.preload completes')
 })
