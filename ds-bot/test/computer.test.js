@@ -2533,6 +2533,93 @@ test('cua-driver sessions that ended while idle are started again before the nex
   assert.deepEqual(started, [{}])
 })
 
+test('cua-driver session injection, cursor hide, and expiry recovery work via getRegistration when Code Mode hides direct tools', async (t) => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'background' })
+  const started = []
+  const cursorCalls = []
+  const cursorStateCalls = []
+  let failRestart = false
+  const defs = {
+    cua_driver_native__start_session: {
+      parameters: { properties: { session: {} } },
+      execute: async (args) => {
+        started.push(args)
+        return failRestart ? { isError: true, content: [{ type: 'text', text: 'driver down' }] } : { active: true }
+      },
+    },
+    cua_driver_native__set_agent_cursor_enabled: {
+      parameters: { properties: { session: {}, enabled: {} } },
+      execute: async (args) => { cursorCalls.push(args); return { ok: true } },
+    },
+    cua_driver_native__get_agent_cursor_state: {
+      parameters: { properties: { session: {} } },
+      execute: async (args) => { cursorStateCalls.push(args); return { value: { position: { x: 120, y: 240 } } } },
+    },
+    cua_driver_native__click: { parameters: { properties: { session: {}, pid: {} } } },
+    cua_driver_native__get_screen_size: { parameters: { properties: { session: {} } } },
+  }
+  // Simulate CodeModeRegistry: direct `get()` hides non-control driver tools, while `getRegistration()` exposes scoped registrations.
+  ctx.tools.get = () => undefined
+  ctx.tools.getRegistration = name => defs[name]
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+
+  const exec = { name: 'cua_driver_native__get_screen_size', arguments: {}, agent: { id: 'w1' }, callId: 'c-cm-1' }
+  assert.equal(await gate(exec, async () => 'allowed'), 'allowed')
+  assert.match(exec.arguments.session, /^dsbot-/, 'injectDriverSession resolves schema through getRegistration')
+  assert.deepEqual(started, [{ session: exec.arguments.session }], 'ensureDriverSession starts session through getRegistration')
+  assert.deepEqual(cursorCalls, [{ session: exec.arguments.session, enabled: false }], 'ensureDriverCursorOff hides cursor through getRegistration')
+
+  // Pointer/click tracking also resolves cursor position via getRegistration.
+  rt.botOf('w1').computer = { apps: { 'com.apple.Notes': { name: 'Notes', id: 'com.apple.Notes', grantedAt: 0 } } }
+  await track({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id: 'w1' }, callId: 'c-cm-list' }, async () => ({ windows: [{ pid: 42, name: 'Notes', path: '/Applications/Notes.app', bundleId: 'com.apple.Notes' }] }))
+  const clickExec = { name: 'cua_driver_native__click', arguments: { pid: 42 }, agent: { id: 'w1' }, callId: 'c-cm-click' }
+  assert.equal(await gate(clickExec, async () => 'allowed'), 'allowed')
+  await track(clickExec, async () => ({ isError: false, value: { done: true } }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(cursorStateCalls, [{ session: exec.arguments.session }], 'driverCursorPoint resolves get_agent_cursor_state through getRegistration')
+  const cursor = rt.computerLive().cursors.find(event => event.botId === 'w1')
+  assert.equal(cursor?.x, 120)
+  assert.equal(cursor?.y, 240)
+
+  // Expiry recovery restarts session and emits SESSION_RESTARTED only when start_session actually succeeds.
+  started.length = 0
+  const endedMsg = { isError: true, content: [{ type: 'text', text: 'Error: this session has ended' }], error: { message: 'this session has ended' } }
+  const recovered = await track({ name: 'cua_driver_native__get_screen_size', arguments: { session: exec.arguments.session }, agent: { id: 'w1' }, callId: 'c-cm-2' }, async () => endedMsg)
+  assert.deepEqual(started, [{ session: exec.arguments.session }])
+  assert.deepEqual(recovered.error?.info, COMPUTER_SESSION_RESTARTED_INFO)
+
+  // If start_session fails, do NOT falsely report SESSION_RESTARTED and record the step as ok: false.
+  started.length = 0
+  failRestart = true
+  const unrecovered = await track({ name: 'cua_driver_native__get_screen_size', arguments: { session: exec.arguments.session }, agent: { id: 'w1' }, callId: 'c-cm-3' }, async () => endedMsg)
+  assert.deepEqual(started, [{ session: exec.arguments.session }])
+  assert.equal(unrecovered.error?.info, undefined)
+  assert.match(unrecovered.content[0].text, /this session has ended/)
+  const failedStep = rt.computerLive().bots.w1?.steps?.find(step => step.callId === 'c-cm-3')
+  assert.equal(failedStep?.ok, false)
+  assert.match(failedStep?.error ?? '', /this session has ended/)
+
+  // Also works on hosts lacking getRegistration whose zero-arg registered() returns an array of tool definitions.
+  delete ctx.tools.getRegistration
+  const namedDefs = Object.entries(defs).map(([name, def]) => ({ name, ...def }))
+  ctx.tools.registered = () => namedDefs
+  started.length = 0
+  failRestart = false
+  const execArr = { name: 'cua_driver_native__get_screen_size', arguments: {}, agent: { id: 'w1' }, callId: 'c-cm-arr-1' }
+  assert.equal(await gate(execArr, async () => 'allowed'), 'allowed')
+  assert.match(execArr.arguments.session, /^dsbot-/, 'injectDriverSession resolves schema from zero-arg registered() array')
+  assert.deepEqual(started, [{ session: execArr.arguments.session }], 'ensureDriverSession resolves start_session from zero-arg registered() array')
+  started.length = 0
+  const recoveredArr = await track({ name: 'cua_driver_native__get_screen_size', arguments: { session: execArr.arguments.session }, agent: { id: 'w1' }, callId: 'c-cm-arr-2' }, async () => endedMsg)
+  assert.deepEqual(started, [{ session: execArr.arguments.session }])
+  assert.deepEqual(recoveredArr.error?.info, COMPUTER_SESSION_RESTARTED_INFO)
+})
+
 test('revoke clears a This time under every key, so the next call asks again', async (t) => {
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
