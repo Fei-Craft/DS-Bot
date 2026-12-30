@@ -2663,3 +2663,46 @@ test('stale client bot/read-only write rejection after host switch does not pois
   await h.render(hostB).call('bot-update', { id: 'b1', name: 'Beta2' })
   assert.equal(hostBWriteCalls, 1, 'writable Host B must not be poisoned by stale Host A read-only rejection')
 })
+
+test('useTeamLink optimistic write hitting bot/read-only triggers only one full-state poll', async (t) => {
+  const host = { server: 's-ro-single', hostDeviceId: 'host-ro-single', hostKey: 'kros', name: 'Mac RO' }
+  const statePolls: { since?: unknown }[] = []
+  let pollCount = 0
+
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      pollCount += 1
+      statePolls.push({ since: (payload as { since?: unknown } | undefined)?.since })
+      const isInitial = pollCount === 1
+      return {
+        revision: 1,
+        ...(isInitial ? {} : { readOnly: 'Opened in another window' }),
+        bots: [{ id: 'b1', name: 'Alpha', model: 'm0' }],
+      } as TeamState
+    },
+    async onCallBotState(endpoint) {
+      if (endpoint === 'update-bot') {
+        throw Object.assign(new Error('Opened in another window'), { code: 'bot/read-only' })
+      }
+      return { value: true }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(statePolls.length, 1, 'initial connect performs one full-state poll')
+  statePolls.length = 0
+
+  await assert.rejects(
+    h.render(host).call('update-bot', { id: 'b1', model: 'm1' }),
+    (err: any) => err?.code === 'bot/read-only',
+  )
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.equal(statePolls.length, 1, 'optimistic write hitting bot/read-only must trigger exactly one full-state poll')
+  assert.equal(statePolls[0].since, -1, 'the single poll triggered by markReadOnly must request full state')
+  assert.equal(h.render(host).team?.bots[0]?.model, 'm0', 'optimistic guess is rolled back')
+  assert.ok(h.render(host).team?.readOnly, 'readOnly flag is preserved after rollback and full-state poll')
+})
+

@@ -1462,7 +1462,7 @@ test('HandoffBody surfaces non-canceled browser-give-back errors, ignores unlock
   assert.equal(inflight.getPostUnmountSetStateCalls(), 0, 'setError and setBusy(false) must be skipped after unmount')
 })
 
-test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dismiss and Dismiss all', async () => {
+test('NeedsYou sends finite at including 0 for blocked items in both single Dismiss and Dismiss all', async () => {
   const calls: { endpoint: string; payload: any }[] = []
   const team = {
     bots: [
@@ -1472,7 +1472,8 @@ test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dis
     rooms: [],
     inbox: {
       items: [
-        // Missing `at` is normalized to 0 by fromInbox; must NOT be sent as `{ at: 0 }`.
+        // Missing `at` is normalized to 0 by fromInbox; must be sent as `{ at: 0 }` so the host's
+        // staleness guard (`bot.blocked.at > 0`) protects newer blocked notices (desktop parity).
         { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', summary: 'Err 1' },
         { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 600, summary: 'Err 2' },
       ],
@@ -1491,7 +1492,7 @@ test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dis
     const b1Row = fixSection.data.find((r: any) => r.botId === 'b1')
     assert.equal(b1Row.at, 0, 'fromInbox normalizes missing at to 0')
 
-    // Single-card Dismiss omits `at` when row.at === 0.
+    // Single-card Dismiss sends `at: 0` when row.at === 0.
     const itemBodyEl = findNodes(list.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
     const itemBody = mountFunctionNode(itemBodyEl)
     const rendered = expandShallow(itemBody.render())
@@ -1501,11 +1502,10 @@ test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dis
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(calls.length, 1)
     assert.equal(calls[0].endpoint, 'dismiss-blocked')
-    assert.deepEqual(calls[0].payload, { botId: 'b1' })
-    assert.equal('at' in calls[0].payload, false, 'single dismiss omits at when row.at is 0')
+    assert.deepEqual(calls[0].payload, { botId: 'b1', at: 0 })
     itemBody.unmount()
 
-    // Bulk Dismiss all omits `at` for row.at === 0 while keeping positive `at`.
+    // Bulk Dismiss all sends `at: 0` for row.at === 0 alongside positive `at`.
     const header = list.props.renderSectionHeader({ section: fixSection })
     const dismissAllBtn = findNodes(header, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
     assert.ok(dismissAllBtn)
@@ -1513,8 +1513,7 @@ test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dis
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(calls.length, 2)
     assert.equal(calls[1].endpoint, 'dismiss-blocked')
-    assert.deepEqual(calls[1].payload, { items: [{ botId: 'b1' }, { botId: 'b2', at: 600 }] })
-    assert.equal('at' in calls[1].payload.items[0], false, 'batch dismiss omits at when item.at is 0')
+    assert.deepEqual(calls[1].payload, { items: [{ botId: 'b1', at: 0 }, { botId: 'b2', at: 600 }] })
   } finally {
     screen.unmount()
   }
@@ -1723,4 +1722,106 @@ test('NeedsYou skips success haptics when dismiss-blocked returns empty dismisse
     delete (globalThis as any).__qHaptics
     screen.unmount()
   }
+})
+
+test('HandoffBody preserves in-flight browser-give-back guard across unmount and remount', async () => {
+  const calls: { endpoint: string; payload: any }[] = []
+  let resolveInFlight!: () => void
+  const call = (endpoint: string, payload?: any) => {
+    calls.push({ endpoint, payload })
+    return new Promise<void>(resolve => { resolveInFlight = resolve })
+  }
+  const handoffProps = {
+    handoff: { callId: 'c-remount', reason: 'Verify login' },
+    botId: 'b1',
+    call,
+    p: palette,
+  }
+
+  const first = mountFunctionNode({ type: HandoffBodyFn, props: handoffProps })
+  const firstTree = first.render()
+  const doneFirst = findNodes(firstTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+  assert.equal(doneFirst.props.disabled, false)
+  doneFirst.props.onPress()
+  assert.equal(calls.length, 1)
+
+  // Simulate SectionList/FlatList scrolling the card out of view (unmount) and back in (remount).
+  first.unmount()
+  const remounted = mountFunctionNode({ type: HandoffBodyFn, props: handoffProps })
+  try {
+    const remountTree = remounted.render()
+    const doneRemount = findNodes(remountTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+    const skipRemount = findNodes(remountTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Skip')[0]
+    assert.equal(doneRemount.props.disabled, true, 'Done must stay disabled after remount while in flight')
+    assert.equal(skipRemount.props.disabled, true, 'Skip must stay disabled after remount while in flight')
+    doneRemount.props.onPress()
+    skipRemount.props.onPress()
+    assert.equal(calls.length, 1, 'remounted HandoffBody must not send duplicate browser-give-back')
+
+    // Settling the original request re-enables the remounted instance.
+    resolveInFlight()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const settledTree = remounted.render()
+    const doneAfter = findNodes(settledTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+    assert.equal(doneAfter.props.disabled, false, 'Done re-enables on remounted instance once in-flight call settles')
+  } finally {
+    remounted.unmount()
+  }
+})
+
+test('BlockedBody and FailureBody disable Pick another model in readOnly mode and Chat/ModelSheet guard team.readOnly', () => {
+  const call = async () => true
+  const blockedTail = mountFunctionNode({
+    type: PendingTailCardFn,
+    props: {
+      spec: {
+        kind: 'blocked',
+        bot: { id: 'b1', name: 'Alpha', blocked: { code: 'CONTEXT_OVERFLOW', provider: 'openai', at: 100 } },
+      },
+      p: palette,
+      readOnly: true,
+      onOpenBotDetails: () => {},
+      call,
+    },
+  })
+  const blockedBodyEl = findNodes(blockedTail.render(), n => typeof n.type === 'function')[0]
+  const blockedBody = mountFunctionNode(blockedBodyEl)
+  const pickBlocked = findNodes(blockedBody.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Pick another model')[0]
+  assert.ok(pickBlocked, 'BlockedBody renders Pick another model')
+  assert.equal(pickBlocked.props.disabled, true, 'BlockedBody disables Pick another model when readOnly')
+  blockedBody.unmount()
+  blockedTail.unmount()
+
+  const failureTail = mountFunctionNode({
+    type: PendingTailCardFn,
+    props: {
+      spec: {
+        kind: 'failure',
+        botId: 'b1',
+        botName: 'Alpha',
+        sessionId: 's1',
+        failure: { code: 'UNKNOWN_MODEL', message: 'Model failed' },
+      },
+      p: palette,
+      readOnly: true,
+      onOpenBotDetails: () => {},
+      call,
+    },
+  })
+  const failureBodyEl = findNodes(failureTail.render(), n => typeof n.type === 'function')[0]
+  const failureBody = mountFunctionNode(failureBodyEl)
+  const pickFailure = findNodes(failureBody.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Pick another model')[0]
+  assert.ok(pickFailure, 'FailureBody renders Pick another model')
+  assert.equal(pickFailure.props.disabled, true, 'FailureBody disables Pick another model when readOnly')
+  failureBody.unmount()
+  failureTail.unmount()
+
+  const chatSrc = read('../Chat.tsx')
+  assert.match(chatSrc, /onOpenBotDetails=\{\(\) => \{\s*if \(bot !== undefined && !team\?\.readOnly\) setModelPickerOpen\(true\)\s*\}\}/)
+  assert.match(chatSrc, /<ModelSheet visible=\{modelPickerOpen && bot !== undefined && !team\?\.readOnly\}/)
+
+  const modelMenuSrc = read('../model-menu.tsx')
+  assert.match(modelMenuSrc, /const readOnly = bot !== undefined && Boolean\(team\?\.readOnly\)/)
+  assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| savingLockRef\.current\)/)
+  assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| pending === null \|\| savingLockRef\.current\) return/)
 })

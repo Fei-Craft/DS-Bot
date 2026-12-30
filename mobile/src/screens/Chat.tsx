@@ -1064,7 +1064,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onViewSettled={handleViewSettled}
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
-            onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
+            onOpenBotDetails={() => { if (bot !== undefined && !team?.readOnly) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
         </ErrorBoundary>
       )
@@ -1232,7 +1232,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </View>
         ) : null}
       </Modal>
-      <ModelSheet visible={modelPickerOpen && bot !== undefined} bot={bot} fallback={team?.defaultModel} onClose={() => setModelPickerOpen(false)}
+      <ModelSheet visible={modelPickerOpen && bot !== undefined && !team?.readOnly} bot={bot} fallback={team?.defaultModel} onClose={() => setModelPickerOpen(false)}
         onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />
     </KeyboardAvoidingView>

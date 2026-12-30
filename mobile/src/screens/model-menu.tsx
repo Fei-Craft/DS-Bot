@@ -285,6 +285,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
   const { p } = useTheme()
   const { team, call, refresh: refreshTeam } = useTeam()
   const allModels = (team?.models ?? []) as ModelItem[]
+  const readOnly = bot !== undefined && Boolean(team?.readOnly)
   const effectiveCurrent = current ?? (bot ? (bot.model ?? bot.appliedModel) : undefined)
   const currentEngine = bot ? botEngineOf(bot) : (isLocalRoute(effectiveCurrent) ? routeOf(effectiveCurrent) : undefined)
   const [tab, setTab] = useState<'model' | 'local'>(() => (isLocalRoute(effectiveCurrent) ? 'local' : 'model'))
@@ -365,7 +366,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
   const hasEfforts = bot !== undefined && activeModel !== undefined && effortStopsCore(reasoning, t).length > 0
 
   const persist = async (patch: Record<string, unknown>, targetKey: string, closeOnSuccess: boolean) => {
-    if (bot === undefined || savingLockRef.current) {
+    if (bot === undefined || readOnly || savingLockRef.current) {
       if (targetKey.startsWith('effort:')) setEffortReset(n => n + 1)
       return
     }
@@ -400,6 +401,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
       onClose()
       return
     }
+    if (readOnly) return
     const resolution = resolveModelPick(bot, ref, true)
     if (resolution.kind === 'noop') {
       onClose()
@@ -414,7 +416,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
   }
 
   const confirmSwitch = () => {
-    if (bot === undefined || pending === null || savingLockRef.current) return
+    if (bot === undefined || readOnly || pending === null || savingLockRef.current) return
     const patch = engineSwitchPatch(bot, pending.target)
     void persist(patch, pending.target, true)
   }
@@ -498,7 +500,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
             <View style={styles.confirmActions}>
               <Pressable
                 accessibilityRole="button"
-                disabled={savingKey !== null}
+                disabled={savingKey !== null || readOnly}
                 onPress={confirmSwitch}
                 style={({ pressed }) => [
                   styles.confirmPrimary,

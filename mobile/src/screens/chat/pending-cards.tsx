@@ -423,6 +423,16 @@ export function ComputerHoldBody({ botId, hold, call, p, readOnly = false }: { b
 }
 
 // ---------------------------------------------------------------------------
+// Module-level in-flight tracker so scrolling a HandoffBody out of a virtualized
+// SectionList/FlatList and back does not reset its busy guard mid-request.
+const inFlightHandoffs = new Set<string>()
+const handoffListeners = new Map<string, Set<() => void>>()
+function notifyHandoff(key: string) {
+  const listeners = handoffListeners.get(key)
+  if (listeners === undefined) return
+  for (const listener of Array.from(listeners)) listener()
+}
+
 export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false }: {
   handoff: { callId: string; reason?: string; note?: string }
   botId: string
@@ -432,21 +442,36 @@ export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false 
   readOnly?: boolean
 }) {
   const handoffKey = `${botId}:${handoff.callId}`
-  const [busy, setBusy] = useState(false)
+  const [inFlight, setInFlight] = useState(() => inFlightHandoffs.has(handoffKey))
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
-  const busyRef = useRef(false)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const disabled = busy || readOnly
+  useEffect(() => {
+    const sync = () => {
+      if (mountedRef.current) setInFlight(inFlightHandoffs.has(handoffKey))
+    }
+    sync()
+    let listeners = handoffListeners.get(handoffKey)
+    if (listeners === undefined) {
+      listeners = new Set()
+      handoffListeners.set(handoffKey, listeners)
+    }
+    listeners.add(sync)
+    return () => {
+      listeners.delete(sync)
+      if (listeners.size === 0) handoffListeners.delete(handoffKey)
+    }
+  }, [handoffKey])
+  const disabled = inFlight || readOnly
   const visibleError = error !== null && error.key === handoffKey ? error.message : null
   const answer = (outcome: string) => {
-    if (busyRef.current || readOnly) return
+    if (inFlightHandoffs.has(handoffKey) || readOnly) return
     const actionKey = handoffKey
-    busyRef.current = true
-    setBusy(true)
+    inFlightHandoffs.add(actionKey)
+    notifyHandoff(actionKey)
     setError(null)
     void call('browser-give-back', { botId, outcome, callId: handoff.callId })
       .catch((failure: unknown) => {
@@ -456,8 +481,8 @@ export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false 
         setError({ key: actionKey, message: err?.message ? err.message : String(failure) })
       })
       .finally(() => {
-        busyRef.current = false
-        if (mountedRef.current) setBusy(false)
+        inFlightHandoffs.delete(actionKey)
+        notifyHandoff(actionKey)
       })
   }
   return (
@@ -593,7 +618,7 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, c
         {actions.key ? <DeepViewButton label={actions.keyLabel} variant="primary" onPress={onOpenProviders} p={p} /> : null}
         {actions.topUp ? <DeepViewButton label={t('Top up ↗')} variant="primary" onPress={onTopUp} p={p} /> : null}
         {canNewPart ? <DeepViewButton label={busy ? t('Starting a new part…') : t('Start a new part')} variant="primary" disabled={busy || readOnly} onPress={() => void startNewPart()} p={p} /> : null}
-        <DeepViewButton label={t('Pick another model')} variant={hasPrimary ? 'secondary' : 'primary'} onPress={onOpenBotDetails} p={p} />
+        <DeepViewButton label={t('Pick another model')} variant={hasPrimary ? 'secondary' : 'primary'} disabled={readOnly} onPress={onOpenBotDetails} p={p} />
       </View>
       {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
@@ -633,7 +658,7 @@ export function FailureBody({ failure, botId, sessionId, onOpenBotDetails, call,
       {actions.resume || actions.modelFix ? (
         <View style={reason !== '' ? styles.answerRow : styles.answerRowNoMargin}>
           {actions.resume ? <DeepViewButton label={busy ? t('Continuing…') : t('Continue')} variant="primary" disabled={busy || readOnly} onPress={resume} p={p} /> : null}
-          {actions.modelFix ? <DeepViewButton label={t('Pick another model')} variant="secondary" onPress={onOpenBotDetails} p={p} /> : null}
+          {actions.modelFix ? <DeepViewButton label={t('Pick another model')} variant="secondary" disabled={readOnly} onPress={onOpenBotDetails} p={p} /> : null}
         </View>
       ) : null}
       {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}

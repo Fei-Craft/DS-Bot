@@ -415,7 +415,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       const botId = row.botId
       const dismissPayload = {
         botId,
-        ...(Number.isFinite(row.at) && row.at > 0 ? { at: row.at } : {}),
+        ...(Number.isFinite(row.at) ? { at: row.at } : {}),
       }
       return (
         <CompactAction
@@ -620,7 +620,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     if (!beginRows(targetKeys)) return
     const payloadItems = validTargets.map(item => ({
       botId: item.botId,
-      ...(Number.isFinite(item.at) && item.at > 0 ? { at: item.at } : {}),
+      ...(Number.isFinite(item.at) ? { at: item.at } : {}),
     }))
     const targetTokens = validTargets.map(item => `${item.key}:${item.at}`)
     const actionScope = `${tab}:${activeWho}`
