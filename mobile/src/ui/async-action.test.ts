@@ -1291,6 +1291,152 @@ test('Updates background poll clears stale checkAction toast and manual Retry al
   }
 })
 
+test('Updates older in-flight pollAction success cannot overwrite state or clear newer manual checkAction error', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let checkCalls = 0
+  let resolvePoll2!: (v: unknown) => void
+  let rejectManual3!: (err: unknown) => void
+  let resolvePoll5!: (v: unknown) => void
+  let resolveManual6!: (v: unknown) => void
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'diagnostics') return { total: 0, entries: [] }
+    if (name === 'update-check') {
+      checkCalls += 1
+      if (checkCalls === 1) {
+        return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
+      }
+      if (checkCalls === 2) {
+        return new Promise((resolve) => { resolvePoll2 = resolve })
+      }
+      if (checkCalls === 3) {
+        return new Promise((_resolve, reject) => { rejectManual3 = reject })
+      }
+      if (checkCalls === 4) {
+        // Retry of manual check (#4) succeeds and stays installing so we can test in-flight poll before manual settles.
+        return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
+      }
+      if (checkCalls === 5) {
+        return new Promise((resolve) => { resolvePoll5 = resolve })
+      }
+      return new Promise((resolve) => { resolveManual6 = resolve })
+    }
+    return { ok: true }
+  })
+
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let pollCb: (() => void) | null = null
+  ;(globalThis as any).setInterval = (cb: () => void) => {
+    pollCb = cb
+    return 78 as any
+  }
+  ;(globalThis as any).clearInterval = () => {}
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Initial check (#1) returns installing -> arms pollAction interval.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 1)
+    assert.ok(pollCb !== null)
+
+    // 2. Background poll (#2) starts and stays in flight.
+    await React.act(async () => {
+      pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 2)
+
+    // 3. Newer manual check (#3) starts while poll #2 is still in flight, then fails.
+    const checkBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtn)
+    await React.act(async () => {
+      clickBtn(checkBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 3)
+
+    await React.act(async () => {
+      rejectManual3(new Error('Manual check failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    let alert = container.querySelector('[role="alert"]')
+    assert.ok(alert && alert.textContent.includes('Manual check failed'), 'manual check failure toast should be visible')
+
+    // 4. Older poll (#2) now resolves with a stale snapshot -> must NOT overwrite UI or clear manual check error/Retry.
+    await React.act(async () => {
+      resolvePoll2({ update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(
+      container.textContent.includes('Updating DS Bot…'),
+      'older pollAction response must not overwrite state after newer manual checkAction failed',
+    )
+    assert.ok(
+      !container.textContent.includes('Restart DSH to start using DS Bot 1.1.0.'),
+      'stale pollAction state must be discarded',
+    )
+    alert = container.querySelector('[role="alert"]')
+    assert.ok(alert && alert.textContent.includes('Manual check failed'), 'older pollAction success must not clear newer manual checkAction error toast')
+    const retryBtn = [...alert.querySelectorAll('button')].find(b => b.textContent === 'Retry')
+    assert.ok(retryBtn, 'Retry button for newer manual checkAction must remain available')
+
+    // 5. Tapping Retry (#4) succeeds and dismisses the error toast.
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 4)
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful Retry should dismiss error toast')
+
+    // 6. Older poll (#5) resolves while newer manual check (#6) is still in flight -> must also be discarded.
+    await React.act(async () => {
+      pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 5)
+    const checkBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtn2)
+    await React.act(async () => {
+      clickBtn(checkBtn2)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 6)
+
+    await React.act(async () => {
+      resolvePoll5({ update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(
+      container.textContent.includes('Updating DS Bot…'),
+      'older pollAction response must not overwrite state while a newer manual checkAction is in flight',
+    )
+
+    await React.act(async () => {
+      resolveManual6({ update: { current: '1.0.0', latest: '1.2.0', installed: '1.2.0', available: false, phase: 'installed' }, dsh: null })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(
+      container.textContent.includes('Restart DSH to start using DS Bot 1.2.0.'),
+      'newer manual checkAction response should apply normally',
+    )
+  } finally {
+    ;(globalThis as any).setInterval = origSetInterval
+    ;(globalThis as any).clearInterval = origClearInterval
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
 test('Memory.ask ignores stale response after switching botId/roomId owner', async () => {
   installMiniDom()
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true

@@ -572,11 +572,15 @@ export function Updates({ navigation }: any) {
   const refreshUpdate = (action = checkAction) => {
     void action.execute(async () => {
       const gen = ++checkGenRef.current
+      if (action === checkAction && gen - 1 > appliedCheckGenRef.current) {
+        appliedCheckGenRef.current = gen - 1
+      }
       try {
         const v = await call('update-check')
         return { gen, v, stale: false }
       } catch (err) {
         if (gen <= appliedCheckGenRef.current) return { gen, v: undefined, stale: true }
+        if (action === checkAction) appliedCheckGenRef.current = gen
         throw err
       }
     }, { dedupe: false }, ({ gen, v, stale }) => {
