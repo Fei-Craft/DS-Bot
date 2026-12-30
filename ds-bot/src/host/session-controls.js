@@ -746,7 +746,12 @@ export function install(rt) {
     return list
   }
 
-  const queueView = (id, nextTurn) => serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+  // While its chat moves to a new part, queued input only waits to be handed over; clients
+  // keep a sent message in the conversation instead of showing it as queued again.
+  const queueView = (id, nextTurn) => {
+    const rows = serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+    return rt.isSwitchingPart?.(id) === true ? rows.map(row => ({ ...row, moving: true })) : rows
+  }
 
   function sessionQueuesView() {
     const queues = {}

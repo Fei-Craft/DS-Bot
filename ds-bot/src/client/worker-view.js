@@ -6,7 +6,8 @@ import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { ApprovalCard } from './member-status.js'
 import { ModelMenu } from './model-menu.js'
-import { workerModelLabel } from './work-mode.js'
+import { workerEffort } from '../shared/worker-effort.js'
+import { workerEffortLabel, workerModelLabel } from './work-mode.js'
 import { keepDraftText, readDraftText } from './draft-keep.js'
 import { newSendRequestId } from './send-request.js'
 import { NEW_WORKER } from './side-model.js'
@@ -223,12 +224,12 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
   }
   // Holds only what the user chose; `effort: null` is the model's own level.
   const [choice, setChoice] = useState({})
-  const { defaultModel, defaultEffort, profiles = [] } = roster.prefs?.workerConfig ?? {}
+  const config = roster.prefs?.workerConfig
+  const { defaultModel, profiles = [] } = config ?? {}
   const profile = profiles.find(({ id }) => id === choice.profile)
   const primary = bot.model ?? bot.appliedModel
   const model = profile?.model ?? choice.model ?? bot.workerModel ?? defaultModel ?? primary
-  const effort = choice.effort !== undefined ? choice.effort
-    : profile?.effort ?? (model === defaultModel ? defaultEffort : undefined) ?? (model === primary ? bot.effort : undefined)
+  const effort = choice.effort !== undefined ? choice.effort : workerEffort({ profile, model, primary, bot, config })
   // A repeat after a lost answer must find the Worker it already started.
   const request = useRef({})
   const { busy, error, run } = useCardAction(async () => {
@@ -293,7 +294,7 @@ export function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK
     if (body.current && pinned.current) body.current.scrollTop = body.current.scrollHeight
   }, [lines, worker.updatedAt, doing, approval, visible])
   const profile = roster.prefs?.workerConfig?.profiles?.find(entry => entry.id === worker.profile)?.name
-  const effort = worker.effort && (roster.models?.find(({ ref }) => ref === worker.model)?.reasoning?.efforts?.find(({ id }) => id === worker.effort)?.name ?? worker.effort)
+  const effort = workerEffortLabel(worker.model, worker.effort, roster)
   const time = pending
     ? tone === 'live' && Number.isFinite(worker.startedAt) ? h(Elapsed, { at: worker.startedAt }) : null
     : Number.isFinite(worker.startedAt) && Number.isFinite(worker.finishedAt)
