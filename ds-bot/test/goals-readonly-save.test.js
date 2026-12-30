@@ -1679,3 +1679,197 @@ test('savedRegistry listener clearing room.goal before save settles does not cra
   assert.deepEqual(res, {})
   assert.equal(h.agentOf('a').calls.length, 1, 'committed stop snapshot must still deliver Main Bot outcome without throwing')
 })
+
+test('group_goal pass/revise/rework/task abort with bot/stale on concurrent stopRoomWork instead of un-parking or overwriting task resets', async (t) => {
+  const cases = [
+    ['pass', { action: 'pass', evidence: 'stage 1 verified' }],
+    ['revise', { action: 'revise', reason: 'change plan', title: 'Revised title' }],
+    ['rework', { action: 'rework', reason: 'needs fixes' }],
+    ['task', { action: 'task', bot: 'Writer', status: 'working', note: 'back to work' }],
+  ]
+  for (const [label, args] of cases) {
+    const initialGoal = makeActiveGoal()
+    if (label === 'task') initialGoal.stages[0].tasks[0].status = 'working'
+    const h = makeRealHost(t, initialGoal)
+    await h.rt.load()
+    const goalBefore = structuredClone(h.rt.roomOf('r1').goal)
+    let stopPromise
+    let clearIdleCalls = 0
+    const origClearIdle = h.rt.clearRoomIdleStreak
+    h.rt.clearRoomIdleStreak = (...a) => {
+      clearIdleCalls += 1
+      return origClearIdle?.(...a)
+    }
+
+    const restore = h.injectInWriteFileWindow(() => {
+      stopPromise = h.rt.stopRoomWork('r1')
+      if (label === 'task') h.rt.goalTaskReset('r1', 'b', 'Stopped by the user')
+    })
+
+    const reply = await h.tool(args, 'ga')
+    assert.equal(restore(), 1, `${label}: must inject stopRoomWork inside writeFile window`)
+    assert.ok(stopPromise !== undefined)
+    await stopPromise
+
+    assert.match(reply, /stopped concurrently/i, `${label}: concurrent stopRoomWork must abort group_goal instead of retrying`)
+    const liveGoal = h.rt.roomOf('r1').goal
+    const diskGoal = h.readDiskState().rooms.r1.goal
+    assert.equal(liveGoal.idle, true, `${label}: user stop park (goal.idle=true) must NOT be deleted by retried tool call`)
+    assert.equal(diskGoal.idle, true, `${label}: state.json on disk must preserve user stop park`)
+    assert.equal(liveGoal.current, goalBefore.current, `${label}: stage progress must not advance after Stop`)
+    assert.equal(liveGoal.title, goalBefore.title, `${label}: title must not change after Stop`)
+    if (label === 'task') {
+      assert.equal(liveGoal.stages[0].tasks[0].status, 'pending', 'task reset from Stop must not be clobbered back to working')
+      assert.equal(liveGoal.stages[0].tasks[0].note, 'Stopped by the user')
+      assert.equal(diskGoal.stages[0].tasks[0].status, 'pending')
+    }
+    assert.equal(clearIdleCalls, 0, `${label}: aborted tool call must not clear room idle streak`)
+    assert.equal(h.rt.roomOf('r1').log.length, 0, `${label}: aborted tool call must not announce goal notice`)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false, `${label}: must not log state write failed`)
+  }
+})
+
+test('goalDrive aborts in beforeCommit on concurrent early-returning goalUserMessage or renewed room activity during writeFile', async (t) => {
+  // 1) Admin [PASS] park branch: room.goal is reverted to idle=undefined, nudges=0 during writeFile,
+  //    so concurrent goalUserMessage hits its early return without bumping goal.revision;
+  //    userMessageGen guard must still abort replaceFile so goal is NOT silently parked.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    const revBefore = h.rt.roomOf('r1').goal.revision
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    let revAfterUserMsg = -1
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalUserMessage('r1')
+      revAfterUserMsg = h.rt.roomOf('r1').goal.revision
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      goalNudge: true,
+      slots: [{ id: 'a', status: 'passed', worked: false }],
+    })
+    assert.equal(restore(), 1)
+    assert.equal(revAfterUserMsg, revBefore, 'goalUserMessage must have hit early return without bumping revision')
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, 'concurrent user message must prevent silent park')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore, 'aborted park must not touch disk')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 2) Normal nudge branch: early-returning goalUserMessage during writeFile aborts nudge & suppresses [Goal check].
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    const revBefore = h.rt.roomOf('r1').goal.revision
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    let revAfterUserMsg = -1
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.goalUserMessage('r1')
+      revAfterUserMsg = h.rt.roomOf('r1').goal.revision
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      slots: [{ id: 'a', worked: false }],
+    })
+    assert.equal(restore(), 1)
+    assert.equal(revAfterUserMsg, revBefore)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0, 'aborted nudge must not increment nudges')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0, 'aborted nudge must not queue [Goal check]')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 3) Renewed room activity during writeFile (roomInbox non-empty) aborts BOTH nudge and unanswered park.
+  for (const [label, nudges] of [
+    ['nudge', 0],
+    ['unanswered-park', GOAL_IDLE_NUDGES],
+  ]) {
+    const h = makeRealHost(t, makeActiveGoal({ nudges }))
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.roomInbox.set('r1', [{ text: 'new work arrived mid-write' }])
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      slots: [{ id: 'a', worked: false }],
+    })
+    assert.equal(restore(), 1, `${label}: must inject room activity inside writeFile`)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, nudges, `${label}: must not commit nudges when room became active`)
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, `${label}: must not commit park when room became active`)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0, `${label}: must not queue [Goal check]`)
+    assert.equal(h.agentOf('a').calls.length, 0, `${label}: must not notify Main Bot as parked`)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+})
+
+test('rolled room.sessionId and canonical room.id share the same withRoomGoalLock and goalParkDurability key', async () => {
+  const h = makeUnitHarness({ goal: makeActiveGoal() })
+  h.room.sessionId = 'r1-part2'
+  h.rt.roomOf = id => (id === 'r1' || id === 'r1-part2' ? h.room : undefined)
+
+  // 1) Concurrent goalControl calls using room.id ('r1') and rolled room.sessionId ('r1-part2')
+  //    must strictly serialize on the same canonical room lock.
+  const order = []
+  let firstInSave
+  const firstInSaveReady = new Promise(resolve => { firstInSave = resolve })
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  let requiredSaves = 0
+  h.setSaveImpl(async (opts) => {
+    if (opts?.required !== true) return
+    requiredSaves += 1
+    const idx = requiredSaves
+    order.push(`save-${idx}-start`)
+    if (idx === 1) {
+      firstInSave()
+      await firstGate
+    }
+    const revert = opts.stage?.()
+    revert?.()
+    opts.beforeCommit?.()
+    opts.commit?.()
+    order.push(`save-${idx}-end`)
+  })
+
+  const goalId = h.room.goal.id
+  const pCanonical = h.rt.goalControl('r1', { goalId, action: 'pause' })
+  await firstInSaveReady
+
+  const pRolled = h.rt.goalControl('r1-part2', { goalId, action: 'stop' })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(order, ['save-1-start'], 'rolled sessionId call must wait behind canonical room.id lock')
+
+  releaseFirst()
+  const [res1, res2] = await Promise.all([pCanonical, pRolled])
+  assert.deepEqual(res1, {})
+  assert.deepEqual(res2, {})
+  assert.deepEqual(order, ['save-1-start', 'save-1-end', 'save-2-start', 'save-2-end'])
+  assert.equal(h.room.goal.status, 'stopped')
+
+  // 2) goalUserStopped('r1-part2') and goalUserMessage('r1') share canonical goalParkDurability key.
+  h.room.goal = makeActiveGoal()
+  h.resetCalls()
+  let parkSaves = 0
+  h.setSaveImpl(async (opts) => {
+    if (opts?.required === true) parkSaves += 1
+  })
+  const firstPark = h.rt.goalUserStopped('r1-part2')
+  assert.ok(firstPark !== undefined)
+  // Duplicate stop via canonical id joins the same in-flight durability entry instead of double-saving.
+  const joinedPark = h.rt.goalUserStopped('r1')
+  assert.equal(joinedPark, firstPark, 'canonical id and rolled sessionId must share goalParkDurability entry')
+  await firstPark
+  assert.equal(parkSaves, 1)
+
+  // Waking via rolled sessionId clears durability entry cleanly and allows subsequent park to save again.
+  h.rt.goalUserMessage('r1-part2')
+  assert.equal(h.room.goal.idle, undefined)
+  const secondPark = h.rt.goalUserStopped('r1')
+  await secondPark
+  assert.equal(parkSaves, 2)
+})

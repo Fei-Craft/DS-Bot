@@ -636,6 +636,12 @@ export function install(rt) {
   }
 
   const roomGoalQueues = new Map()
+  // Monotonic per-room counter bumped on every `goalUserMessage` call before any
+  // early return, so `goalDrive` aborts in `beforeCommit` if the user speaks while
+  // `stage()` reverted `goal.idle`/`goal.nudges` during `writeFile`.
+  /** @type {Map<string, number>} */
+  const userMessageGens = new Map()
+  const userMessageGenOf = roomId => userMessageGens.get(roomId) ?? 0
   // Async mutex per roomId. Runs uncontended operations synchronously into the
   // caller's frame (and keeps full async stack traces when contended) while
   // strictly serializing overlapping goal transactions on the same room.
@@ -709,12 +715,13 @@ export function install(rt) {
   // Minimal test doubles whose rt.save ignores stage/beforeCommit/commit still
   // commit cleanly after rt.save({ required: true, ... }) resolves while never
   // mutating room on error or stale/deleted room.
-  async function commitGoalTransaction(room, mutate, { abortIfStale = false, expectedStopGen } = {}) {
+  async function commitGoalTransaction(room, mutate, { abortIfStale = false, expectedStopGen, guard } = {}) {
     const maxAttempts = abortIfStale ? 1 : MAX_GOAL_TX_ATTEMPTS
     const isStopGenStale = () => (
       Number.isInteger(expectedStopGen)
       && (rt.roomStopGenOf?.(room.id) ?? 0) !== expectedStopGen
     )
+    const isGuardRejected = () => typeof guard === 'function' && guard() !== true
     const stoppedConcurrentlyOutcome = () => ({ error: 'The goal was stopped concurrently. Try again.', code: 'bot/stale' })
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -725,6 +732,9 @@ export function install(rt) {
       }
       if (isStopGenStale()) {
         return { outcome: stoppedConcurrentlyOutcome(), committed: false, superseded: true }
+      }
+      if (isGuardRejected()) {
+        return { outcome: { skip: true }, committed: false, superseded: true }
       }
       if (attempt > 0) {
         const readOnly = rt.readOnly?.()
@@ -782,6 +792,10 @@ export function install(rt) {
           stageRefusedOutcome = stoppedConcurrentlyOutcome()
           throw Object.assign(new Error('goal stopped concurrently before stage'), { [TX_STOP_SUPERSEDED]: true, retryStage: true })
         }
+        if (isGuardRejected()) {
+          superseded = true
+          throw Object.assign(new Error('goal transaction guard no longer holds before stage'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+        }
         if (!matchesExpected(attemptGoalRef, attemptPastRef, attemptFingerprint)) {
           if (abortIfStale) {
             superseded = true
@@ -832,6 +846,10 @@ export function install(rt) {
           stageRefusedOutcome = stoppedConcurrentlyOutcome()
           throw Object.assign(new Error('goal stopped concurrently before commit'), { [TX_STOP_SUPERSEDED]: true, retryStage: true })
         }
+        if (isGuardRejected()) {
+          superseded = true
+          throw Object.assign(new Error('goal transaction guard no longer holds before commit'), { [TX_STAGE_SUPERSEDED]: true, retryStage: true })
+        }
         if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
           if (abortIfStale) {
             superseded = true
@@ -855,6 +873,10 @@ export function install(rt) {
         if (isStopGenStale()) {
           superseded = true
           stageRefusedOutcome = stoppedConcurrentlyOutcome()
+          return
+        }
+        if (isGuardRejected()) {
+          superseded = true
           return
         }
         if (!matchesExpected(stagedGoalRef, stagedPastRef, stagedFingerprint)) {
@@ -946,14 +968,16 @@ export function install(rt) {
   async function goalDraft(roomId, text, origin) {
     const initialReadOnly = rt.readOnly?.()
     if (initialReadOnly !== undefined) return { error: initialReadOnly, code: 'bot/read-only' }
-    if (rt.roomOf(roomId) === undefined) return { error: 'Unknown group chat' }
+    const initialRoom = rt.roomOf(roomId)
+    if (initialRoom === undefined) return { error: 'Unknown group chat' }
+    const canonicalId = initialRoom.id
     const input = String(text ?? '').trim()
     if (input === '' || input.length > BRIEF_MAX) return { error: 'Write what this group should achieve, in at most 2000 characters.', code: 'bot/invalid' }
 
-    const committed = await withRoomGoalLock(roomId, async () => {
+    const committed = await withRoomGoalLock(canonicalId, async () => {
       const readOnly = rt.readOnly?.()
       if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
-      const room = rt.roomOf(roomId)
+      const room = rt.roomOf(canonicalId)
       if (room === undefined) return { error: 'Unknown group chat' }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
       const tx = await commitGoalTransaction(room, (shadow) => {
@@ -986,13 +1010,15 @@ export function install(rt) {
   async function goalControl(roomId, body = {}, origin = undefined) {
     const initialReadOnly = rt.readOnly?.()
     if (initialReadOnly !== undefined) return { error: initialReadOnly, code: 'bot/read-only' }
-    if (rt.roomOf(roomId) === undefined) return { error: 'Unknown group chat' }
+    const initialRoom = rt.roomOf(roomId)
+    if (initialRoom === undefined) return { error: 'Unknown group chat' }
+    const canonicalId = initialRoom.id
 
     const expectedGoalId = String(body.goalId ?? '')
-    const committed = await withRoomGoalLock(roomId, async () => {
+    const committed = await withRoomGoalLock(canonicalId, async () => {
       const readOnly = rt.readOnly?.()
       if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
-      const room = rt.roomOf(roomId)
+      const room = rt.roomOf(canonicalId)
       if (room === undefined) return { error: 'Unknown group chat' }
       const goal = room.goal
       if (goal === undefined || goal.id !== expectedGoalId) return { error: 'The goal has changed. Look again.', code: 'bot/stale' }
@@ -1111,6 +1137,13 @@ export function install(rt) {
       if (round.stoppedOnly === true || round.slots.length === 0) return { action: 'none' }
       const resetNudges = round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
       const effectiveNudges = resetNudges ? 0 : goal.nudges
+      const entryUserMsgGen = userMessageGenOf(room.id)
+      const isNoNewUserMessage = () => userMessageGenOf(room.id) === entryUserMsgGen
+      const isRoomIdle = () => (
+        (rt.workingInRoom?.(room) ?? []).length === 0
+        && rt.roomBatchPending?.(room.id) !== true
+        && (rt.roomInbox?.get?.(room.id)?.length ?? 0) === 0
+      )
       if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
         await commitGoalTransaction(room, (shadow) => {
           shadow.goal.nudges = effectiveNudges
@@ -1118,10 +1151,10 @@ export function install(rt) {
           shadow.goal.revision += 1
           shadow.goal.updatedAt = Date.now()
           return { goal: shadow.goal }
-        }, { abortIfStale: true })
+        }, { abortIfStale: true, guard: isNoNewUserMessage })
         return { action: 'none' }
       }
-      if ((rt.workingInRoom?.(room) ?? []).length > 0 || rt.roomBatchPending?.(room.id) === true || (rt.roomInbox.get(room.id)?.length ?? 0) > 0) {
+      if (!isRoomIdle()) {
         if (resetNudges) goal.nudges = 0
         return { action: 'none' }
       }
@@ -1132,7 +1165,7 @@ export function install(rt) {
           shadow.goal.revision += 1
           shadow.goal.updatedAt = Date.now()
           return { goal: shadow.goal }
-        }, { abortIfStale: true })
+        }, { abortIfStale: true, guard: () => isNoNewUserMessage() && isRoomIdle() })
         return tx.committed ? { action: 'parked', goal: tx.outcome.goal } : { action: 'none' }
       }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
@@ -1142,8 +1175,8 @@ export function install(rt) {
         shadow.goal.revision += 1
         shadow.goal.updatedAt = Date.now()
         return { goal: shadow.goal }
-      }, { abortIfStale: true, expectedStopGen: entryStopGen })
-      return tx.committed ? { action: 'nudge', entryStopGen, goalId } : { action: 'none' }
+      }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: () => isNoNewUserMessage() && isRoomIdle() })
+      return tx.committed ? { action: 'nudge', entryStopGen, entryUserMsgGen, goalId } : { action: 'none' }
     })
 
     if (step.action === 'parked') {
@@ -1162,6 +1195,7 @@ export function install(rt) {
       const parked = await withRoomGoalLock(room.id, async () => {
         if (rt.readOnly?.() !== undefined
           || !isLiveRoom(room)
+          || userMessageGenOf(room.id) !== step.entryUserMsgGen
           || room.goal?.id !== step.goalId
           || room.goal?.status !== 'active'
           || room.goal?.idle === true) {
@@ -1173,7 +1207,7 @@ export function install(rt) {
             shadow.goal.revision += 1
             shadow.goal.updatedAt = Date.now()
             return { goal: shadow.goal }
-          }, { abortIfStale: true })
+          }, { abortIfStale: true, guard: () => userMessageGenOf(room.id) === step.entryUserMsgGen })
           return tx.committed
         } catch (saveError) {
           rt.warn('ds-bot: goal park save after relay failure in %s failed: %s', room.name, saveError)
@@ -1206,29 +1240,30 @@ export function install(rt) {
 
   const persistGoalPark = (roomId, goal) => {
     if (typeof rt.save !== 'function') return undefined
+    const canonicalId = rt.roomOf(roomId)?.id ?? roomId
     const goalId = goal.id
     const revision = goal.revision
-    const prev = goalParkDurability.get(roomId)
+    const prev = goalParkDurability.get(canonicalId)
     if (prev?.goalId === goalId && prev.revision === revision) {
       if (prev.persisted === true) return undefined
       if (prev.inFlight !== undefined) return prev.inFlight
     }
     const entry = { goalId, revision, persisted: false, inFlight: undefined }
-    goalParkDurability.set(roomId, entry)
+    goalParkDurability.set(canonicalId, entry)
     let settled = false
     let run
     run = (async () => {
       try {
         await rt.save({ required: true })
-        if (goalParkDurability.get(roomId) !== entry) return
-        const current = rt.roomOf(roomId)?.goal
+        if (goalParkDurability.get(canonicalId) !== entry) return
+        const current = rt.roomOf(canonicalId)?.goal
         if (current?.id === goalId && current.revision === revision && current.idle === true) {
           entry.persisted = true
         } else {
-          goalParkDurability.delete(roomId)
+          goalParkDurability.delete(canonicalId)
         }
       } catch (error) {
-        if (goalParkDurability.get(roomId) === entry) entry.persisted = false
+        if (goalParkDurability.get(canonicalId) === entry) entry.persisted = false
         throw error
       } finally {
         settled = true
@@ -1244,15 +1279,17 @@ export function install(rt) {
   // waking the admin through the stop-notice round.
   const goalUserStopped = (roomId, { expectedRevision } = {}) => {
     if (rt.readOnly?.() !== undefined) return undefined
-    const goal = rt.roomOf(roomId)?.goal
+    const room = rt.roomOf(roomId)
+    const goal = room?.goal
     if (goal?.status !== 'active') return undefined
     if (Number.isInteger(expectedRevision) && goal.revision !== expectedRevision) return undefined
-    if (goal.idle === true) return persistGoalPark(roomId, goal)
+    const canonicalId = room.id
+    if (goal.idle === true) return persistGoalPark(canonicalId, goal)
     goal.idle = true
     goal.revision += 1
     goal.updatedAt = Date.now()
-    const saved = persistGoalPark(roomId, goal)
-    void rt.settleRoomReports?.(roomId).catch(() => {})
+    const saved = persistGoalPark(canonicalId, goal)
+    void rt.settleRoomReports?.(canonicalId).catch(() => {})
     return saved
   }
 
@@ -1260,8 +1297,12 @@ export function install(rt) {
   // out of its idle wait and resets the count of fruitless wakes.
   const goalUserMessage = (roomId) => {
     if (rt.readOnly?.() !== undefined) return
-    goalParkDurability.delete(roomId)
-    const goal = rt.roomOf(roomId)?.goal
+    const room = rt.roomOf(roomId)
+    const canonicalId = room?.id ?? roomId
+    if (room !== undefined) userMessageGens.set(room.id, userMessageGenOf(room.id) + 1)
+    goalParkDurability.delete(canonicalId)
+    if (roomId !== canonicalId) goalParkDurability.delete(roomId)
+    const goal = room?.goal
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
     if (goal === undefined || (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak)) return
@@ -1430,7 +1471,7 @@ export function install(rt) {
           }
         }
 
-        const entryStopGen = action === 'start' || action === 'resume'
+        const entryStopGen = ['start', 'resume', 'revise', 'pass', 'rework', 'task'].includes(action)
           ? (rt.roomStopGenOf?.(curRoom.id) ?? 0)
           : undefined
         const tx = await commitGoalTransaction(curRoom, mutate, entryStopGen === undefined ? undefined : { expectedStopGen: entryStopGen })
