@@ -98,7 +98,7 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px solid var(--bt-accent)}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
   // Zero-alpha colors and zero-geometry shadows must not pass as visible replacements.
-  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-color:rgba(0,0,0,0)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-color:rgba(0,0,0,0)}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background-color:rgb(0 0 0 / 0)}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background:#00000000}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{box-shadow:0 0 0 0 var(--bt-accent)}'), ['.bt-foo-input'])
@@ -366,5 +366,22 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(
     findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@media (max-height:600px){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'),
     ['.bt-foo-input'],
+  )
+  // Invisible focus outlines (transparent/zero-alpha) without outline:none/0 must be caught unless a visible fallback or replacement exists.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:2px solid transparent}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline-color:transparent}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:2px solid transparent;border:1px solid var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent)}'),
+    [],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:2px solid transparent}:where(html[data-bt-kbd]) .bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    [],
   )
 })

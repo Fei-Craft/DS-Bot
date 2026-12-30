@@ -720,10 +720,6 @@ function hasVisibleFocusStyle(decls, baseBorder = null, baseOutline = null) {
   return describeFocusStyle(decls, baseBorder, baseOutline).visible
 }
 
-function hasOutlineReset(decls) {
-  return analyzeOutline(decls).reset
-}
-
 function unwrapPseudo(sel) {
   const s = sel.trim()
   const m = s.match(/^:(?:where|is)\(/i)
@@ -1213,13 +1209,17 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
   }
 
   for (const rule of rules) {
-    if (!hasOutlineReset(rule.decls)) continue
+    const outlineInfo = analyzeOutline(rule.decls)
+    const isInvisibleFocusOutline = outlineInfo.color === 'invisible'
+    if (!outlineInfo.reset && !isInvisibleFocusOutline) continue
     for (const sel of rule.selectors) {
       if (!isInteractiveSelector(sel, allowModality)) continue
+      const isFocusSel = /:(?:focus-visible|focus)(?!-within)\b/.test(sel)
+      if (!outlineInfo.reset && !isFocusSel) continue
       const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
       const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
       const baseState = baseStateFor(base)
-      if (/:(?:focus-visible|focus)(?!-within)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
+      if (isFocusSel && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
       if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
     }
   }
@@ -1243,7 +1243,7 @@ export function findFocusOutlineViolations() {
   scanDir(CLIENT, 'ds-bot/src/client', ['.js'], true, true)
   scanDir(APP_CSS, 'app/ui/src', ['.css'], false, true)
   scanDir(START_CSS, 'app/src/start', ['.css'], false, false)
-  scanDir(DEEP_VIEW, 'ds-bot/src/deep-view', ['.js', '.jsx'], true, true)
+  scanDir(DEEP_VIEW, 'ds-bot/src/deep-view', ['.js', '.jsx'], true, false)
   scanDir(OFFICE, 'ds-bot/src/office', ['.js'], true, false)
   return violations
 }

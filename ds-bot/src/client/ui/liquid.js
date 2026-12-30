@@ -68,11 +68,11 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
   const cornerRef = useRef(0)
   const lastLead = useRef({ node: null, width: '', radius: '' })
   const springs = useRef(null)
-  const lead = () => {
+  const lead = (measuredH) => {
     const node = follow?.current
     if (!node || wide.current === 0) return
     const nextW = `${wide.current}px`
-    const followH = node.offsetHeight || 0
+    const followH = typeof measuredH === 'number' ? measuredH : (node.offsetHeight || 0)
     const nextR = followH > 0
       ? (cornerRef.current > 0
           ? (tallRef.current <= followH + 1 ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0`)
@@ -94,6 +94,9 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
     springs.current = liveSprings((now, moving) => {
       const node = pane.current
       if (!node) return
+      // Read follow height before mutating pane geometry so spring frames do not
+      // trigger a forced synchronous layout (write -> read).
+      const followH = follow?.current?.offsetHeight || 0
       // Springs may dip under zero on the way to a small shape; a box cannot.
       const w = Math.max(1, Math.round(now.w * 2) / 2)
       const tall = Math.max(1, Math.round(now.h * 2) / 2)
@@ -111,7 +114,7 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
       wide.current = w
       tallRef.current = tall
       cornerRef.current = corner
-      lead()
+      lead(followH)
       // On the way its own `translate`, so the pop's `scale` grows the pane in place and not
       // its offset. At rest a plain offset: a transform would trap what the content fixes to
       // the window, like a menu.

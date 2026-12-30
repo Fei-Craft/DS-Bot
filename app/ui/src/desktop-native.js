@@ -41,7 +41,22 @@ export function primeFocusModality(doc = globalThis.document) {
   const target = typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
   if (!root || typeof target?.addEventListener !== 'function') return () => {}
   const onKeyDown = (event) => {
-    if (event?.key === 'Tab' || event?.key === 'F6') root.setAttribute('data-bt-kbd', '')
+    const key = event?.key
+    if (!key) return
+    if (key === 'Tab' || key === 'F6') { root.setAttribute('data-bt-kbd', ''); return }
+    if (key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta' || key === 'AltGraph') return
+    const el = typeof event.composedPath === 'function' ? (event.composedPath()[0] ?? event.target) : event.target
+    const tag = String(el?.tagName || '').toUpperCase()
+    const editable = tag === 'TEXTAREA' || Boolean(el?.isContentEditable)
+      || (tag === 'INPUT' && !/^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/i.test(String(el?.type || 'text')))
+    const isCombo = String(el?.getAttribute?.('role') ?? el?.role ?? '').toLowerCase() === 'combobox'
+    if (
+      (el && !editable)
+      || ((event.metaKey || event.ctrlKey) && (!editable || !/^(?:a|c|v|x|z|y|enter)$/i.test(key)))
+      || (isCombo && /^(?:ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(key))
+    ) {
+      root.setAttribute('data-bt-kbd', '')
+    }
   }
   const onPointerDown = () => {
     root.removeAttribute('data-bt-kbd')

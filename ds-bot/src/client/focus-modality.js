@@ -144,6 +144,10 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
     }
     // Bind on window (when available) so capture-phase window shortcuts that call
     // stopPropagation() (e.g. Mod+K in SettingsIntent) do not block modality tracking.
+    // Known boundary: Tab navigation exiting an embedded <webview> or sandboxed <iframe>
+    // fires keydown inside the guest frame rather than the host window, so data-bt-kbd
+    // engages on the next host keydown; we intentionally avoid focusin heuristics here so
+    // OS window focus restoration or programmatic .focus() cannot flash rings on click.
     const target = typeof doc.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
     target.addEventListener('keydown', onKeyDown, true)
     target.addEventListener('pointerdown', onPointerDown, true)

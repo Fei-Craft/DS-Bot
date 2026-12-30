@@ -51156,9 +51156,9 @@ var CONTROLS_CSS = `
 :root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
 :where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
-:where(html[data-bt-kbd] .bt-ui-search:has(.bt-ui-search-input:focus-visible)){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}
-@supports not selector(:has(*)){:where(html[data-bt-kbd] .bt-ui-search:focus-within){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}}
-@media (forced-colors:active){:where(.bt-ui-search:has(.bt-ui-search-input:focus-visible)){outline:2px solid Highlight;outline-offset:-1px}@supports not selector(:has(*)){:where(.bt-ui-search:focus-within){outline:2px solid Highlight;outline-offset:-1px}}}
+:where(html[data-bt-kbd]) .bt-ui-search:has(.bt-ui-search-input:focus-visible){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-ui-search:focus-within{border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}}
+@media (forced-colors:active){.bt-ui-search:has(.bt-ui-search-input:focus-visible){outline:2px solid Highlight;outline-offset:-1px}@supports not selector(:has(*)){.bt-ui-search:focus-within{outline:2px solid Highlight;outline-offset:-1px}}}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
 :where(.bt-ui-search-ico svg){width:14px;height:14px}
 :where(.bt-ui-search-input){flex:1;min-width:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;outline:none}
@@ -53041,11 +53041,11 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
   const cornerRef = (0, import_react19.useRef)(0);
   const lastLead = (0, import_react19.useRef)({ node: null, width: "", radius: "" });
   const springs = (0, import_react19.useRef)(null);
-  const lead = () => {
+  const lead = (measuredH) => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
     const nextW = `${wide.current}px`;
-    const followH = node.offsetHeight || 0;
+    const followH = typeof measuredH === "number" ? measuredH : node.offsetHeight || 0;
     const nextR = followH > 0 ? cornerRef.current > 0 ? tallRef.current <= followH + 1 ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "0px" : "";
     if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return;
     lastLead.current = { node, width: nextW, radius: nextR };
@@ -53063,6 +53063,7 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     springs.current = liveSprings((now3, moving) => {
       const node = pane.current;
       if (!node) return;
+      const followH = follow?.current?.offsetHeight || 0;
       const w = Math.max(1, Math.round(now3.w * 2) / 2);
       const tall = Math.max(1, Math.round(now3.h * 2) / 2);
       const corner = Math.round(Math.min(now3.r, w / 2, tall / 2) * 2) / 2;
@@ -53085,7 +53086,7 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
       wide.current = w;
       tallRef.current = tall;
       cornerRef.current = corner;
-      lead();
+      lead(followH);
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
       const nextTranslate = moving ? `-50% ${topY}px` : "none";
       const nextLeft = moving ? "50%" : `calc(50% - ${w / 2}px)`;
