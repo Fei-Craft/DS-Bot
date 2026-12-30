@@ -387,9 +387,15 @@ export function SelectMenu({
         if (attempts < 3 && typeof queueMicrotask === 'function') {
           attempts += 1
           queueMicrotask(tryFocus)
+        } else {
+          openIntent.current = null
         }
       }
-      if (typeof queueMicrotask === 'function') queueMicrotask(tryFocus)
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(tryFocus)
+      } else {
+        openIntent.current = null
+      }
       return () => { canceled = true }
     }
     openIntent.current = null

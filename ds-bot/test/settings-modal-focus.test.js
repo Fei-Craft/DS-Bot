@@ -784,7 +784,7 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
 })
 
 test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab cleanly out of an open SelectMenu', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="opener" type="button">Open</button></div><div id="root"></div><div id="inline-confirm" role="alertdialog"><button id="inline-cancel" type="button">Cancel</button></div></body></html>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="opener" type="button">Open</button></div><div id="root"></div><div id="inline-confirm" role="alertdialog" data-variant="inline"><button id="inline-cancel" type="button">Cancel</button></div></body></html>', { url: 'http://localhost/' })
   const prev = {
     window: globalThis.window,
     document: globalThis.document,
@@ -907,6 +907,35 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     const selectedOpt = listbox.querySelector('button[role="option"][aria-selected="true"]')
     assert.ok(selectedOpt)
     assert.equal(doc.activeElement === selectedOpt, true, 'keyboard reopen within 120ms linger transfers focus to selected option')
+
+    // If a reopened SelectMenu listbox stays inert past the microtask retries, openIntent must be cleared
+    // so a later window resize after inert clears does not unexpectedly steal focus back into the listbox.
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(Boolean(listbox.inert), true)
+    const inertBlocker = doc.createElement('div')
+    inertBlocker.setAttribute('role', 'alertdialog')
+    inertBlocker.innerHTML = '<button id="higher-alert-btn" type="button">Confirm</button>'
+    doc.body.appendChild(inertBlocker)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    // A higher non-inline role="alertdialog" (even without aria-modal="true") must cause useModalFocusTrap to yield.
+    assert.equal(Boolean(bg.inert), false, 'higher non-inline role="alertdialog" yields focus-trap inert isolation')
+    // Keep listbox explicitly inert while reopening to exhaust the microtask retries.
+    listbox.inert = true
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    inertBlocker.remove()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), true, 'removing higher alertdialog restores focus-trap inert isolation')
+    listbox.inert = false
+    firstBtn.focus()
+    assert.equal(doc.activeElement, firstBtn)
+    act(() => { dom.window.dispatchEvent(new dom.window.Event('resize')) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.activeElement, firstBtn, 'exhausted inert retry clears openIntent so resize does not steal focus')
 
     // 3. Closing the trapped modal restores focus to opener (NOT into the inline non-modal alertdialog).
     act(() => root.render(React.createElement(TrappedModal, { open: false })))

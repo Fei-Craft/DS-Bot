@@ -35,12 +35,12 @@ export function collectFocusableControls(roots, doc) {
   return controls
 }
 
-// Modal layers for inert isolation / Tab trapping. All true modal alertdialogs
-// (Dialog confirm/modal, reload-recovery, preload showCard) set aria-modal="true",
-// while inline confirmations (Dialog variant="inline") intentionally omit it.
+// Modal layers for inert isolation / Tab trapping. Keeps [role="alertdialog"]
+// aligned with sibling modal detectors (overlay-hooks.js, shortcuts.js, etc.)
+// while excluding inline confirmations (Dialog variant="inline" sets data-variant="inline").
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return []
-  return [...doc.querySelectorAll('[aria-modal="true"]')]
+  return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]:not([data-variant="inline"])')]
     .filter(modal => !(typeof modal.closest === 'function' && modal.closest('[data-leaving]')))
 }
 

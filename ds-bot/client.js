@@ -50589,9 +50589,15 @@ function SelectMenu({
         if (attempts < 3 && typeof queueMicrotask === "function") {
           attempts += 1;
           queueMicrotask(tryFocus);
+        } else {
+          openIntent.current = null;
         }
       };
-      if (typeof queueMicrotask === "function") queueMicrotask(tryFocus);
+      if (typeof queueMicrotask === "function") {
+        queueMicrotask(tryFocus);
+      } else {
+        openIntent.current = null;
+      }
       return () => {
         canceled = true;
       };
@@ -51735,7 +51741,7 @@ function collectFocusableControls(roots, doc) {
 }
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== "function") return [];
-  return [...doc.querySelectorAll('[aria-modal="true"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
+  return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]:not([data-variant="inline"])')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
 var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
 var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
