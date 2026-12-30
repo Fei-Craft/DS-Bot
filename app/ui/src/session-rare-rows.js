@@ -554,7 +554,7 @@ function pageRowTop(key, anchor) {
 class ClassicPageSnapshot extends Component {
   getSnapshotBeforeUpdate() { return this.props.page?.capture() ?? null }
   componentDidUpdate(_prev, _state, snapshot) {
-    if (!this.props.page && !this.props.following) return
+    if (!this.props.page && this.props.canRestorePage) return
     this.cancel()
     this.props.page?.setSnapshot(snapshot, (node, callback) => {
       // After leaving virtualization, native anchoring may pick a different
@@ -769,7 +769,7 @@ function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMo
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   page,
-  following,
+  canRestorePage,
   visibleCommitted,
   committedClocks,
   live,
@@ -787,6 +787,6 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   // Keep the same keyed wrapper when a streamed tool becomes a committed row.
   const liveElements = renderClassicGrouped(live, liveClocks, rowProps, renderRows, overrides, 'live')
   return h(Fragment, null,
-    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}`, page, following }),
+    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}`, page, canRestorePage }),
     ...committedElements, ...bottomSpacer, ...liveElements)
 })

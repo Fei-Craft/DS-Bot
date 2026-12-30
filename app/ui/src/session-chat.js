@@ -2435,7 +2435,6 @@ export function SessionTranscript({
   )
   const classicLiveTurn = classic ? rowParts.live.find(row => Number.isInteger(row.turn))?.turn : undefined
   const classicGroupingReady = ClassicGroupedRows.isReady?.() ?? true
-  const [classicGroupingResult, setClassicGroupingResult] = useState(null)
   const classicSplit = useMemo(() => {
     if (!classic || !classicGroupingReady) return null
     const visibility = { classic: true, showThinking }
@@ -2526,7 +2525,12 @@ export function SessionTranscript({
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
 
-  const classicDeferring = classic && !classicGroupingReady && classicGroupingResult === null
+  const [settledClassicGrouping, setSettledClassicGrouping] = useState(null)
+  const settleClassicGrouping = useCallback(() => {
+    // A sibling row can load the shared chunk after this visit ran out of retries.
+    setSettledClassicGrouping({ visit: sessionVisit })
+  }, [sessionVisit])
+  const classicDeferring = classic && !classicGroupingReady && settledClassicGrouping?.visit !== sessionVisit
   // A reader can scroll the fallback before the grouping chunk arrives.
   // Unmounting it for initial measurement would reset the scroller to zero.
   const hasReadableRows = totalCommitted > 0 && (!classicDeferring || !following)
@@ -2617,6 +2621,8 @@ export function SessionTranscript({
     if (isHidden()) hiddenWhileMountedRef.current = true
     const anchorAlive = (a) => Boolean(resolveAnchorTarget(a, scroller))
     const reconcileAnchorDrift = () => {
+      // ClassicPageSnapshot owns alignment after the virtual rows unmount.
+      if (classic && !wasVirtualActiveRef.current) return false
       if (isHidden() || hiddenWhileMountedRef.current) return false
       const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
       if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
@@ -2849,7 +2855,8 @@ export function SessionTranscript({
   const holdPendingRestoreTop = restorePendingRef.current && activeMetrics.scrollTop > 0
     && (scrollerRef?.current?.scrollTop ?? 0) === 0
   // Only the row index and offset are needed to choose the next window.
-  const classicPage = !following && !holdPendingRestoreTop && !forceEarlierParts && !forceFullMount
+  const canRestoreClassicPage = !following && !holdPendingRestoreTop && !forceEarlierParts && !forceFullMount
+  const classicPage = canRestoreClassicPage
     ? classicSplit?.planPage(previousClassicRef.current, classicView, anchorRef.current, scrollerRef, captureViewportAnchor)
     : null
   const classicAnchor = classicPage?.position
@@ -3708,7 +3715,7 @@ export function SessionTranscript({
     ? [h(ClassicGroupedRows, {
       key: `classic-rows:${sessionId}`,
       page: classicPage,
-      following,
+      canRestorePage: canRestoreClassicPage,
       // Keep the loaded transcript readable if the grouping chunk is still loading or fails.
       fallback: () => renderTranscriptRows({
         ...rowProps,
@@ -3716,7 +3723,7 @@ export function SessionTranscript({
         initialPrevTime: slicePrevTime,
         wrapVirtualRow: 'classic',
       }),
-      onGroupingReady: setClassicGroupingResult,
+      onGroupingReady: settleClassicGrouping,
       prepared: classicSplit !== null,
       visibleCommitted,
       committedClocks: classicSplit?.clocks,
