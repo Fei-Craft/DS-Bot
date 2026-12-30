@@ -54147,7 +54147,6 @@ function DynamicIsland({
   const focusedRef = (0, import_react18.useRef)(false);
   focusedRef.current = focused;
   const parentLive = (0, import_react18.useContext)(IslandLiveContext);
-  const ownLive = useIslandLiveRegion();
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const hasPods = visiblePods.length > 0;
   const anyOpen = expanded || visiblePods.some((entry) => entry.open === true);
@@ -54343,7 +54342,7 @@ function DynamicIsland({
     },
     visiblePods.map((entry, idx) => (0, import_react18.createElement)(import_react18.Fragment, { key: entry.id ?? idx }, entry.node))
   );
-  const contentEl = !parentLive ? (0, import_react18.createElement)(IslandLiveContext.Provider, { value: ownLive.channel }, topEl, podsEl) : (0, import_react18.createElement)(import_react18.Fragment, null, topEl, podsEl);
+  const contentEl = !parentLive ? (0, import_react18.createElement)(IslandLiveProvider, { key: "live" }, topEl, podsEl) : (0, import_react18.createElement)(import_react18.Fragment, { key: "live" }, topEl, podsEl);
   return (0, import_react18.createElement)(
     "div",
     {
@@ -54358,9 +54357,8 @@ function DynamicIsland({
       onBlur,
       ...dataAttrs
     },
-    canDismiss ? (0, import_react18.createElement)(IslandDismiss, { island, close: handleDismiss, priority: dismissPriority }) : null,
     contentEl,
-    !parentLive ? (0, import_react18.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null
+    canDismiss ? (0, import_react18.createElement)(IslandDismiss, { key: "dismiss", island, close: handleDismiss, priority: dismissPriority }) : null
   );
 }
 var ISLAND_CSS = `
@@ -129512,6 +129510,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let watchedScope = null;
     let watchedFlow = null;
     let watchedMode = "";
+    const watchedCandidates = /* @__PURE__ */ new Set();
+    const MAX_ANCESTOR_CANDIDATES = 16;
     const ATTR_FILTER = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
     const STRUCTURE_SELECTOR = "[data-bt-flow],[data-bt-scroll],[data-bt-column]";
     const isRelevantNode = (node, checkEarlier) => {
@@ -129610,6 +129610,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
               relevant = true;
               break;
             }
+            if (n?.nodeType === 1 && head && record.target?.contains?.(head)) watchCandidate(n, head);
           }
           if (relevant) break;
         }
@@ -129623,9 +129624,18 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       }
       schedule();
     }) : null;
+    const watchCandidate = (el, head) => {
+      if (!observer2 || !el || el.nodeType !== 1) return;
+      if (watchedCandidates.size >= MAX_ANCESTOR_CANDIDATES || watchedCandidates.has(el)) return;
+      if (el === host || host.contains(el)) return;
+      if (head && (el === head || el.contains?.(head))) return;
+      watchedCandidates.add(el);
+      observer2.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+    };
     const rebindObserver = (scope, flow) => {
       if (!observer2) return;
       observer2.disconnect();
+      watchedCandidates.clear();
       watchedScope = scope;
       watchedFlow = flow;
       const head = headRef?.current ?? null;
@@ -129642,6 +129652,11 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         watchedMode = "ancestors";
         for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
           observer2.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER });
+          if (cur !== root) {
+            for (let child = cur.firstElementChild; child; child = child.nextElementSibling) {
+              if (child.firstElementChild === null) watchCandidate(child, head);
+            }
+          }
           if (cur === root) break;
         }
         return;

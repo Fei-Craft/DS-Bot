@@ -51,6 +51,8 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     let watchedScope = null
     let watchedFlow = null
     let watchedMode = ''
+    const watchedCandidates = new Set()
+    const MAX_ANCESTOR_CANDIDATES = 16
     const ATTR_FILTER = ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column']
     const STRUCTURE_SELECTOR = '[data-bt-flow],[data-bt-scroll],[data-bt-column]'
     const isRelevantNode = (node, checkEarlier) => {
@@ -133,6 +135,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
             }
             for (const n of record.addedNodes) {
               if (isRelevantNode(n, false)) { relevant = true; break }
+              if (n?.nodeType === 1 && head && record.target?.contains?.(head)) watchCandidate(n, head)
             }
             if (relevant) break
           }
@@ -151,9 +154,18 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
         schedule()
       })
       : null
+    const watchCandidate = (el, head) => {
+      if (!observer || !el || el.nodeType !== 1) return
+      if (watchedCandidates.size >= MAX_ANCESTOR_CANDIDATES || watchedCandidates.has(el)) return
+      if (el === host || host.contains(el)) return
+      if (head && (el === head || el.contains?.(head))) return
+      watchedCandidates.add(el)
+      observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
+    }
     const rebindObserver = (scope, flow) => {
       if (!observer) return
       observer.disconnect()
+      watchedCandidates.clear()
       watchedScope = scope
       watchedFlow = flow
       const head = headRef?.current ?? null
@@ -172,6 +184,11 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
         watchedMode = 'ancestors'
         for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
           observer.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER })
+          if (cur !== root) {
+            for (let child = cur.firstElementChild; child; child = child.nextElementSibling) {
+              if (child.firstElementChild === null) watchCandidate(child, head)
+            }
+          }
           if (cur === root) break
         }
         return

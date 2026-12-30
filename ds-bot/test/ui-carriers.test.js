@@ -1670,4 +1670,39 @@ test('useIslandLiveRegion.report() with empty text clears displayed polite token
   }
 })
 
+test('DynamicIsland skips own IslandLiveProvider/useIslandLiveRegion when parent IslandLiveContext is provided', () => {
+  const { ui, h, render } = loadUi()
+  let hostMounts = 0
+  const Hosted = ({ showPod }) => {
+    hostMounts += 1
+    return h(ui.IslandLiveProvider, null,
+      h(ui.DynamicIsland, {
+        pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+        pods: showPod ? [{ id: 'p1', node: h(ui.IslandPod, { label: 'Running', live: 'polite' }) }] : [],
+      }))
+  }
+
+  let tree = render(Hosted, { showPod: false })
+  assert.equal(hostMounts, 1)
+  assert.equal(findAll(tree, n => n.props?.['data-bt-island-live']).length, 2,
+    'only the outer IslandLiveProvider mounts live-region nodes')
+
+  render(Hosted, { showPod: true })
+  tree = render(Hosted, { showPod: true })
+  assert.equal(findAll(tree, n => n.props?.['data-bt-island-live']).length, 2,
+    'no duplicate live-region nodes when pod mounts')
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Running',
+    'pod announcement still routes to outer IslandLiveProvider')
+
+  // Standalone DynamicIsland (no outer IslandLiveProvider) mounts its own IslandLiveProvider.
+  const Standalone = () => h(ui.DynamicIsland, {
+    pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+    pods: [{ id: 'p1', node: h(ui.IslandPod, { label: 'Standalone status', live: 'polite' }) }],
+  })
+  render(Standalone, {})
+  const standaloneTree = render(Standalone, {})
+  assert.equal(findAll(standaloneTree, n => n.props?.['data-bt-island-live']).length, 2)
+  assert.equal(textOf(findAll(standaloneTree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Standalone status')
+})
+
 

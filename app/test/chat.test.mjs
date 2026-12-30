@@ -3959,5 +3959,67 @@ test('ChatTranscript does not announce historical DM replies when retrying after
   }
 })
 
+test('ChatTranscript announces a non-streaming DM reply arriving during loadEarlier even when initial events lacked numeric seq', async () => {
+  const prevTestCall = sandbox.__testCall
+  let resolvePage = null
+  sandbox.__testCall = (endpoint) => {
+    if (endpoint === 'session-page') {
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    return prevTestCall ? prevTestCall(endpoint) : Promise.resolve({})
+  }
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 10,
+      records: [
+        { event: { type: 'turn/start', seq: '10', time: 100, data: { turn: 2 } } },
+      ],
+      hasMore: true,
+    })
+    await tick()
+    await tick()
+    const initialTree = tree()
+    assert.equal(liveText(initialTree), '', 'initial snapshot must not announce')
+
+    const [loadEarlier] = all(initialTree, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier, 'Load earlier button renders when hasMore is true')
+    void loadEarlier.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'session-page request is in flight')
+
+    // While session-page is in flight, a real non-streaming assistant reply (seq 11) arrives.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 11, time: 200, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Real reply during paging' }] } } },
+    })
+    await tick()
+    tree()
+
+    // Earlier history (seq 8/9) resolves and paging ends.
+    resolvePage({
+      records: [
+        { event: { type: 'turn/start', seq: 8, time: 80, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 9, time: 90, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Historical reply' }] } } } },
+      ],
+      hasMore: false,
+    })
+    resolvePage = null
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'real reply arriving during loadEarlier announces when paging completes')
+  } finally {
+    sandbox.__testCall = prevTestCall
+    unmount()
+  }
+})
+
 
 

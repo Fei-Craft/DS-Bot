@@ -576,6 +576,49 @@ test('InlineCleanHistory in ancestors mode mounts when transcript subtree is add
   }
 })
 
+test('InlineCleanHistory in ancestors mode mounts when an empty sibling wrapper is populated asynchronously', async () => {
+  const env = createEnv('<!doctype html><html><body><div id="center"><div id="head"></div></div></body></html>')
+  const { document, exports } = env
+  const stopSync = exports.registerHostNodeSync((node) => {
+    const c = node?.parentElement
+    if (c?.querySelector?.('[data-bt-flow],[data-bt-scroll]')) c.setAttribute('data-bt-center', '')
+  })
+  try {
+    const center = document.getElementById('center')
+    const head = document.getElementById('head')
+    const headRef = { current: head }
+
+    exports.InlineCleanHistory({ sessionId: 's1', headRef, roster: {}, actions: {}, useUi: fn => fn({}) })
+    env.flushEffects()
+    env.flushRaf()
+    assert.equal(center.querySelector('[data-bt-clean-earlier]'), null, 'not mounted before transcript exists')
+
+    // 1. Host appends an empty wrapper sibling S first (no relevant nodes yet -> no rAF scheduled).
+    env.resetRafScheduled()
+    const wrapper = document.createElement('div')
+    center.appendChild(wrapper)
+    await tick()
+    assert.equal(env.getRafScheduled(), 0, 'empty wrapper insertion does not schedule rAF')
+
+    // 2. Host asynchronously populates [data-bt-scroll]/[data-bt-flow] inside wrapper S.
+    const scroll = document.createElement('div')
+    scroll.setAttribute('data-bt-scroll', '')
+    const flow = document.createElement('div')
+    flow.setAttribute('data-bt-flow', '')
+    scroll.appendChild(flow)
+    wrapper.appendChild(scroll)
+    await tick()
+    env.flushRaf()
+
+    const mounted = center.querySelector('[data-bt-clean-earlier]')
+    assert.ok(mounted, 'InlineCleanHistory mounts when empty sibling wrapper is populated asynchronously')
+    assert.equal(mounted.nextSibling, flow, 'mounted directly before [data-bt-flow]')
+  } finally {
+    stopSync()
+    env.cleanupAll()
+  }
+})
+
 test('4586: activity-row useRowEntrances avoids O(N) child/offsetHeight scans and useRunningHost ignores non-running flow churn', async () => {
   let nowMs = 1000
   const FakeDate = class extends Date { static now() { return nowMs } }

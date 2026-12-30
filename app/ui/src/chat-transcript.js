@@ -1933,23 +1933,25 @@ export const Transcript = memo(function Transcript({
     if (canAppend) step(acc, events[events.length - 1], events.length - 1)
     else for (let i = 0; i < events.length; i += 1) step(acc, events[i], i)
     dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, ...acc }
-    return acc
-  }, [isRoom, dmChat.log?.events, dmRosterScope, dmDisplaySessionId, isClassic])
+    const cursorSeq = Number.isFinite(dmChat.log?.cursor) ? dmChat.log.cursor : -1
+    return { count: acc.count, maxSeq: acc.maxSeq, allMaxSeq: acc.allMaxSeq, maxEventSeq: Math.max(acc.maxEventSeq, cursorSeq) }
+  }, [isRoom, dmChat.log?.events, dmChat.log?.cursor, dmRosterScope, dmDisplaySessionId, isClassic])
   const makeDmReply = (sid = null, extra = null) => ({
-    sessionId: sid, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null,
+    sessionId: sid, synced: false, paging: false, tailEv: null, writing: false, turn: null, step: null, startedAfterSeq: null,
     count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null, ...extra,
   })
   const dmSynced = !dmChat.loading && !dmChat.failed && !dmChat.terminalError
   const dmReplyRef = useRef(makeDmReply(viewedSessionId, dmMatches ? {
-    synced: dmSynced, paging: Boolean(dmChat.paging), writing: dmWriting,
+    synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (dmChat.log?.events?.at?.(-1) ?? null) : null, writing: dmWriting,
     turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
   } : null))
   useEffect(() => {
     if (isRoom) { dmReplyRef.current = makeDmReply(); return }
     const prev = dmReplyRef.current
     const { count, maxSeq, allMaxSeq, maxEventSeq } = dmAssistantMeta
+    const events = Array.isArray(dmChat.log?.events) ? dmChat.log.events : []
     const liveSnap = {
-      synced: dmSynced, paging: Boolean(dmChat.paging), writing: dmWriting,
+      synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (events.at(-1) ?? null) : null, writing: dmWriting,
       turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq,
     }
     if (prev.sessionId !== viewedSessionId) {
@@ -1965,11 +1967,14 @@ export const Transcript = memo(function Transcript({
     let baseAllSeq = prev.allMaxSeq
     let baseEventSeq = prev.maxEventSeq
     const prevBaselineSeq = Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
-    // When initial load had no numeric seq (e.g. empty tail with hasMore=true), prepended
-    // historical replies finishing a loadEarlier transition must seed the baseline without
-    // firing a false "New reply" announcement.
-    const exitingEmptyBaselinePaging = prev.paging && !dmChat.paging && prevBaselineSeq < 0
-    const hasUnannouncedNonStreaming = !exitingEmptyBaselinePaging && maxSeq >= 0 && maxSeq > prevBaselineSeq
+    // When initial load had no numeric seq or cursor, prepended historical replies finishing
+    // a loadEarlier transition must seed the baseline without firing a false announcement,
+    // while replies appended after the pre-paging tail event still announce.
+    const exitingEmptyPaging = prev.paging && !dmChat.paging && prevBaselineSeq < 0
+    const tailIdx = exitingEmptyPaging && prev.tailEv ? events.lastIndexOf(prev.tailEv) : -1
+    const hasUnannouncedNonStreaming = exitingEmptyPaging
+      ? (tailIdx >= 0 && events.some((ev, i) => i > tailIdx && ev?.type === 'assistant/message' && isVisibleDmReply(ev, i)))
+      : (maxSeq >= 0 && maxSeq > prevBaselineSeq)
     if (dmWriting) {
       if (!prev.writing) {
         setReplyAnnouncement('')
@@ -1998,7 +2003,6 @@ export const Transcript = memo(function Transcript({
           }
           return false
         }
-        const events = Array.isArray(dmChat.log?.events) ? dmChat.log.events : []
         let matchedCount = 0
         let hasVisibleMatch = false
         for (let i = 0; i < events.length; i += 1) {
@@ -2027,8 +2031,11 @@ export const Transcript = memo(function Transcript({
         baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq
       }
     }
+    const nextTailEv = dmChat.paging
+      ? (prev.paging ? prev.tailEv : (events.at(-1) ?? null))
+      : null
     dmReplyRef.current = makeDmReply(viewedSessionId, {
-      synced: true, paging: Boolean(dmChat.paging), writing: dmWriting,
+      synced: true, paging: Boolean(dmChat.paging), tailEv: nextTailEv, writing: dmWriting,
       turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
       step: dmWriting ? (dmWritingStep ?? prev.step) : null,
       startedAfterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.startedAfterSeq) : null,

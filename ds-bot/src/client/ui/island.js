@@ -295,7 +295,6 @@ export function DynamicIsland({
   const focusedRef = useRef(false)
   focusedRef.current = focused
   const parentLive = useContext(IslandLiveContext)
-  const ownLive = useIslandLiveRegion()
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
@@ -493,8 +492,8 @@ export function DynamicIsland({
       },
       visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx }, entry.node)))
   const contentEl = !parentLive
-    ? h(IslandLiveContext.Provider, { value: ownLive.channel }, topEl, podsEl)
-    : h(Fragment, null, topEl, podsEl)
+    ? h(IslandLiveProvider, { key: 'live' }, topEl, podsEl)
+    : h(Fragment, { key: 'live' }, topEl, podsEl)
 
   return h('div', {
     ref: island,
@@ -508,9 +507,8 @@ export function DynamicIsland({
     onBlur,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: handleDismiss, priority: dismissPriority }) : null,
   contentEl,
-  !parentLive ? h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null)
+  canDismiss ? h(IslandDismiss, { key: 'dismiss', island, close: handleDismiss, priority: dismissPriority }) : null)
 }
 
 export const ISLAND_CSS = `
