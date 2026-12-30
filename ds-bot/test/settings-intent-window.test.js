@@ -2442,3 +2442,104 @@ test('trackSave keeps settingsSaveFeedback=true across re-renders when resolving
   host.remove()
 })
 
+test('settingsSaveFeedback resets when search overlay is cleared, SettingsPages navigates, or useLive goes back', async () => {
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setTeamWorkspace: async () => { throw new Error('Workspace save failed') },
+    },
+  })
+
+  // 1. Failed save in LiveSettings search overlay -> clearing search via Back button resets settingsSaveFeedback.
+  await ui.type('team workspace')
+  await ui.wait(220)
+  await act(async () => {
+    ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(nextOption, 'FolderMenu lists /work-next')
+  await act(async () => {
+    nextOption.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed LiveSettings save sets settingsSaveFeedback=true')
+
+  const backBtn = ui.$('.bt-intent-lead button')
+  assert.ok(backBtn, 'Back button clears search overlay')
+  await act(async () => { backBtn.click() })
+  assert.equal(feedbackState, false, 'clearing search overlay resets settingsSaveFeedback')
+
+  // 2. Failed save on GeneralPage -> navigating to another Settings page in the left rail resets settingsSaveFeedback.
+  await act(async () => {
+    ui.$('.bt-settings-page [data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const pageOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(pageOption, 'GeneralPage FolderMenu lists /work-next')
+  await act(async () => {
+    pageOption.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(feedbackState, true, 'failed SettingsPages save sets settingsSaveFeedback=true')
+
+  const appearanceNav = [...window.document.querySelectorAll('.bt-settings-nav button')]
+    .find(btn => /appearance/i.test(btn.textContent ?? ''))
+  assert.ok(appearanceNav, 'Appearance rail item exists')
+  await act(async () => {
+    appearanceNav.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(feedbackState, false, 'navigating to another Settings page resets settingsSaveFeedback')
+
+  await ui.close()
+
+  // 3. Direct useLive back button invokes env.clearSaveFeedback when clearing its error banner.
+  let clearedCount = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const liveRoster = {
+    bots: [{ id: 'chief', name: 'Chief', role: 'Lead', model: 'm1' }],
+    groups: [],
+    models: [{ ref: 'm1', label: 'Model 1', provider: 'p1' }],
+    prefs: {},
+    features: {},
+  }
+  const liveEnv = {
+    roster: liveRoster,
+    actions: {
+      openSettings() {},
+      updateBot: async () => { throw new Error('Bot save failed') },
+    },
+    close() {},
+    trackSave: promise => Promise.resolve(promise),
+    clearSaveFeedback: () => { clearedCount += 1 },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'bots', settingId: 'bot:chief' }],
+    env: liveEnv,
+  })))
+  const newBotBtn = [...host.querySelectorAll('.bt-live-page button')].find(btn => btn.textContent?.startsWith('New Bot'))
+  assert.ok(newBotBtn, 'New Bot button renders in LiveSettings bots page')
+  await act(async () => { newBotBtn.click() })
+  const liveBackBtn = host.querySelector('.bt-live-back')
+  assert.ok(liveBackBtn, 'useLive renders back button after drilling into subpage')
+  await act(async () => { liveBackBtn.click() })
+  assert.equal(clearedCount, 1, 'useLive back button invokes env.clearSaveFeedback')
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+

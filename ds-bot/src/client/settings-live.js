@@ -89,7 +89,7 @@ function useLive({ env, start }) {
       .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
   }, [env.trackSave])
   return {
-    at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
+    at, moved: trail.length > 1, back: () => { setError(''); env.clearSaveFeedback?.(); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }

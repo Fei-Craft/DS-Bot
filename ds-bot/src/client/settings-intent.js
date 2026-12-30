@@ -577,6 +577,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const saving = phase === 'saving' || inFlight > 0
   const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
+  const clearSaveFeedback = useCallback(() => setSaveFailed(false), [])
   const trackSave = useCallback((promise) => {
     if (!mounted.current || latest.current.leaving) return Promise.resolve(promise)
     inFlightRef.current += 1
@@ -672,6 +673,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
 
   const show = (nextPhase, nextRows = [], nextNote = '') => {
     setFailures({})
+    if (!isSaving()) setSaveFailed(false)
     setRows(nextRows)
     setNote(nextNote)
     setPhase(nextPhase)
@@ -941,7 +943,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
   const env = {
-    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: closeIfIdle, trackSave,
+    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: closeIfIdle, trackSave, clearSaveFeedback,
     startTour: () => open({ tour: true }),
   }
   const blockNode = (block) => {
@@ -1020,7 +1022,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
           phase === 'done' ? doneLine : h('span', { className: 'bt-shimmer' }, text.trim() || t('Saving…')))
       : h('div', { key: 'sheet', ref: frameRef, className: paged ? 'bt-intent-sheet bt-settings' : 'bt-intent-sheet', style: box ? { height: box.height } : undefined },
           askBar,
-          paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave }) : null,
+          paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave, clearSaveFeedback }) : null,
           results)))
 }
 

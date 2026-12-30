@@ -37,7 +37,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   return h(SettingsIntent, {
     context, useUpdate, leaving, frameRef, pagesRef, onOpen: open, onClose: close,
     pages: opened || direct
-      ? ({ covered, leave, deviceSaves, trackSave }) => h(MemoSettingsPages, { deviceSaves, trackSave, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close })
+      ? ({ covered, leave, deviceSaves, trackSave, clearSaveFeedback }) => h(MemoSettingsPages, { deviceSaves, trackSave, clearSaveFeedback, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close })
       : null,
   })
 }

@@ -117638,6 +117638,7 @@ function useLive2({ env, start }) {
     moved: trail.length > 1,
     back: () => {
       setError("");
+      env.clearSaveFeedback?.();
       setTrail((list) => list.slice(0, -1));
     },
     env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
@@ -117832,7 +117833,7 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, clearSaveFeedback, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react121.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -118046,9 +118047,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const request2 = (part) => requests.current.parts[part];
   (0, import_react121.useEffect)(() => {
     setError("");
+    clearSaveFeedback?.();
     const cur = highlightedRef.current;
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
-  }, [pageKey, clearSearchHighlight]);
+  }, [pageKey, clearSearchHighlight, clearSaveFeedback]);
   (0, import_react121.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
@@ -120740,6 +120742,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const saving = phase === "saving" || inFlight > 0;
   const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0;
   const isSaving = (0, import_react123.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
+  const clearSaveFeedback = (0, import_react123.useCallback)(() => setSaveFailed(false), []);
   const trackSave = (0, import_react123.useCallback)((promise) => {
     if (!mounted2.current || latest.current.leaving) return Promise.resolve(promise);
     inFlightRef.current += 1;
@@ -120827,6 +120830,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [leaving, toInput, pagesRef]);
   const show2 = (nextPhase, nextRows = [], nextNote = "") => {
     setFailures({});
+    if (!isSaving()) setSaveFailed(false);
     setRows(nextRows);
     setNote(nextNote);
     setPhase(nextPhase);
@@ -121114,6 +121118,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     plugins: device.plugins,
     close: closeIfIdle,
     trackSave,
+    clearSaveFeedback,
     startTour: () => open({ tour: true })
   };
   const blockNode = (block) => {
@@ -121224,7 +121229,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave, clearSaveFeedback }) : null,
         results
       )
     )
@@ -121335,7 +121340,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    pages: opened || direct ? ({ covered, leave, deviceSaves, trackSave }) => (0, import_react124.createElement)(MemoSettingsPages, { deviceSaves, trackSave, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves, trackSave, clearSaveFeedback }) => (0, import_react124.createElement)(MemoSettingsPages, { deviceSaves, trackSave, clearSaveFeedback, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 

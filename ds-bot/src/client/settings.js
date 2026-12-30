@@ -86,7 +86,7 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
  * @param {boolean} [props.covered] - what the input found lies over the page
  * @param {() => void} [props.onMove] - every trip to a page, so the input lets go of its words
  */
-export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, clearSaveFeedback, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   // Warm host and client local-agent quota caches as soon as Settings opens so Models →
   // Local agents and Usage show readings with zero wait. The proxy below passes
   // `providers` through unchanged, so the host's own reference keys the effect.
@@ -328,9 +328,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const request = part => requests.current.parts[part]
   useEffect(() => {
     setError('')
+    clearSaveFeedback?.()
     const cur = highlightedRef.current
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight()
-  }, [pageKey, clearSearchHighlight])
+  }, [pageKey, clearSearchHighlight, clearSaveFeedback])
   useEffect(() => {
     if (leaving) {
       pendingSettingRef.current = null
