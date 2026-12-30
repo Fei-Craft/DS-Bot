@@ -113,7 +113,7 @@ export function DeepViewFileRows({
                   'aria-label': act.label,
                   title: act.title ?? act.label,
                   onClick: act.onClick,
-                }, act.icon)
+                }, typeof act.icon === 'function' ? h(act.icon) : act.icon)
           )))
         : null)
     return typeof renderImage === 'function' && file.image === true

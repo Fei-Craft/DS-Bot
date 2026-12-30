@@ -1,7 +1,7 @@
 // Declarative portal context menu anchored at cursor coordinates (CursorMenu).
 // Lives apart from popover.js and the ui/index.js barrel so right-click-only consumers
 // do not pull anchored-menu / inline-menu carriers into the first-screen closure.
-import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
@@ -159,4 +159,29 @@ export function CursorMenu({
     tabIndex: -1,
     style: activePlace,
   }, h('div', { ref: scrollRef, className: 'bt-menu-scroll', role: 'none' }, content)), document.body)
+}
+
+export function DeliverableContextMenu({ menu, onClose }) {
+  const activeMenu = menu && Array.isArray(menu.items) && menu.items.length > 0 ? menu : null
+  return h(CursorMenu, {
+    menu: activeMenu,
+    onClose,
+    className: 'dsb-deliverable-menu',
+    measureKey: activeMenu?.items?.length,
+  }, (shown, { leaving, close }) => shown.items.map((item, idx) => (item.sep
+    ? h('div', { key: `sep:${idx}`, className: 'bt-menu-sep', role: 'separator' })
+    : h(Fragment, { key: item.key ?? idx },
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: 'bt-menu-item',
+        'data-deliverable-menu-action': item.key,
+        onClick: () => {
+          if (leaving) return
+          close()
+          item.onClick?.()
+        },
+      },
+      item.icon ? (typeof item.icon === 'function' ? h(item.icon) : item.icon) : null,
+      h('span', { className: 'bt-menu-label' }, item.label))))))
 }

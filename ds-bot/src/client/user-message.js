@@ -11,7 +11,7 @@ import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, EyeIcon, FileIcon, FolderIcon, HideIcon, ImageIcon } from './icons.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
-import { CursorMenu } from './ui/cursor-menu.js'
+import { DeliverableContextMenu } from './ui/cursor-menu.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
@@ -398,30 +398,7 @@ export function copyDeliverablePath(path, actions) {
   )
 }
 
-export function DeliverableContextMenu({ menu, onClose }) {
-  const activeMenu = menu && Array.isArray(menu.items) && menu.items.length > 0 ? menu : null
-  return h(CursorMenu, {
-    menu: activeMenu,
-    onClose,
-    className: 'dsb-deliverable-menu',
-    measureKey: activeMenu?.items?.length,
-  }, (shown, { leaving, close }) => shown.items.map((item, idx) => (item.sep
-    ? h('div', { key: `sep:${idx}`, className: 'bt-menu-sep', role: 'separator' })
-    : h(Fragment, { key: item.key ?? idx },
-      h('button', {
-        type: 'button',
-        role: 'menuitem',
-        className: 'bt-menu-item',
-        'data-deliverable-menu-action': item.key,
-        onClick: () => {
-          if (leaving) return
-          close()
-          item.onClick?.()
-        },
-      },
-      item.icon ? h(item.icon) : null,
-      h('span', { className: 'bt-menu-label' }, item.label))))))
-}
+export { DeliverableContextMenu }
 
 // The files a Bot presented in a group, rendered via the unified DeepViewFileRows
 // block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
@@ -494,7 +471,7 @@ export function PresentedFiles({ files, openFile, actions }) {
             key: 'reveal',
             dataAction: 'reveal',
             label: t('Reveal in folder'),
-            icon: h(FolderIcon),
+            icon: FolderIcon,
             onClick: () => revealInFolder(item),
           }
         : null,
@@ -503,7 +480,7 @@ export function PresentedFiles({ files, openFile, actions }) {
             key: 'open-external',
             dataAction: 'open-external',
             label: t('Open externally'),
-            icon: h(OpenExternalFileIcon),
+            icon: OpenExternalFileIcon,
             onClick: () => openExternal(item),
           }
         : null,
@@ -512,20 +489,16 @@ export function PresentedFiles({ files, openFile, actions }) {
             key: 'save',
             dataAction: 'save',
             label: t('Save'),
-            icon: h(DownloadIcon),
+            icon: DownloadIcon,
             onClick: () => saveItem(item),
           }
         : null,
     ]
   }
   const onContextMenu = (item, _index, event) => {
-    const canReveal = !remote && Boolean(item.fileSessionId)
-    const canOpenExternal = !remote && Boolean(item.fileSessionId)
     const primary = [
       item.canOpen ? { key: 'open', icon: FileIcon, label: t('Open'), onClick: () => open(item) } : null,
-      canReveal ? { key: 'reveal', icon: FolderIcon, label: t('Reveal in folder'), onClick: () => revealInFolder(item) } : null,
-      canOpenExternal ? { key: 'open-external', icon: OpenExternalFileIcon, label: t('Open externally'), onClick: () => openExternal(item) } : null,
-      item.target !== null ? { key: 'save', icon: DownloadIcon, label: t('Save'), onClick: () => saveItem(item) } : null,
+      ...rowActions(item).filter(Boolean),
     ].filter(Boolean)
     const menuItems = [
       ...primary,

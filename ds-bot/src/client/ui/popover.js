@@ -1,6 +1,6 @@
 // Canonical anchored popover / menu carrier (`PopoverMenu`, `useAnchoredMenu`,
 // `useInlineMenu`, `Collapse`), re-exporting lightweight hover & scroll-fade
-// primitives from `ui/hover.js` and `ui/scroll-fade.js`. `CursorMenu` lives in `ui/cursor-menu.js`.
+// primitives from `ui/hover.js` and `ui/scroll-fade.js`.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
@@ -106,7 +106,6 @@ export function PopoverMenu({
   role = 'menu',
   className = '',
   style = null,
-  tabIndex = undefined,
   children,
 }) {
   const scrollRef = useRef(null)
@@ -120,7 +119,6 @@ export function PopoverMenu({
     role,
     'aria-label': label,
     'data-leaving': leaving ? '' : undefined,
-    tabIndex,
     style: style ? { ...place, ...style } : place,
   }, h('div', { ref: scrollRef, className: 'bt-menu-scroll', role: 'none' }, children)), document.body)
 }

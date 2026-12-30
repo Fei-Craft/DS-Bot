@@ -190,6 +190,8 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['activity-row.js', toVitePath(resolve(here, '../ds-bot/src/client/activity-row-lazy.js'))],
+  ['ui/cursor-menu.js', toVitePath(resolve(here, '../ds-bot/src/client/ui/cursor-menu-lazy.js'))],
   ['ui/dialog.js', lazyTarget('dialog-lazy.js')],
   ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],

@@ -49453,7 +49453,7 @@ function DeepViewFileRows({
           "aria-label": act.label,
           title: act.title ?? act.label,
           onClick: act.onClick
-        }, act.icon))) : null
+        }, typeof act.icon === "function" ? (0, import_react8.createElement)(act.icon) : act.icon))) : null
       );
       return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
     }),
@@ -53387,7 +53387,6 @@ function PopoverMenu({
   role = "menu",
   className = "",
   style = null,
-  tabIndex = void 0,
   children
 }) {
   const scrollRef = (0, import_react21.useRef)(null);
@@ -53401,7 +53400,6 @@ function PopoverMenu({
     role,
     "aria-label": label,
     "data-leaving": leaving ? "" : void 0,
-    tabIndex,
     style: style ? { ...place, ...style } : place
   }, (0, import_react21.createElement)("div", { ref: scrollRef, className: "bt-menu-scroll", role: "none" }, children)), document.body);
 }
@@ -87958,6 +87956,34 @@ function CursorMenu({
     style: activePlace
   }, (0, import_react74.createElement)("div", { ref: scrollRef, className: "bt-menu-scroll", role: "none" }, content)), document.body);
 }
+function DeliverableContextMenu({ menu, onClose }) {
+  const activeMenu = menu && Array.isArray(menu.items) && menu.items.length > 0 ? menu : null;
+  return (0, import_react74.createElement)(CursorMenu, {
+    menu: activeMenu,
+    onClose,
+    className: "dsb-deliverable-menu",
+    measureKey: activeMenu?.items?.length
+  }, (shown, { leaving, close }) => shown.items.map((item, idx) => item.sep ? (0, import_react74.createElement)("div", { key: `sep:${idx}`, className: "bt-menu-sep", role: "separator" }) : (0, import_react74.createElement)(
+    import_react74.Fragment,
+    { key: item.key ?? idx },
+    (0, import_react74.createElement)(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        className: "bt-menu-item",
+        "data-deliverable-menu-action": item.key,
+        onClick: () => {
+          if (leaving) return;
+          close();
+          item.onClick?.();
+        }
+      },
+      item.icon ? typeof item.icon === "function" ? (0, import_react74.createElement)(item.icon) : item.icon : null,
+      (0, import_react74.createElement)("span", { className: "bt-menu-label" }, item.label)
+    )
+  )));
+}
 
 // src/client/user-message.js
 var import_react75 = require("react");
@@ -88335,34 +88361,6 @@ function copyDeliverablePath(path2, actions) {
     }
   );
 }
-function DeliverableContextMenu({ menu, onClose }) {
-  const activeMenu = menu && Array.isArray(menu.items) && menu.items.length > 0 ? menu : null;
-  return (0, import_react75.createElement)(CursorMenu, {
-    menu: activeMenu,
-    onClose,
-    className: "dsb-deliverable-menu",
-    measureKey: activeMenu?.items?.length
-  }, (shown, { leaving, close }) => shown.items.map((item, idx) => item.sep ? (0, import_react75.createElement)("div", { key: `sep:${idx}`, className: "bt-menu-sep", role: "separator" }) : (0, import_react75.createElement)(
-    import_react75.Fragment,
-    { key: item.key ?? idx },
-    (0, import_react75.createElement)(
-      "button",
-      {
-        type: "button",
-        role: "menuitem",
-        className: "bt-menu-item",
-        "data-deliverable-menu-action": item.key,
-        onClick: () => {
-          if (leaving) return;
-          close();
-          item.onClick?.();
-        }
-      },
-      item.icon ? (0, import_react75.createElement)(item.icon) : null,
-      (0, import_react75.createElement)("span", { className: "bt-menu-label" }, item.label)
-    )
-  )));
-}
 function PresentedFiles({ files, openFile, actions }) {
   const [menu, setMenu] = (0, import_react75.useState)(null);
   if (!files?.length) return null;
@@ -88421,33 +88419,29 @@ function PresentedFiles({ files, openFile, actions }) {
         key: "reveal",
         dataAction: "reveal",
         label: t("Reveal in folder"),
-        icon: (0, import_react75.createElement)(FolderIcon),
+        icon: FolderIcon,
         onClick: () => revealInFolder(item)
       } : null,
       canOpenExternal ? {
         key: "open-external",
         dataAction: "open-external",
         label: t("Open externally"),
-        icon: (0, import_react75.createElement)(OpenExternalFileIcon),
+        icon: OpenExternalFileIcon,
         onClick: () => openExternal(item)
       } : null,
       item.target !== null ? {
         key: "save",
         dataAction: "save",
         label: t("Save"),
-        icon: (0, import_react75.createElement)(DownloadIcon),
+        icon: DownloadIcon,
         onClick: () => saveItem(item)
       } : null
     ];
   };
   const onContextMenu = (item, _index, event) => {
-    const canReveal = !remote && Boolean(item.fileSessionId);
-    const canOpenExternal = !remote && Boolean(item.fileSessionId);
     const primary = [
       item.canOpen ? { key: "open", icon: FileIcon, label: t("Open"), onClick: () => open(item) } : null,
-      canReveal ? { key: "reveal", icon: FolderIcon, label: t("Reveal in folder"), onClick: () => revealInFolder(item) } : null,
-      canOpenExternal ? { key: "open-external", icon: OpenExternalFileIcon, label: t("Open externally"), onClick: () => openExternal(item) } : null,
-      item.target !== null ? { key: "save", icon: DownloadIcon, label: t("Save"), onClick: () => saveItem(item) } : null
+      ...rowActions(item).filter(Boolean)
     ].filter(Boolean);
     const menuItems = [
       ...primary,
