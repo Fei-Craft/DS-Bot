@@ -460,6 +460,11 @@ export function install(rt) {
   const userInTurn = inTurn(asksForUser)
   const userSaidIn = inTurn(saidByUser)
 
+  const forgetIdleTurn = (id, entry) => {
+    if (entry.turn === undefined && entry.carry === undefined && entry.pending === undefined
+      && entry.pendingUserInput !== true && !entry.roomDeliveries?.size) live.delete(id)
+  }
+
   // Between turn/end and inbox admission neither the old turn nor the queue owns the call.
   const deliverTurnWork = (id, args) => {
     const entry = live.get(id)
@@ -468,6 +473,8 @@ export function install(rt) {
     pending.add(args)
     return rt.deliver(args).finally(() => {
       pending.delete(args)
+      // An archived part may have been released while this delivery was in flight.
+      if (live.get(id) === entry && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetIdleTurn(id, entry)
       const owner = groupMemberOwner(id, args)
       if (owner) flushHandoffs(owner)
     })
@@ -6426,8 +6433,10 @@ export function install(rt) {
   const forgetSessionTurn = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const entry = live.get(sessionId)
-    if (entry !== undefined) entry.pendingSuppressedDispatchedReceipt = false
-    if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
+    if (entry !== undefined) {
+      entry.pendingSuppressedDispatchedReceipt = false
+      forgetIdleTurn(sessionId, entry)
+    }
     latestTurns.delete(sessionId)
     sessionTurnGen.delete(sessionId)
     dropLostUserPrompt(sessionId)

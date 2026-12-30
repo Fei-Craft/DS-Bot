@@ -1070,8 +1070,24 @@ async function replayTurn(host, id, messages) {
   await host.rt.adoptLiveTurnMaps()
 }
 
-for (const mode of ['live', 'reload', 'with handoff']) {
-  test('R5: human input after a notice keeps the file on the requested reply, ' + mode, async t => {
+for (const combined of [false, true]) {
+  test('R7: a failed background notice reaches the group, handoff=' + combined, async t => {
+    const host = await startHost(t)
+    const seen = t.mock.method(host.rt, 'lateRoomFailure')
+    host.beginWithSource('gb', combined ? handoffFor('earlier') : toolNotice)
+    if (combined) host.emit('gb', 'user/message', { source: toolNotice, content: [] })
+    host.finish('gb', undefined, { kind: 'error', error: { code: 'API_ERROR', message: 'notice failed' } })
+    await seen.mock.calls[0].result
+    const failures = host.rt.roomOf('r1').log.filter(line => line.reason === 'failed' && line.about === 'b')
+    assert.equal(failures.length, 1, 'record the notice failure once')
+    assert.equal(host.agentOf('r1').calls.filter(post => post.source.failed?.code === 'API_ERROR').length, 1)
+  })
+}
+
+for (const mode of ['live', 'reload', 'with handoff', 'notice only']) {
+  const standalone = mode === 'notice only'
+  test(standalone ? 'R7: a standalone notice delivers its files only on its own reply'
+    : 'R5: human input after a notice keeps the file on the requested reply, ' + mode, async t => {
     const host = await startHost(t)
     const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-steer-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -1081,7 +1097,7 @@ for (const mode of ['live', 'reload', 'with handoff']) {
     const request = host.say('Show the file')
     host.beginWithSource('gb', toolNotice)
     if (mode === 'with handoff') host.emit('gb', 'user/message', { source: handoffFor('earlier'), content: [] })
-    host.emit('gb', 'user/message', request)
+    if (!standalone) host.emit('gb', 'user/message', request)
     if (mode === 'reload') await replayTurn(host, 'gb', [{ source: toolNotice, content: [] }, request])
     host.emit('gb', 'deliverables/presented', { files: [{ path }] })
     host.finish('gb', 'Requested file')
@@ -1121,11 +1137,12 @@ for (const scenario of ['archived', 'notice first', 'handoff first']) {
   })
 }
 
-for (const mode of ['aborted join', 'completed join', 'promised retry']) {
-  test('R3: ' + mode + ' holds the room exchange until the message reaches the inbox', async t => {
+for (const mode of ['aborted join', 'completed join', 'promised retry', 'archived retry']) {
+  const archived = mode === 'archived retry'
+  test((archived ? 'R7: ' : 'R3: ') + mode + ' holds the room exchange until the message reaches the inbox', async t => {
     const { host, callMessage: { source }, bare, work } = await switchedCall(t)
     const { rt } = host
-    const retry = mode === 'promised retry'
+    const retry = archived || mode === 'promised retry'
     if (retry) host.beginWithSource('gb-2', source)
     else {
       host.beginWithSource('gb-2', { kind: SOURCE_KIND, role: 'request', exchangeId: 'busy' })
@@ -1144,6 +1161,10 @@ for (const mode of ['aborted join', 'completed join', 'promised retry']) {
     host.finish('gb-2', retry ? "I'll check the logs." : undefined, { kind: mode === 'aborted join' ? 'aborted' : 'completed' })
     try {
       assert.ok(retry ? dispatch?.retried : dispatch?.deferred)
+      if (archived) {
+        await switchWriterPart(host, 'gb-2', 'gb-3')
+        for (const listener of host.ctx.listeners.get('agent/disposed') ?? []) listener({ agent: host.agentOf('gb-2') })
+      }
       await rt.flushOrphanedHandoffExchanges('r1', 'b')
       assert.equal(rt.coordDb.getWork(work.workId).status, 'running', 'a dispatch in flight still owns the exchange')
       host.agentOf('gb-2').inbox.nextTurn.push({ source })
@@ -1152,6 +1173,7 @@ for (const mode of ['aborted join', 'completed join', 'promised retry']) {
       rt.deliver = deliver
     }
     await new Promise(resolve => setImmediate(resolve))
+    if (archived) assert.equal(rt.live.has('gb-2'), false, 'release the retired part after dispatch')
     await rt.flushOrphanedHandoffExchanges('r1', 'b')
     assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
     host.agentOf('gb-2').inbox.nextTurn.length = 0

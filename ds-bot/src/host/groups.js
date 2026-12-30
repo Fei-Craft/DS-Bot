@@ -12964,7 +12964,11 @@ export function install(rt) {
           await postStep(sessionId, undefined, steps, { turn })
             .catch(error => rt.warn('ds-bot: step lines of %s not posted before the reply: %s', owner.member.name, error?.message ?? error))
         }
-        if (!isPass(text)) await postToRoom(owner.room, owner.member, text, {
+        // A standalone notice can present files unless a delegation owns the buffer.
+        const files = info.handoff || activeWorkIdForSession(sessionId, info) !== undefined
+          ? [] : await takePresented(owner.room.id, owner.member.id)
+        if (!isPass(text) || files.length > 0) await postToRoom(owner.room, owner.member, isPass(text) ? '' : text, {
+          ...(files.length > 0 ? { presented: files } : {}),
           late: true, route: roomVisible(), callerSessionId: sessionId, trustResolved: true,
           ...(turnTrust ? { trust: turnTrust } : {}),
         })
@@ -14705,35 +14709,33 @@ export function install(rt) {
   })
 
   async function lateRoomFailure(sessionId, info, failure) {
-    // A bare non-resuming handoff turn owns no room exchange, deliverables, or work:
-    // never drop deliveries, clear buffered files, finish a shared exchangeId, or fail
-    // an active room call.
-    if (info?.handoffNotice || (info?.handoff === true && info.resume !== true)) {
-      return retireBareHandoff(sessionId, info)
-    }
-    dropLateTurnDelivery(info?.exchangeId)
+    // A notice reports its own failure without taking over the handoff's call or files.
+    const notice = info?.handoffNotice === true
+    if (!notice && info?.handoff === true && info.resume !== true) return retireBareHandoff(sessionId, info)
+    const exchangeId = notice ? undefined : info?.exchangeId
+    if (!notice) dropLateTurnDelivery(exchangeId)
     const resolved = resolveGroupMemberOwner(sessionId, info)
     if (resolved === undefined) {
       const { reason, roomId } = dropReasonForSession(sessionId, info)
       rt.warn(
         'ds-bot: late room failure dropped (session=%s exchange=%s room=%s work=%s reason=%s)',
         sessionId,
-        info?.exchangeId ?? '',
+        exchangeId ?? '',
         roomId,
         info?.workId ?? info?.work ?? info?.batchKey ?? '',
         reason,
       )
-      if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
+      if (exchangeId !== undefined) finishLateRoomExchange(exchangeId)
       return
     }
     const { room, member } = resolved
-    if (info?.exchangeId !== undefined) orphanedHandoffExchanges.delete(info.exchangeId)
-    clearPresented(room.id, member.id)
+    if (exchangeId !== undefined) orphanedHandoffExchanges.delete(exchangeId)
+    if (!notice) clearPresented(room.id, member.id)
     enterLate(room.id, sessionId)
-    if (info?.exchangeId !== undefined) publishingRoomExchanges.add(info.exchangeId)
+    if (exchangeId !== undefined) publishingRoomExchanges.add(exchangeId)
     try {
-      finishExternalInviteExchange(info?.exchangeId, 'failed')
-      const workId = activeWorkIdForSession(sessionId, info)
+      if (!notice) finishExternalInviteExchange(exchangeId, 'failed')
+      const workId = notice ? undefined : activeWorkIdForSession(sessionId, info)
       const beforeWork = workId !== undefined ? writableDb()?.getWork(workId) : undefined
       if (beforeWork !== undefined && (TERMINAL_STATUSES.has(beforeWork.status) || isHeldRoomStatus(beforeWork.status))) {
         rt.warn(
@@ -14741,7 +14743,7 @@ export function install(rt) {
           workId,
           beforeWork.status,
           sessionId,
-          info?.exchangeId ?? '',
+          exchangeId ?? '',
           room.id,
         )
         return
@@ -14769,14 +14771,15 @@ export function install(rt) {
       }
       await rt.save()
     } finally {
-      if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
-      if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      publishingRoomExchanges.delete(info?.exchangeId)
+      if (exchangeId !== undefined) {
+        finishLateRoomExchange(exchangeId)
+        explicitCallsByExchange.delete(exchangeId)
+        publishingRoomExchanges.delete(exchangeId)
+      }
       leaveLate(room.id, sessionId)
-      void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
-      void settleRoomReports(room.id)
-        .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
-        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      if (!notice) void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
+      settleAfterLateReply(room)
+      if (notice) await retireBareHandoff(sessionId, info)
     }
   }
   rt.lateRoomFailure = lateRoomFailure
