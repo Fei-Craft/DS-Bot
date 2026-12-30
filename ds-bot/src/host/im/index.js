@@ -3923,6 +3923,17 @@ export function install(rt) {
         || await receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardId, { claimMatched })
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (matches) {
+        if (cardKind !== undefined) {
+          const found = cardKind === 'view' ? viewById(cardId) : questionById(cardId)
+          if (found !== undefined) {
+            await finalizeConfirmedCardState({
+              sessionId: found.sessionId,
+              kind: cardKind,
+              cardId,
+              resolution: { outcome: 'replied' },
+            }, conn, expectedEpoch, expectedRunner)
+          }
+        }
         await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)

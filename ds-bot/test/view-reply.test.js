@@ -1234,6 +1234,24 @@ test('answerView rejects coordDirectContinuation flush === false across retries 
   assert.equal(rt.state.views['writer-now']?.id, directPending.id)
   assert.equal(sent.length, 1)
 
+  // stopped: true and unavailable: true must reject without deleting the open view or resolving wait.
+  const origSendDirect = rt.sendDirectContinuation
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, stopped: true })
+  await assert.rejects(
+    () => rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'ELOCKLOST',
+  )
+  assert.equal(rt.state.views['writer-now']?.id, directPending.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, unavailable: true })
+  await assert.rejects(
+    () => rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'bot/unavailable',
+  )
+  assert.equal(rt.state.views['writer-now']?.id, directPending.id)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+  rt.sendDirectContinuation = origSendDirect
+
   ctx.sessions.flush = async () => true
   assert.equal(await rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }), true)
   assert.equal(rt.state.views['writer-now'], undefined)

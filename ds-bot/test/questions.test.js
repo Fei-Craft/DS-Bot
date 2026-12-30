@@ -1272,3 +1272,101 @@ test('R6 P2-1: answerQuestion retains flushed imClaim when rt.save() transiently
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
   assert.equal(resolvedWaits.length, 1, 'retry save must not resolve user_question wait a second time')
 })
+
+test('R7 P1: pumpDirectContinuation post-followup throw, enqueued activation failure, and stopped/unavailable all reject without settling', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('R7 direct continuation branches'), source: { kind: 'user' } })
+
+  // 1) agent.followup enqueues into live inbox and then throws (enters !enqueued & sendAttempted -> status === queued -> markPendingContinuationEnqueued):
+  // must return durable: false so answerQuestion rejects with session/flush-failed and restores the card.
+  await ask('writer', 'call-r7-post-throw')
+  const asked1 = rt.state.questions.writer
+  const { work: w1 } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(w1.workId)
+  rt.coordDb.addWait({ workId: w1.workId, kind: 'user_question', targetId: `question:${asked1.id}`, required: true })
+
+  const liveInbox = { nextStep: [], nextTurn: [] }
+  const agents = new Map([['writer', { id: 'writer', session: { id: 'writer' }, status: 'idle', inbox: liveInbox }]])
+  const origCtxGet = rt.ctx.get
+  rt.ctx.get = name => (name === 'agents' ? agents : origCtxGet?.(name))
+  const origResolveAgent = rt.resolveAgent
+  rt.resolveAgent = async () => ({
+    session: { id: 'writer' },
+    followup: (msg) => {
+      liveInbox.nextTurn.push(msg)
+      throw new Error('followup post-enqueue boom')
+    },
+  })
+  t.after(() => {
+    rt.ctx.get = origCtxGet
+    rt.resolveAgent = origResolveAgent
+  })
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked1.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked1.id, 'post-followup throw must restore question')
+  assert.equal(rt.coordDb.listWaits({ workId: w1.workId, status: 'open' }).length, 1, 'wait stays open')
+  assert.equal((rt.coordDb.getWork(w1.workId).meta?.pendingDirectContinuations ?? [])[0]?.state, 'enqueued')
+
+  // 2) On another work where item.state === 'enqueued' (no in-memory activeClaim, e.g. post-restart),
+  // ensureCapabilities throwing after adoptDirectContinuation must still return durable: false.
+  emit('chief', 'turn/start', { turn: 1 })
+  emit('chief', 'user/message', { content: text('R7 enqueued activation error'), source: { kind: 'user' } })
+  await ask('chief', 'call-r7-enq-cap')
+  const asked2 = rt.state.questions.chief
+  const { work: w2 } = rt.coordDb.createWork({ botId: 'chief', kind: 'task', sessionId: 'chief', priority: 'interactive' })
+  rt.coordDb.parkWaiting(w2.workId)
+  rt.coordDb.addWait({ workId: w2.workId, kind: 'user_question', targetId: `question:${asked2.id}`, required: true })
+  const enqKey = `coord-direct:${w2.workId}:question:${asked2.id}`
+  rt.coordDb.updateWorkMeta(w2.workId, meta => ({
+    ...meta,
+    pendingDirectContinuations: [{
+      idempotencyKey: enqKey,
+      continuationToken: 'tok-r7-enq',
+      sessionId: 'chief',
+      workId: w2.workId,
+      coordWaitTarget: `question:${asked2.id}`,
+      content: text('Lookout'),
+      source: { kind: 'ds-bot:reply', coordContinuationToken: 'tok-r7-enq' },
+      state: 'enqueued',
+      createdAt: Date.now(),
+    }],
+  }))
+  const origEnsure = rt.ensureCapabilities
+  rt.ensureCapabilities = async () => { throw new Error('activation cap boom') }
+  try {
+    await assert.rejects(
+      () => rt.answerQuestion('chief', asked2.id, { selected: ['Lookout'] }),
+      error => error?.code === 'session/flush-failed' && error?.durable === false,
+    )
+    assert.equal(rt.state.questions.chief?.id, asked2.id, 'enqueued ensureCapabilities failure must restore question')
+    assert.equal(rt.coordDb.listWaits({ workId: w2.workId, status: 'open' }).length, 1)
+  } finally {
+    rt.ensureCapabilities = origEnsure
+  }
+
+  // 3) stopped: true and unavailable: true from sendDirectContinuation must reject and restore card.
+  const origSendDirect = rt.sendDirectContinuation
+  t.after(() => { rt.sendDirectContinuation = origSendDirect })
+
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, stopped: true })
+  await assert.rejects(
+    () => rt.answerQuestion('chief', asked2.id, { selected: ['Lookout'] }),
+    error => error?.code === 'ELOCKLOST',
+  )
+  assert.equal(rt.state.questions.chief?.id, asked2.id, 'stopped continuation must restore question')
+  assert.equal(rt.coordDb.listWaits({ workId: w2.workId, status: 'open' }).length, 1)
+
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, unavailable: true })
+  await assert.rejects(
+    () => rt.answerQuestion('chief', asked2.id, { selected: ['Lookout'] }),
+    error => error?.code === 'bot/unavailable',
+  )
+  assert.equal(rt.state.questions.chief?.id, asked2.id, 'unavailable continuation must restore question')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief?.id, asked2.id)
+  assert.equal(rt.coordDb.listWaits({ workId: w2.workId, status: 'open' }).length, 1)
+})

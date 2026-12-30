@@ -3072,6 +3072,12 @@ export function install(rt) {
         if (contRes?.durable === false) {
           throw flushFailedError(sessionId, contRes.error)
         }
+        if (contRes?.unavailable === true || contRes?.stopped === true) {
+          throw contRes.error ?? Object.assign(
+            new Error(contRes.stopped === true ? 'ds-bot lost the state lock during continuation dispatch' : `Direct continuation for ${sessionId} is unavailable`),
+            { code: contRes.stopped === true ? 'ELOCKLOST' : 'bot/unavailable' },
+          )
+        }
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         agent = await rt.resolveAgent(sessionId)
@@ -3164,6 +3170,12 @@ export function install(rt) {
         })
         if (contRes?.durable === false) {
           throw flushFailedError(sessionId, contRes.error)
+        }
+        if (contRes?.unavailable === true || contRes?.stopped === true) {
+          throw contRes.error ?? Object.assign(
+            new Error(contRes.stopped === true ? 'ds-bot lost the state lock during continuation dispatch' : `Direct continuation for ${sessionId} is unavailable`),
+            { code: contRes.stopped === true ? 'ELOCKLOST' : 'bot/unavailable' },
+          )
         }
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })

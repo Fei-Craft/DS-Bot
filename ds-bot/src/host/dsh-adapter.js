@@ -6640,7 +6640,7 @@ export function install(rt) {
           allowAlreadyClaimedSqlRelease: canReleaseSqlClaim,
         })
         if (!canReleaseSqlClaim || !hasDispatchLease(coordDb, dispatchLease)) {
-          return { sent: false, held: true, status: 'session_released' }
+          return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
         }
         try {
           const afterRelease = coordDb.getWork(workId)
@@ -6679,7 +6679,7 @@ export function install(rt) {
             warnPersistenceError(rt, `checking continuation rescan for ${workId}`, error, { disposed })
           }
         }
-        return { sent: false, held: true, status: 'session_released' }
+        return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
       }
       let enqueued = false
       let sendAttempted = false
@@ -6694,7 +6694,7 @@ export function install(rt) {
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         if (!sessionGuard.isValid()) {
           return releaseReleasedContinuationBeforeSend()
@@ -6707,7 +6707,7 @@ export function install(rt) {
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         if (!sessionGuard.isValid()) {
           return releaseReleasedContinuationBeforeSend()
@@ -6723,11 +6723,11 @@ export function install(rt) {
           } else {
             pruneStaleActiveClaim(targetSessionId)
           }
-          return { sent: false, held: true, status: latest?.status }
+          return { sent: false, held: true, status: latest?.status, ...undurableIfEnqueued() }
         }
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         const latestItem = pendingContinuationsOf(latest).find(candidate =>
           candidate.idempotencyKey === item.idempotencyKey
@@ -6743,6 +6743,7 @@ export function install(rt) {
               status: targetBlocked
                 ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
                 : 'already_admitted',
+              ...undurableIfEnqueued(),
             }
           }
           const afterRelease = coordDb.getWork(workId)
@@ -6771,6 +6772,7 @@ export function install(rt) {
             status: targetBlocked
               ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
               : (latestLiveSessionId === undefined ? 'session_unavailable' : 'session_changed'),
+            ...undurableIfEnqueued(),
           }
         }
         if (!sessionGuard.isValid()) {
@@ -6803,7 +6805,7 @@ export function install(rt) {
           return { sent: false, held: false, stopped: true }
         }
         if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-          return { sent: false, held: false }
+          return { sent: false, held: false, durable: false }
         }
       } catch (error) {
         if (!enqueued) {
@@ -6812,18 +6814,18 @@ export function install(rt) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
               releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-              return { sent: false, held: false, stopped: true }
+              return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
             }
             if (!sessionGuard.isValid()) return releaseReleasedContinuationBeforeSend()
             releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
             if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
-            return { sent: false, held: true, error }
+            return { sent: false, held: true, error, ...undurableIfEnqueued() }
           }
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
             claimRecord.verifyingSend = false
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
           }
           const matchesOriginalContinuation = (current) => current !== undefined
             && current.status === 'running'
@@ -6840,7 +6842,7 @@ export function install(rt) {
                 if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(statusError)) {
                   if (ownsCreatedClaim) claimRecord.admitted = false
                   releaseClaimRecord(targetSessionId, claimRecord)
-                  return { sent: false, held: false, stopped: true }
+                  return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
                 }
                 statusCheckFailed = true
                 if (ownsCreatedClaim) claimRecord.admitted = false
@@ -6861,7 +6863,7 @@ export function install(rt) {
                   })
                   if (paused?.wokenParents?.length > 0) kickSchedulerSafe()
                 } catch (pauseError) {
-                  if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true }
+                  if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true, durable: false }
                   throw pauseError
                 }
               }
@@ -6878,16 +6880,16 @@ export function install(rt) {
           } finally {
             claimRecord.verifyingSend = false
           }
-          if (statusCheckFailed) return { sent: false, held: true, error }
+          if (statusCheckFailed) return { sent: false, held: true, durable: false, error }
           if (!hasDispatchLease(coordDb, dispatchLease)) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
           }
           if (!matchesOriginalContinuation(coordDb.getWork(workId))) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: true, error }
+            return { sent: false, held: true, error, ...undurableIfEnqueued() }
           }
           if (status.status === 'running' || status.status === 'queued') {
             if (sessionGuard.isValid() || isDeliveryStillAliveOnLiveAgent(targetSessionId, claimRecord, status)) {
@@ -6900,7 +6902,7 @@ export function install(rt) {
               } catch (markError) {
                 if (!isWriteLeaseLossError(markError)) throw markError
               }
-              return { sent: false, held: true, error }
+              return { sent: false, held: true, durable: false, error }
             }
             const inboxSweep = await sweepIdleParkedInboxBeforeUncertainPause(
               targetSessionId,
@@ -6911,7 +6913,7 @@ export function install(rt) {
             )
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            if (disposed || !hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
+            if (disposed || !hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true, durable: false }
             try {
               const paused = coordDb.transaction(() => {
                 if (!matchesOriginalContinuation(coordDb.getWork(workId))) return undefined
@@ -6929,10 +6931,10 @@ export function install(rt) {
               })
               if (paused?.wokenParents?.length > 0) kickSchedulerSafe()
             } catch (pauseError) {
-              if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true }
+              if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true, durable: false }
               throw pauseError
             }
-            return { sent: false, held: true, status: 'session_released', error }
+            return { sent: false, held: true, status: 'session_released', durable: false, error }
           }
           if (ownsCreatedClaim) claimRecord.admitted = false
           if ((status.status === 'not_found' && status.truncated !== true)
@@ -6952,20 +6954,20 @@ export function install(rt) {
             } catch (reconcileError) {
               if (isStopped(coordDb) || isWriteLeaseLossError(reconcileError)) {
                 releaseClaimRecord(targetSessionId, claimRecord)
-                return { sent: false, held: false, stopped: true }
+                return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
               }
               releaseClaimRecord(targetSessionId, claimRecord)
               throw reconcileError
             }
             releaseClaimRecord(targetSessionId, claimRecord)
           }
-          if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released' }
+          if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
           if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
         } else {
           claimRecord.verifyingSend = false
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, durable: false, error }
           }
           if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
             return { sent: false, held: false, durable: false, error }
@@ -6977,7 +6979,7 @@ export function install(rt) {
           }
           return { sent: false, held: true, durable: false, error }
         }
-        return { sent: false, held: true, error }
+        return { sent: false, held: true, error, ...undurableIfEnqueued() }
       } finally {
         claimRecord.verifyingSend = false
         sessionGuard.release()

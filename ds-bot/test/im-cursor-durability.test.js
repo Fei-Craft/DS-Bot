@@ -5998,3 +5998,139 @@ test('host PR4910 R5 P1-1 & P2-1: cold-session receiptMatchesCard fails closed v
   assert.ok(flushArgs.every(arg => typeof arg !== 'string'),
     `ctx.sessions.flush must never receive a raw string sessionId, got ${JSON.stringify(flushArgs)}`)
 })
+
+test('host PR4910 R7 P2-1: post-restart consumedCardAction finalizes live host question/view cards and resolves waits when data.cards was lost', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-imdur-r7-'))
+  const box = reapSeededHome(t, home)
+  const connId = 'im_r7cons01'
+  const seed = TEAM()
+  seed.im = {
+    connections: {
+      [connId]: {
+        id: connId,
+        platform: 'telegram',
+        account: { id: 'bot1', name: '@fakebot' },
+        botId: 'a',
+        settings: {},
+        secrets: {},
+        enabled: true,
+        paired: [{ id: 'u1', name: 'U1', at: 1 }],
+        requests: [],
+        chats: { 'dm-u1': { kind: 'direct', title: 'u1', at: 1 } },
+        createdAt: Date.now(),
+      },
+    },
+  }
+  seed.questions = {
+    a: { id: 'q-r7-cons', callId: 'call-r7-q', question: 'Ship R7?', options: [{ label: 'Yes' }, { label: 'No' }] },
+  }
+  seed.views = {
+    a: { id: 'v-r7-cons', callId: 'call-r7-v', title: 'Approve R7?', view: { type: 'confirm', id: 'approve-r7' } },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  mkdirSync(join(home, 'im'), { recursive: true })
+  // Simulate lost IM runtime cards after crash/restart (data.cards is empty, pendingImCardClaims is empty).
+  writeFileSync(join(home, 'im', `${connId}.json`), JSON.stringify({ runtime: {}, cards: {}, sent: {} }))
+
+  const s = box.session = await start({ home })
+  await until(() => s.fake.connects >= 1)
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const qWait = installCoordWait('q-r7-cons', 'wt-r7-cons-q', 'question')
+  const vWait = installCoordWait('v-r7-cons', 'wt-r7-cons-v', 'view')
+  const prevExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = prevExistingCoordDb })
+
+  // Seed durable structured receipts in DSH session for both button actions.
+  const qReqId = `im:telegram:${connId}:action:bot1:cq-r7-cons-q`
+  const vReqId = `im:telegram:${connId}:action:bot1:cq-r7-cons-v`
+  s.agentOf('a').session.promptEvents.push(
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_question',
+          tool: 'ask_user',
+          callId: 'call-r7-q',
+          questions: [{ id: 'q-r7-cons', question: 'Ship R7?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+          answers: [{ id: 'q-r7-cons', selected: ['Yes'] }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r7-q', rpcId: qReqId },
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_view',
+          tool: 'show_view',
+          callId: 'call-r7-v',
+          views: [{ id: 'v-r7-cons', title: 'Approve R7?', view: { type: 'confirm', id: 'approve-r7' } }],
+          answers: [{ id: 'v-r7-cons', action: 'confirm', values: { confirmed: true } }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r7-v', rpcId: vReqId },
+      },
+    },
+  )
+
+  const followupsBefore = s.agentOf('a').followups.length
+  // Button presses miss openCard (data.cards was empty), so answerQuestionCard/answerViewCard return false
+  // and onAction falls into consumedCardAction -> finalizeConfirmedCardState.
+  await s.fake.handlers.onAction({
+    id: 'cq-r7-cons-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r7-cons:0',
+  })
+  await s.fake.handlers.onAction({
+    id: 'cq-r7-cons-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-r7-cons:0',
+  })
+
+  assert.equal(s.agentOf('a').followups.length, followupsBefore, 'consumedCardAction must not send duplicate followups')
+  assert.equal(s.rt.state.questions.a, undefined, 'consumedCardAction must finalize live host question card')
+  assert.equal(s.rt.state.views.a, undefined, 'consumedCardAction must finalize live host view card')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.questions.a, undefined, 'consumedCardAction must persist question deletion to state.json')
+  assert.equal(saved.views.a, undefined, 'consumedCardAction must persist view deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'consumedCardAction must resolve question wait')
+  assert.equal(vWait.status, 'resolved', 'consumedCardAction must resolve view wait')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-r7-cons-q', 'wt-r7-cons-v'])
+})
