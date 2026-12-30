@@ -198,7 +198,9 @@ export class QuotaFailoverPool {
     const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
     const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
       now: nowMs,
-      quotaView,
+      // Partial live updates can strip the credit flag from stale Codex
+      // windows. Their subscription reset still says nothing about this 429.
+      quotaView: quotaView?.stale && ENGINES[baseRouteOf(route)]?.kind === 'codex' ? null : quotaView,
       consecutiveExhaustions,
     })
     const entry = {

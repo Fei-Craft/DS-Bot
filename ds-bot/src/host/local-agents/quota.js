@@ -2908,6 +2908,11 @@ function mergeQuotaWindows(previous, incoming) {
   return merged
 }
 
+function freshCredits(entry, now) {
+  const age = now - entry?.creditsAt
+  return age >= 0 && age < QUOTA_TTL_MS ? entry.view.creditsAvailable : undefined
+}
+
 export class QuotaProbes {
   constructor(now = Date.now) {
     this.now = now
@@ -2919,7 +2924,14 @@ export class QuotaProbes {
 
   // Returns the latest cached snapshot without starting a probe.
   peek(route) {
-    return this.cache.get(route)?.view ?? null
+    const entry = this.cache.get(route)
+    if (!entry) return null
+    if (!entry.view.stale && typeof entry.view.creditsAvailable === 'boolean' && freshCredits(entry, this.now()) === undefined) {
+      const view = { ...entry.view }
+      delete view.creditsAvailable
+      return view
+    }
+    return entry.view
   }
 
   // Merges live-streamed rate-limit windows from an active Codex/Claude session
@@ -2936,22 +2948,30 @@ export class QuotaProbes {
     const live = this.inFlight.get(route)?.live
     if (live) {
       live.windows = mergeQuotaWindows(live.windows, incomingWindows)
-      if (hasCreditsSignal) live.creditsAvailable = creditsAvailable
+      if (hasCreditsSignal) live.creditsAt = checkedAt
       if (planType != null) live.planType = planType
       if (incomingWindows.length) live.fetchedAt = checkedAt
     }
+    // With live-only usage, optional Claude meters can disappear. Give
+    // missing scoped meters a full unsupported interval to return. Never
+    // discard either main meter, or a scoped meter that was refreshed.
+    const expired = incomingWindows.length && checkedAt >= prevCached?.optionalExpiry
+      ? prevCached.staleWindows?.filter(win => win.label &&
+          Object.values(CLAUDE_RATE_LIMIT_TYPES).some(type => sameQuotaWindow(type, win)))
+      : undefined
     const previousWindows = prev?.groups?.[0]?.windows ?? []
-    const mergedWindows = mergeQuotaWindows(previousWindows, incomingWindows)
+    const mergedWindows = mergeQuotaWindows(previousWindows.filter(win => !expired?.includes(win)), incomingWindows)
     const groups = mergedWindows.length > 0 ? [{ label: null, description: null, windows: mergedWindows }] : []
     const resolvedPlan = planType ?? prev?.planType ?? null
     // Invalidation retains lastGood for display only. A partial notice cannot
     // turn the other half of that snapshot back into fresh evidence.
-    const stale = !prevCached || prevCached.view.stale === true
-    const resolvedCredits = hasCreditsSignal ? creditsAvailable : stale ? undefined : prev?.creditsAvailable
+    const stale = !prevCached || prevCached.view.stale === true || checkedAt >= prevCached.retryAt
+    const resolvedCredits = hasCreditsSignal ? creditsAvailable : freshCredits(prevCached, checkedAt)
+    const creditsAt = hasCreditsSignal ? checkedAt : prevCached?.creditsAt
     // Claude sends one meter at a time. Keep the outstanding windows on the
     // cache entry so invalidation or a successful probe resets coverage.
     const staleWindows = stale
-      ? (prevCached?.staleWindows ?? previousWindows).filter(win => !incomingWindows.some(w => sameQuotaWindow(w, win)))
+      ? (prevCached?.staleWindows ?? previousWindows).filter(win => !expired?.includes(win) && !incomingWindows.some(w => sameQuotaWindow(w, win)))
       : []
     const keepStaleWindows = staleWindows.length > 0
     const windowFetchedAt = (incomingWindows.length === 0 || keepStaleWindows) && prev?.fetchedAt != null
@@ -2966,16 +2986,19 @@ export class QuotaProbes {
       ...(typeof resolvedCredits === 'boolean' ? { creditsAvailable: resolvedCredits } : {}),
     }
     this.lastGood.set(route, good)
-    if (!keepStaleWindows && mergedWindows.length) this.failureStreak.delete(route)
+    if (!keepStaleWindows && incomingWindows.length) this.failureStreak.delete(route)
     const view = quotaView(
       goodQuotaResult(good),
       good.fetchedAt,
       keepStaleWindows ? { stale: true, staleError: prevCached?.view.staleError ?? null } : {},
     )
-    const retryAt = keepStaleWindows || !mergedWindows.length
+    const retryAt = keepStaleWindows || !incomingWindows.length
       ? (prevCached?.retryAt ?? checkedAt)
       : checkedAt + QUOTA_TTL_MS
-    this.cache.set(route, { checkedAt, retryAt, view, staleWindows: keepStaleWindows ? staleWindows : undefined })
+    this.cache.set(route, {
+      checkedAt, retryAt, view, creditsAt,
+      ...(keepStaleWindows ? { staleWindows, optionalExpiry: prevCached?.optionalExpiry } : {}),
+    })
     return view
   }
 
@@ -2985,7 +3008,7 @@ export class QuotaProbes {
     const cached = this.cache.get(route)
     const now = this.now()
     if (!refresh && cached !== undefined && now < cached.retryAt) {
-      return cached.view
+      return this.peek(route)
     }
 
     const controller = new AbortController()
@@ -3017,11 +3040,12 @@ export class QuotaProbes {
             const windows = mergeQuotaWindows(groups[0]?.windows ?? [], live.windows)
             groups = [{ label: null, description: null, ...groups[0], windows }, ...groups.slice(1)]
           }
-          // A first window read can omit the credits just reported by the stream.
-          const coldCredits = cached?.view.source === 'live' && !cached.view.stale &&
-            !cached.view.groups.length && checkedAt - cached.view.fetchedAt < QUOTA_TTL_MS
-            ? cached.view.creditsAvailable : undefined
-          const creditsAvailable = live.creditsAvailable ?? result.creditsAvailable ?? coldCredits
+          // A probe may omit a credit signal reported separately by the
+          // stream. Reusing it must not renew its own lifetime.
+          const cold = cached?.view.source === 'live' && !cached.view.groups.length && !cached.view.stale
+          const useLive = live.creditsAt !== undefined || (cold && result.creditsAvailable === undefined)
+          const creditsAvailable = useLive ? freshCredits(this.cache.get(route), checkedAt) : result.creditsAvailable
+          const creditsAt = useLive ? live.creditsAt ?? cached.creditsAt : checkedAt
           const good = {
             fetchedAt: live.fetchedAt ?? checkedAt,
             groups,
@@ -3031,7 +3055,7 @@ export class QuotaProbes {
           }
           this.lastGood.set(route, good)
           const view = quotaView(goodQuotaResult(good), good.fetchedAt)
-          this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
+          this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view, creditsAt })
           return view
         }
         if (result.status === 'unsupported') {
@@ -3044,8 +3068,9 @@ export class QuotaProbes {
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
             const current = this.cache.get(route)
-            const view = current?.view ?? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true })
-            this.cache.set(route, { ...current, checkedAt, retryAt: checkedAt + ttl, view })
+            const view = this.peek(route) ?? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true })
+            const optionalExpiry = current?.optionalExpiry ?? checkedAt + ttl
+            this.cache.set(route, { ...current, checkedAt, retryAt: checkedAt + ttl, view, optionalExpiry })
             return view
           }
           this.lastGood.delete(route)
@@ -3066,7 +3091,7 @@ export class QuotaProbes {
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )
           : quotaView(result, null)
-        this.cache.set(route, { ...this.cache.get(route), checkedAt, retryAt: checkedAt + backoffMs, view })
+        this.cache.set(route, { ...this.cache.get(route), checkedAt, retryAt: checkedAt + backoffMs, view, creditsAt: live.creditsAt })
         return view
       })
       .finally(() => {

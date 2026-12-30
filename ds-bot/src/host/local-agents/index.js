@@ -653,10 +653,11 @@ export function install(rt, {
       return undefined
     }
   }
-  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false, customOnly = false } = {}) => {
+  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false, quotaPool } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
+    if (quotaPool === 'official' && (adapter.hasRouteGate(route) || signInStateOf(route) === false)) return
     // Custom-provider routes must only lift blocks bound to their exact route so a
     // proxy profile never clears the official subscription route's (or a sibling's) block.
     const exact = exactRoute || isCustomRoute(route)
@@ -666,7 +667,14 @@ export function install(rt, {
       if (blocked.code === 'LOCAL_AGENT_QUOTA') {
         const matchesRoute = exact ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute
         if (matchesRoute) {
-          if (!customOnly) return true
+          // The blocked bot and the recovered account must both use the
+          // official pool in the blocked session's workspace.
+          if (quotaPool === 'official') {
+            const cwd = blockedBotCwd(bot, blocked)
+            return !isCustomRoute(blocked.provider, { cwd }) &&
+              (blocked.provider === route || !isCustomRoute(route, { cwd }))
+          }
+          if (quotaPool !== 'custom') return true
           const cwd = blockedBotCwd(bot, blocked)
           return cwd !== undefined && isCustomRoute(blocked.provider, { cwd })
         }
@@ -695,7 +703,7 @@ export function install(rt, {
         // Official cooldown is still active for project-override turns on this route:
         // only unblock bots whose effective workspace resolves to the custom provider,
         // keeping official-override (and unresolved) bots blocked.
-        unblockSameEngineBots(route, { exactRoute: true, customOnly: true })
+        unblockSameEngineBots(route, { exactRoute: true, quotaPool: 'custom' })
         return true
       }
       projectOfficialCooldownRoutes.delete(route)
@@ -741,7 +749,7 @@ export function install(rt, {
     if (view !== null) {
       if (quotaFailover.observeQuota(route, view) || (view.status === 'ok' && freshCreditsTrue && quotaFailover.cooldownOf(route) === null)) {
         pruneProjectOfficialCooldown(route, view)
-        unblockSameEngineBots(route)
+        unblockSameEngineBots(route, { quotaPool: 'official' })
       } else if (routeLevelCustom && hasActiveCooldownNonMutating(route, view)) {
         projectOfficialCooldownRoutes.add(route)
       } else {
@@ -1423,7 +1431,7 @@ export function install(rt, {
     }
     if (quotaFailover.observeQuota(route, view) || (view?.status === 'ok' && view.stale !== true && view.creditsAvailable === true && quotaFailover.cooldownOf(route) === null)) {
       pruneProjectOfficialCooldown(route, view)
-      unblockSameEngineBots(route)
+      unblockSameEngineBots(route, { quotaPool: 'official' })
     }
     return view
   }

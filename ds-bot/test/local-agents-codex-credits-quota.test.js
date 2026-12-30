@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { DEFAULT_COOLDOWN_MS, QuotaFailoverPool, parseQuotaCooldownMs, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { QuotaProbes, parseClaudeRateLimitEvent, parseClaudeUsageResponse, parseCodexRateLimits } from '../src/host/local-agents/quota.js'
+import { QUOTA_TTL_MS, QuotaProbes, parseClaudeRateLimitEvent, parseClaudeUsageResponse, parseCodexRateLimits } from '../src/host/local-agents/quota.js'
 
 const ROUTE = 'local-codex-cli'
 const BASE_NOW_MS = Date.parse('2026-12-12T06:00:00.000Z')
@@ -615,56 +615,56 @@ test('credits-only windowless live update preserves window fetchedAt and never c
   assert.equal(pool.cooldownOf(ROUTE), null)
 })
 
-test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live and readRouteQuota only when no runtime cooldown is active', async (t) => {
-  async function makeCodexHost(label) {
-    let clock = BASE_NOW_MS
-    const home = mkdtempSync(join(tmpdir(), `dsbot-codex-unblock-${label}-`))
-    const effects = []
-    let registeredAdapter
-    const rt = {
-      home,
-      ctx: {
-        get: name => (name === 'llm'
-          ? {
-              listProviders: () => [],
-              registerAdapter: (_routes, adapter) => {
-                registeredAdapter = adapter
-                return Object.assign(() => {}, { replace: () => {} })
-              },
-            }
-          : undefined),
-        effect: fn => effects.push(fn()),
+async function makeCodexHost(t, label, signedIn = true) {
+  let clock = BASE_NOW_MS
+  const home = mkdtempSync(join(tmpdir(), `dsbot-codex-unblock-${label}-`))
+  const effects = []
+  let registeredAdapter
+  const rt = {
+    home,
+    ctx: {
+      get: name => (name === 'llm'
+        ? {
+            listProviders: () => [],
+            registerAdapter: (_routes, adapter) => {
+              registeredAdapter = adapter
+              return Object.assign(() => {}, { replace: () => {} })
+            },
+          }
+        : undefined),
+      effect: fn => effects.push(fn()),
+    },
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'Writer', model: ROUTE, blocked: { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE } },
       },
-      state: {
-        bots: {
-          b1: { id: 'b1', name: 'Writer', model: ROUTE, blocked: { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE } },
-        },
-        localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {}, windows: {} },
-      },
-      teamTools: [],
-      save: async () => {},
-      load: async () => {},
-      warn() {},
-      releaseKickoff: async () => {},
-    }
-    installLocalAgents(rt, {
-      findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
-      probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
-      probeSignIn: async () => true,
-      refreshSearchDirs: async () => {},
-      now: () => clock,
-    })
-    t.after(async () => {
-      for (const dispose of effects) await dispose?.()
-      rmSync(home, { recursive: true, force: true })
-    })
-    await rt.localAgentsEndpoint('local-agents', {})
-    const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
-    return { rt, engine, adapter: registeredAdapter, advance: ms => { clock += ms } }
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    save: async () => {},
+    load: async () => {},
+    warn() {},
+    releaseKickoff: async () => {},
   }
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => signedIn,
+    refreshSearchDirs: async () => {},
+    now: () => clock,
+  })
+  t.after(async () => {
+    for (const dispose of effects) await dispose?.()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
+  return { rt, engine, adapter: registeredAdapter, advance: ms => { clock += ms } }
+}
 
+test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live and readRouteQuota only when no runtime cooldown is active', async (t) => {
   // A. Live onQuotaUpdate windowless creditsAvailable:true with 100% window and no runtime cooldown lifts bot.blocked.
-  const liveCase = await makeCodexHost('live')
+  const liveCase = await makeCodexHost(t, 'live')
   liveCase.engine.onNotice('account/rateLimits/updated', codexPayload({
     usedPercent: 100,
     credits: { hasCredits: false, unlimited: false, balance: '0' },
@@ -686,7 +686,7 @@ test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live 
   assert.equal(liveCase.rt.state.bots.b1.blocked?.code, undefined)
 
   // B. readRouteQuota path (local-agent-quota endpoint, refresh:false using cached probe view) also lifts stale bot.blocked.
-  const probeCase = await makeCodexHost('probe')
+  const probeCase = await makeCodexHost(t, 'probe')
   probeCase.engine.onNotice('account/rateLimits/updated', codexPayload({
     usedPercent: 100,
     credits: { hasCredits: true, unlimited: false, balance: '25.00' },
@@ -697,7 +697,7 @@ test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live 
   assert.equal(probeCase.rt.state.bots.b1.blocked, undefined, 'readRouteQuota with creditsAvailable:true and no cooldown must unblock bot')
 
   // C. Active runtime cooldown (real 429) must NEVER be cleared by creditsAvailable:true windowless live update, and bot stays blocked.
-  const runtimeCase = await makeCodexHost('runtime-cd')
+  const runtimeCase = await makeCodexHost(t, 'runtime-cd')
   runtimeCase.engine.onNotice('account/rateLimits/updated', codexPayload({
     usedPercent: 20,
     credits: { hasCredits: false, unlimited: false, balance: '0' },
@@ -1187,4 +1187,182 @@ test('a newer spend cap or an expired credit notice cannot grant credit on the f
     assert.equal(view.creditsAvailable, capped ? false : undefined)
     assert.equal(view.groups.length, 1)
   }
+})
+
+const creditNotice = () => codexPayload({ credits: { hasCredits: true, balance: '10' } })
+const quotaBlock = (provider = ROUTE) => ({ provider, code: 'LOCAL_AGENT_QUOTA' })
+
+async function mixedCodexHost(t, globalCustom = false) {
+  const root = mkdtempSync(join(tmpdir(), 'codex-credit-pools-'))
+  const project = join(root, 'project')
+  const proxy = join(root, 'proxy')
+  const custom = 'model_provider = "custom"\n[model_providers.custom]\nname = "Custom"\nbase_url = "https://example.invalid/v1"\n'
+  const official = 'model_provider = "openai"\n'
+  mkdirSync(join(project, '.git'), { recursive: true })
+  mkdirSync(join(project, '.codex'))
+  mkdirSync(proxy)
+  writeFileSync(join(proxy, 'config.toml'), custom)
+  writeFileSync(join(project, '.codex', 'config.toml'), globalCustom ? official : custom)
+  writeFileSync(join(root, 'config.toml'), (globalCustom ? custom : official) +
+    '[projects.' + JSON.stringify(project) + ']\ntrust_level = "trusted"\n')
+  const oldHome = process.env.CODEX_HOME
+  process.env.CODEX_HOME = root
+  t.after(() => {
+    if (oldHome === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = oldHome
+    rmSync(root, { recursive: true, force: true })
+  })
+  const { rt, adapter, engine } = await makeCodexHost(t, 'mixed')
+  rt.state.localAgents.profiles.push({ id: 'proxy', baseRoute: ROUTE, name: 'Proxy', configDir: proxy })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const bots = rt.state.bots
+  bots.proxy = { id: 'proxy', blocked: quotaBlock(ROUTE + '@proxy') }
+  bots.project = { id: 'project', workDir: project, blocked: quotaBlock() }
+  const calls = []
+  rt.save = async () => { calls.push('save') }
+  rt.releaseKickoff = async bot => { calls.push(bot.id) }
+  return { rt, adapter, engine, bots, project, calls }
+}
+
+for (const path of ['live', 'poll']) {
+  test('official credits leave custom profiles and project overrides blocked via ' + path, async t => {
+    const { rt, engine, bots, calls } = await mixedCodexHost(t)
+    const notify = () => engine.onNotice('account/rateLimits/updated', creditNotice())
+    if (path === 'poll') {
+      notify()
+      for (const bot of Object.values(bots)) bot.blocked = quotaBlock(bot.id === 'proxy' ? ROUTE + '@proxy' : ROUTE)
+      calls.length = 0
+    }
+    for (let i = 0; i < 2; i++) {
+      if (path === 'live') notify()
+      else await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE })
+    }
+    assert.equal(bots.b1.blocked, undefined)
+    assert.deepEqual(calls, ['save', 'b1'])
+    assert.deepEqual(bots.proxy.blocked, quotaBlock(ROUTE + '@proxy'))
+    assert.deepEqual(bots.project.blocked, quotaBlock())
+  })
+}
+
+test('project official credits cannot release the global custom backend', async t => {
+  const { engine, bots, project, calls } = await mixedCodexHost(t, true)
+  engine.onQuotaUpdate(ROUTE, creditNotice(), { customProvider: false, cwd: project })
+  assert.equal(bots.project.blocked, undefined)
+  assert.deepEqual(bots.b1.blocked, quotaBlock())
+  assert.deepEqual(calls, ['save', 'project'])
+})
+
+for (const reason of ['gate', 'signed-out']) {
+  test('unavailable official route cannot unblock a sibling via credits: ' + reason, async t => {
+    const { rt, engine, adapter } = await makeCodexHost(t, reason, reason !== 'signed-out')
+    rt.state.localAgents.profiles.push({ id: 'work', baseRoute: ROUTE, name: 'Work' })
+    await rt.localAgentsEndpoint('local-agents', {})
+    const bot = rt.state.bots.b1
+    bot.blocked = quotaBlock(ROUTE + '@work')
+    const release = reason === 'gate' ? adapter.gateRoute(ROUTE) : undefined
+    try {
+      engine.onNotice('account/rateLimits/updated', creditNotice())
+      assert.deepEqual(bot.blocked, quotaBlock(ROUTE + '@work'))
+      await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE })
+      assert.deepEqual(bot.blocked, quotaBlock(ROUTE + '@work'))
+    } finally {
+      release?.()
+    }
+    if (reason === 'gate') {
+      await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE })
+      assert.equal(bot.blocked, undefined)
+    }
+  })
+}
+
+for (const offset of [QUOTA_TTL_MS - 1, QUOTA_TTL_MS]) {
+  test('credit-only notice keeps the original window deadline at offset ' + offset, async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    let calls = 0
+    const probe = () => {
+      calls++
+      return parseCodexRateLimits(creditNotice())
+    }
+    await probes.read(ROUTE, { probe })
+    clock += offset
+    const view = probes.ingestLive(ROUTE, [], { creditsAvailable: false })
+    assert.equal(view.stale === true, offset === QUOTA_TTL_MS)
+    assert.equal(view.fetchedAt, BASE_NOW_MS)
+    clock = BASE_NOW_MS + QUOTA_TTL_MS
+    await probes.read(ROUTE, { probe })
+    assert.equal(calls, 2)
+  })
+}
+
+test('window-only refreshes cannot renew an expired credit signal', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const initial = await probes.read(ROUTE, { probe: () => parseCodexRateLimits(creditNotice()) })
+  const windows = initial.groups[0].windows
+  clock += QUOTA_TTL_MS - 1
+  assert.equal(probes.ingestLive(ROUTE, windows).creditsAvailable, true)
+  clock++
+  assert.equal(probes.peek(ROUTE).creditsAvailable, undefined)
+  const cached = await probes.read(ROUTE, { probe: () => parseCodexRateLimits(creditNotice()) })
+  assert.equal(cached.creditsAvailable, undefined)
+  const view = probes.ingestLive(ROUTE, windows)
+  assert.equal(view.creditsAvailable, undefined)
+  assert.equal(new QuotaFailoverPool({ now: () => clock }).cooldownOf(ROUTE, { quotaView: view })?.source, 'quota-probe')
+})
+
+test('fresh credits received after invalidation survive the later window notice', () => {
+  const probes = new QuotaProbes(() => BASE_NOW_MS)
+  const windows = parseCodexRateLimits(codexPayload()).groups[0].windows
+  probes.ingestLive(ROUTE, windows, { creditsAvailable: false })
+  probes.invalidate(ROUTE, { dropLastGood: false })
+  assert.equal(probes.ingestLive(ROUTE, [], { creditsAvailable: true }).stale, true)
+  const fresh = probes.ingestLive(ROUTE, windows)
+  assert.equal(fresh.stale, undefined)
+  assert.equal(fresh.creditsAvailable, true)
+})
+
+test('a second Codex 429 after a partial refresh cannot borrow the stale weekly reset', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const route = ROUTE + '@work'
+  const windows = parseCodexRateLimits(codexPayload({
+    secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: FUTURE_RESET_EPOCH_S },
+  })).groups[0].windows
+  const good = probes.ingestLive(route, windows, { creditsAvailable: true })
+  const error = { status: 429 }
+  pool.markExhausted(route, { error, quotaView: good })
+  probes.invalidate(route, { dropLastGood: false })
+  await probes.read(route, { probe: () => ({ status: 'error', error: 'timeout' }) })
+  const partial = probes.ingestLive(route, windows.slice(0, 1))
+  assert.equal(partial.stale, true)
+  assert.equal(partial.creditsAvailable, undefined)
+  clock += DEFAULT_COOLDOWN_MS
+  const next = pool.markExhausted(route, { error, quotaView: partial })
+  assert.equal(next.resetsAtKnown, false)
+  assert.equal(next.remainingMs, 15 * 60_000)
+  assert.equal(pool.markExhausted(route, { error: { retryAfterMs: 90_000 }, quotaView: partial }).remainingMs, 90_000)
+})
+
+test('api-key live recovery retires missing optional meters after one unsupported interval', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const probe = () => ({ status: 'unsupported', unsupportedReason: 'api-key' })
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  pool.markExhausted(claudeRoute, { error: { retryAfterMs: 30 * 60_000 } })
+  probes.ingestLive(claudeRoute, [...liveMeter('five_hour'), ...liveMeter('seven_day'), ...liveMeter('seven_day_opus')])
+  probes.invalidate(claudeRoute, { dropLastGood: false })
+  probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+  await probes.read(claudeRoute, { probe })
+  clock += 299_999
+  assert.equal(probes.ingestLive(claudeRoute, liveMeter('five_hour')).groups[0].windows.length, 3)
+  clock++
+  await probes.read(claudeRoute, { probe })
+  assert.equal(probes.ingestLive(claudeRoute, liveMeter('five_hour')).stale, true)
+  const fresh = probes.ingestLive(claudeRoute, liveMeter('seven_day'))
+  assert.equal(fresh.stale, undefined)
+  assert.equal(fresh.groups[0].windows.length, 2)
+  assert.equal(pool.observeQuota(claudeRoute, fresh), true)
+  assert.equal(probes.ingestLive(claudeRoute, liveMeter('seven_day_opus')).groups[0].windows.length, 3)
 })
