@@ -236,19 +236,20 @@ export function install(rt) {
       // whichever unrelated work happens to be running on the parent session.
       if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
         const subWorkId = subagentWorkId(owner)
-        if (subWorkId === null) return foregroundWork(db, owner)
+        const directChat = owner.roomId === undefined && owner.taskId === undefined
+        if (directChat && subWorkId === null) return foregroundWork(db, owner)
         if (typeof subWorkId === 'string' && subWorkId !== '') {
           const bySub = db.getWork(subWorkId)
           if (bySub && !TERMINAL_WORK_STATUSES.has(bySub.status)) return bySub
           return undefined
         }
-        // Keep a work row bound directly to the subagent session itself, while refusing
-        // to fall back to a live (non-archived) parent session that may be running another work.
+        // Prefer the child's own row. A direct chat may have an unrelated delegation
+        // on the parent session, but room and task approvals still need their owner lookup.
         const bySelf = db.getWorkBySessionId(owner.sessionId)
         if (bySelf && !TERMINAL_WORK_STATUSES.has(bySelf.status)) {
           if (owner.archived !== true || bySelf.status === 'running' || bySelf.kind === 'foreground') return bySelf
         }
-        if (owner.archived !== true) return undefined
+        if (directChat && owner.archived !== true) return undefined
       }
       // A parked delegation can be the most recently updated row on a shared DM.
       // The active turn is authoritative, even if its work has already settled.

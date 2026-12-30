@@ -636,13 +636,14 @@ export function install(rt) {
       : undefined
     const taskRecord = rt.taskBySession?.(parentId)?.task
     const taskWorkId = taskRecord?.workId ?? (taskRecord?.origin === 'bot-handoff' ? taskRecord.exchangeId : undefined)
-    const subRunParent = rt.subWorkRun?.(childId, new Set())?.parent
-    const activeNonAdoptedParent = parentEntry?.turn !== undefined && parentEntry.adopted !== true
+      ?? (typeof taskRecord?.id === 'string' && taskRecord.id !== '' ? `task:${taskRecord.id}` : undefined)
+    const foreground = parentEntry?.turn !== undefined && parentEntry.adopted !== true
+      && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
     const workId = explicitWorkId !== undefined
       ? explicitWorkId
       : (existing !== undefined && 'workId' in existing)
           ? existing.workId
-          : (entryWorkId ?? taskWorkId ?? (activeNonAdoptedParent ? null : (subRunParent ?? undefined)))
+          : (entryWorkId ?? taskWorkId ?? (foreground ? null : rt.subWorkRun?.(childId, new Set())?.parent))
     map.set(childId, {
       childId,
       label: redact(label) || existing?.label || subagentLabelFromCall(parentEntry, redact),
@@ -1869,7 +1870,8 @@ export function install(rt) {
       if (info?.workId === workId) {
         owned.push(childId)
       } else if (info?.workId === undefined && (
-        savedIds.includes(childId)
+        // A known new turn can reuse an older work's child ID.
+        (savedIds.includes(childId) && (info?.parentTurn === undefined || info.parentTurn === RECOVERED_TURN || isAdoptedTurn(sessionId, info.parentTurn)))
         || (turn !== undefined && info?.parentTurn === turn)
         || (adopted && info?.parentTurn === RECOVERED_TURN)
       )) {

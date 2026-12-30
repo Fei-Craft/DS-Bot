@@ -6098,6 +6098,28 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     return { ...rig, ask }
   }
 
+  for (const kind of ['room_work', 'task']) {
+    it(`#3532: a native subagent approval keeps its ${kind} wait in SQLite`, async (t) => {
+      const { rt, callee, childAgent, emitCatalog, ask } = approvalRig(t)
+      const workId = kind === 'task' ? 'task:t1' : 'room:r1:callee'
+      rt.chatOwners.delete(callee.id)
+      if (kind === 'task') {
+        rt.taskOwners = new Map([[callee.id, { botId: 'callee', taskId: 't1' }]])
+        rt.taskBySession = id => id === callee.id ? { task: { id: 't1' } } : undefined
+      } else {
+        rt.groupOwners.set(callee.id, { botId: 'callee', roomId: 'r1' })
+      }
+      rt.coordDb.createWork({ workId, kind, botId: 'callee', sessionId: callee.id, logicalAddress: workId })
+      rt.liveOf(callee.id).turn = 1
+      emitCatalog(childAgent.id)
+      const [wait] = await ask(childAgent)
+      assert.equal(wait?.workId, workId)
+      assert.equal(wait.required, true)
+      assert.equal(wait.meta.sessionId, childAgent.id)
+      if (kind === 'task') assert.deepEqual(rt.subagentsForWork(callee.id, workId), [childAgent.id])
+    })
+  }
+
   it('#3532 R8: a foreground subagent approval persists against the parent chat, not a parked delegation', async (t) => {
     const { rt, callee, childAgent, emitCatalog, ask } = approvalRig(t)
     const db = rt.coordDb
