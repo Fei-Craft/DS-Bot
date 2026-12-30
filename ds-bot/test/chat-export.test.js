@@ -670,4 +670,60 @@ test('chat export resolves top-level item.file with Infinity max, passes strictH
   )
 })
 
+test('host collectGroupTranscript redacts legacy room.log and kind=undefined rows using roomFileTextMask', async () => {
+  const mask = s => String(s).replace(/SUPER_SECRET_TOKEN/g, '[redacted]')
+
+  // 1. Legacy room.log fallback (no mobileEndpoint)
+  const legacyRt = {
+    state: {
+      bots: { 'bot-1': { id: 'bot-1', name: 'Alpha' } },
+      rooms: {
+        'room-legacy': {
+          id: 'room-legacy',
+          name: 'Legacy Room',
+          log: [
+            {
+              who: 'bot-1',
+              text: 'Leaked SUPER_SECRET_TOKEN in text',
+              fileRefs: [{ name: 'SUPER_SECRET_TOKEN-notes.txt', path: '/tmp/SUPER_SECRET_TOKEN-notes.txt', attachmentId: 'att-1' }],
+              at: 1736935400000,
+            },
+          ],
+        },
+      },
+    },
+    roomFileTextMask: () => mask,
+  }
+  const legacyTranscript = await collectGroupTranscript(legacyRt, 'room-legacy')
+  assert.equal(legacyTranscript.messages.length, 1)
+  assert.equal(legacyTranscript.messages[0].text, 'Leaked [redacted] in text')
+  assert.equal(legacyTranscript.messages[0].attachments[0].name, '[redacted]-notes.txt')
+  assert.equal(legacyTranscript.messages[0].attachments[0].attachmentId, 'att-1')
+
+  // 2. mobileEndpoint returning a legacy row with kind === undefined
+  const mixedRt = {
+    state: {
+      bots: { 'bot-1': { id: 'bot-1', name: 'Alpha' } },
+      rooms: { 'room-mixed': { id: 'room-mixed', name: 'Mixed Room' } },
+    },
+    roomFileTextMask: () => mask,
+    mobileEndpoint: async () => ({
+      items: [
+        {
+          who: 'bot-1',
+          text: 'Inline legacy SUPER_SECRET_TOKEN',
+          fileRefs: [{ name: 'SUPER_SECRET_TOKEN.log', attachmentId: 'att-2' }],
+          at: 1736935401000,
+        },
+      ],
+      cursor: null,
+    }),
+  }
+  const mixedTranscript = await collectGroupTranscript(mixedRt, 'room-mixed')
+  assert.equal(mixedTranscript.messages.length, 1)
+  assert.equal(mixedTranscript.messages[0].text, 'Inline legacy [redacted]')
+  assert.equal(mixedTranscript.messages[0].attachments[0].name, '[redacted].log')
+  assert.equal(mixedTranscript.messages[0].attachments[0].attachmentId, 'att-2')
+})
+
 

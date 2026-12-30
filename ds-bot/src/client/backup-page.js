@@ -396,6 +396,11 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
       })
       if (result?.deferred) {
         setNotice(t('Backup deferred: {reason}', { reason: result.detail || result.reason }))
+      } else if (result?.entry?.verified === false) {
+        const detail = result.warning ? ` ${result.warning}` : ''
+        setError(`${t('Backup unverified: {name}', { name: result?.entry?.filename ?? '' })}${detail}`)
+      } else if (result?.warning) {
+        setNotice(`${t('Backup completed: {name}', { name: result?.entry?.filename ?? '' })} (${result.warning})`)
       } else {
         setNotice(t('Backup completed: {name}', { name: result?.entry?.filename ?? '' }))
       }

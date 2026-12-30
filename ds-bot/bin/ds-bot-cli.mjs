@@ -649,6 +649,8 @@ export async function main(argv) {
           }
           if (explicitOut) {
             outputLocation = explicitOut
+          } else if (result.verified !== true) {
+            outputLocation = ''
           } else if (targetKind === 'local') {
             const cfg = readSavedBackupConfig()
             const dir = typeof flags.dir === 'string' && flags.dir.trim() !== ''
@@ -733,10 +735,13 @@ export async function main(argv) {
           for (const warning of warnings) {
             console.error(`Warning: ${warning}`)
           }
-          const statusSuffix = result.verified ? '' : ' [UNVERIFIED]'
-          console.log(`Backup written${statusSuffix}: ${outputLocation} (${result.sizeBytes} bytes, ${result.manifest.botCount} bots, ${result.manifest.roomCount} groups)`)
-          if (!result.verified) {
+          if (result.verified) {
+            console.log(`Backup written: ${outputLocation} (${result.sizeBytes} bytes, ${result.manifest.botCount} bots, ${result.manifest.roomCount} groups)`)
+          } else if (explicitOut) {
+            console.log(`Backup written [UNVERIFIED]: ${outputLocation} (${result.sizeBytes} bytes, ${result.manifest.botCount} bots, ${result.manifest.roomCount} groups)`)
             console.error('Warning: backup archive is unverified because one or more session logs failed validation.')
+          } else {
+            console.error('Warning: backup archive is unverified because one or more session logs failed validation; skipped upload and retention pruning to preserve existing backups.')
           }
         }
         return result.verified ? 0 : 1

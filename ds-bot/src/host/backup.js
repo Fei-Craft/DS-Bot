@@ -790,9 +790,9 @@ function assertNoPrivacyOverlaps(state) {
     }
     addProtected('archive', archive?.id, archive?.name, [archive?.workDir, archive?.archivePath])
   }
-  for (const bot of Object.values(bots)) {
+  for (const [botKey, bot] of Object.entries(bots)) {
     if (bot?.private === true) {
-      addProtected('bot', bot.id, bot.name, [
+      addProtected('bot', botKey, bot.name, [
         bot.workDir,
         bot.archivePath,
         ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
@@ -847,7 +847,7 @@ function assertNoPrivacyOverlaps(state) {
   }
 
   // Check every bot's workDir, archivePath, extraDirs & task dirs against all other protected folders.
-  for (const bot of Object.values(bots)) {
+  for (const [botKey, bot] of Object.entries(bots)) {
     if (!bot) continue
     const dirs = [
       bot.workDir,
@@ -857,10 +857,10 @@ function assertNoPrivacyOverlaps(state) {
     ].filter(Boolean)
     for (const dir of dirs) {
       for (const priv of protectedList) {
-        if (priv.kind === 'bot' && priv.id === bot.id) continue
+        if (priv.kind === 'bot' && priv.id === botKey) continue
         for (const privDir of priv.dirs) {
           if (pathsOverlap(dir, privDir)) {
-            throw new Error(`Privacy conflict while merging backup: folder "${dir}" of Bot "${bot.name || bot.id}" overlaps private folder of "${priv.name}"`)
+            throw new Error(`Privacy conflict while merging backup: folder "${dir}" of Bot "${bot.name || botKey}" overlaps private folder of "${priv.name}"`)
           }
         }
       }
@@ -1290,6 +1290,24 @@ function validateIncomingState(state) {
     for (const key of Object.keys(map)) {
       if (isUnsafeObjectKey(key)) {
         throw new Error(`Invalid backup archive: bot-home/state.json "${label}" contains forbidden key "${key}"`)
+      }
+    }
+  }
+  for (const [key, bot] of Object.entries(state.bots)) {
+    if (!isPlainObject(bot)) {
+      throw new Error(`Invalid backup archive: bot-home/state.json "bots.${key}" must be an object`)
+    }
+    if (typeof bot.id !== 'string' || bot.id !== key) {
+      throw new Error(`Invalid backup archive: bot-home/state.json "bots.${key}" has mismatched id "${String(bot.id)}" (expected "${key}")`)
+    }
+  }
+  if (state.rooms !== undefined) {
+    for (const [key, room] of Object.entries(state.rooms)) {
+      if (!isPlainObject(room)) {
+        throw new Error(`Invalid backup archive: bot-home/state.json "rooms.${key}" must be an object`)
+      }
+      if (typeof room.id !== 'string' || room.id !== key) {
+        throw new Error(`Invalid backup archive: bot-home/state.json "rooms.${key}" has mismatched id "${String(room.id)}" (expected "${key}")`)
       }
     }
   }

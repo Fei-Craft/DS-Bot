@@ -346,3 +346,61 @@ test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before 
     }
   })
 })
+
+test('BackupPage: onBackupNow displays error and warning instead of Backup completed when verified is false', async (t) => {
+  await withDom(t, async (win) => {
+    const currentStatus = makeStatusResponse({ config: { target: 'local' } })
+    const fetchMock = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.endpoint === 'backup-status') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      if (body.endpoint === 'backup-config') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      if (body.endpoint === 'backup-now') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            value: {
+              ok: false,
+              deferred: false,
+              entry: {
+                filename: 'ds-bot-2026-12-29-120000-000-deadbe.zip',
+                verified: false,
+              },
+              warning: 'Session log sess-bad failed validation. Unverified backup archive was not uploaded.',
+              pruned: [],
+            },
+          }),
+        }
+      }
+      throw new Error(`unexpected endpoint: ${body.endpoint}`)
+    }
+
+    const BackupPage = loadBackupPage(fetchMock)
+    const rootEl = win.document.getElementById('root')
+    const root = createRoot(rootEl)
+
+    try {
+      await act(async () => {
+        root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: false }))
+      })
+      const backupBtn = Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Back up now')
+      assert.ok(backupBtn, 'Back up now button should render')
+
+      await act(async () => {
+        getReactProps(backupBtn).onClick()
+      })
+
+      const text = rootEl.textContent
+      assert.match(text, /Backup unverified: ds-bot-2026-12-29-120000-000-deadbe\.zip/)
+      assert.match(text, /Session log sess-bad failed validation/)
+      assert.doesNotMatch(text, /Backup completed:/)
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+  })
+})

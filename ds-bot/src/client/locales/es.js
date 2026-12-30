@@ -13,6 +13,7 @@ export const ES = {
   'Connection verified': 'Conexión verificada',
   'Backup deferred: {reason}': 'Copia aplazada: {reason}',
   'Backup completed: {name}': 'Copia completada: {name}',
+  'Backup unverified: {name}': 'Copia no verificada: {name}',
   'Choose a backup archive file first.': 'Elige primero un archivo de copia de seguridad.',
   'Restore complete: +{added} Bots, {skipped} skipped.': 'Restauración completa: +{added} Bots, {skipped} omitidos.',
   'Exported {name}': 'Exportado {name}',

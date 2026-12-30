@@ -572,9 +572,10 @@ export function createBackupScheduler({
       }
 
       let target
-      let uploaded
+      let uploaded = { location: '' }
       let pruned = []
       let pruneWarning = ''
+      let unverifiedWarning = ''
       try {
         if (disposed) {
           if (normalizedTrigger === 'scheduled') {
@@ -582,10 +583,15 @@ export function createBackupScheduler({
           }
           assertNotDisposed()
         }
-        target = buildBackupTarget(effectiveConfig, effectiveSecrets, { fetchImpl })
-        uploaded = typeof target.uploadFile === 'function' && archive.archivePath
-          ? await target.uploadFile(archive.filename, archive.archivePath)
-          : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
+        if (archive.verified === true) {
+          target = buildBackupTarget(effectiveConfig, effectiveSecrets, { fetchImpl })
+          uploaded = typeof target.uploadFile === 'function' && archive.archivePath
+            ? await target.uploadFile(archive.filename, archive.archivePath)
+            : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
+        } else {
+          unverifiedWarning = 'Unverified backup archive was not uploaded and existing backups were preserved.'
+          warn('ds-bot: %s', unverifiedWarning)
+        }
       } finally {
         if (archive.tempDir) {
           await rm(archive.tempDir, { recursive: true, force: true }).catch(() => {})
@@ -594,19 +600,21 @@ export function createBackupScheduler({
         }
       }
 
-      try {
-        pruned = await pruneRetention({
-          list: () => target.list(),
-          remove: name => target.remove(name),
-          maxBackups: effectiveConfig.schedule.retention,
-        })
-      } catch (pruneError) {
-        pruneWarning = `Retention pruning failed after backup upload: ${pruneError?.message ?? String(pruneError)}`
-        warn('ds-bot: %s', pruneWarning)
+      if (archive.verified === true && target) {
+        try {
+          pruned = await pruneRetention({
+            list: () => target.list(),
+            remove: name => target.remove(name),
+            maxBackups: effectiveConfig.schedule.retention,
+          })
+        } catch (pruneError) {
+          pruneWarning = `Retention pruning failed after backup upload: ${pruneError?.message ?? String(pruneError)}`
+          warn('ds-bot: %s', pruneWarning)
+        }
       }
 
       const archiveWarnings = Array.isArray(archive.warnings) ? archive.warnings : []
-      const combinedWarning = [secretsWarning, ...archiveWarnings, pruneWarning].filter(Boolean).join(' ')
+      const combinedWarning = [secretsWarning, ...archiveWarnings, unverifiedWarning, pruneWarning].filter(Boolean).join(' ')
       const entry = {
         filename: archive.filename,
         target: effectiveConfig.target,
@@ -625,10 +633,13 @@ export function createBackupScheduler({
       consecutiveFailures = 0
       const recordRun = saveQueue.catch(() => {}).then(async () => {
         if (disposed) return
+        const nextHistory = archive.verified === true
+          ? [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS)
+          : config.history
         const nextConfig = normalizeConfig({
           ...config,
           lastBackup: { ...entry, status: archive.verified ? 'verified' : 'unverified' },
-          history: [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS),
+          history: nextHistory,
         }, home)
         if (!isReadOnly()) {
           await persistConfig(nextConfig).catch(error => warn('ds-bot: could not save backup history: %s', error))
@@ -648,7 +659,7 @@ export function createBackupScheduler({
       }
 
       return {
-        ok: true,
+        ok: archive.verified === true,
         deferred: false,
         entry,
         ...(combinedWarning ? { warning: combinedWarning } : {}),

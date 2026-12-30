@@ -2,6 +2,7 @@
 // Uses real host contracts: `rt.chatPage(botId, cursor, false)` returning `{ sessionId, items, cursor }`
 // and `rt.mobileEndpoint('room-chat', { roomId, cursor })` returning `{ roomId, items, cursor }`.
 import { createZipBuffer } from './zip.js'
+import { redactDeep } from './secrets-redact.js'
 import {
   EXPORT_MIME,
   extractItemAttachments,
@@ -14,6 +15,30 @@ import {
 } from './chat-export-format.js'
 
 const DEFAULT_MAX_PAGES = 10_000
+
+function buildRoomRedactors(rt) {
+  const mask = typeof rt?.roomFileTextMask === 'function' ? rt.roomFileTextMask() : undefined
+  if (typeof mask !== 'function') {
+    return { redactText: null, redactAttachmentMeta: null }
+  }
+  return {
+    redactText: value => (typeof value === 'string' ? mask(value) : value),
+    redactAttachmentMeta: (file) => {
+      if (!file || typeof file !== 'object') return file
+      const {
+        attachmentId: _attachmentId,
+        sessionId: _sessionId,
+        mediaType: _mediaType,
+        mime: _mime,
+        mimeType: _mimeType,
+        kind: _kind,
+        ...display
+      } = file
+      const masked = redactDeep(display, mask)
+      return masked === display ? file : { ...file, ...masked }
+    },
+  }
+}
 
 function extractText(item) {
   if (typeof item?.text === 'string') return item.text
@@ -168,7 +193,7 @@ async function normalizeBotItem(rt, item, botName) {
   return null
 }
 
-async function normalizeGroupItem(rt, item, botsById) {
+async function normalizeGroupItem(rt, item, botsById, redactors = null) {
   if (!item || typeof item !== 'object') return null
   if (item.kind === 'event' || item.kind === 'divider' || item.kind === 'relay') return null
   if (item.kind === 'deliverables') {
@@ -211,7 +236,8 @@ async function normalizeGroupItem(rt, item, botsById) {
   }
   // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`.
   if (item.kind === undefined) {
-    return normalizeGroupLedgerRow(item, botsById)
+    const { redactText, redactAttachmentMeta } = redactors ?? buildRoomRedactors(rt)
+    return normalizeGroupLedgerRow(item, botsById, null, { redactText, redactAttachmentMeta })
   }
   return null
 }
@@ -301,16 +327,21 @@ export async function collectGroupTranscript(rt, roomId, { maxPages = DEFAULT_MA
   }
 
   const botsById = rt.state?.bots ?? {}
+  const roomRedactors = buildRoomRedactors(rt)
   let messages
   if (typeof rt.mobileEndpoint === 'function') {
     messages = []
     for (const item of rawItems) {
-      const msg = await normalizeGroupItem(rt, item, botsById)
+      const msg = await normalizeGroupItem(rt, item, botsById, roomRedactors)
       if (msg) messages.push(msg)
     }
   } else {
     // Legacy `room.log` fallback: preserve non-duplicate `session: true` rows (user questions / external posts).
-    messages = normalizeGroupLedgerRows(rawItems, botsById, { keepSessionMirrors: true })
+    messages = normalizeGroupLedgerRows(rawItems, botsById, {
+      keepSessionMirrors: true,
+      redactText: roomRedactors.redactText,
+      redactAttachmentMeta: roomRedactors.redactAttachmentMeta,
+    })
   }
 
   return {

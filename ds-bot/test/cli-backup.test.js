@@ -925,6 +925,24 @@ test('CLI backup surfaces warnings and exits non-zero when session log validatio
     assert.match(textProc.stdout, /\[UNVERIFIED\]/)
     assert.match(textProc.stderr, /Warning:/i)
     assert.match(textProc.stderr, /unverified/i)
+
+    // Rotation target (--dir + --retention 1): must NOT upload the unverified archive or prune existing valid backups.
+    const backupDir = join(root, 'backups')
+    mkdirSync(backupDir, { recursive: true })
+    const existingValid = join(backupDir, 'ds-bot-2026-01-01-000000-000-abc123.zip')
+    writeFileSync(existingValid, Buffer.from('valid-backup-placeholder'))
+    const rotateProc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--home', home, '--dsh-home', root, '--dir', backupDir, '--retention', '1', '--json'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(rotateProc.status, 1, 'unverified rotation backup must exit with non-zero status')
+    const rotatePayload = JSON.parse(rotateProc.stdout)
+    assert.equal(rotatePayload.ok, false)
+    assert.equal(rotatePayload.verified, false)
+    assert.equal(rotatePayload.location, '')
+    assert.deepEqual(rotatePayload.pruned, [])
+    assert.equal(existsSync(existingValid), true, 'existing valid backup must not be pruned by an unverified run')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

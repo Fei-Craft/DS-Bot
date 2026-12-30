@@ -13,6 +13,7 @@ export const KO = {
   'Connection verified': '연결 확인됨',
   'Backup deferred: {reason}': '백업이 지연되었습니다: {reason}',
   'Backup completed: {name}': '백업 완료: {name}',
+  'Backup unverified: {name}': '백업 검증 실패: {name}',
   'Choose a backup archive file first.': '먼저 백업 아카이브 파일을 선택하세요.',
   'Restore complete: +{added} Bots, {skipped} skipped.': '복원 완료: +{added} Bot, {skipped}건 건너뜀.',
   'Exported {name}': '{name} 내보내기 완료',

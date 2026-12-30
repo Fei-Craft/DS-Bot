@@ -62,6 +62,7 @@ var init_zh = __esm({
       "Connection verified": "连接已验证",
       "Backup deferred: {reason}": "备份已推迟：{reason}",
       "Backup completed: {name}": "备份已完成：{name}",
+      "Backup unverified: {name}": "备份未通过校验：{name}",
       "Choose a backup archive file first.": "请先选择一个备份归档文件。",
       "Restore complete: +{added} Bots, {skipped} skipped.": "恢复完成：新增 {added} 个 Bot，跳过 {skipped} 个。",
       "Exported {name}": "已导出 {name}",
@@ -4622,6 +4623,7 @@ var init_ja = __esm({
       "Connection verified": "接続を確認しました",
       "Backup deferred: {reason}": "バックアップを延期しました：{reason}",
       "Backup completed: {name}": "バックアップが完了しました：{name}",
+      "Backup unverified: {name}": "バックアップを検証できませんでした：{name}",
       "Choose a backup archive file first.": "先にバックアップアーカイブを選択してください。",
       "Restore complete: +{added} Bots, {skipped} skipped.": "復元が完了しました：+{added} Bot、{skipped} 件スキップ。",
       "Exported {name}": "{name} をエクスポートしました",
@@ -9591,6 +9593,7 @@ var init_ko = __esm({
       "Connection verified": "연결 확인됨",
       "Backup deferred: {reason}": "백업이 지연되었습니다: {reason}",
       "Backup completed: {name}": "백업 완료: {name}",
+      "Backup unverified: {name}": "백업 검증 실패: {name}",
       "Choose a backup archive file first.": "먼저 백업 아카이브 파일을 선택하세요.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "복원 완료: +{added} Bot, {skipped}건 건너뜀.",
       "Exported {name}": "{name} 내보내기 완료",
@@ -14605,6 +14608,7 @@ var init_es = __esm({
       "Connection verified": "Conexión verificada",
       "Backup deferred: {reason}": "Copia aplazada: {reason}",
       "Backup completed: {name}": "Copia completada: {name}",
+      "Backup unverified: {name}": "Copia no verificada: {name}",
       "Choose a backup archive file first.": "Elige primero un archivo de copia de seguridad.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Restauración completa: +{added} Bots, {skipped} omitidos.",
       "Exported {name}": "Exportado {name}",
@@ -19619,6 +19623,7 @@ var init_fr = __esm({
       "Connection verified": "Connexion vérifiée",
       "Backup deferred: {reason}": "Sauvegarde reportée : {reason}",
       "Backup completed: {name}": "Sauvegarde terminée : {name}",
+      "Backup unverified: {name}": "Sauvegarde non vérifiée : {name}",
       "Choose a backup archive file first.": "Sélectionnez d’abord une archive de sauvegarde.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Restauration terminée : +{added} Bots, {skipped} ignorés.",
       "Exported {name}": "{name} exporté",
@@ -24588,6 +24593,7 @@ var init_de = __esm({
       "Connection verified": "Verbindung bestätigt",
       "Backup deferred: {reason}": "Sicherung verschoben: {reason}",
       "Backup completed: {name}": "Sicherung abgeschlossen: {name}",
+      "Backup unverified: {name}": "Sicherung nicht verifiziert: {name}",
       "Choose a backup archive file first.": "Wähle zuerst eine Sicherungsarchivdatei aus.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Wiederherstellung abgeschlossen: +{added} Bots, {skipped} übersprungen.",
       "Exported {name}": "{name} exportiert",
@@ -97195,6 +97201,11 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       });
       if (result?.deferred) {
         setNotice(t("Backup deferred: {reason}", { reason: result.detail || result.reason }));
+      } else if (result?.entry?.verified === false) {
+        const detail = result.warning ? ` ${result.warning}` : "";
+        setError(`${t("Backup unverified: {name}", { name: result?.entry?.filename ?? "" })}${detail}`);
+      } else if (result?.warning) {
+        setNotice(`${t("Backup completed: {name}", { name: result?.entry?.filename ?? "" })} (${result.warning})`);
       } else {
         setNotice(t("Backup completed: {name}", { name: result?.entry?.filename ?? "" }));
       }

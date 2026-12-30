@@ -13,6 +13,7 @@ export const ZH = {
   'Connection verified': '连接已验证',
   'Backup deferred: {reason}': '备份已推迟：{reason}',
   'Backup completed: {name}': '备份已完成：{name}',
+  'Backup unverified: {name}': '备份未通过校验：{name}',
   'Choose a backup archive file first.': '请先选择一个备份归档文件。',
   'Restore complete: +{added} Bots, {skipped} skipped.': '恢复完成：新增 {added} 个 Bot，跳过 {skipped} 个。',
   'Exported {name}': '已导出 {name}',

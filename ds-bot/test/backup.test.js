@@ -567,6 +567,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       'secret-refs',
       'secret-files',
       'memory/pending.json',
+      'announcements.json',
       'backups',
     ]) {
       assert.ok(excluded.has(mustExclude), `${id} dsh.dataDirs exclude missing "${mustExclude}"`)
@@ -5111,6 +5112,121 @@ test('preserveLocalFilesForReplace propagates non-ENOENT readdir errors on brows
     try { chmodSync(unreadableDir, 0o700) } catch { /* ignore */ }
     rmSync(srcRoot, { recursive: true, force: true })
     rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('validateIncomingState and assertNoPrivacyOverlaps reject mismatched bot.id/room.id spoofing private bot directories', async () => {
+  const secretDir = join(tmpdir(), `ds-bot-priv-spoof-${Date.now()}`)
+  const dstRoot = makeTempHome()
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(dstHome, { recursive: true })
+    const localState = {
+      version: 1,
+      bots: {
+        'priv-1': { id: 'priv-1', name: 'Private Bot', private: true, workDir: secretDir },
+      },
+      rooms: {},
+    }
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify(localState))
+
+    // 1. Direct mergeStates must catch spoofed bot.id matching priv-1 via map-key privacy check.
+    const spoofedIncoming = {
+      version: 1,
+      bots: {
+        'pub-spoof': { id: 'priv-1', name: 'Spoofed Public', private: false, workDir: secretDir },
+      },
+      rooms: {},
+    }
+    assert.throws(
+      () => mergeStates(localState, spoofedIncoming),
+      /Privacy conflict/i,
+      'assertNoPrivacyOverlaps must use bots map key rather than trusting bot.id',
+    )
+
+    // 2. Full restoreBackupArchive must reject mismatched bot.id in validateIncomingState.
+    const badBotArchive = createZipBuffer([
+      { name: 'manifest.json', data: JSON.stringify({ version: 1, format: 'ds-bot-backup-v1' }) },
+      { name: 'bot-home/state.json', data: JSON.stringify(spoofedIncoming) },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: badBotArchive, home: dstHome, dshHome: dstRoot, mode: 'merge' }),
+      /mismatched id/i,
+    )
+
+    // 3. Full restoreBackupArchive must also reject mismatched room.id in validateIncomingState.
+    const badRoomArchive = createZipBuffer([
+      { name: 'manifest.json', data: JSON.stringify({ version: 1, format: 'ds-bot-backup-v1' }) },
+      {
+        name: 'bot-home/state.json',
+        data: JSON.stringify({
+          version: 1,
+          bots: {},
+          rooms: { 'room-a': { id: 'room-b', name: 'Bad Room', members: [] } },
+        }),
+      },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: badRoomArchive, home: dstHome, dshHome: dstRoot, mode: 'merge' }),
+      /mismatched id/i,
+    )
+  } finally {
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('backup-scheduler skips upload and pruneRetention when archive is unverified, preserving valid historical backups', async () => {
+  const root = makeTempHome()
+  const home = join(root, 'bot')
+  const backupDir = join(root, 'backups')
+  try {
+    mkdirSync(home, { recursive: true })
+    mkdirSync(backupDir, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome: root,
+      isReadOnly: () => false,
+      warn: () => {},
+    })
+    await scheduler.saveConfig({
+      target: 'local',
+      local: { dir: backupDir },
+      schedule: { retention: 1 },
+    })
+
+    // 1. Run a valid backup first — should upload and appear in history and backupDir.
+    const first = await scheduler.runBackup({ trigger: 'manual' })
+    assert.equal(first.ok, true)
+    assert.equal(first.entry.verified, true)
+    const filesAfterFirst = readdirSync(backupDir).filter(f => f.endsWith('.zip'))
+    assert.equal(filesAfterFirst.length, 1)
+    const validArchiveName = filesAfterFirst[0]
+
+    // 2. Introduce a fatally corrupt session log so the next backup is unverified.
+    const badSessDir = join(root, 'sessions', '_no-cwd', 'sess-fatal')
+    mkdirSync(badSessDir, { recursive: true })
+    writeFileSync(join(badSessDir, 'session.v4.jsonl'), 'corrupt non-json header\n')
+
+    const second = await scheduler.runBackup({ trigger: 'scheduled' })
+    assert.equal(second.ok, false)
+    assert.equal(second.entry.verified, false)
+    assert.equal(second.entry.location, '')
+    assert.deepEqual(second.pruned, [])
+    assert.match(second.warning, /not uploaded/i)
+
+    // 3. The valid historical backup must still exist on disk and remain in history; unverified archive must not be uploaded.
+    const filesAfterSecond = readdirSync(backupDir).filter(f => f.endsWith('.zip'))
+    assert.deepEqual(filesAfterSecond, [validArchiveName], 'unverified backup must not upload or prune valid historical backups')
+    const st = scheduler.status()
+    assert.equal(st.config.lastBackup.status, 'unverified')
+    assert.equal(st.config.history.length, 1)
+    assert.equal(st.config.history[0].filename, validArchiveName)
+
+    scheduler.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

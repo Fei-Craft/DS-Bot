@@ -13,6 +13,7 @@ export const DE = {
   'Connection verified': 'Verbindung bestätigt',
   'Backup deferred: {reason}': 'Sicherung verschoben: {reason}',
   'Backup completed: {name}': 'Sicherung abgeschlossen: {name}',
+  'Backup unverified: {name}': 'Sicherung nicht verifiziert: {name}',
   'Choose a backup archive file first.': 'Wähle zuerst eine Sicherungsarchivdatei aus.',
   'Restore complete: +{added} Bots, {skipped} skipped.': 'Wiederherstellung abgeschlossen: +{added} Bots, {skipped} übersprungen.',
   'Exported {name}': '{name} exportiert',

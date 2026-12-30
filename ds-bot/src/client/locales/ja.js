@@ -13,6 +13,7 @@ export const JA = {
   'Connection verified': '接続を確認しました',
   'Backup deferred: {reason}': 'バックアップを延期しました：{reason}',
   'Backup completed: {name}': 'バックアップが完了しました：{name}',
+  'Backup unverified: {name}': 'バックアップを検証できませんでした：{name}',
   'Choose a backup archive file first.': '先にバックアップアーカイブを選択してください。',
   'Restore complete: +{added} Bots, {skipped} skipped.': '復元が完了しました：+{added} Bot、{skipped} 件スキップ。',
   'Exported {name}': '{name} をエクスポートしました',
