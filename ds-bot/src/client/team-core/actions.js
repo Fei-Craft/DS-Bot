@@ -1745,6 +1745,12 @@ export function assembleTeamActions({
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()
     },
+    // The panel as it was left: the same tab in front, the others beside it.
+    openPanel: (id) => {
+      const { view = 'details', side = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {}
+      const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
+      ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
+    },
     toggleDetails: (id, force) => {
       browserCtrl.cancelPendingOpen?.()
       baseActions.toggleDetails(id, force)
