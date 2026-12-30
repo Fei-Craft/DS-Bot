@@ -62,8 +62,8 @@ function nodeTouchesModal(node) {
 
 // Skip high-frequency chat transcript / composer childList mutations unless an added or
 // removed element carries a modal or dialog (`[aria-modal]`, `[role="alertdialog"]`,
-// `[role="dialog"]`), preventing full-document
-// querySelectorAll('[aria-modal="true"]') scans on every streamed token.
+// `[role="dialog"]`), preventing full-document `activeModalsIn()` scans on every
+// streamed token.
 export function hasRelevantModalMutation(records, doc) {
   if (!Array.isArray(records) || records.length === 0) return true
   for (const record of records) {
