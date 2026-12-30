@@ -95,7 +95,7 @@ async function fixture(t, options = {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(userData, { recursive: true, force: true }) })
-  const clientOptions = { userData, safeStorage, platform: 'darwin', discoveryUrl: `${base}/discovery`, endpoints: { models_endpoint: `${base}/models` },
+  const clientOptions = { userData, safeStorage, discoveryUrl: `${base}/discovery`, endpoints: { models_endpoint: `${base}/models` },
     now: () => clock, fetch: async (url, init) => {
       requests.push({ url, init })
       assert.equal(init.redirect, 'manual')
