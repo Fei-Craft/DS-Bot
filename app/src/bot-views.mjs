@@ -1959,10 +1959,17 @@ export class BotViews {
       if (method === 'Page.frameNavigated' && payload.frame && !payload.frame.parentId) entry.mainFrameId = payload.frame.id
       if (method === 'Page.frameAttached' && !payload.parentFrameId) entry.mainFrameId = payload.frameId
     }
-    // Fast path: 99% of CDP payloads (screenshots, DOM/AX trees, network bodies) carry
+    // Fast path: 99% of CDP payloads (screenshots, DOM trees, network bodies) carry
     // no frame references matching mainFrameId; skip expensive multi-MB structuredClone.
     const mainId = entry.mainFrameId
     if (mainId === undefined || mainId === entry.tabId) return payload
+    if (method === 'Accessibility.getFullAXTree' && Array.isArray(payload.nodes)) {
+      if (!payload.nodes.some(node => node?.frameId === mainId)) return payload
+      return {
+        ...payload,
+        nodes: payload.nodes.map(node => (node?.frameId === mainId ? { ...node, frameId: entry.tabId } : node)),
+      }
+    }
     const hasFrameTree = method === 'Page.getFrameTree' && Boolean(payload.frameTree?.frame)
     const hasFrameObj = Boolean(payload.frame)
     const hasDirectMatch = payload.frameId === mainId

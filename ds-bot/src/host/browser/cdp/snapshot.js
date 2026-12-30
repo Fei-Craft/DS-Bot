@@ -706,11 +706,23 @@ export class SnapshotEngine {
     }
 
     const liveDocumentIds = new Set([mainCapture.documentId])
+    const collectInlinedDocuments = (axNodes, parentFrameId) => {
+      if (!Array.isArray(axNodes)) return
+      for (let i = 1; i < axNodes.length; i += 1) {
+        const n = axNodes[i]
+        if (!n) continue
+        if (normalizeAxRole(n.role?.value ?? '') === 'document' && typeof n.frameId === 'string' && n.frameId && n.frameId !== parentFrameId) {
+          liveDocumentIds.add(`${n.frameId}:inline`)
+        }
+      }
+    }
+    collectInlinedDocuments(mainCapture.axNodes, mainCapture.frameId)
     const childCapturesByOwnerKey = new Map()
     const parentFrameIdByFrameId = new Map()
     const unownedChildCaptures = []
     for (const oc of childCaptures) {
       liveDocumentIds.add(oc.documentId)
+      collectInlinedDocuments(oc.axNodes, oc.frameId)
       if (oc.frameId && oc.parentFrameId) parentFrameIdByFrameId.set(oc.frameId, oc.parentFrameId)
       if (oc.ownerSessionId && Number.isInteger(oc.ownerBackendNodeId)) {
         childCapturesByOwnerKey.set(`${oc.ownerSessionId}:${oc.ownerBackendNodeId}`, oc)

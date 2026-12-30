@@ -21,6 +21,23 @@ const DIALOG_OPEN_ALLOWED_METHODS = new Set([
   'Browser.cancelDownload',
 ])
 
+// Only idempotent read/setup methods may be transparently replayed after an automatic
+// root-session reattach; side-effecting Input.* / Page.navigate / Runtime.* never replay.
+const IDEMPOTENT_REATTACH_METHODS = new Set([
+  'DOM.getDocument',
+  'DOM.describeNode',
+  'DOM.getContentQuads',
+  'DOM.getBoxModel',
+  'DOM.resolveNode',
+  'Page.getFrameTree',
+  'Page.getLayoutMetrics',
+  'Page.captureScreenshot',
+  'Page.getNavigationHistory',
+  'Page.createIsolatedWorld',
+  'Accessibility.getFullAXTree',
+  'Target.getTargetInfo',
+])
+
 function isBrowserLevelMethod(method) {
   return method.startsWith('Target.') || method.startsWith('Browser.')
 }
@@ -190,11 +207,20 @@ export class CdpGateway extends EventEmitter {
     const existing = this.#pageSessions.get(targetId)
     if (existing) {
       if (existing._setupPromise) return existing._setupPromise
-      if (this.#transport.isSessionFresh(existing.sessionId, 60_000)) {
+      if (this.#transport.isSessionFresh(existing.sessionId, 60_000) || this.#openDialogs.has(targetId)) {
         return existing
       }
-      // Explicitly detach and clean up an idle/stale session before re-attaching so two live
-      // CDP sessions are never attached to the same page target simultaneously.
+      // Probe an idle (>60s) session before tearing down its childSessions / state:
+      // if it is still attached, keep it intact; only detach + re-attach if genuinely dead.
+      try {
+        await this.#transport.send('Page.getFrameTree', {}, {
+          sessionId: existing.sessionId,
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        })
+        return existing
+      } catch (probeErr) {
+        if (!isSessionClosedCdpError(probeErr)) return existing
+      }
       const staleSessionId = existing.sessionId
       this.#cleanupTarget(targetId)
       await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
@@ -362,12 +388,19 @@ export class CdpGateway extends EventEmitter {
         signal,
       })
     } catch (error) {
-      // Auto-reattach once on stale session for root page targets.
+      // Auto-reattach once on closed session for root page targets.
+      // Always detach staleSessionId before re-attaching to avoid leaking duplicate live sessions,
+      // and only replay idempotent read/setup methods (never Input.* or Page.navigate).
       if (resolvedTargetId && !sessionId && isSessionClosedCdpError(error) && !this.#transport.closed) {
         const record = this.#pageSessions.get(resolvedTargetId)
         if (record) {
+          const staleSessionId = record.sessionId
           const meta = { url: record.url, title: record.title, openerId: record.openerId }
           this.#cleanupTarget(resolvedTargetId)
+          await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
+          if (!IDEMPOTENT_REATTACH_METHODS.has(method)) throw error
           try {
             const reattached = await this.attachPage(resolvedTargetId, meta)
             return await this.#transport.send(method, params, {
@@ -1059,6 +1092,14 @@ export class CdpGateway extends EventEmitter {
     }
     record.childSessions.set(childSessionId, childInfo)
     this.#sessionToTarget.set(childSessionId, ownerTargetId)
+    const markFrameAsOopif = (fid) => {
+      const existingFrame = fid ? record.frames.get(fid) : null
+      if (existingFrame) {
+        existingFrame.provenance = 'oopif'
+        existingFrame.sessionId = childSessionId
+      }
+    }
+    markFrameAsOopif(childInfo.frameId)
 
     // Pipeline setup commands + Runtime.runIfWaitingForDebugger together so paused OOPIFs never deadlock.
     const oopifCmds = [
@@ -1084,6 +1125,7 @@ export class CdpGateway extends EventEmitter {
     if (oopifFrame?.id) {
       childInfo.frameId = oopifFrame.id
       childInfo.loaderId = oopifFrame.loaderId ?? ''
+      markFrameAsOopif(oopifFrame.id)
     }
     this.emit('oopifAttached', { targetId: ownerTargetId, child: childInfo })
   }

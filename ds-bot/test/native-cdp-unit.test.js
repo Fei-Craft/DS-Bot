@@ -852,7 +852,8 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
   assert.equal(ctx.pages().some(p => p.targetId === 't1'), true)
   assert.equal(initialPage.url(), 'https://live.test/')
 
-  // 2. ActionDispatcher.navigate matches lifecycle events against the NEW post-reattach sessionId.
+  // 2. ActionDispatcher.navigate transparently re-attaches after transient detach and matches
+  // lifecycle events against the NEW post-reattach sessionId (without replaying Page.navigate on error).
   const resolver = new ElementResolver(gw, ctx.refRegistry)
   const actions = new ActionDispatcher(gw, resolver)
   let navCallCount = 0
@@ -860,10 +861,7 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
   fakeTransport.send = async (method, params, opts) => {
     if (method === 'Page.navigate') {
       navCallCount += 1
-      if (navCallCount === 1) {
-        // Trigger stale-session auto-reattach inside gateway.send().
-        throw new Error('Session with given id not found')
-      }
+      assert.notEqual(opts?.sessionId, firstSid, 'navigate must run on the fresh post-reattach sessionId')
       setTimeout(() => {
         const currentSid = gw.getPageRecord('t1')?.sessionId
         fakeTransport.emit('event', { method: 'Page.frameNavigated', sessionId: currentSid, params: { frame: { id: 'f1', loaderId: 'l2', url: 'https://reattached.test/' } } })
@@ -874,7 +872,7 @@ test('CdpPage stays open across transient root detach, settles main-frame ERR_AB
     return origSend(method, params, opts)
   }
   await actions.navigate('t1', 'https://reattached.test/', { timeoutMs: 2_000 })
-  assert.equal(navCallCount, 2, 'navigate should retry across stale session reattach and match new sessionId events')
+  assert.equal(navCallCount, 1, 'navigate should attach a fresh session once and match new sessionId events')
 
   // 3. Non-superseded main-frame net::ERR_ABORTED settles waitForLoadState without stalling.
   const curSid = gw.getPageRecord('t1').sessionId
@@ -1758,6 +1756,11 @@ test('R10 regression: CdpGateway single-session race/reattach cleanup, mid-reset
         return { sessionId: `s-reattach-${sent.length}` }
       }
       if (method === 'Page.getFrameTree') {
+        if (!fresh && opts?.sessionId === 's-auto') {
+          const err = new Error('Session with given id not found')
+          err.cdpMessage = 'Session with given id not found'
+          throw err
+        }
         return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://r10.test/' }, childFrames: [] } }
       }
       if (method === 'Page.reload' && opts?.sessionId === 's-auto') {
@@ -1791,22 +1794,24 @@ test('R10 regression: CdpGateway single-session race/reattach cleanup, mid-reset
     await new Promise(resolve => setTimeout(resolve, 15))
     assert.ok(sent.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-dup'))
     assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-dup'))
-    // Root-session auto-reattach on session-closed error must clean up openDialogs + childSessions.
+    // Idle >60s session with an open dialog must NOT be torn down by attachPage (R12 P2 #3).
     racedRec.childSessions.set('s-oopif', { sessionId: 's-oopif', frameId: 'f-oopif' })
     tr.emit('event', {
       method: 'Page.javascriptDialogOpening',
       sessionId: 's-auto',
-      params: { type: 'alert', message: 'stale' },
+      params: { type: 'alert', message: 'live' },
     })
     const closedDialogs = []
     gw.on('dialogClosed', evt => closedDialogs.push(evt))
-    // Use an allowlisted dialog method? Trigger auto-reattach on Page.reload after clearing dialog or via send when dialog wasn't blocking:
-    // Actually trigger auto-reattach when idle session is re-attached after >60s:
     fresh = false
+    const preservedRec = await gw.attachPage('t-race', { url: 'https://r10.test/' })
+    assert.equal(preservedRec.sessionId, 's-auto', 'idle session with open dialog must stay attached')
+    assert.equal(closedDialogs.length, 0)
+    // Once dialog closes and session probe confirms session is dead, attachPage detaches & cleans up cleanly.
+    tr.emit('event', { method: 'Page.javascriptDialogClosed', sessionId: 's-auto', params: { result: true } })
     const reattachedRec = await gw.attachPage('t-race', { url: 'https://r10.test/' })
-    assert.notEqual(reattachedRec.sessionId, 's-auto', 'stale >60s session must be replaced cleanly')
-    assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-auto'), 'stale session must be detached before re-attach')
-    assert.equal(closedDialogs.length, 1, 'cleanupTarget on stale re-attach must clear stale openDialogs')
+    assert.notEqual(reattachedRec.sessionId, 's-auto', 'dead >60s session must be replaced cleanly')
+    assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-auto'), 'dead session must be detached before re-attach')
     assert.equal(reattachedRec.childSessions.size, 0)
 
     // 2. P1 #2: Mid-resetSessions() new desktop-pane tool call (both another bot completing mid-reset
@@ -2064,4 +2069,190 @@ test('R11 regression: session.frame() live preview under handoff/takeover, same-
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('R12 regression: dynamic OOPIF resolver exclusion & subframe tolerance, non-idempotent reattach guard, single-count nested iframe offset, and inlined iframe ref preservation', async () => {
+  // 1. P1 #1 + P1 #3: Dynamically attached OOPIF in record.frames + detaching same-origin subframe must not abort
+  // locator resolution, and nested same-origin / OOPIF-in-same-origin offsets must never double-count ancestors.
+  const tr = new EventEmitter()
+  const sent = []
+  tr.closed = false
+  tr.isSessionFresh = () => true
+  tr.forgetSession = () => {}
+  tr.rejectSessionPending = () => {}
+  tr.send = async (method, params, opts) => {
+    sent.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-root' }
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-oopif') {
+        return { frameTree: { frame: { id: 'f-oopif', loaderId: 'Lo', url: 'https://cross.test/' }, childFrames: [] } }
+      }
+      return {
+        frameTree: {
+          frame: { id: 'f-main', loaderId: 'Lm', url: 'https://main.test/', securityOrigin: 'https://main.test' },
+          childFrames: [
+            {
+              frame: { id: 'f-a', parentId: 'f-main', loaderId: 'La', url: 'https://main.test/a', securityOrigin: 'https://main.test' },
+              childFrames: [
+                { frame: { id: 'f-b', parentId: 'f-a', loaderId: 'Lb', url: 'https://main.test/b', securityOrigin: 'https://main.test' } },
+                { frame: { id: 'f-detaching', parentId: 'f-a', loaderId: 'Ld', url: 'https://main.test/d', securityOrigin: 'https://main.test' } },
+              ],
+            },
+          ],
+        },
+      }
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (opts?.sessionId === 's-root' && params.frameId === 'f-oopif') {
+        throw new Error('No frame for given id found')
+      }
+      if (params.frameId === 'f-detaching') {
+        throw new Error('No frame for given id found')
+      }
+      if (opts?.sessionId === 's-oopif') return { executionContextId: 303 }
+      return { executionContextId: 101 }
+    }
+    if (method === 'Runtime.evaluate') {
+      if (String(params.expression ?? '').includes('__dsb_tmp_')) {
+        if (params.returnByValue) {
+          return opts?.sessionId === 's-oopif' ? { result: { value: { ok: true } } } : { result: { value: { ok: false } } }
+        }
+        return { result: { objectId: 'obj-oopif-btn' } }
+      }
+      return { result: { value: true } }
+    }
+    if (method === 'DOM.describeNode') return { node: { backendNodeId: 901 } }
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-node' } }
+    if (method === 'Runtime.callFunctionOn') {
+      const fn = String(params.functionDeclaration ?? '')
+      if (fn.includes('getClientRects')) return { result: { value: { ok: true, x: 10, y: 15, width: 40, height: 20 } } }
+      if (fn.includes('isConnected')) return { result: { value: { ok: true } } }
+      return { result: { value: { ok: true } } }
+    }
+    if (method === 'DOM.getFrameOwner') {
+      if (params.frameId === 'f-b') return { backendNodeId: 502 }
+      if (params.frameId === 'f-a') return { backendNodeId: 501 }
+      if (params.frameId === 'f-oopif') return { backendNodeId: 503 }
+    }
+    if (method === 'DOM.getContentQuads') {
+      // Chromium DOM.getContentQuads in s-root returns cumulative viewport coords (100+20=120, 50+30=80) for f-b and f-oopif.
+      if (params.backendNodeId === 502 || params.backendNodeId === 503) return { quads: [[120, 80, 320, 80, 320, 280, 120, 280]] }
+      if (params.backendNodeId === 501) return { quads: [[100, 50, 500, 50, 500, 450, 100, 450]] }
+    }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { clientWidth: 1280, clientHeight: 860, pageX: 0, pageY: 0 }, cssContentSize: { width: 1280, height: 860 } }
+    }
+    return {}
+  }
+  const gw = new CdpGateway(tr)
+  await gw.attachPage('t-r12', { url: 'https://main.test/' })
+  // Simulate dynamic cross-origin iframe attached to f-a (initially stored in record.frames with provenance='same-origin'),
+  // then upgraded to OOPIF child session via Target.attachedToTarget.
+  tr.emit('event', { method: 'Page.frameAttached', sessionId: 's-root', params: { frameId: 'f-oopif', parentFrameId: 'f-a' } })
+  tr.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-root',
+    params: { sessionId: 's-oopif', targetInfo: { targetId: 'f-oopif', type: 'iframe', url: 'https://cross.test/' }, waitingForDebugger: false },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(gw.getPageRecord('t-r12').frames.get('f-oopif')?.provenance, 'oopif')
+
+  const resolver = new ElementResolver(gw, new PageRefRegistry())
+  const resolved = await resolver.resolve('t-r12', 'loc=css:#cross-btn')
+  assert.equal(resolved.sessionId, 's-oopif', 'resolver must skip detaching f-detaching & find target inside dynamic OOPIF')
+  assert.equal(resolved.frameProvenance, 'oopif')
+
+  // Nested same-origin iframe f-b inside f-a: must NOT double-count f-a's (100, 50) offset!
+  const ptSameOrigin = await resolver.computeActionPoint({
+    targetId: 't-r12',
+    sessionId: 's-root',
+    frameId: 'f-b',
+    backendNodeId: 901,
+    frameProvenance: 'same-origin',
+  }, { checkClickability: false })
+  assert.equal(ptSameOrigin.x, 130, 'nested same-origin iframe x must be 120 + 10 = 130 (not 230)')
+  assert.equal(ptSameOrigin.y, 95, 'nested same-origin iframe y must be 80 + 15 = 95 (not 145)')
+
+  // OOPIF f-oopif hosted inside same-origin f-a: must NOT double-count f-a's (100, 50) offset either!
+  const ptOopif = await resolver.computeActionPoint({
+    targetId: 't-r12',
+    sessionId: 's-oopif',
+    frameId: 'f-oopif',
+    backendNodeId: 901,
+    frameProvenance: 'oopif',
+  }, { checkClickability: false })
+  assert.equal(ptOopif.x, 130)
+  assert.equal(ptOopif.y, 95)
+
+  // 2. P1 #2: 'Cannot find context' must NOT tear down root session, and closed-session auto-reattach
+  // must detach stale session AND refuse to replay non-idempotent Input.dispatchMouseEvent.
+  let attachSeq = 0
+  let inputAttempts = 0
+  const tr2 = new EventEmitter()
+  const sent2 = []
+  tr2.closed = false
+  tr2.isSessionFresh = () => true
+  tr2.forgetSession = () => {}
+  tr2.rejectSessionPending = () => {}
+  tr2.send = async (method, params, opts) => {
+    sent2.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: `s-r12-${++attachSeq}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'L1', url: 'https://r12.test/' }, childFrames: [] } }
+    if (method === 'Runtime.evaluate') throw new Error('Cannot find context with specified id')
+    if (method === 'Input.dispatchMouseEvent') {
+      inputAttempts += 1
+      throw new Error('Session with given id not found')
+    }
+    if (method === 'Page.getLayoutMetrics' && opts?.sessionId === 's-r12-1') {
+      throw new Error('Session with given id not found')
+    }
+    return { ok: true }
+  }
+  const gw2 = new CdpGateway(tr2)
+  await gw2.attachPage('t-r12-2', { url: 'https://r12.test/' })
+  await assert.rejects(() => gw2.send('Runtime.evaluate', { expression: '1' }, { targetId: 't-r12-2' }), /Cannot find context/)
+  assert.equal(gw2.getPageRecord('t-r12-2')?.sessionId, 's-r12-1', 'Cannot find context must NOT tear down or reattach live root session')
+  // Idempotent read replays after detaching stale session:
+  const metricsRes = await gw2.send('Page.getLayoutMetrics', {}, { targetId: 't-r12-2' })
+  assert.equal(metricsRes.ok, true)
+  assert.ok(sent2.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-r12-1'), 'auto-reattach must detach stale session before re-attaching')
+  // Non-idempotent Input.dispatchMouseEvent must NOT replay on session closed:
+  await assert.rejects(() => gw2.send('Input.dispatchMouseEvent', { type: 'mousePressed' }, { targetId: 't-r12-2' }), /Session with given id not found/)
+  assert.equal(inputAttempts, 1, 'non-idempotent Input.dispatchMouseEvent must never be replayed automatically')
+
+  // 3. P2 #2: Inlined same-origin document refs survive subsequent snapshots without being tombstoned.
+  const tr3 = new EventEmitter()
+  tr3.closed = false
+  tr3.isSessionFresh = () => true
+  tr3.forgetSession = () => {}
+  tr3.rejectSessionPending = () => {}
+  tr3.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-inl' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'Lm', url: 'https://inl.test/' }, childFrames: [] } }
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssVisualViewport: { clientWidth: 1280, clientHeight: 860, pageX: 0, pageY: 0 }, cssContentSize: { width: 1280, height: 860 } }
+    }
+    if (method === 'DOMSnapshot.captureSnapshot') return { documents: [], strings: [] }
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, frameId: 'f-main', childIds: ['2'] },
+          { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 10, childIds: ['3'] },
+          { nodeId: '3', role: { value: 'RootWebArea' }, frameId: 'f-inlined', childIds: ['4'] },
+          { nodeId: '4', role: { value: 'button' }, name: { value: 'Inline Save' }, backendDOMNodeId: 42, childIds: [] },
+        ],
+      }
+    }
+    return {}
+  }
+  const gw3 = new CdpGateway(tr3)
+  await gw3.attachPage('t-inl', { url: 'https://inl.test/' })
+  const reg3 = new PageRefRegistry()
+  const snap3 = new SnapshotEngine(gw3, reg3)
+  const firstSnap = await snap3.capture('t-inl', { scope: 'full_page' })
+  const refMatch = firstSnap.content.match(/Inline Save" \[ref=(e\d+)\]/)
+  assert.ok(refMatch, `expected inlined button ref in first snapshot:\n${firstSnap.content}`)
+  await snap3.capture('t-inl', { scope: 'viewport' })
+  const resolvedInline = reg3.resolve('t-inl', refMatch[1])
+  assert.equal(resolvedInline.documentId, 'f-inlined:inline', 'inlined same-origin iframe ref must remain valid across subsequent snapshots')
 })

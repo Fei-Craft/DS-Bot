@@ -2579,3 +2579,35 @@ test('BotViews pipelines child-session setup + Runtime.runIfWaitingForDebugger i
   releaseNav()
   await navPromise
 })
+
+test('BotViews rewrites native mainFrameId to tabId inside Accessibility.getFullAXTree nodes', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-AX', url: 'https://example.com/' })
+  const contents = views[0].webContents
+  const origSend = contents.debugger.sendCommand.bind(contents.debugger)
+  contents.debugger.sendCommand = async (method, params, sessionId) => {
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'NATIVE-MAIN-FRAME', url: 'https://example.com/' }, childFrames: [] } }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, frameId: 'NATIVE-MAIN-FRAME' },
+          { nodeId: '2', role: { value: 'Iframe' }, frameId: 'CHILD-SUBFRAME' },
+        ],
+      }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const sid = attached.result.sessionId
+  const ft = await request(socket, 2, 'Page.getFrameTree', {}, sid)
+  assert.equal(ft.result.frameTree.frame.id, entry.tabId)
+  const ax = await request(socket, 3, 'Accessibility.getFullAXTree', { depth: -1 }, sid)
+  assert.equal(ax.result.nodes[0].frameId, entry.tabId, 'mainFrameId in AX nodes must rewrite to entry.tabId')
+  assert.equal(ax.result.nodes[1].frameId, 'CHILD-SUBFRAME', 'child frameId must remain untouched')
+})

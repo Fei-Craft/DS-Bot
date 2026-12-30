@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { BROWSER_ERROR_CODES, BrowserEngineError } from './errors.js'
 import { isMissingContextError } from './gateway.js'
+import { isSessionClosedCdpError } from './transport.js'
 import { parseRefToken } from './ref-registry.js'
 
 const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
@@ -222,9 +223,13 @@ export class ElementResolver {
       }
     }
 
-    // Search main frame first, then same-origin child iframes, then attached OOPIF sessions.
+    // Search main frame first, then same-origin child iframes (excluding any frameIds that
+    // have migrated into OOPIF childSessions), then attached OOPIF sessions.
+    const oopifFrameIds = new Set(
+      [...record.childSessions.values()].map(c => c.frameId || c.targetId).filter(Boolean),
+    )
     const sameOriginFrames = [...(record.frames?.values?.() ?? [])]
-      .filter(f => f?.frameId && f.frameId !== record.mainFrameId && f.provenance !== 'oopif')
+      .filter(f => f?.frameId && f.frameId !== record.mainFrameId && f.provenance !== 'oopif' && !oopifFrameIds.has(f.frameId))
       .map(f => ({
         sessionId: f.sessionId || record.sessionId,
         frameId: f.frameId,
@@ -240,12 +245,22 @@ export class ElementResolver {
       })),
     ]
 
+    const isSkippableSubframeError = (error) => isMissingContextError(error)
+      || isSessionClosedCdpError(error)
+      || error?.code === BROWSER_ERROR_CODES.TARGET_CLOSED
+
     for (const frame of framesToCheck) {
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const world = await this.#gateway.ensureIsolatedWorld(targetId, {
-          sessionId: frame.sessionId,
-          frameId: frame.frameId,
-        })
+        let world
+        try {
+          world = await this.#gateway.ensureIsolatedWorld(targetId, {
+            sessionId: frame.sessionId,
+            frameId: frame.frameId,
+          })
+        } catch (error) {
+          if (frame.provenance !== 'main' && isSkippableSubframeError(error)) break
+          throw error
+        }
         const slotKey = `__dsb_tmp_${randomUUID().replace(/-/g, '')}`
         let probe
         try {
@@ -259,6 +274,7 @@ export class ElementResolver {
             this.#gateway.invalidateIsolatedWorld?.(world.cacheKey)
             continue
           }
+          if (frame.provenance !== 'main' && isSkippableSubframeError(error)) break
           throw error
         }
         const val = probe?.result?.value
@@ -450,21 +466,25 @@ export class ElementResolver {
     let curFrameId = frameId
     let curSessionId = leafSessionId || record.sessionId
     for (let depth = 0; depth < 8 && curFrameId && curFrameId !== record.mainFrameId; depth += 1) {
-      let parentSessionId = record.sessionId
-      let parentFrameId = record.mainFrameId
-      if (curSessionId !== record.sessionId) {
-        const child = record.childSessions.get(curSessionId)
-        parentSessionId = child?.parentSessionId || record.sessionId
-        parentFrameId = parentSessionId === record.sessionId
-          ? (record.frames.get(curFrameId)?.parentId || record.mainFrameId)
-          : (record.childSessions.get(parentSessionId)?.frameId || record.mainFrameId)
-      } else {
-        parentFrameId = record.frames.get(curFrameId)?.parentId || record.mainFrameId
+      if (curSessionId === record.sessionId) {
+        // Chromium's DOM.getContentQuads in the top-level root session already transforms through
+        // all ancestor same-origin iframes up to the top-level viewport; add once and stop.
+        const delta = await this.#computeFrameOffset(record.targetId, curFrameId, record.sessionId)
+        totalX += delta.x
+        totalY += delta.y
+        break
       }
+      const child = record.childSessions.get(curSessionId)
+      const parentSessionId = child?.parentSessionId || record.sessionId
       const delta = await this.#computeFrameOffset(record.targetId, curFrameId, parentSessionId)
       totalX += delta.x
       totalY += delta.y
-      curFrameId = parentFrameId
+      if (parentSessionId === record.sessionId) {
+        // parentSessionId is the top-level local root, so delta already includes any
+        // intermediate same-origin ancestor iframe offsets up to the top-level viewport.
+        break
+      }
+      curFrameId = record.childSessions.get(parentSessionId)?.frameId || record.mainFrameId
       curSessionId = parentSessionId
     }
     return { x: totalX, y: totalY }
