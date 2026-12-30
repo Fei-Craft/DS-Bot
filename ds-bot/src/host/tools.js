@@ -2,6 +2,7 @@
 // and question/view cards. Backed by `rt.coordDb` + `rt.kickScheduler()` + D1/D4 adapter.
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
+import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeOf as dshScopeOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -10,6 +11,7 @@ import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import { codeModeRegistries } from './code-mode/registry-view.js'
 import { isPtcToolRoot, sameToolDefinition, unwrapToolOrigin } from './dsh-tools-compat.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -118,9 +120,8 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
   if (!Array.isArray(entries)) return false
   // A DSH native PTC root serves `run_code` as its sole model-facing entry.
   if (isPtcToolRoot(entries)) return true
-  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
-  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
-  // registered tools behind the programmatic sandbox surface.
+  // A DS Bot Code Mode root exposes `run_code`, `wait_for_script`, and `tool_search`,
+  // folding underlying data/long-tail tools behind the programmatic sandbox surface.
   let hasRunCode = false
   let hasCodeModeCompanion = false
   for (const entry of entries) {
@@ -772,8 +773,21 @@ export function install(rt) {
 
     if (writableCoordDb() && typeof rt.kickScheduler === 'function') {
       if (toUser) {
-        const fgTarget = rt.ensureForegroundWorkForBot?.(target.id)
+        let fgTarget = rt.ensureForegroundWorkForBot?.(target.id)
         if (fgTarget === undefined) throw markUnsent(new Error(`Unknown Bot ${target.name}.`))
+        if (fgTarget.status === 'stopping') {
+          const stopRec = typeof rt.recoverStrandedForegroundWork === 'function'
+            ? rt.recoverStrandedForegroundWork(fgTarget.workId, { reason: 'user_delegation', allowStopping: true })
+            : undefined
+          if (stopRec?.reason === 'delivery_unverified' && typeof rt.recoverStrandedRunningWorkAsync === 'function') {
+            await rt.recoverStrandedRunningWorkAsync(fgTarget.workId, { reason: 'user_delegation', allowStopping: true })
+          }
+          fgTarget = rt.coordDb?.getWork?.(fgTarget.workId) ?? fgTarget
+          if (fgTarget.status === 'stopping') {
+            if (request !== undefined) request.unsent = true
+            return `Not sent: ${target.name}'s chat is stopping. Retry after it stops.`
+          }
+        }
         const userPayload = {
           role: 'request',
           audience: 'user',
@@ -795,6 +809,7 @@ export function install(rt) {
           pairExchange: { id: exchangeId, from: sender.id, to: target.id },
         }
         let admittedSeq
+        let trackedSeq
         if (typeof rt.admitUserDelegation === 'function') {
           const admitted = rt.admitUserDelegation({
             callerBotId: sender.id,
@@ -809,6 +824,7 @@ export function install(rt) {
             payload: userPayload,
             fgWorkId: fgTarget.workId,
           })
+          trackedSeq = admitted?.seq
           if (admitted?.deduplicated !== true) admittedSeq = admitted?.seq
         } else {
           const received = rt.coordDb.receiveMessage({
@@ -822,11 +838,24 @@ export function install(rt) {
             priority: 'foreground',
             wake: true,
           })
+          trackedSeq = received?.message?.seq
           if (received?.deduplicated !== true) admittedSeq = received?.message?.seq
         }
 
         let userDispatchError
         try {
+          if (fgTarget.status === 'running' && trackedSeq !== undefined) {
+            const fgRecovered = typeof rt.recoverStrandedForegroundWork === 'function'
+              ? rt.recoverStrandedForegroundWork(fgTarget.workId, { reason: 'user_delegation' })
+              : undefined
+            if (fgRecovered?.recovered !== true) {
+              if (typeof rt.recoverStrandedRunningWorkAsync === 'function') {
+                await rt.recoverStrandedRunningWorkAsync(fgTarget.workId, { reason: 'user_delegation' })
+              } else {
+                rt.recoverStrandedRunningWork?.(fgTarget.workId, { reason: 'user_delegation' })
+              }
+            }
+          }
           await rt.kickScheduler({ botId: target.id, workId: fgTarget.workId, throwOnError: true })
         } catch (error) {
           userDispatchError = error
@@ -847,7 +876,7 @@ export function install(rt) {
         const finalFg = rt.coordDb?.getWork?.(fgTarget.workId)
         const finalFgStatus = finalFg?.status
         const userDeliveredNow = userDispatchError?.delivered === true
-          || (userDispatchError === undefined && admittedSeq !== undefined && finalFgStatus === 'running' && (finalFg?.lastDeliveredSeq ?? 0) >= admittedSeq)
+          || (userDispatchError === undefined && trackedSeq !== undefined && finalFgStatus === 'running' && (finalFg?.lastDeliveredSeq ?? 0) >= trackedSeq)
 
         void Promise.resolve(rt.recordPairExchange?.({
           id: exchangeId,
@@ -874,6 +903,12 @@ export function install(rt) {
         }
         if (transientUserIo && finalFgStatus === 'queued') {
           return `Delegated to ${target.name} (queued for retry after ${userRetryReason}; not delivered yet). Once delivered, it will answer the user in its own chat and nothing comes back to you; do not re-send it.`
+        }
+        if (finalFgStatus === 'stopping' && trackedSeq !== undefined && !userDeliveredNow) {
+          return `Queued for ${target.name}, whose chat is currently stopping (not delivered yet; do not re-send it).`
+        }
+        if (finalFgStatus === 'running' && trackedSeq !== undefined && !userDeliveredNow) {
+          return `Queued for ${target.name}, whose chat is still busy (not delivered yet; do not re-send it).`
         }
         return `Delegated to ${target.name}. It will answer the user in its own chat; nothing comes back to you, so point the user to ${target.name}'s chat instead of relaying.`
       }
@@ -2762,9 +2797,8 @@ export function install(rt) {
           }
           if (!burstPluginRules.has(botId)) {
             const rules = rt.pluginDeniedRules?.(botId)
-            const rawPrefixes = rules?.prefixes ?? []
-            const pluginPrefixes = rawPrefixes.length === 0 ? rawPrefixes : rawPrefixes.filter(Boolean)
-            const exact = new Set(rules?.exact ?? [])
+            const pluginPrefixes = listIterable(rules?.prefixes).filter(Boolean)
+            const exact = new Set(listIterable(rules?.exact).filter(Boolean))
             const protectedTools = rules?.protectedTools ?? new Set()
             burstPluginRules.set(botId, { prefixes: pluginPrefixes, exact, protectedTools })
           }
@@ -2870,6 +2904,7 @@ export function install(rt) {
     const held = scoped.get(id)
     if (held === undefined) return
     scoped.delete(id)
+    if (held.agent !== undefined) nonTeamSyncFingerprints.delete(held.agent)
     clearBotToolsRetry(held)
     withToolMutation(id, () => {
       for (const lift of held.taskGlobalLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
@@ -2924,35 +2959,339 @@ export function install(rt) {
     && rt.agentOf?.(id) !== undefined
   )
 
+  const nonTeamSyncFingerprints = new WeakMap()
+  let activeSyncPassCache
+
+  const unwrapCordisTarget = service => (
+    service !== null && typeof service === 'object' ? (service[cordisSymbols.original] ?? service) : service
+  )
+  const agentToolsOf = agent => (
+    typeof agent?.ctx?.get === 'function'
+      ? (agent.ctx.get('tools') ?? (Object.hasOwn(agent.ctx, 'tools') ? agent.ctx.tools : undefined))
+      : agent?.ctx?.tools
+  )
+  const agentSystemPromptOf = agent => (
+    typeof agent?.ctx?.get === 'function'
+      ? (agent.ctx.get('systemPrompt') ?? (Object.hasOwn(agent.ctx, 'systemPrompt') ? agent.ctx.systemPrompt : undefined))
+      : agent?.ctx?.systemPrompt
+  )
+  const createSyncPassCache = () => ({
+    teamToolsVersion: -1,
+    teamToolsLen: -1,
+    localToolsLen: -1,
+    teamToolsKey: '',
+    connectorKeys: new Map(),
+    pluginKeys: new Map(),
+  })
+  const teamToolsKeyOf = (passCache) => {
+    const localLen = rt.localAgentTools?.length ?? 0
+    if (
+      passCache !== undefined
+      && passCache.teamToolsVersion === teamToolsVersion
+      && passCache.teamToolsLen === rt.teamTools.length
+      && passCache.localToolsLen === localLen
+    ) {
+      return passCache.teamToolsKey
+    }
+    const key = `${teamToolsVersion}:${rt.teamTools.map(t => t?.name ?? '').join(',')}:${(rt.localAgentTools ?? []).map(t => t?.name ?? '').join(',')}`
+    if (passCache !== undefined) {
+      passCache.teamToolsVersion = teamToolsVersion
+      passCache.teamToolsLen = rt.teamTools.length
+      passCache.localToolsLen = localLen
+      passCache.teamToolsKey = key
+    }
+    return key
+  }
+  const listIterable = (value) => {
+    if (value === undefined || value === null || typeof value === 'string') return []
+    if (Array.isArray(value)) return value
+    return typeof value[Symbol.iterator] === 'function' ? [...value] : []
+  }
+  const canonicalListKey = (value) => {
+    const list = listIterable(value)
+    if (list.length === 0) return ''
+    const clean = []
+    for (const item of list) {
+      if (item) clean.push(String(item))
+    }
+    if (clean.length === 0) return ''
+    if (clean.length === 1) return clean[0]
+    return [...new Set(clean)].sort().join('\x1f')
+  }
+  const connectorKeyOf = (botId, passCache) => {
+    if (!botId) return ''
+    if (passCache !== undefined && passCache.connectorKeys.has(botId)) return passCache.connectorKeys.get(botId)
+    const key = canonicalListKey(rt.connectorOffFor?.(botId))
+    passCache?.connectorKeys.set(botId, key)
+    return key
+  }
+  const pluginKeyOf = (botId, passCache) => {
+    if (!botId) return ''
+    if (passCache !== undefined && passCache.pluginKeys.has(botId)) return passCache.pluginKeys.get(botId)
+    const rules = rt.pluginDeniedRules?.(botId)
+    let key = ''
+    if (rules !== undefined && rules !== null) {
+      const prefixes = canonicalListKey(rules.prefixes)
+      const exact = canonicalListKey(rules.exact)
+      const scopedDenied = canonicalListKey(rules.scopedDenied)
+      const protectedTools = canonicalListKey(rules.protectedTools)
+      key = `${prefixes}\x1e${exact}\x1e${scopedDenied}\x1e${protectedTools}`
+    }
+    passCache?.pluginKeys.set(botId, key)
+    return key
+  }
+  const sameSyncRefs = (a, b) => (
+    a !== undefined
+    && b !== undefined
+    && a.scopeCodeMode === b.scopeCodeMode
+    && a.shadowShells === b.shadowShells
+    && a.connectorOffFor === b.connectorOffFor
+    && a.pluginDeniedRules === b.pluginDeniedRules
+    && a.hiddenBuiltinTools === b.hiddenBuiltinTools
+    && a.isRouterPrimarySession === b.isRouterPrimarySession
+    && a.workerToolAllowed === b.workerToolAllowed
+    && a.toolsTarget === b.toolsTarget
+    && a.systemPromptTarget === b.systemPromptTarget
+  )
+  const workerDeniedTeamToolsKey = (id) => {
+    if (typeof rt.workerToolAllowed !== 'function') return ''
+    const denied = []
+    for (let i = 0; i < rt.teamTools.length; i += 1) {
+      const name = rt.teamTools[i]?.name
+      if (name !== undefined && !rt.workerToolAllowed(id, name)) denied.push(i)
+    }
+    return denied.join(',')
+  }
+  // Exhaustive per-agent fingerprint covering every input read by `hideBotUnusedTools`,
+  // `rt.scopeCodeMode`, `shareBotTools`, `rt.shadowShells`, `shadowHiddenContexts`, and
+  // `applyAgentMasks` so unrelated `rt.save()` calls skip redundant tool-mask rebuilds
+  // while any tool-affecting change invalidates immediately.
+  const buildAgentSyncSnapshot = (agent, passCache) => {
+    const id = agent?.session?.id
+    const owns = rt.isBotSession(id)
+    const relayOnly = !owns && isRoomRelaySession(id)
+    const shadowOnly = !owns && !relayOnly && isClassicShadowSession(id)
+    const installed = rt.installed !== false ? 1 : 0
+    const readOnly = rt.readOnly?.() !== undefined ? 1 : 0
+    const codeMode = rt.codeModeFor?.(id) ?? ''
+    const agentTools = agentToolsOf(agent)
+    const systemPrompt = agentSystemPromptOf(agent)
+    const hasRegister = typeof agentTools?.register === 'function'
+    const hasRestrict = typeof agentTools?.restrict === 'function'
+    const hasOn = typeof agent?.ctx?.on === 'function'
+    const hasSystemPromptContext = typeof systemPrompt?.context === 'function'
+    const capFlags = `${hasRegister ? 1 : 0}${hasRestrict ? 1 : 0}${hasOn ? 1 : 0}${hasSystemPromptContext ? 1 : 0}`
+    const refs = {
+      scopeCodeMode: rt.scopeCodeMode,
+      shadowShells: rt.shadowShells,
+      connectorOffFor: rt.connectorOffFor,
+      pluginDeniedRules: rt.pluginDeniedRules,
+      hiddenBuiltinTools: rt.hiddenBuiltinTools,
+      isRouterPrimarySession: rt.isRouterPrimarySession,
+      workerToolAllowed: rt.workerToolAllowed,
+      toolsTarget: unwrapCordisTarget(agentTools),
+      systemPromptTarget: unwrapCordisTarget(systemPrompt),
+    }
+    if (!owns && !relayOnly && !shadowOnly) {
+      return {
+        kind: 'plain',
+        hasSystemPromptContext,
+        routerTurn: false,
+        refs,
+        fp: `plain:${id ?? ''}\x1d${installed}\x1d${codeMode}\x1d${capFlags}\x1d${externalToolsEpoch}`,
+      }
+    }
+    if (shadowOnly) {
+      const isTask = rt.taskOwners?.has(id) === true ? 1 : 0
+      return {
+        kind: 'shadow',
+        hasSystemPromptContext,
+        routerTurn: false,
+        refs,
+        fp: `shadow:${id}\x1d${installed}\x1d${isTask}\x1d${codeMode}\x1d${capFlags}\x1d${externalToolsEpoch}`,
+      }
+    }
+    if (relayOnly) {
+      return {
+        kind: 'relay',
+        hasSystemPromptContext,
+        routerTurn: false,
+        refs,
+        fp: `relay:${id}\x1d${installed}\x1d${codeMode}\x1d${capFlags}\x1d${teamToolsKeyOf(passCache)}\x1d${externalToolsEpoch}`,
+      }
+    }
+    const botId = rt.selfOf(id) ?? ''
+    const self = botId ? rt.botOf(botId) : undefined
+    const worker = rt.workerOwners?.get(id)
+    const isTask = rt.taskOwners?.has(id) === true ? 1 : 0
+    const isWorker = worker !== undefined ? 1 : 0
+    const workerModel = worker?.model ?? ''
+    const localBot = rt.isLocalAgentRef?.(worker?.model ?? self?.model ?? self?.appliedModel) === true ? 1 : 0
+    const botPrivate = self?.private === true ? 1 : 0
+    const botWorkMode = self?.workMode ?? ''
+    const botCodeMode = self?.codeMode ?? ''
+    const botModel = self?.model ?? ''
+    const botAppliedModel = self?.appliedModel ?? ''
+    const routerTurn = rt.isRouterPrimarySession?.(id) === true
+    const routerPrimary = rt.isRouterPrimarySession?.(id, { includePeerTurns: true }) === true ? 1 : 0
+    const scopeKey = scopeKeyOf(id, agent)
+    const hiddenBuiltin = [...(rt.hiddenBuiltinTools?.(id) ?? [])].sort().join('\x1f')
+    const connectorKey = connectorKeyOf(botId, passCache)
+    const pluginKey = pluginKeyOf(botId, passCache)
+    const workerDeniedKey = workerDeniedTeamToolsKey(id)
+    return {
+      kind: 'bot',
+      hasSystemPromptContext,
+      routerTurn,
+      refs,
+      fp: `bot:${id}\x1d${botId}\x1d${installed}\x1d${readOnly}\x1d${isTask}\x1d${isWorker}\x1d${workerModel}\x1d${localBot}\x1d${botPrivate}\x1d${botWorkMode}\x1d${botCodeMode}\x1d${codeMode}\x1d${botModel}\x1d${botAppliedModel}\x1d${routerTurn ? 1 : 0}\x1d${routerPrimary}\x1d${capFlags}\x1d${scopeKey}\x1d${hiddenBuiltin}\x1d${teamToolsKeyOf(passCache)}\x1d${externalToolsEpoch}\x1d${connectorKey}\x1d${pluginKey}\x1d${workerDeniedKey}`,
+    }
+  }
+  const isHeldCleanForFastPath = (agent, held, kind, hasSystemPromptContext, routerTurn = false) => {
+    if (kind === 'bot' || kind === 'relay') {
+      if (held === undefined || held.agent !== agent || held.tools !== true) return false
+      if (held.relay !== (kind === 'relay')) return false
+      if (held.retryTimer !== undefined || (held.retries ?? 0) > 0 || held.retryExhaustedWarned === true) return false
+      if ((held.missed?.size ?? 0) > 0 || (held.foreign?.size ?? 0) > 0) return false
+      if (kind === 'bot') {
+        if (held.prefixMaskIncomplete === true) return false
+        if (held.routerTurn !== routerTurn) return false
+        const agentTools = agentToolsOf(agent)
+        if (typeof agentTools?.restrict === 'function') {
+          if (held.hiddenChecked !== true || (held.hiddenPending?.size ?? 0) > 0) return false
+        }
+        if (hasSystemPromptContext && (held.shadowedContexts?.size ?? 0) < HIDDEN_CONTEXTS.size) return false
+      }
+      return true
+    }
+    if (kind === 'shadow') {
+      return held === undefined || (held.agent === agent && held.shadowOnly === true)
+    }
+    return held === undefined
+  }
+  const invalidateAgentSync = (agent) => {
+    if (agent === undefined || agent === null) return
+    nonTeamSyncFingerprints.delete(agent)
+    const id = agent?.session?.id
+    const held = id === undefined ? undefined : scoped.get(id)
+    if (held !== undefined && held.agent === agent) {
+      held.syncFingerprint = undefined
+      held.syncRefs = undefined
+    }
+  }
+  const recordSyncedFingerprint = (agent, passCache) => {
+    if (agent === undefined || agent === null || isAgentInactive(agent)) {
+      invalidateAgentSync(agent)
+      return
+    }
+    const id = agent?.session?.id
+    const held = id === undefined ? undefined : scoped.get(id)
+    const snap = buildAgentSyncSnapshot(agent, passCache)
+    if (!isHeldCleanForFastPath(agent, held, snap.kind, snap.hasSystemPromptContext, snap.routerTurn)) {
+      invalidateAgentSync(agent)
+      return
+    }
+    if (held !== undefined && held.agent === agent) {
+      held.syncFingerprint = snap.fp
+      held.syncRefs = snap.refs
+      nonTeamSyncFingerprints.delete(agent)
+    } else if (typeof agent === 'object') {
+      nonTeamSyncFingerprints.set(agent, { id, fp: snap.fp, refs: snap.refs })
+    }
+  }
+  const isAgentSyncFresh = (agent, held, passCache) => {
+    if (agent === undefined || agent === null) return true
+    if (isAgentInactive(agent)) return false
+    const snap = buildAgentSyncSnapshot(agent, passCache)
+    if (!isHeldCleanForFastPath(agent, held, snap.kind, snap.hasSystemPromptContext, snap.routerTurn)) return false
+    if (held !== undefined && held.agent === agent) {
+      return held.syncFingerprint === snap.fp && sameSyncRefs(held.syncRefs, snap.refs)
+    }
+    const prev = nonTeamSyncFingerprints.get(agent)
+    return prev !== undefined && prev.id === agent.session?.id && prev.fp === snap.fp && sameSyncRefs(prev.refs, snap.refs)
+  }
+
   const syncScopedSession = (id) => {
     if (id === undefined) return
     const held = scoped.get(id)
     if (held?.agent !== undefined) return hideBotUnusedTools(held.agent)
   }
-  const syncScopedTools = ({ resetRetries = false } = {}) => {
+  const syncScopedTools = ({ resetRetries = false, force = true } = {}) => {
     if (disposed || isContextDisposing()) return
-    withToolMutation(undefined, () => {
-      for (const id of Array.from(scoped.keys())) {
-        if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
-      }
-      if (resetRetries) {
-        for (const held of scoped.values()) clearBotToolsRetry(held, { resetBudget: true })
-      }
-      const agents = ctx.get?.('agents')
-      const seen = new Set()
-      for (const agent of agents?.list?.() ?? []) {
-        if (agent?.session?.id !== undefined) seen.add(agent.session.id)
-        hideBotUnusedTools(agent)
-      }
-      for (const [id, held] of Array.from(scoped.entries())) {
-        if (seen.has(id) || held.agent === undefined) continue
-        if (isAgentInactive(held.agent)) {
-          unscope(id)
-          continue
+    const passCache = createSyncPassCache()
+    const prevPassCache = activeSyncPassCache
+    activeSyncPassCache = passCache
+    try {
+      const toUnscope = []
+      for (const id of scoped.keys()) {
+        if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) {
+          toUnscope.push(id)
         }
-        hideBotUnusedTools(held.agent)
       }
-    })
+      const agentsList = ctx.get?.('agents')?.list?.() ?? []
+      const canFastPath = () => !force && !resetRetries && !reapplyScheduled && !reapplying && !externalToolsChanged
+      if (toUnscope.length === 0 && canFastPath()) {
+        const seen = new Set()
+        const staleAgents = []
+        const inactiveScopedIds = []
+        for (const agent of agentsList) {
+          const id = agent?.session?.id
+          if (id !== undefined) seen.add(id)
+          const held = id === undefined ? undefined : scoped.get(id)
+          if (!isAgentSyncFresh(agent, held, passCache)) staleAgents.push(agent)
+        }
+        for (const [id, held] of scoped.entries()) {
+          if (seen.has(id) || held.agent === undefined) continue
+          if (isAgentInactive(held.agent)) {
+            inactiveScopedIds.push(id)
+            continue
+          }
+          if (!isAgentSyncFresh(held.agent, held, passCache)) staleAgents.push(held.agent)
+        }
+        if (staleAgents.length === 0 && inactiveScopedIds.length === 0) return
+        withToolMutation(undefined, () => {
+          for (const id of inactiveScopedIds) {
+            const held = scoped.get(id)
+            if (held?.agent !== undefined && isAgentInactive(held.agent)) unscope(id)
+          }
+          for (const agent of staleAgents) {
+            hideBotUnusedTools(agent)
+          }
+        })
+        return
+      }
+      withToolMutation(undefined, () => {
+        for (const id of toUnscope) {
+          if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
+        }
+        if (resetRetries) {
+          for (const held of scoped.values()) {
+            clearBotToolsRetry(held, { resetBudget: true })
+            held.syncFingerprint = undefined
+            held.syncRefs = undefined
+          }
+        }
+        const seen = new Set()
+        for (const agent of agentsList) {
+          const id = agent?.session?.id
+          if (id !== undefined) seen.add(id)
+          const held = id === undefined ? undefined : scoped.get(id)
+          if (canFastPath() && isAgentSyncFresh(agent, held, passCache)) continue
+          hideBotUnusedTools(agent)
+        }
+        for (const [id, held] of Array.from(scoped.entries())) {
+          if (seen.has(id) || held.agent === undefined) continue
+          if (isAgentInactive(held.agent)) {
+            unscope(id)
+            continue
+          }
+          if (canFastPath() && isAgentSyncFresh(held.agent, held, passCache)) continue
+          hideBotUnusedTools(held.agent)
+        }
+      })
+    } finally {
+      activeSyncPassCache = prevPassCache
+    }
   }
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
@@ -2960,7 +3299,7 @@ export function install(rt) {
   })
   // setHosts is installed below, after this effect. The cleanup runs on unload.
   let disposeToolHosts = () => {}
-  const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools())
+  const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools({ force: false }))
   ctx.effect(() => {
     const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
       if (tookOver) syncScopedTools({ resetRetries: true })
@@ -3264,6 +3603,12 @@ export function install(rt) {
     return false
   }
 
+  const updatePrefixMaskIncomplete = (held) => {
+    held.prefixMaskIncomplete = held.connectorPrefixMaskIncomplete === true
+      || held.pluginPrefixMaskIncomplete === true
+      || held.routerGlobalMaskIncomplete === true
+  }
+
   // Per-Bot connector switches (state.connectors[id].offFor): unmount matching
   // Agent-scoped team tools (e.g. `mail_*`, since DSH's `restrict()` masks
   // inherited global tools only) and deny inherited global connector tools.
@@ -3314,10 +3659,16 @@ export function install(rt) {
       }
 
       // 2. Mask inherited global connector tools via `agent.ctx.tools.restrict()`.
-      if (typeof agent.ctx?.tools?.restrict !== 'function') return false
+      if (typeof agent.ctx?.tools?.restrict !== 'function') {
+        held.connectorPrefixMaskIncomplete = false
+        updatePrefixMaskIncomplete(held)
+        return false
+      }
       // Fast path when no connector is off: lift any stale restrictions without
       // enumerating served tool names (#3000).
       if (prefixes.length === 0) {
+        held.connectorPrefixMaskIncomplete = false
+        updatePrefixMaskIncomplete(held)
         if ((held.connectorLifts?.length ?? 0) === 0 && (held.connectorDenied?.size ?? 0) === 0) return false
         const prevLifts = held.connectorLifts ?? []
         const hadDenied = (held.connectorDenied?.size ?? 0) > 0
@@ -3331,6 +3682,8 @@ export function install(rt) {
       // offers no enumeration (DSH 0.2.3 renamed schemas() to getAll(), and a PTC-rooted
       // host may refuse the read) cannot be prefix-masked, but must never crash (#2553).
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
+      held.connectorPrefixMaskIncomplete = rawServed === undefined
+      updatePrefixMaskIncomplete(held)
       // The enumeration omits tools our current mask already hid. Keep those names
       // while computing the next mask, or the next tools/change would lift it.
       let served = rawServed
@@ -3407,9 +3760,8 @@ export function install(rt) {
     try {
       const botId = rt.selfOf(agent.session?.id)
       const rules = rt.pluginDeniedRules?.(botId)
-      const rawPrefixes = rules?.prefixes ?? []
-      const prefixes = rawPrefixes.length === 0 ? rawPrefixes : rawPrefixes.filter(Boolean)
-      const exact = rules?.exact ?? []
+      const prefixes = listIterable(rules?.prefixes).filter(Boolean)
+      const exact = listIterable(rules?.exact).filter(Boolean)
       const scopedDenied = rules?.scopedDenied ?? new Set()
       const protectedTools = rules?.protectedTools ?? new Set()
 
@@ -3454,8 +3806,14 @@ export function install(rt) {
         }
       }
 
-      if (typeof agent.ctx?.tools?.restrict !== 'function') return false
+      if (typeof agent.ctx?.tools?.restrict !== 'function') {
+        held.pluginPrefixMaskIncomplete = false
+        updatePrefixMaskIncomplete(held)
+        return false
+      }
       if (prefixes.length === 0 && exact.length === 0) {
+        held.pluginPrefixMaskIncomplete = false
+        updatePrefixMaskIncomplete(held)
         held.pluginExactChecked = undefined
         if ((held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return false
         const prevLifts = held.pluginLifts ?? []
@@ -3467,6 +3825,10 @@ export function install(rt) {
         return prevLifts.length > 0 || hadDenied
       }
       const exactKey = prefixes.length === 0 ? [...exact].sort().join('\0') : undefined
+      if (exactKey !== undefined) {
+        held.pluginPrefixMaskIncomplete = false
+        updatePrefixMaskIncomplete(held)
+      }
       if (exactKey !== undefined
         && held.pluginExactChecked?.key === exactKey
         && held.pluginExactChecked.epoch === externalToolsEpoch) {
@@ -3474,6 +3836,10 @@ export function install(rt) {
       }
       if (exactKey === undefined) held.pluginExactChecked = undefined
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
+      if (prefixes.length > 0) {
+        held.pluginPrefixMaskIncomplete = rawServed === undefined
+        updatePrefixMaskIncomplete(held)
+      }
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // they are applied blind (a name nothing serves fails without effect),
       // and old restrictions are lifted when the rules clear, whether
@@ -3554,10 +3920,16 @@ export function install(rt) {
   const maskingTaskGlobals = new WeakSet()
   const maskTaskGlobalTools = (agent, held, servedReader) => {
     if (maskingTaskGlobals.has(agent)) return false
-    if (typeof agent.ctx?.tools?.restrict !== 'function') return false
+    if (typeof agent.ctx?.tools?.restrict !== 'function') {
+      held.routerGlobalMaskIncomplete = false
+      updatePrefixMaskIncomplete(held)
+      return false
+    }
     const isTask = isTaskGlobalMasked(agent.session?.id)
-    const router = rt.isRouterPrimarySession?.(agent.session?.id)
+    const router = rt.isRouterPrimarySession?.(agent.session?.id) === true
     if (!isTask && !router) {
+      held.routerGlobalMaskIncomplete = false
+      updatePrefixMaskIncomplete(held)
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
       maskingTaskGlobals.add(agent)
       try {
@@ -3575,6 +3947,8 @@ export function install(rt) {
     maskingTaskGlobals.add(agent)
     try {
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
+      held.routerGlobalMaskIncomplete = router && rawServed === undefined
+      updatePrefixMaskIncomplete(held)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // the known hidden names are denied blind — names the Agent never serves,
       // or its own scope registrations, fail one at a time without effect — and
@@ -3748,6 +4122,8 @@ export function install(rt) {
                 continue
               }
               if (scoped.get(id) !== held) continue
+              held.syncFingerprint = undefined
+              held.syncRefs = undefined
               try { rt.refreshShellShadows?.(held.agent) } catch (error) { rt.warn('ds-bot: shell shadow refresh failed: %s', error) }
               if (held.shadowOnly) continue
               if (held.tools === true && !held.relay && held.scopeKey !== scopeKeyOf(id, held.agent)) {
@@ -3798,6 +4174,7 @@ export function install(rt) {
     }
     let ready
     withToolMutation(id, () => {
+      let scopeCodeModeFailed = false
       try {
         // DSH >= 0.2.3 can run without the legacy Code Mode plugin. Select a
         // native root on this Agent before the first tool step is declared, and
@@ -3836,8 +4213,15 @@ export function install(rt) {
             }
           }
         }
-        ready = rt.scopeCodeMode?.(agent)?.catch?.(error => rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error))
+        const scopeResult = rt.scopeCodeMode?.(agent)
+        ready = typeof scopeResult?.catch === 'function'
+          ? scopeResult.catch((error) => {
+            invalidateAgentSync(agent)
+            rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
+          })
+          : undefined
       } catch (error) {
+        scopeCodeModeFailed = true
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
       shareBotTools(agent)
@@ -3855,12 +4239,18 @@ export function install(rt) {
           agent.ctx?.effect?.(() => () => { if (scoped.get(id) === held) unscope(id) })
         }
       }
-      if (agent === undefined || !owns) return
+      if (agent === undefined || !owns) {
+        if (!scopeCodeModeFailed) recordSyncedFingerprint(agent, activeSyncPassCache)
+        else invalidateAgentSync(agent)
+        return
+      }
       const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
       held.agent = agent
       scoped.set(id, held)
       shadowHiddenContexts(agent, held)
       applyAgentMasks(agent, held, { isolateErrors: false })
+      if (!scopeCodeModeFailed) recordSyncedFingerprint(agent, activeSyncPassCache)
+      else invalidateAgentSync(agent)
     })
     return ready
   }
@@ -4249,7 +4639,7 @@ export function install(rt) {
   const resolvedSchemas = new WeakMap()
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
     flushPendingToolMasks()
-    if (rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
     const isBot = rt.isBotSession(options.sessionId)
     // A connector can be switched off after the Agent captured its tools.
     const prefixes = isBot ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
