@@ -137,6 +137,25 @@ const closingText = (content) => {
 
 // Extract the full, untruncated Worker output from the turn so worker_inspect can
 // page through verbatim deliverables without losing content to receipt caps.
+const EN_ACK_CLAUSES = [
+  /^(?:all\s+)?(?:done|finished|completed?|ok(?:ay)?)$/,
+  /^(?:(?:i\s+have|i've|now|just)\s+)?(?:reported|submitted|sent)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update|work|task))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
+  /^(?:now|let\s+me|i\s+will|i'll|i\s+am|i'm)\s+(?:now\s+)?(?:report|reporting|submit|submitting|send|sending)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
+]
+const CJK_ACK_RE = /^(?:好的|好|已完成|完成|已结束|已提交|已汇报|已发送|已上报|正在汇报|现在汇报|汇报完毕|已向(?:主助手|路由|router)汇报)(?:并已?(?:已完成|完成|已提交|已汇报|汇报|提交|发送|结果|完毕|了)|(?:已完成|完成|已提交|已汇报|汇报|提交|发送|结果|完毕|了))*$/
+
+function isClosingAck(text) {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.includes('\n') || trimmed.length > 120) return false
+  const clauses = trimmed
+    .toLowerCase()
+    .split(/\s*[.,!;，。！？；]+\s*|\s+and\s+/)
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (clauses.length === 0 || clauses.length > 4) return false
+  return clauses.every(clause => CJK_ACK_RE.test(clause) || EN_ACK_CLAUSES.some(re => re.test(clause)))
+}
+
 function extractFullOutputParts(turn, candidate, redact = value => value) {
   const preserve = value => {
     if (typeof value !== 'string') return ''
@@ -193,10 +212,6 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
   const bestAnswer = stepAnswer.length >= lastAnswer.length ? stepAnswer : lastAnswer
   const reportTrim = reportText.trim()
   const answerTrim = bestAnswer.trim()
-  // Brief single-line same-step narration ("Now reporting results.") or post-report
-  // closing acknowledgements ("Done. Reported to the Router.") are retained in
-  // workerFullOutput when distinct, but must not spuriously flag truncated: true.
-  const isShortSingleLineNote = !answerTrim.includes('\n') && answerTrim.length <= 120
   let fullOutput
   let hasUnreportedAnswer = false
   if (!reportText) {
@@ -207,10 +222,18 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
     fullOutput = reportText
   } else if (answerTrim.includes(reportTrim)) {
     fullOutput = bestAnswer
-    hasUnreportedAnswer = !isShortSingleLineNote && answerTrim.length > reportTrim.length
+    if (answerTrim.length > reportTrim.length) {
+      let residual = answerTrim
+      if (answerTrim.startsWith(reportTrim)) {
+        residual = answerTrim.slice(reportTrim.length).replace(/^[\s.,!;，。！？；:-]+/, '')
+      } else if (answerTrim.endsWith(reportTrim)) {
+        residual = answerTrim.slice(0, answerTrim.length - reportTrim.length).replace(/[\s.,!;，。！？；:-]+$/, '')
+      }
+      hasUnreportedAnswer = residual.length > 0 && !isClosingAck(residual)
+    }
   } else {
     fullOutput = `${reportText}\n\n${bestAnswer}`
-    hasUnreportedAnswer = !isShortSingleLineNote
+    hasUnreportedAnswer = !isClosingAck(answerTrim)
   }
   return { fullOutput, hasUnreportedAnswer }
 }

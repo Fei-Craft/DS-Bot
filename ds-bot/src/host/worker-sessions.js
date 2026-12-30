@@ -180,6 +180,7 @@ export function install(rt) {
       if (rt.isScheduledCheckToolAllowed?.(exec.name, { isGroup: rt.groupOwners?.has(id) === true }) === true) {
         return next()
       }
+      throw new Error('This tool is not available in this session.')
     }
     if (!allowed(id, exec.name, { executing: true })) throw new Error('This tool is not available in this session.')
     if (owners.has(id) && workerOf(id).status !== 'running') throw new Error('Worker is not running.')

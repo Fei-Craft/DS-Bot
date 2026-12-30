@@ -1247,7 +1247,35 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
       'Detailed summary covering all checked config files.\n\nAppendix: token=ok',
     )
     const shortDistinctReport = workerReceipt(shorterDistinctTurn, { status: 'completed', summary: 'Detailed summary covering all checked config files.' }, redact)
-    assert.equal(shortDistinctReport.truncated, undefined, 'short post-report closing message must not spuriously trigger truncated flag')
+    assert.equal(shortDistinctReport.truncated, true, 'short distinct single-line non-boilerplate answer omitted from summary must flag truncated')
+    assert.equal(shortDistinctReport.fullChars, 'Detailed summary covering all checked config files.\n\nAppendix: token=ok'.length)
+
+    const shortVerbatimTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'short-verbatim' } } },
+      { type: 'tool/call', data: { callId: 'rep-sv', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Reported.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sv', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'export const MAX_RETRIES = 7;' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(shortVerbatimTurn, { status: 'completed', summary: 'Reported.' }, redact).truncated, true)
+
+    const containingDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cont-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-cd', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Done.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cd', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done. SHA-256=9f86d081884c' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(containingDistinctTurn, { status: 'completed', summary: 'Done.' }, redact).truncated, true)
+
+    const cjkAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cjk-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-cjk', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: '已完成配置更新。' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cjk', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '已完成并汇报。' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact).truncated, undefined, 'CJK boilerplate closing ack must not false-positive as truncated')
 
     // 3c. Post-report truncation detection: substantive distinct final reply (even if shorter
     //     than worker_report.summary) triggers truncated:true, whereas a short single-line

@@ -340,8 +340,13 @@ export function install(rt) {
   // owning Bot/group Router and Settings UI can inspect, edit, delete, and re-home them.
   const workerOwnerOf = (sessionId) => {
     const worker = rt.workerOwners?.get(sessionId)
-    if (worker === undefined) return undefined
-    return worker.roomId === undefined ? { botId: worker.botId } : { botId: worker.botId, roomId: worker.roomId }
+    if (worker === undefined || worker.dropSchedules === true || rt.botOf(worker.botId) === undefined) return undefined
+    if (rt.deletingBots?.has(worker.botId) || (worker.roomId !== undefined && rt.deletingRooms?.has(worker.roomId))) return undefined
+    if (worker.roomId !== undefined) {
+      const room = rt.roomOf(worker.roomId)
+      return room?.members.includes(worker.botId) ? { botId: worker.botId, roomId: worker.roomId } : undefined
+    }
+    return { botId: worker.botId }
   }
   const taskOwnerOf = (sessionId) => ownerOf(sessionId) ?? workerOwnerOf(sessionId)
   function liveSessionForWorker(worker) {

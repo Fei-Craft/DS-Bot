@@ -1499,6 +1499,20 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
       execute: async () => 'blocked-nope',
     }))
+    dshRoot.tools.register(defineTool({
+      name: 'cua_run_code',
+      description: 'Computer PTC container',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'cua-nope',
+    }))
+    dshRoot.tools.register(defineTool({
+      name: 'wait_for_script',
+      description: 'Wait or kill script',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'wait-nope',
+    }))
     const realAgent = await createTestAgent(dshRoot, SessionId('m1'), { provider: 'router-script-test', model: 'test' })
     realAgent.ctx.tools.register(defineTool({
       name: 'mcp__github__list_issues',
@@ -1541,6 +1555,27 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
       execute: async () => 'real-mail-ok',
     }))
+    realRt.teamTools.push(defineTool({
+      name: 'mail_update',
+      description: 'Mutate mailbox',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'mail-update-nope',
+    }))
+    realRt.teamTools.push(defineTool({
+      name: 'mail_draft',
+      description: 'Create draft',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'mail-draft-nope',
+    }))
+    realRt.teamTools.push(defineTool({
+      name: 'open_browser',
+      description: 'Open desktop browser tab',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'open-browser-nope',
+    }))
     realRt.isPluginToolBlockedForBot = (botId, name) => botId === 'm1' && name === 'mcp__blocked__query'
     t.after(async () => {
       await realCtx.dispose()
@@ -1568,7 +1603,9 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
     const realRun = await realSchedTool.execute({ action: 'run', id: realCreated.id, dry_run: true }, { agent: realAgent })
     assert.equal(realRun.outcome, 'triggered', `withSetHosts=${withSetHosts}: ${realRun.error}`)
     assert.equal(realRun.prompt, 'real-web-ok+real-mcp-ok+real-mail-ok')
-    assert.equal(String(realRun.summary).includes('mcp__blocked__query'), false, `withSetHosts=${withSetHosts}: disabled plugin tool stays blocked`)
+    for (const forbidden of ['mcp__blocked__query', 'cua_run_code', 'wait_for_script', 'open_browser', 'mail_update', 'mail_draft']) {
+      assert.equal(String(realRun.summary).split(',').includes(forbidden), false, `withSetHosts=${withSetHosts}: ${forbidden} must stay blocked on Router check`)
+    }
     // Outside scheduled check again: still hidden on live Router turns.
     assert.equal(readAgentToolNames().includes('web_fetch'), false)
     if (withSetHosts) {
@@ -1587,6 +1624,7 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
     const ptcRoot = new Context()
     t.after(async () => { await ptcRoot.fiber.dispose() })
     let ptcSeenTools = []
+    let ptcGuardBlocked = []
     await ptcRoot.plugin(class extends PtcRuntime {
       language = 'typescript'
       isolation = 'test'
@@ -1595,6 +1633,13 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       async run(spec) {
         const fns = spec.bindings.find(b => b.global === 'tools')?.functions ?? {}
         ptcSeenTools = Object.keys(fns).sort()
+        for (const forbidden of ['cua_run_code', 'open_browser', 'mail_update', 'mail_draft', 'wait_for_script']) {
+          try {
+            await ptcRoot.waterfall('tools/execute', { callId: `sc-direct-${forbidden}`, name: forbidden, arguments: {}, agent: ptcAgent }, async () => ({ isError: false, value: 'UNEXPECTED' }))
+          } catch (error) {
+            if (/not available in this session/i.test(String(error?.message ?? error))) ptcGuardBlocked.push(forbidden)
+          }
+        }
         const w = await fns.web_fetch({})
         return { value: { wake: true, prompt: w }, output: [] }
       }
@@ -1617,6 +1662,41 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       parameters: {},
       output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
       execute: async () => 'bash-nope',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'cua_run_code',
+      description: 'Computer PTC container',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'cua-nope',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'open_browser',
+      description: 'Open desktop browser tab',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'open-browser-nope',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'mail_update',
+      description: 'Mutate mailbox',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'mail-update-nope',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'mail_draft',
+      description: 'Create draft',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'mail-draft-nope',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'wait_for_script',
+      description: 'Wait or kill script',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'wait-nope',
     }))
     const ptcAgent = await createTestAgent(ptcRoot, SessionId('m1'), { provider: 'direct-ptc-test', model: 'test' })
     const ptcServices = {
@@ -1655,7 +1735,9 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
     assert.equal(ptcRun.outcome, 'triggered', ptcRun.error)
     assert.equal(ptcRun.prompt, 'ptc-web-ok')
     assert.equal(ptcSeenTools.includes('web_fetch'), true)
-    assert.equal(ptcSeenTools.includes('run_code'), false)
-    assert.equal(ptcSeenTools.includes('bash'), false)
+    for (const forbidden of ['run_code', 'cua_run_code', 'bash', 'open_browser', 'mail_update', 'mail_draft', 'wait_for_script']) {
+      assert.equal(ptcSeenTools.includes(forbidden), false, `Direct PTC check must not bind ${forbidden}`)
+    }
+    assert.deepEqual(ptcGuardBlocked.sort(), ['cua_run_code', 'mail_draft', 'mail_update', 'open_browser', 'wait_for_script'], 'guardWorkerTools blocks disallowed tools inside Direct PTC check scope')
   }
 })

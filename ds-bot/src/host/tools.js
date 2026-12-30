@@ -3206,7 +3206,7 @@ export function install(rt) {
         if (botId && rt.isPluginToolBlockedForBot?.(botId, name) === true) return true
         // Preserve PTC container visibility for Direct-mode Bots so buildToolBindings can
         // detect an active PTC root and read scoped registrations; DISALLOWED_SCRIPT_TOOLS
-        // and guardWorkerTools still prevent scripts from binding or invoking run_code.
+        // and guardWorkerTools still prevent scripts from binding or invoking run_code / cua_run_code.
         if (name === 'run_code' || name === 'cua_run_code') {
           return rt.isBotSession(id) && rt.workerToolAllowed?.(id, name) === false
         }
@@ -5248,9 +5248,11 @@ export function install(rt) {
       return undefined
     }
     const botId = rt.selfOf(sessionId)
+    const isGroup = rt.groupOwners?.has(sessionId) === true
     const hidden = hiddenToolsFor(sessionId, agent, { ignoreRouterFilter: true })
     const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
     const isBlocked = (name) => hidden.has(name)
+      || rt.isScheduledCheckToolAllowed?.(name, { isGroup }) === false
       || Boolean(botId && (rt.isPluginToolBlockedForBot?.(botId, name) === true || scopedDenied.has(name) || isConnectorDeniedTool(botId, name)))
     const extraMap = new Map()
     const held = scoped.get(sessionId)

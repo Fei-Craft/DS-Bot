@@ -580,6 +580,8 @@ test('retireWorkers and recoverWorkers migrate legacy Worker schedules before ar
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   let attachSchedule
   const ctx = fakeContext({ services: {} })
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
   ctx.inject = (deps, cb) => {
     if (Array.isArray(deps) && deps.includes('schedule')) attachSchedule = cb
   }
@@ -662,9 +664,24 @@ test('retireWorkers and recoverWorkers migrate legacy Worker schedules before ar
   assert.equal(journal.get(wRejoin.id)?.status, 'retired')
   assert.equal(journal.get(wRejoin.id)?.dropSchedules, true, 'dropSchedules persists on retired row')
 
-  // Member is still (or again) in room g1; neither rehomeWorkerSchedules nor retirePendingWorkers may re-home t-rejoin-drop.
+  // Member is still (or again) in room g1; neither rehomeWorkerSchedules, Settings schedulesView,
+  // schedule_list, schedule_edit, nor retirePendingWorkers may expose or resurrect t-rejoin-drop.
   await rt.rehomeWorkerSchedules()
   assert.deepEqual(schedule.tasks.get('t-rejoin-drop').target, { kind: 'session', sessionId: 'ws-rejoin-1' })
+
+  const viewDuringRetry = await (await ctx.route.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'schedules', payload: {} }),
+  }))).json()
+  assert.equal(viewDuringRetry.ok, true)
+  assert.equal(viewDuringRetry.value.tasks.some(task => task.id === 't-rejoin-drop'), false, 'dropSchedules retired Worker task must stay hidden in Settings')
+
+  const { preExecute, runExecuteChain } = makeHarness(ctx, schedule)
+  assert.equal((await preExecute('schedule_edit', { id: 't-rejoin-drop', action: 'update', title: 'Resurrect' }, { id: 'g-m1' })).kind, 'deny', 're-joined group member must be denied editing a dropSchedules Worker task')
+  const listRes = await runExecuteChain('schedule_list', {}, { id: 'g-m1' })
+  assert.equal(listRes.result.value.items.some(item => item.id === 't-rejoin-drop'), false, 'dropSchedules Worker task must stay hidden from schedule_list')
+  const editRes = await runExecuteChain('schedule_edit', { id: 't-rejoin-drop', action: 'update', title: 'Resurrect' }, { id: 'g-m1' })
+  assert.equal(editRes.asked[0]?.target, undefined, 'dropSchedules Worker task must never be auto-retargeted via target: this_session')
 
   failRejoinArchive = false
   await rt.retirePendingWorkers()
