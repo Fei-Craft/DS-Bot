@@ -132,13 +132,17 @@ function scanBackgroundScripts(turn) {
   const callNames = new Map()
   const waitTargets = new Map()
   const detached = new Set()
+  const noticeCollected = new Set()
   const inTurnNoticeFailures = []
   for (const event of turn) {
     if (replaced(event)) continue
     const notice = backgroundScriptNoticeOf(event)
     if (notice !== undefined) {
-      if (detached.delete(notice.toolCallId) && notice.status !== 'completed') {
-        inTurnNoticeFailures.push({ seq: event.seq, name: 'run_code', ok: false })
+      if (detached.delete(notice.toolCallId)) {
+        noticeCollected.add(notice.toolCallId)
+        if (notice.status !== 'completed') {
+          inTurnNoticeFailures.push({ seq: event.seq, name: 'run_code', ok: false })
+        }
       }
       continue
     }
@@ -172,7 +176,7 @@ function scanBackgroundScripts(turn) {
       }
     }
   }
-  return { detached, inTurnNoticeFailures }
+  return { detached, noticeCollected, inTurnNoticeFailures }
 }
 
 export const detachedScriptsOf = turn => scanBackgroundScripts(turn).detached
@@ -225,14 +229,20 @@ const closingText = (content) => {
   return textOf(blocks.slice(last + 1)) || textOf(blocks)
 }
 
-function detachedScriptSummary(turn, scriptOutcome, clean) {
+function detachedScriptSummary({ detached, noticeCollected }, scriptOutcome, clean) {
   if (typeof scriptOutcome !== 'function') return undefined
-  const detached = detachedScriptsOf(turn)
-  if (detached.size === 0) return undefined
+  if (detached.size === 0 && noticeCollected.size === 0) return undefined
   const outputs = []
+  const fallbackOutputs = []
   const errors = []
   const logPaths = []
   const seenLogs = new Set()
+  const addLog = (outcome) => {
+    if (typeof outcome.logPath === 'string' && outcome.logPath.trim() && !seenLogs.has(outcome.logPath)) {
+      seenLogs.add(outcome.logPath)
+      logPaths.push(outcome.logPath)
+    }
+  }
   for (const toolCallId of detached) {
     const outcome = scriptOutcome(toolCallId)
     if (!outcome) continue
@@ -243,12 +253,18 @@ function detachedScriptSummary(turn, scriptOutcome, clean) {
       const errText = clean(typeof outcome.error === 'string' ? outcome.error : (outcome.error?.message ?? String(outcome.error)))
       if (errText) errors.push(errText)
     }
-    if (typeof outcome.logPath === 'string' && outcome.logPath.trim() && !seenLogs.has(outcome.logPath)) {
-      seenLogs.add(outcome.logPath)
-      logPaths.push(outcome.logPath)
-    }
+    addLog(outcome)
   }
-  return { outputs, errors, logPaths }
+  for (const toolCallId of noticeCollected) {
+    const outcome = scriptOutcome(toolCallId)
+    if (!outcome) continue
+    if (outcome.status === 'completed') {
+      const text = clean(outcome.output)
+      if (text) fallbackOutputs.push(text)
+    }
+    addLog(outcome)
+  }
+  return { outputs, fallbackOutputs, errors, logPaths }
 }
 
 function mergeSummaryWithScriptOutput(baseSummary, scriptOutput, { limit = 1200, dedupe = true } = {}) {
@@ -283,17 +299,19 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
   const final = clean(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
-  const scriptInfo = detachedScriptSummary(turn, scriptOutcome, clean)
+  const scriptScan = scanBackgroundScripts(turn)
+  const scriptInfo = detachedScriptSummary(scriptScan, scriptOutcome, clean)
   const baseSummary = clean(candidate?.summary) || final
   const hasWorkerConclusion = Boolean(baseSummary)
   const scriptOutputText = scriptInfo?.outputs.join('\n\n') ?? ''
+  const fallbackScriptOutputText = [...(scriptInfo?.outputs ?? []), ...(scriptInfo?.fallbackOutputs ?? [])].join('\n\n')
   const summary = hasWorkerConclusion
     ? mergeSummaryWithScriptOutput(baseSummary, scriptOutputText)
-    : mergeSummaryWithScriptOutput('No result was returned. Check the execution before continuing.', scriptOutputText, { dedupe: false })
+    : mergeSummaryWithScriptOutput('No result was returned. Check the execution before continuing.', fallbackScriptOutputText, { dedupe: false })
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()
-  const { inTurnNoticeFailures } = scanBackgroundScripts(turn)
+  const { inTurnNoticeFailures } = scriptScan
   for (const e of turn) {
     if (replaced(e)) continue
     if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {

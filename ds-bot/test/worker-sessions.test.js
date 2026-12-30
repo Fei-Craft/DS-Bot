@@ -2048,7 +2048,7 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     ])
     const midFailTurn = workerTurn(midFailEvents, 'r-mid-fail')
     assert.deepEqual([...detachedScriptsOf(midFailTurn)], [], 'in-turn completion notice collects detached script')
-    const failOutcome = cid => (cid === 'call-mid-fail' ? { status: 'failed', error: 'transient 502' } : undefined)
+    const failOutcome = cid => (cid === 'call-mid-fail' ? { status: 'failed', error: 'transient 502', logPath: '/tmp/mid-fail.log' } : undefined)
     assert.equal(workerJobOutcome(midFailTurn, midFailEvents, failOutcome), undefined, 'collected mid-turn script must not trigger post-turn job failure')
     const midFailReceipt = workerReceipt(
       midFailTurn,
@@ -2060,6 +2060,7 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     assert.equal(midFailReceipt.errors, 1)
     assert.equal(midFailReceipt.reported, true)
     assert.equal(midFailReceipt.summary, 'Recovered via fallback API', 'Worker summary must stay intact')
+    assert.equal(midFailReceipt.artifacts, '`/tmp/mid-fail.log`', 'mid-turn failed script log path stays in artifacts')
 
     const midOkEvents = makeTurnEvents('r-mid-ok', 'call-mid-ok', [
       {
@@ -2073,7 +2074,7 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     ])
     const midOkTurn = workerTurn(midOkEvents, 'r-mid-ok')
     assert.deepEqual([...detachedScriptsOf(midOkTurn)], [])
-    const okOutcome = cid => (cid === 'call-mid-ok' ? { status: 'completed', output: 'RAW_STDOUT_HUGE_DUMP' } : undefined)
+    const okOutcome = cid => (cid === 'call-mid-ok' ? { status: 'completed', output: 'RAW_STDOUT_HUGE_DUMP', logPath: '/tmp/mid-ok.log' } : undefined)
     const midOkReceipt = workerReceipt(
       midOkTurn,
       { status: 'completed', summary: 'Analyzed 42 rows.' },
@@ -2083,6 +2084,21 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
     assert.equal(midOkReceipt.status, 'reported')
     assert.equal(midOkReceipt.reported, true)
     assert.equal(midOkReceipt.summary, 'Analyzed 42 rows.', 'already-consumed mid-turn stdout must not be duplicated into receipt summary')
+    assert.equal(midOkReceipt.artifacts, '`/tmp/mid-ok.log`', 'mid-turn completed script log path stays in artifacts')
+
+    // Mid-turn completed script where Worker ends WITHOUT any conclusion still retains
+    // both the saved script output (in fallback summary) and its log artifact, while staying unverified.
+    const midSilentReceipt = workerReceipt(
+      midOkTurn,
+      undefined,
+      v => v,
+      { answerOnly: true, job: undefined, scriptOutcome: okOutcome },
+    )
+    assert.equal(midSilentReceipt.status, 'needs_verification')
+    assert.equal(midSilentReceipt.reported, false)
+    assert.match(midSilentReceipt.summary, /No result was returned/)
+    assert.match(midSilentReceipt.summary, /Background script output:\nRAW_STDOUT_HUGE_DUMP/)
+    assert.equal(midSilentReceipt.artifacts, '`/tmp/mid-ok.log`')
   }
 
   // 1f. Throwing `runningCodeModeScripts` must NOT silently treat scripts as empty and settle early.
