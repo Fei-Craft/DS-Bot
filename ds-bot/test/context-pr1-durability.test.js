@@ -1536,18 +1536,34 @@ async function pausedAfter413(t) {
   return { ...host, agent, input }
 }
 
+test('#3259 R5: retrying the foreground switch ignores a paused background task', async (t) => {
+  const host = makeSwitchFixture()
+  t.after(host.stop)
+  const { rt } = host
+  await rt.load()
+  const bot = rt.botOf('b')
+  bot.tasks = [{ id: 'job', sessionId: 'task' }]
+  bot.blocked = { code: 'PART_SWITCH_FAILED', sessionId: 'b' }
+  rt.state.switching.task = { botId: 'b', attempts: 3, precommitPause: { reason: 'generic', keys: [] } }
+  rt.state.switching.b = { botId: 'b', stalled: true }
+  await rt.save()
+  const result = await rt.retryStalledPartSwitches({ botId: 'b', sessionId: 'b' })
+  assert.equal(result.recovered, true)
+  assert.equal(host.state().bots.b.blocked, undefined)
+  assert.equal(host.state().switching.task.attempts, 3)
+  assert.equal(rt.isPrecommitPaused('task'), true)
+})
+
 for (const [label, preset] of [['different preset', 'ptc'], ['same preset', 'standard'], ['explicit default', null]]) {
   test(`#3259: 413 error journal recovers on ${label}`, async (t) => {
     const host = await pausedAfter413(t)
+    assert.equal(host.state().switching.b.precommitPause.resume, true)
     await host.rt.updateBot('b', { agentPreset: preset })
-    if (preset === 'ptc') {
-      assert.ok(await waitFor(() => host.rt.chatOf('b') !== 'b'))
-      const fresh = host.agentOf(host.rt.chatOf('b'))
-      assert.ok(await waitFor(() => fresh.inbox.nextTurn.some(m => m.content?.[0]?.text === 'Preserve the parked request')))
-    } else {
-      assert.ok(await waitFor(() => host.agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
-      assert.equal(host.rt.chatOf('b'), 'b')
-    }
+    assert.ok(await waitFor(() => !host.rt.isPrecommitPaused('b') && !host.rt.isSwitchingPart('b')))
+    assert.notEqual(host.rt.chatOf('b'), 'b')
+    assert.equal(host.agent.calls.some(([op, , , wake]) => op === 'send' && wake), false)
+    const fresh = host.agentOf(host.rt.chatOf('b'))
+    assert.ok(await waitFor(() => fresh.inbox.nextTurn.some(m => m.content?.[0]?.text === 'Preserve the parked request')))
     assert.ok(await waitFor(() => {
       const saved = host.state()
       return saved.switching?.b?.precommitPause === undefined && saved.bots.b.failures?.b === undefined
@@ -1638,7 +1654,7 @@ test('#3259 R4: pending pause flush holds claimed input and blocks automatic ret
   assert.ok(host.state().switching.b.precommitPause)
 })
 
-for (const [waiting, delayed] of [[true, false], [false, false], [true, true]]) {
+for (const [waiting, delayed] of [[true, false], [false, false], [true, 'flush'], [true, 'save']]) {
   test(`#3259 R4: an unusable group preset settles the member once (waiter ${waiting}, delayed ${delayed})`, async (t) => {
     let full = false
     const host = makeSwitchFixture({ fail: { onFlush: () => { if (full) throw new Error('full') } }, seed: { rooms: {
@@ -1650,11 +1666,21 @@ for (const [waiting, delayed] of [[true, false], [false, false], [true, true]]) 
     const member = host.agentOf('member-b')
     member.status = 'running'
     const settled = []
-    rt.createSession = async () => { full = delayed; throw Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+    rt.createSession = async () => { full = delayed === 'flush'; throw Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
     rt.failRoomTurn = (id, failure) => { settled.push([id, failure.code]); return waiting }
     rt.noteGroupFailure = (room, bot) => settled.push(['notice', room, bot])
     rt.blockTasks = (room, bot, detail) => settled.push(['blocked', room, bot, detail.cause])
     rt.settleRoomReports = async room => { settled.push(['reports', room]) }
+    const save = rt.save
+    const previous = { code: 'PART_SWITCH_FAILED', roomId: 'r', sessionId: member.id }
+    if (delayed === 'save') {
+      rt.botOf('b').blocked = previous
+      rt.botOf('b').failures = { [member.id]: previous }
+      rt.save = async (...args) => {
+        if (rt.state.switching[member.id]?.precommitPause) throw new Error('state write failed')
+        return save(...args)
+      }
+    }
     await host.ctx.listeners.get('agent/request-error').at(-1)({
       agent: member, failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'too large' }, signal: AbortSignal.timeout(5_000),
     }, async () => 'next')
@@ -1662,11 +1688,19 @@ for (const [waiting, delayed] of [[true, false], [false, false], [true, true]]) 
     if (delayed) {
       assert.equal(host.state().switching[member.id]?.precommitPause, undefined)
       assert.deepEqual(settled, [])
+      rt.save = save
+      assert.equal(rt.state.switching[member.id]?.precommitPause, undefined)
+      if (delayed === 'save') {
+        assert.deepEqual(rt.botOf('b').blocked, previous)
+        assert.deepEqual(rt.botOf('b').failures?.[member.id], previous)
+      }
+      assert.equal(rt.isPrecommitPaused(member.id), true)
       full = false
       member.status = 'idle'
       await rt.heldBack()
     }
     assert.ok(host.state().switching[member.id]?.precommitPause)
+    assert.equal(host.state().bots.b.blocked, undefined)
     assert.deepEqual(settled, [
       [member.id, 'TURN_PAUSED_PART_SWITCH'],
       ...waiting ? [] : [['notice', 'r', 'b']],
@@ -1743,10 +1777,11 @@ test('#3259: explicit recovery starts a fresh part from a pre-commit pause', asy
   assert.equal(host.state().bots.b.failures?.b, undefined)
 })
 
-test('#3259: a generic pause exposes only the short cause and a model edit wakes the inbox', async (t) => {
+test('#3259: a generic pause exposes only the short cause and a model edit retries with queued input', async (t) => {
   const privateFixturePath = join(tmpdir(), 'dsb-private-example', 'file')
+  let attempts = 0
   const host = makeSwitchFixture({
-    fail: { onCreate: async () => { throw new Error(`disk full: ${privateFixturePath}\n    at internal frame`) } },
+    fail: { onCreate: async () => { attempts++; throw new Error(`disk full: ${privateFixturePath}\n    at internal frame`) } },
   })
   t.after(host.stop)
   await host.rt.load()
@@ -1771,11 +1806,12 @@ test('#3259: a generic pause exposes only the short cause and a model edit wakes
   host.rt.resolveModel = async ref => ref
   host.rt.applyModel = async () => {}
   await host.rt.updateBot('b', { model: 'mock/second' })
-  assert.ok(await waitFor(() => agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
-  assert.ok(await waitFor(() => {
-    const saved = host.state()
-    return saved.switching?.b?.precommitPause === undefined && saved.bots.b.failures?.b === undefined
-  }))
+  assert.ok(await waitFor(() => attempts === 4 || agent.calls.some(([op, , , wake]) => op === 'send' && wake)))
+  assert.equal(attempts, 4)
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  assert.equal(host.state().switching.b?.precommitPause?.reason, 'generic')
+  assert.equal(agent.calls.some(([op, , , wake]) => op === 'send' && wake), false)
+  assert.equal(agent.inbox.nextTurn.filter(m => m.content?.[0]?.text === 'Keep me').length, 1)
 })
 
 test('#3259: a paused part remains visible after reload and scoped Continue clears it', async (t) => {
@@ -1949,7 +1985,14 @@ test('#3259 klarkxy-1: persistent ENOSPC on createSession and pauseFailedSwitch 
   await host.rt.heldBack()
   assert.equal(flushCalls, flushesAfterStall, 'stalled pause-flush entry must stop automatic flush retries')
   assert.equal(host.rt.isPrecommitPaused('b'), true)
+  assert.equal(host.rt.botOf('b').blocked?.code, 'PART_SWITCH_FAILED')
   failFlush = false
+  const retry = await host.rt.retryStalledPartSwitches({ botId: 'b', sessionId: 'b' })
+  assert.equal(retry.recovered, true)
+  assert.equal(host.state().bots.b.blocked, undefined)
+  assert.equal(host.state().switching.b.stalled, undefined)
+  assert.equal(host.state().switching.b.stalledAt, undefined)
+  assert.ok(host.state().switching.b.precommitPause)
   await assert.rejects(host.rt.resumeBot(host.rt.botOf('b')), /Could not start/)
   assert.equal(createCalls, createsBefore + 1, 'explicit recovery may retry once after saving the inbox')
   assert.equal(host.state().switching.b?.precommitPause?.reason, 'generic')

@@ -1369,6 +1369,30 @@ test('contentBlocked part switch keeps blocked inbox quarantined, skips forwardi
   assert.equal(forwarded.length, 0, 'blocked input must never be forwarded to clean replacement part')
 })
 
+test('#3259 R5: retry after a preset pause keeps the original blocked inbox boundary', async (t) => {
+  const fail = { create: Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+  const host = await start({ services, fail })
+  t.after(host.stop)
+  const old = host.agentOf('b')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'b' ? old : undefined } : get(name)
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  host.rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  await assert.rejects(host.rt.recoverNewPart('b', 'b'), /Could not start/)
+  assert.ok(host.state().switching.b.precommitPause)
+  assert.deepEqual(host.state().switching.b.blockedInboxIds, ['blocked'])
+  old.inbox.append('next-turn', said('late', 'later input'))
+  fail.create = false
+  const stopped = []
+  host.rt.stopBlockedPartRuns = messages => stopped.push(...messages.map(m => m.id))
+  const { sessionId } = await host.rt.recoverNewPart('b', 'b')
+  await host.rt.heldBack()
+  assert.deepEqual(stopped, ['blocked'])
+  const received = host.agentOf(sessionId).calls.map(([, message]) => JSON.stringify(message))
+  assert.equal(received.filter(body => body.includes('later input')).length, 1)
+  assert.equal(received.some(body => body.includes('original input')), false)
+})
+
 for (const via of ['pre-step', 'inbox', 'cold inbox', 'during switch']) {
   test(`contentBlocked part switch hands on new input and quarantines only the blocked input (#4875, via ${via})`, async (t) => {
     const host = await start({ services })

@@ -4298,15 +4298,17 @@ export function install(rt) {
     rt.reconcileScheduler?.({ reason: 'part_switch_stalled' })
   }
 
+  // A saved pause waits for an explicit recovery. An unfinished flush still needs a retry.
+  const pendingSwitch = (sid, owner, botId, roomId) => owner != null
+    && !isCleanupOnlySwitching(owner)
+    && (botId === undefined || owner.botId === botId)
+    && owner.roomId === roomId
+    && (owner.precommitPause === undefined || pendingPauseFlushOf(sid) !== undefined)
+
   function hasPendingPartSwitch(botId, roomId, { excludeSessionId } = {}) {
     if (typeof botId !== 'string' || botId === '') return false
-    return Object.entries(state.switching ?? {}).some(([sid, entry]) => (
-      sid !== excludeSessionId
-      && entry != null
-      && !isCleanupOnlySwitching(entry)
-      && entry.botId === botId
-      && (roomId !== undefined ? entry.roomId === roomId : entry.roomId === undefined)
-    ))
+    return Object.entries(state.switching ?? {}).some(([sid, entry]) =>
+      sid !== excludeSessionId && pendingSwitch(sid, entry, botId, roomId))
   }
 
   function clearPartSwitchBlock(owner) {
@@ -6133,14 +6135,9 @@ export function install(rt) {
   async function retryStalledPartSwitches({ botId, roomId, sessionId } = {}) {
     await rt.load()
     if (readOnly()) return { attempted: false, recovered: false, backgroundOnly: false, wokeSession: false }
-    const matched = []
+    const pending = () => Object.entries(state.switching ?? {}).filter(([sid, owner]) => pendingSwitch(sid, owner, botId, roomId))
+    const matched = pending()
     const affectedKeys = new Set()
-    for (const [sid, owner] of Object.entries(state.switching ?? {})) {
-      if (owner == null || isCleanupOnlySwitching(owner)) continue
-      if (botId !== undefined && owner.botId !== botId) continue
-      if (roomId !== undefined ? owner.roomId !== roomId : owner.roomId !== undefined) continue
-      matched.push([sid, owner])
-    }
     if (matched.length === 0) {
       if (typeof sessionId === 'string' && sessionId !== '') clearPartSwitchBackoff(sessionId)
       return { attempted: false, recovered: true, backgroundOnly: false, wokeSession: false }
@@ -6166,13 +6163,7 @@ export function install(rt) {
     } catch (error) {
       rt.warn('ds-bot: manual retry of stalled part switch failed: %s', error)
     }
-    const remaining = Object.entries(state.switching ?? {}).filter(([, owner]) => (
-      owner != null
-      && !isCleanupOnlySwitching(owner)
-      && (botId === undefined || owner.botId === botId)
-      && (roomId !== undefined ? owner.roomId === roomId : owner.roomId === undefined)
-    ))
-    const recovered = remaining.length === 0
+    const recovered = pending().length === 0
     if (recovered) {
       rt.reconcileScheduler?.({ reason: 'part_switch_retried' })
     }
@@ -6252,21 +6243,30 @@ export function install(rt) {
   }
 
   async function flushAndCommitPrecommitPause(agent, owner, pendingPause) {
-    try {
-      await ctx.sessions.flush(agent.session)
-    } catch (flushError) {
-      rt.warn('ds-bot: could not flush restored input before pausing part switch for %s: %s', agent.id, flushError)
+    const retry = async error => {
+      rt.warn('ds-bot: could not persist part switch pause for %s: %s', agent.id, error)
       if (state.switching[agent.id] !== owner) {
         if (pendingPauseFlushes.get(agent.id) === pendingPause) pendingPauseFlushes.delete(agent.id)
         return { paused: false, stalled: false }
       }
       pendingPauseFlushes.set(agent.id, pendingPause)
-      const { stalled } = recordSwitchingFailure(agent.id, owner, flushError, { surfaceOnStall: true, currentSessionId: agent.id })
+      const { stalled } = recordSwitchingFailure(agent.id, owner, error, { currentSessionId: agent.id })
       await rt.save().catch(() => {})
       return { paused: false, stalled }
     }
+    try {
+      await ctx.sessions.flush(agent.session)
+    } catch (error) {
+      return retry(error)
+    }
     if (pendingPauseFlushes.get(agent.id) === pendingPause) pendingPauseFlushes.delete(agent.id)
     if (state.switching[agent.id] !== owner) return { paused: true, stalled: false }
+    const bot = rt.botOf(pendingPause.botId)
+    const { stalled, stalledAt, precommitPause } = owner
+    const blocked = bot?.blocked
+    const previousFailure = bot?.failures?.[agent.id]
+    delete owner.stalled
+    delete owner.stalledAt
     owner.precommitPause = {
       ...pendingPause.pause,
       keys: pendingPause.keys,
@@ -6274,12 +6274,24 @@ export function install(rt) {
       ...(pendingPause.info === undefined ? {} : { info: carryOriginSource({}, pendingPause.info) }),
       ...(pendingPause.joined?.length ? { joined: pendingPause.joined } : {}),
     }
-    const bot = rt.botOf(pendingPause.botId)
-    if (bot !== undefined) {
-      const turn = lastTurnEnd(agent)?.data?.turn ?? rt.liveOf(agent.id)?.turn
-      ;(bot.failures ??= {})[agent.id] = { code: TURN_PAUSED_PART_SWITCH, message: pendingPause.pause.message, turn, at: Date.now() }
+    clearPartSwitchBlock(owner)
+    const turn = lastTurnEnd(agent)?.data?.turn ?? rt.liveOf(agent.id)?.turn
+    const failure = { code: TURN_PAUSED_PART_SWITCH, message: pendingPause.pause.message, turn, at: Date.now() }
+    if (bot !== undefined) (bot.failures ??= {})[agent.id] = failure
+    try {
+      await rt.save({ required: true })
+    } catch (error) {
+      if (precommitPause === undefined) delete owner.precommitPause
+      else owner.precommitPause = precommitPause
+      if (stalled !== undefined) owner.stalled = stalled
+      if (stalledAt !== undefined) owner.stalledAt = stalledAt
+      if (blocked !== undefined && bot.blocked === undefined) bot.blocked = blocked
+      if (bot?.failures?.[agent.id] === failure) {
+        if (previousFailure !== undefined) bot.failures[agent.id] = previousFailure
+        else clearPrecommitFailure(bot.id, agent.id)
+      }
+      return retry(error)
     }
-    await rt.save()
     ctx.emit?.('api-session/error', agent.id, pendingPause.pause.message)
     if (owner.freshId !== undefined) scheduleHeldBackRetry()
     return { paused: true, stalled: false }
@@ -6335,9 +6347,15 @@ export function install(rt) {
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
-    const blockedInboxIds = contentBlocked
-      ? [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...carry].map(m => m?.id).filter(id => id !== undefined)
-      : undefined
+    // Retry the original clean move. Input queued during the pause must still move on.
+    const blockedRetry = retryPause !== undefined && state.switching[agent.id]?.contentBlocked === true
+    if (blockedRetry) {
+      contentBlocked = true
+      bare = true
+    }
+    const blockedInboxIds = blockedRetry ? state.switching[agent.id].blockedInboxIds
+      : contentBlocked ? [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...carry].map(m => m?.id).filter(id => id !== undefined)
+        : undefined
     let blockedRoomSeq
     let blockedRoomCursor
     if (contentBlocked && place.roomId !== undefined) {
@@ -11076,7 +11094,7 @@ export function install(rt) {
     if (presetChanged && (await rt.botPresetOf?.(bot))?.usable === false) return false
     if (!canFollow()) return false
     const hasInput = agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0
-    if (mismatch || (!hasInput && (pause.resume || !presetChanged))) {
+    if (mismatch || pause.resume || !presetChanged || state.switching[agent.id]?.contentBlocked === true) {
       return startSwitch(agent, { retryPause: pause, idle: true, preset: Boolean(mismatch), hard: true, resume: pause.resume === true, info: pause.info, joined: pause.joined }) !== false
     }
     clearAutoSwitchChain(agent.id, { retryPrecommit: true })
