@@ -1119,7 +1119,7 @@ async function edgeDrag({ start, reduced = false }, run) {
     entry.cb(performance.now())
   }
   const flushFrame = () => {
-    for (const id of [...pendingRafs.keys()]) runRaf(id)
+    for (const id of Array.from(pendingRafs.keys())) runRaf(id)
   }
   const globals = {
     document, performance, setTimeout, clearTimeout,
@@ -1818,7 +1818,7 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     entry.cb(performance.now())
   }
   const flushFrame = () => {
-    for (const id of [...pendingRafs.keys()]) runRaf(id)
+    for (const id of Array.from(pendingRafs.keys())) runRaf(id)
   }
   const globals = {
     document, performance, setTimeout, clearTimeout,

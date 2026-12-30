@@ -446,7 +446,7 @@ test('Issue #4456 R4: useListGlide never animates from stale tops or measures mi
 })
 
 test('Issue #4456 R4: useListGlide still-branch layout-switch rAF skips measure during active rail crossing drag', async (t) => {
-  await withSidebarDom(t, async ({ win, document, flushRaf, resizeObservers, rafQueue }) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue }) => {
     const grip = document.querySelector('.bt-leftcol-grip')
     const list = document.querySelector('.bt-list')
     assert.ok(grip && list)
