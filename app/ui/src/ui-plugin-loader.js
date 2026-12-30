@@ -99,8 +99,6 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader, descripto
     const invalidate = () => {
       bridge?.invalidateDshClientPlugin?.(desc.packageName || desc.id)
       bridge?.invalidate?.(desc.packageName || desc.id)
-      bridge?.forgetDshClientPlugin?.(desc.packageName || desc.id)
-      bridge?.forgetOwner?.(desc.packageName || desc.id)
     }
     const dispose = runtime.use({
       ...base,
@@ -178,6 +176,18 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
     bridge.forgetDshClientPlugin?.(entry.ownerId)
     bridge.forgetOwner?.(entry.ownerId)
   }
+  // Replacing the mounted record is not enough to retire a bridge owner: its
+  // factories, caches and sibling registrars stay reachable through the shared
+  // module loader unless the old owner is forgotten. Only a still-dsh-client
+  // successor with the same owner is a hot reload (invalidate() alone) — any
+  // other replacement ends the old owner for good.
+  const retireReplacedDshClient = async (prev, next) => {
+    if (!prev?.dshClient) return
+    const nextOwner = next ? (next.packageName || next.id) : ''
+    const nextIsClient = Boolean(next) && next.kind === 'dsh-client' && Boolean(next.url)
+    if (nextIsClient && prev.ownerId === nextOwner) return
+    await invalidateRemovedDshClient(prev)
+  }
 
   const run = async () => {
     if (myGen !== resetGeneration) return metaSnapshot
@@ -223,6 +233,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
         pluginEpochs.set(targetId, nextEpoch)
         if (prev) {
           try { prev.dispose() } catch { /* ignore */ }
+          await retireReplacedDshClient(prev, match)
           mounted.delete(targetId)
         }
         const dispose = registerDescriptor(runtime, match, nextEpoch, importer, dshLoader)
@@ -248,6 +259,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
         if (prev && prev.sig === sig) continue
         if (prev) {
           try { prev.dispose() } catch { /* ignore */ }
+          await retireReplacedDshClient(prev, desc)
           mounted.delete(desc.id)
         }
         const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader, Boolean(prev))

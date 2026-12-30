@@ -11,6 +11,10 @@ let chosen
 const dark = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null
 
 const paint = () => {
+  // Once the lazy appearance host is installed it owns the DOM: its own media
+  // listener repaints from live mode/overrides, so this baseline painter must
+  // not write a stale `chosen` over it (e.g. on an OS colour-scheme change).
+  if (installHost) return
   document.body.toggleAttribute('data-ds-dark-theme', chosen === 'dark' || (chosen !== 'light' && dark?.matches))
   document.documentElement.dataset.dsThemeSource = chosen === 'light' || chosen === 'dark' ? chosen : 'system'
 }

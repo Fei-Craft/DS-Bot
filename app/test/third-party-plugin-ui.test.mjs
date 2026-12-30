@@ -1513,10 +1513,74 @@ test('dsh-client-bridge maps agents/subagents onto the host api/bot session-suba
 
   await assert.rejects(
     () => agents.list({ sessionId: 'sess-refused' }),
-    (error) => error.code === 'bot/refused' && /only available for DS Bot Classic sessions/.test(error.message),
+    (error) => error.code === 'bot/refused'
+      && error.message === 'This read is available only for DS Bot Classic sessions'
+      && error.phase === 'not-delivered',
   )
 
   await assert.rejects(() => agents.spawnAgent({}), /is not provided by DS Bot's bridge/)
+  loader.dispose()
+})
+
+test('session-subagents bot/refused keeps the host delivery facts and message instead of re-wrapping it', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let capturedCtx = null
+  const payloads = []
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    payloads.push(body.payload)
+    if (body.payload?.sessionId === 'sess-refused') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: false,
+          error: {
+            code: 'bot/refused',
+            message: 'This read is available only for DS Bot Classic sessions',
+            details: { reason: 'classic-only', sessionId: 'sess-refused' },
+          },
+        }),
+      }
+    }
+    if (body.payload?.sessionId === 'sess-readonly') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'This session is read-only', details: { reason: 'read-only' } } }),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: { sessionId: 'sess-1', descendants: [] } }) }
+  }
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: 'agent-probe', factory: () => ({ apply(ctx) { capturedCtx = ctx } }) })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:agent-probe', packageName: 'agent-probe', url: '/api/a/client.js', kind: 'dsh-client' }, {})
+  install(makeFakeCtx('agent-probe'))
+
+  const agents = capturedCtx.get('agents')
+  const subagents = capturedCtx.get('subagents')
+  for (const service of [agents, subagents]) {
+    const error = await service.list({ sessionId: 'sess-refused' }).then(() => null, (e) => e)
+    assert.ok(error, 'the refused read rejects')
+    assert.equal(error.code, 'bot/refused')
+    assert.equal(error.phase, 'not-delivered', 'the host delivery phase is preserved')
+    assert.deepEqual(error.details, { reason: 'classic-only', sessionId: 'sess-refused' }, 'the host details are preserved')
+    assert.equal(error.message, 'This read is available only for DS Bot Classic sessions', 'the host message is passed through unchanged')
+  }
+  // A refusal for an unrelated reason must not be relabelled "Classic sessions only".
+  const readOnly = await agents.get('agent-1', { sessionId: 'sess-readonly' }).then(() => null, (e) => e)
+  assert.ok(readOnly)
+  assert.equal(readOnly.code, 'bot/refused')
+  assert.equal(readOnly.phase, 'not-delivered')
+  assert.deepEqual(readOnly.details, { reason: 'read-only' })
+  assert.equal(readOnly.message, 'This session is read-only')
+  assert.doesNotMatch(readOnly.message, /Classic/)
+  assert.deepEqual(payloads.map(p => p.sessionId), ['sess-refused', 'sess-refused', 'sess-readonly'])
   loader.dispose()
 })
 
@@ -3680,6 +3744,228 @@ test('syncExternalUiPlugins invalidates a dsh-client plugin on a targeted retry 
 
   mod.resetExternalUiPluginsForTest()
   dshLoader.dispose()
+})
+
+test('a dsh-client whose manifest entry loses its url or turns non-dsh-client retires its bridge owner', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  let alphaFactories = 0
+  let alphaLoads = 0
+  let helperRuns = 0
+  let beta = null
+  const settle = async () => {
+    for (let i = 0; i < 60; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  const bridge = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('alpha')) {
+        alphaLoads += 1
+        sandbox.__ModuleLoader__.load({ id: 'alpha-helper', factory: () => { helperRuns += 1; return { helper: true } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { alphaFactories += 1; require('alpha-helper'); return { apply() {} } } })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({
+          id: 'beta',
+          factory: (require) => { beta = { loadHelper: () => require.async('alpha-helper') }; return { apply() {} } },
+        })
+      }
+    },
+  })
+  const alphaDescriptor = {
+    id: 'dsh:alpha', name: 'Alpha', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'alpha', url: '/api/alpha/client.js', pages: [], inject: [],
+  }
+  const betaDescriptor = {
+    id: 'dsh:beta', name: 'Beta', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'beta', url: '/api/beta/client.js', pages: [], inject: [],
+  }
+  let plugins = [alphaDescriptor, betaDescriptor]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.equal(alphaFactories, 1)
+  assert.equal(beta?.loadHelper instanceof Function, true)
+
+  // Manifest sync in place: the entry keeps its id and packageName but becomes a plain ESM plugin.
+  plugins = [{ ...alphaDescriptor, kind: 'esm', url: '/api/alpha/entry.js' }, betaDescriptor]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  const loadsAtRetire = alphaLoads
+  // The old owner was forgotten on replacement: require.async must not replay alpha's
+  // retired bundle URL to resurrect the sibling helper.
+  assert.equal(alphaLoads, loadsAtRetire, 'the retired owner bundle URL was not requested again')
+  assert.equal(alphaFactories, 1, 'the retired owner factory did not run again')
+  assert.equal(helperRuns, 1, 'the retired owner sibling did not re-materialize')
+  mod.resetExternalUiPluginsForTest()
+  bridge.dispose()
+})
+
+test('a dsh-client whose manifest entry is stripped by app/engine sanitization also retires its bridge owner', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  let factories = 0
+  let helperRuns = 0
+  let beta = null
+  const settle = async () => {
+    for (let i = 0; i < 60; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  const bridge = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('alpha')) {
+        sandbox.__ModuleLoader__.load({ id: 'alpha-helper', factory: () => { helperRuns += 1; return { helper: true } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { factories += 1; require('alpha-helper'); return { apply() {} } } })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({
+          id: 'beta',
+          factory: (require) => { beta = { loadHelper: () => require.async('alpha-helper') }; return { apply() {} } },
+        })
+      }
+    },
+  })
+  const alpha = {
+    id: 'dsh:alpha', name: 'Alpha', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'alpha', url: '/api/alpha/client.js', pages: [], inject: [],
+  }
+  const betaDescriptor = {
+    id: 'dsh:beta', name: 'Beta', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'beta', url: '/api/beta/client.js', pages: [], inject: [],
+  }
+  let plugins = [alpha, betaDescriptor]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.equal(factories, 1)
+
+  // The host's stripExecutableFields removes the bundle url but keeps the entry id.
+  plugins = [{ ...alpha, url: undefined }, betaDescriptor]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  await assert.rejects(beta.loadHelper(), /alpha-helper/)
+  assert.equal(factories, 1)
+  assert.equal(helperRuns, 1)
+  // A later manifest removal must not resurrect anything either.
+  plugins = [betaDescriptor]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.equal(factories, 1)
+  mod.resetExternalUiPluginsForTest()
+  bridge.dispose()
+})
+
+test('a dsh-client whose manifest packageName changes retires the old owner and loads the new one', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const applied = []
+  let loads = 0
+  let oldPkgLoads = 0
+  let beta = null
+  const settle = async () => {
+    for (let i = 0; i < 60; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  const bridge = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      loads += 1
+      if (url.includes('old-pkg')) {
+        oldPkgLoads += 1
+        sandbox.__ModuleLoader__.load({ id: 'old-helper', factory: () => ({ helper: true }) })
+        sandbox.__ModuleLoader__.load({ id: 'old-pkg', factory: (require) => { require('old-helper'); return { apply() { applied.push('old') } } } })
+      } else if (url.includes('new-pkg')) {
+        sandbox.__ModuleLoader__.load({ id: 'new-pkg', factory: () => ({ apply() { applied.push('new') } }) })
+      } else if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadOldHelper: () => require.async('old-helper') }; return { apply() {} } } })
+      }
+    },
+  })
+  let plugins = [{
+    id: 'dsh:renamed', name: 'Renamed', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'old-pkg', url: '/api/old-pkg/client.js', pages: [], inject: [],
+  }, {
+    id: 'dsh:beta', name: 'Beta', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'beta', url: '/api/beta/client.js', pages: [], inject: [],
+  }]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.deepEqual(applied, ['old'])
+
+  plugins = [{
+    id: 'dsh:renamed', name: 'Renamed', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'new-pkg', url: '/api/new-pkg/client.js', pages: [], inject: [],
+  }, plugins[1]]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.deepEqual(applied, ['old', 'new'], 'the new owner loaded and applied')
+
+  // The old owner is fully forgotten: its sibling registrar is gone, so require.async
+  // from another owner must not replay the old package bundle URL.
+  const loadsBefore = oldPkgLoads
+  await assert.rejects(beta.loadOldHelper(), /old-helper/)
+  assert.equal(oldPkgLoads, loadsBefore, 'the old owner bundle was not requested again')
+  // A direct reload of the old owner also runs its bundle anew (no cached factory).
+  const again = await bridge.loadDshClientPlugin({
+    id: 'dsh:old', packageName: 'old-pkg', kind: 'dsh-client', url: '/api/old-pkg/client.js',
+  }, {})
+  assert.ok(oldPkgLoads > loadsBefore, 'the old owner bundle is requested again after retirement')
+  again(makeFakeCtx('old-pkg'))
+  assert.deepEqual(applied, ['old', 'new', 'old'])
+  mod.resetExternalUiPluginsForTest()
+  bridge.dispose()
+})
+
+test('a normal hot reload of the same dsh-client does not forget its owner and still loads the new bundle', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  let factoryRuns = 0
+  let helperRuns = 0
+  let loads = 0
+  const settle = async () => {
+    for (let i = 0; i < 60; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  const bridge = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      loads += 1
+      sandbox.__ModuleLoader__.load({ id: 'hot-helper', factory: () => { helperRuns += 1; return { helper: true } } })
+      sandbox.__ModuleLoader__.load({ id: 'hot', factory: (require) => { factoryRuns += 1; require('hot-helper'); return { apply() {} } } })
+    },
+  })
+  const descriptor = {
+    id: 'dsh:hot', name: 'Hot', source: 'dsh-bundle', kind: 'dsh-client',
+    packageName: 'hot', url: '/api/hot/client.js', pages: [], inject: [],
+  }
+  let plugins = [descriptor]
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ plugins }) })
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.equal(factoryRuns, 1)
+  assert.equal(helperRuns, 1)
+
+  // Same owner, same kind, new bundle URL: a hot reload, not a removal.
+  plugins = [{ ...descriptor, url: '/api/hot/client.v2.js' }]
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader: bridge })
+  await settle()
+  assert.equal(loads, 2, 'the hot reload requested the new bundle')
+  assert.equal(factoryRuns, 2, 'the hot reload ran the new bundle factory')
+  assert.equal(helperRuns, 2, 'the hot reload reconstructed the owner sibling')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'dsh:hot')?.status, 'active')
+
+  // The hot reload kept the owner's registrar: invalidating only the owner and
+  // replaying the sibling still resolves through the owner's current bundle URL.
+  bridge.invalidate('hot')
+  const install = await bridge.loadDshClientPlugin({ ...descriptor, url: '/api/hot/client.v3.js' }, {})
+  install(makeFakeCtx('hot'))
+  assert.equal(loads, 3)
+  assert.equal(factoryRuns, 3)
+  mod.resetExternalUiPluginsForTest()
+  bridge.dispose()
 })
 
 test('createDshClientLoader.dispose detaches its global loader listener', () => {

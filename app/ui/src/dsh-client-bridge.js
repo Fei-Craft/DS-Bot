@@ -1755,7 +1755,17 @@ export function createDshClientLoader({
       if (key === normalized || key.startsWith(`${normalized}/client.`)) materializedMeta.delete(key)
     }
     if (DEFAULT_SEED_DESCRIPTORS.has(normalized)) {
+      seedEpoch += 1
       seedsPromise = null
+      invalidatedSeeds.add(normalized)
+      activeSeedEpochs.delete(normalized)
+      if (latestSeeds) {
+        latestSeeds.delete(normalized)
+        latestSeedsEpoch = seedEpoch
+      }
+      if (normalized === '@deepseek-ai/dsh-client-ui-slots') {
+        invalidate('@deepseek-ai/dsh-client-ui-primitives')
+      }
     }
     clearPluginStyles(normalized)
     sharedThemeBridge.releaseOwner(normalized)
@@ -1794,14 +1804,10 @@ export function createDshClientLoader({
     // "session-subagents" endpoint. DS Bot has no full DSH AgentService, so
     // unknown methods fail loudly instead of degrading silently.
     const callSessionSubagents = async (payload) => {
-      try {
-        return await botCall.call('session-subagents', payload || {})
-      } catch (error) {
-        if (error && error.code === 'bot/refused') {
-          throw Object.assign(new Error(`dsh-bridge: session-subagents is only available for DS Bot Classic sessions (${error.message})`), { code: 'bot/refused' })
-        }
-        throw error
-      }
+      // Pass the host error through unchanged: bot/refused carries the real
+      // reason in its message plus phase/details/cause, and re-wrapping it would
+      // drop delivery facts and force a Classic-only explanation onto other causes.
+      return botCall.call('session-subagents', payload || {})
     }
     const capabilityProxy = (label, impl) => new Proxy(impl, {
       get(target, prop) {

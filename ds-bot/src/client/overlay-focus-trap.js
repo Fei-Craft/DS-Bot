@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { acquireInert, releaseInert, useSafeLayoutEffect } from './overlay-hooks.js'
 import { ownedPopups } from './popup-ownership.js'
 
