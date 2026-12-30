@@ -51,7 +51,7 @@ test('a guard whose second save fails is retried instead of diverging from the d
   rt.state.bots.b1.private = true
   await addOwnMemory(rt, 'CANARY_GUARD_MEM Keep my tea preferences')
   const origArchive = rt.archiveBotMemory
-  rt.archiveBotMemory = async (...args) => { throw new Error('rename failed') }
+  rt.archiveBotMemory = async () => { throw new Error('rename failed') }
   // Fail exactly one save after the guard save: the finally-block save that should
   // converge the disk back to the guard-free memory.
   const origSave = rt.save
@@ -125,4 +125,28 @@ test('a cutoff row that fails to append is queued and flushed by the next recove
   const landed = rows.filter(row => row.op === 'archive' && row.scope === 'bot:b1')
   assert.equal(landed.length, 1, 'the queued cutoff row is written by the recovery')
   assert.equal(existsSync(pendingPath), false, 'the queue is empty once the row landed')
+})
+
+test('a queued cutoff row survives a restart: the new host flushes it once on startup', async (t) => {
+  const h = openMemoryHost(t, { keep: true })
+  const { rt, home } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_ROW_MEM Ships on Fridays')
+  const journalPath = join(home, 'memory', 'journal.jsonl')
+  rmSync(journalPath, { force: true })
+  mkdirSync(journalPath, { recursive: true })
+  const reply = await rt.clearBotHistory('b1', { clearMemory: true })
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(reply.memoryCleared, true, 'the memory itself did move')
+  const pendingPath = join(home, 'memory', 'archive-rows-pending.json')
+  assert.equal(existsSync(pendingPath), true, 'the cutoff row is queued for retry')
+  rmSync(journalPath, { recursive: true, force: true })
+  await h.dispose()
+  openMemoryHost(t, { home, beforeApply: undefined })
+  const deadline = Date.now() + 5_000
+  while (existsSync(pendingPath) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(existsSync(pendingPath), false, 'the restart flushed the queued row')
+  const rows = readFileSync(join(home, 'memory', 'journal.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const landed = rows.filter(row => row.op === 'archive' && row.scope === 'bot:b1')
+  assert.equal(landed.length, 1, 'the restart writes the queued cutoff row exactly once')
 })

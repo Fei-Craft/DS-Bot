@@ -152,18 +152,19 @@ export function install(rt) {
   // shared log's next write or read, whether or not the moved directory still exists.
   const pendingArchiveRowsPath = join(root, 'archive-rows-pending.json')
   let pendingArchiveRows
-  const readPendingArchiveRows = () => {
+  let pendingArchiveRowsRead
+  const readPendingArchiveRows = async () => {
     if (pendingArchiveRows !== undefined) return pendingArchiveRows
-    try {
-      const parsed = JSON.parse(readFileSync(pendingArchiveRowsPath, 'utf8'))
-      pendingArchiveRows = Array.isArray(parsed) ? parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive') : []
-    } catch {
-      pendingArchiveRows = []
-    }
+    pendingArchiveRowsRead ??= readFile(pendingArchiveRowsPath, 'utf8').then(text => {
+      const parsed = JSON.parse(text)
+      return Array.isArray(parsed) ? parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive') : []
+    }, () => [])
+    const rows = await pendingArchiveRowsRead
+    pendingArchiveRows ??= rows
     return pendingArchiveRows
   }
   const persistPendingArchiveRows = async () => {
-    const rows = readPendingArchiveRows()
+    const rows = await readPendingArchiveRows()
     try {
       if (rows.length === 0) await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
       else await writeFileFlushed(pendingArchiveRowsPath, JSON.stringify(rows))
@@ -1274,7 +1275,7 @@ export function install(rt) {
   async function recoverPending() {
     if (!canWriteNow()) return
     const lease = captureWriteLease('memory/recover')
-    const archiveRows = readPendingArchiveRows()
+    const archiveRows = await readPendingArchiveRows()
     if (archiveRows.length > 0) {
       const left = []
       for (const row of archiveRows) {
@@ -1798,7 +1799,8 @@ export function install(rt) {
         // row is queued and flushed by the next recovery, which every history and
         // restore read runs first — the row needs only the shared log, not the moved
         // directory.
-        readPendingArchiveRows().push(archiveRow)
+        const pendingRows = await readPendingArchiveRows()
+        pendingRows.push(archiveRow)
         await persistPendingArchiveRows()
         rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
       }
