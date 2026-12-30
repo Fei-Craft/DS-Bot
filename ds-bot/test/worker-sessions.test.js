@@ -1277,6 +1277,20 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     ]
     assert.equal(workerReceipt(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact).truncated, undefined, 'CJK boilerplate closing ack must not false-positive as truncated')
 
+    // Repetitive CJK text near the 120-char cap must match in linear time with zero ReDoS.
+    const repeatCjk = `已完成${'并已完成'.repeat(28)}X`
+    const repeatCjkTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cjk-repeat' } } },
+      { type: 'tool/call', data: { callId: 'rep-cjk-r', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Summary.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cjk-r', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: repeatCjk }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const t0 = performance.now()
+    const repeatCjkReport = workerReceipt(repeatCjkTurn, { status: 'completed', summary: 'Summary.' }, redact)
+    assert.ok(performance.now() - t0 < 200, 'CJK ack classification must stay strictly linear-time')
+    assert.equal(repeatCjkReport.truncated, true)
+
     // 3c. Post-report truncation detection: substantive distinct final reply (even if shorter
     //     than worker_report.summary) triggers truncated:true, whereas a short single-line
     //     closing acknowledgement (even if longer than a terse summary) does not.
@@ -1379,6 +1393,40 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     const legacyInspect = JSON.parse(await cliInspectTool.execute({ worker_id: legacyLive.id }, { agent: { id: 'dm' }, callId: 'legacy-i' }))
     assert.equal(legacyInspect.output_unavailable, true, 'fallback to capped summary on missing evidence must flag output_unavailable')
     assert.equal(legacyInspect.output_length, RECEIPT_SUMMARY_MAX)
+
+    // 3e2. Pre-upgrade CLI Worker with readable session evidence containing only a short closing
+    //      assistant message (no tool/call for MCP worker_report) recovers w.report.summary and
+    //      flags output_unavailable: true when truncated.
+    const preUpgradeCli = db.workers.accept({ ...brief, delivery: 'direct' }, 'legacy-cli-ack').worker
+    const preUpgradeLive = db.workers.change(preUpgradeCli, ['queued'], { sessionId: 'ws-preupgrade-cli', status: 'running' })
+    const preUpgradeEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: preUpgradeLive.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const prevReadEv = rt.readSessionEvidence
+    rt.readSessionEvidence = async sid => (sid === 'ws-preupgrade-cli' ? { status: 'ok', events: preUpgradeEvents } : prevReadEv(sid))
+    db.workers.settle(preUpgradeLive, { status: 'reported', summary: 'R'.repeat(RECEIPT_SUMMARY_MAX), truncated: true, fullChars: 9999, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const preUpgradeInspect = JSON.parse(await cliInspectTool.execute({ worker_id: preUpgradeLive.id }, { agent: { id: 'dm' }, callId: 'legacy-cli-i' }))
+    assert.ok(preUpgradeInspect.output.startsWith('R'.repeat(100)), 'must recover preserved report.summary instead of returning only Done.')
+    assert.equal(preUpgradeInspect.output_unavailable, true, 'shortened fallback output vs fullChars must flag output_unavailable')
+    rt.readSessionEvidence = prevReadEv
+
+    // 3e3. worker_inspect pagination never splits UTF-16 surrogate pairs (e.g. emoji) across pages.
+    const emojiText = `${'a'.repeat(19)}🚀${'b'.repeat(10)}`
+    const emojiAccepted = db.workers.accept({ ...brief, delivery: 'direct' }, 'emoji-page').worker
+    const emojiLive = db.workers.change(emojiAccepted, ['queued'], { sessionId: 'ws-emoji', status: 'running' })
+    db.workers.settle(emojiLive, { status: 'reported', summary: emojiText, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, { fullOutput: emojiText })
+    const ep1 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: 0, limit: 20 }, { agent: { id: 'dm' }, callId: 'emoji-1' }))
+    assert.equal(ep1.output, 'a'.repeat(19), 'boundary must step back before high surrogate')
+    assert.equal(ep1.next_offset, 19)
+    const ep2 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: ep1.next_offset, limit: 1 }, { agent: { id: 'dm' }, callId: 'emoji-2' }))
+    assert.equal(ep2.output, '🚀', 'limit=1 on surrogate pair emits full pair for forward progress')
+    assert.equal(ep2.next_offset, 21)
+    const ep3 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: ep2.next_offset, limit: 20 }, { agent: { id: 'dm' }, callId: 'emoji-3' }))
+    assert.equal(ep3.output, 'b'.repeat(10))
+    assert.equal(ep3.has_more, false)
+    assert.equal(`${ep1.output}${ep2.output}${ep3.output}`, emojiText)
 
     // 3f. A group Worker settling while the vault is locked must NOT persist the lock notice into
     //     worker_outputs; after unlock, worker_inspect reads the real session transcript cleanly.

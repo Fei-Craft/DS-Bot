@@ -142,7 +142,33 @@ const EN_ACK_CLAUSES = [
   /^(?:(?:i\s+have|i've|now|just)\s+)?(?:reported|submitted|sent)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update|work|task))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
   /^(?:now|let\s+me|i\s+will|i'll|i\s+am|i'm)\s+(?:now\s+)?(?:report|reporting|submit|submitting|send|sending)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
 ]
-const CJK_ACK_RE = /^(?:好的|好|已完成|完成|已结束|已提交|已汇报|已发送|已上报|正在汇报|现在汇报|汇报完毕|已向(?:主助手|路由|router)汇报)(?:并已?(?:已完成|完成|已提交|已汇报|汇报|提交|发送|结果|完毕|了)|(?:已完成|完成|已提交|已汇报|汇报|提交|发送|结果|完毕|了))*$/
+const CJK_ACK_TOKENS = [
+  '已向主助手汇报', '已向路由汇报', '已向router汇报',
+  '已完成', '已结束', '已提交', '已汇报', '已发送', '已上报',
+  '正在汇报', '现在汇报', '汇报完毕', '好的', '并已',
+  '完成', '提交', '汇报', '发送', '结果', '完毕', '好', '并', '了',
+]
+const CJK_CONTINUATION_ONLY = new Set(['并已', '并', '了', '结果', '完毕'])
+
+function isCjkAckClause(clause) {
+  if (!clause) return false
+  let pos = 0
+  let started = false
+  while (pos < clause.length) {
+    let matched = ''
+    for (const token of CJK_ACK_TOKENS) {
+      if (!started && CJK_CONTINUATION_ONLY.has(token)) continue
+      if (clause.startsWith(token, pos)) {
+        matched = token
+        break
+      }
+    }
+    if (!matched) return false
+    started = true
+    pos += matched.length
+  }
+  return started
+}
 
 function isClosingAck(text) {
   const trimmed = text.trim()
@@ -153,10 +179,10 @@ function isClosingAck(text) {
     .map(part => part.trim())
     .filter(Boolean)
   if (clauses.length === 0 || clauses.length > 4) return false
-  return clauses.every(clause => CJK_ACK_RE.test(clause) || EN_ACK_CLAUSES.some(re => re.test(clause)))
+  return clauses.every(clause => isCjkAckClause(clause) || EN_ACK_CLAUSES.some(re => re.test(clause)))
 }
 
-function extractFullOutputParts(turn, candidate, redact = value => value) {
+function extractFullOutputParts(turn, candidate, redact = value => value, { fallbackSummary } = {}) {
   const preserve = value => {
     if (typeof value !== 'string') return ''
     const text = redact(stripReasoning(value))
@@ -186,7 +212,7 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
       }
     }
   }
-  const reportText = preserve(candidate?.summary) || lastReportText
+  const reportText = preserve(candidate?.summary) || lastReportText || preserve(fallbackSummary)
   const answerOf = event => preserve(closingText(event?.data?.message?.content))
   const lastAssistantIndex = Array.isArray(turn)
     ? turn.findLastIndex(e => e.type === 'assistant/message' && !replaced(e))
@@ -238,8 +264,8 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
   return { fullOutput, hasUnreportedAnswer }
 }
 
-export function workerFullOutput(turn, candidate, redact = value => value) {
-  return extractFullOutputParts(turn, candidate, redact).fullOutput
+export function workerFullOutput(turn, candidate, redact = value => value, options) {
+  return extractFullOutputParts(turn, candidate, redact, options).fullOutput
 }
 
 // The host observes execution. Conclusions, checks and artifact references

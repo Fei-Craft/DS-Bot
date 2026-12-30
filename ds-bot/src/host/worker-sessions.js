@@ -978,7 +978,8 @@ export function install(rt) {
     let full = ''
     let outputUnavailable = false
     const persistedOutput = !activeWorker(w) ? journal()?.readOutput?.(w.id, w.runId) : undefined
-    if (typeof persistedOutput === 'string' && persistedOutput.length > 0) {
+    const hasPersisted = typeof persistedOutput === 'string' && persistedOutput.length > 0
+    if (hasPersisted) {
       full = redact(w, persistedOutput)
     } else if (w.sessionId && typeof rt.readSessionEvidence === 'function') {
       const { sessionId, runId } = w
@@ -988,7 +989,9 @@ export function install(rt) {
       w = latest
       if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
         const turn = workerCurrentTurn(evidence.events, w.runId)
-        if (turn) full = workerFullOutput(turn, w.candidate, value => redact(w, value))
+        if (turn) {
+          full = workerFullOutput(turn, w.candidate, value => redact(w, value), { fallbackSummary: w.report?.summary })
+        }
       } else if (w.report?.truncated === true) {
         outputUnavailable = true
       }
@@ -999,16 +1002,34 @@ export function install(rt) {
       full = redact(w, w.candidate?.summary ?? w.report?.summary ?? '')
       if (w.report?.truncated === true) outputUnavailable = true
     }
-    const slice = full.slice(offset, offset + limit)
-    const hasMore = offset + slice.length < full.length
+    if (!hasPersisted && w.report?.truncated === true && !(w.roomId && rt.groupVaultUnavailable?.())
+      && Number.isInteger(w.report.fullChars) && full.length < w.report.fullChars) {
+      outputUnavailable = true
+    }
+    let start = Math.min(offset, full.length)
+    if (start > 0 && start < full.length) {
+      const code = full.charCodeAt(start)
+      const prev = full.charCodeAt(start - 1)
+      if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) start += 1
+    }
+    let end = Math.min(start + limit, full.length)
+    if (end > start && end < full.length) {
+      const last = full.charCodeAt(end - 1)
+      const next = full.charCodeAt(end)
+      if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        end = end - 1 > start ? end - 1 : Math.min(end + 1, full.length)
+      }
+    }
+    const slice = full.slice(start, end)
+    const hasMore = end < full.length
     return {
       ...briefOf(w),
       report: w.report,
       output: slice,
       output_length: full.length,
-      output_offset: offset,
+      output_offset: start,
       has_more: hasMore,
-      ...(hasMore ? { next_offset: offset + slice.length } : {}),
+      ...(hasMore ? { next_offset: end } : {}),
       ...(outputUnavailable ? { output_unavailable: true } : {}),
     }
   })
