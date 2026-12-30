@@ -344,12 +344,12 @@ function summarizeProgress(items, bot) {
 }
 
 export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, progress, preview, className = '', dataAttrs = null, reveal = false, children }) {
-  const [open, setOpen] = useState(() => reveal || Boolean(groupKey && expandedEventGroups.has(groupKey)))
-  const [wasRevealed, setWasRevealed] = useState(reveal)
-  // Mount the jump target before the parent's layout pass, but let a click or
-  // Escape close it even if the jump is still being centered.
-  if (reveal !== wasRevealed) {
-    setWasRevealed(reveal)
+  const [open, setOpen] = useState(() => Boolean(reveal || (groupKey && expandedEventGroups.has(groupKey))))
+  const [lastJump, setLastJump] = useState(reveal)
+  // Reveal each new jump before parent layout, even for consecutive hits in
+  // the same group. A manual collapse must stick for the current jump.
+  if (reveal !== lastJump) {
+    setLastJump(reveal)
     if (reveal) setOpen(true)
   }
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)

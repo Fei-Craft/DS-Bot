@@ -1749,7 +1749,7 @@ function renderTranscriptRows(props) {
             ...group,
             progress: { bot },
             dataAttrs: { 'data-bt-row-key': rowKey, 'data-bt-row-session': sessionId },
-            reveal: progressFolding.progressContainsJump(items, messageJump, sessionId),
+            reveal: progressFolding.progressContainsJump(items, messageJump, sessionId) && messageJump,
           }, inner)
           return h(SessionEventGroupRow, group, inner)
         }

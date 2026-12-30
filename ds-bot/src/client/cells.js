@@ -1463,7 +1463,7 @@ function chatRow(row, key, context) {
         },
         ...(progress ? {
           progress: { bot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray') },
-          reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId),
+          reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId) && messageJump,
         } : {}),
       },
       items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, context)))

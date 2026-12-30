@@ -88798,10 +88798,10 @@ function summarizeProgress(items, bot) {
   };
 }
 function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, progress, preview, className = "", dataAttrs = null, reveal = false, children }) {
-  const [open, setOpen] = (0, import_react73.useState)(() => reveal || Boolean(groupKey && expandedEventGroups.has(groupKey)));
-  const [wasRevealed, setWasRevealed] = (0, import_react73.useState)(reveal);
-  if (reveal !== wasRevealed) {
-    setWasRevealed(reveal);
+  const [open, setOpen] = (0, import_react73.useState)(() => Boolean(reveal || groupKey && expandedEventGroups.has(groupKey)));
+  const [lastJump, setLastJump] = (0, import_react73.useState)(reveal);
+  if (reveal !== lastJump) {
+    setLastJump(reveal);
     if (reveal) setOpen(true);
   }
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
@@ -91560,7 +91560,7 @@ function chatRow(row, key, context) {
           },
           ...progress ? {
             progress: { bot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t("a Bot"), row.color ?? "gray") },
-            reveal: progressFolding2?.progressContainsJump(items, messageJump, sessionId)
+            reveal: progressFolding2?.progressContainsJump(items, messageJump, sessionId) && messageJump
           } : {}
         },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, context))
