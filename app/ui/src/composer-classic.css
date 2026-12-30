@@ -137,9 +137,9 @@
 .dsb-composer-notice-x svg{width:12px;height:12px}
 
 /* Section headings & directory breadcrumb in `/` and `@` composer menus (Commands, Skills, Files). */
-.dsb-cmenu-sec{padding:6px 10px 3px;font-size:11px;line-height:15px;font-weight:600;color:var(--bt-ink-3);letter-spacing:.01em;user-select:none}
-.dsb-cmenu-sec:not(:first-child){margin-top:4px;padding-top:7px;border-top:.5px solid var(--bt-line)}
-.dsb-cmenu-crumb{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-2);user-select:none}
+.dsb-cmenu-sec{flex-shrink:0;padding:6px 10px 3px;font-size:11px;line-height:15px;font-weight:600;color:var(--bt-ink-3);letter-spacing:.01em;user-select:none}
+.dsb-cmenu-row+.dsb-cmenu-sec{margin-top:4px;padding-top:7px;border-top:.5px solid var(--bt-line)}
+.dsb-cmenu-crumb{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-2);user-select:none}
 .dsb-cmenu-crumb svg{width:13px;height:13px;flex:none;color:var(--bt-ink-3)}
 .dsb-cmenu-crumb-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--bt-mono)}
 
