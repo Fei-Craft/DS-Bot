@@ -1417,7 +1417,8 @@ export const Transcript = memo(function Transcript({
   // the first anchor capture or search hit, even if the turn is still live.
   // A failed chunk falls back to the full transcript, so navigation still works.
   const hasProgressSource = isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0
-  const progressFolding = useProgressFolding(hasProgressSource)
+  const progressSession = isRoom ? roomChat.view.sessionId : dmChat.displaySessionId
+  const progressFolding = useProgressFolding(hasProgressSource, progressSession)
   const progressPending = progressFolding === undefined && (isRoom
     ? roomChat.view.items.some(item => item?.kind === 'post')
     : !isClassic && dmChat.log.events.some(e => e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
@@ -1425,7 +1426,6 @@ export const Transcript = memo(function Transcript({
         && Array.isArray(e.data?.message?.content) && e.data.message.content.some(block => block?.type === 'tool-call'))))
   // A live turn can finish while the chunk loads. Keep committed rows mounted
   // in that case, but still wait for folding before restoring or jumping.
-  const progressSession = isRoom ? roomChat.view.sessionId : dmChat.displaySessionId
   const mountedSession = useRef(null)
   const deferTranscript = progressPending && (!progressSession || mountedSession.current !== progressSession)
   useLayoutEffect(() => {

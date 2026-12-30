@@ -38,16 +38,24 @@ async function prepareProgress() {
   return value
 }
 
-export function useProgressFolding(enabled) {
-  const [mod, setMod] = useState(() => progressFolding)
+export function useProgressFolding(enabled, sessionId) {
+  const [result, setResult] = useState(() => ({ mod: progressFolding, sessionId }))
+  let { mod } = result
+  // A failed load releases this transcript. Another session gets a fresh
+  // attempt before its first scroll restore, even when the view stays mounted.
+  if (mod === null && result.sessionId !== sessionId) {
+    mod = progressFolding
+    setResult({ mod, sessionId })
+  }
   useEffect(() => {
     if (!enabled || mod !== undefined) return
     let live = true
-    prepareProgress().then(value => {
-      if (live) setMod(value)
-    }, () => { if (live) setMod(null) })
+    const finish = value => {
+      if (live) setResult({ mod: value, sessionId })
+    }
+    prepareProgress().then(finish, () => finish(null))
     return () => { live = false }
-  }, [enabled, mod])
+  }, [enabled, mod, sessionId])
   return mod
 }
 
