@@ -358,8 +358,13 @@ export class CdpPage extends EventEmitter {
 
   async close() {
     if (this.#closed) return
-    this.#closed = true
+    // Validate agent ownership and close the remote target BEFORE mutating local state so
+    // DSB_BROWSER_USER_IN_CONTROL never hides a still-live tab or leaves #closed out of sync.
     await this.#context.gateway.closeTarget(this.#targetId)
+    if (this.#closed) return
+    this.#closed = true
+    this.#requests.clear()
+    this.#notifyLoadWaiters()
     this.#context._onPageClosed(this.#targetId)
     this.emit('close')
   }
@@ -656,8 +661,11 @@ export class CdpContext extends EventEmitter {
   }
 
   async finishTask({ keep = false } = {}) {
+    // Drain any pending fire-and-forget ledger writes before reading task-created target IDs.
+    await this.#ledger.flush().catch(() => {})
     const closedLabels = []
     if (!keep) {
+      this.#gateway.assertAgentControl()
       const taskIds = new Set(this.#ledger.taskCreatedTargetIds())
       const live = this.pages()
       // Never close the last remaining browser tab so the Bot browser remains usable.
@@ -666,7 +674,12 @@ export class CdpContext extends EventEmitter {
         if (!taskIds.has(page.targetId)) continue
         if (remaining <= 1) break
         const lbl = this.labelOf(page.targetId)
-        await page.close().catch(() => {})
+        try {
+          await page.close()
+        } catch (err) {
+          if (err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL) throw err
+          continue
+        }
         if (lbl) closedLabels.push(lbl)
         remaining -= 1
       }

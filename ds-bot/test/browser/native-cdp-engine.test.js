@@ -81,6 +81,8 @@ async function startFixtureServers() {
           <legend><input id="legend-input" type="text" aria-label="Legend field"></legend>
           <input id="fieldset-disabled-input" type="text" aria-label="Disabled fieldset field">
         </fieldset>
+        <select id="disabled-select" disabled aria-label="Disabled dropdown"><option value="a">A</option></select>
+        <select id="partial-select" aria-label="Partial dropdown"><option value="ok">OK</option><option value="nope" disabled>Nope</option></select>
         <div id="rich-editor" contenteditable="true" role="textbox" aria-label="Rich editor" style="min-height:24px;border:1px solid #999"><img alt="old-attachment" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></div>
         <div id="shadow-host"><span>Slotted Submit</span></div>
         <p id="result">none</p>
@@ -102,6 +104,7 @@ async function startFixtureServers() {
     if (pathname === '/dialog') {
       sendHtml(`<!doctype html><html><head><title>Dialog Page</title></head><body>
         <button id="trigger-confirm" onclick="setTimeout(() => { document.getElementById('dlg-out').textContent = confirm('Proceed?') ? 'ACCEPTED' : 'DISMISSED'; }, 10)">Open Confirm</button>
+        <button id="sync-confirm" onclick="document.getElementById('dlg-out').textContent = confirm('Sync proceed?') ? 'SYNC_ACCEPTED' : 'SYNC_DISMISSED'">Open Sync Confirm</button>
         <p id="dlg-out">waiting</p>
       </body></html>`)
       return
@@ -269,6 +272,14 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
   await session.type(legendRef, 'legend-ok')
   await assert.rejects(() => session.blindFill(fsDisabledRef, 'NOPE'), err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED)
 
+  // Disabled <select> and <option disabled> must reject with ELEMENT_DISABLED.
+  const disabledDropRef = /Disabled dropdown[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterBlindGuards)?.[1]
+  const partialDropRef = /Partial dropdown[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterBlindGuards)?.[1]
+  assert.ok(disabledDropRef && partialDropRef)
+  await assert.rejects(() => session.select(disabledDropRef, ['a']), err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED)
+  await assert.rejects(() => session.select(partialDropRef, ['nope']), err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED)
+  await session.select(partialDropRef, ['ok'])
+
   // Rich-text contenteditable containing only an <img> attachment must clear the <img> when filled.
   await session.type(richRef, 'fresh-text')
   const afterRich = await session.snapshotText()
@@ -328,6 +339,17 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
   await session.dialog('accept')
   const afterDialog = await session.snapshotText()
   assert.match(afterDialog, /ACCEPTED/u)
+
+  // Synchronous onclick confirm() must return control promptly without 5-15s Input.dispatchMouseEvent timeout.
+  const syncDlgBtn = /button "Open Sync Confirm"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterDialog)?.[1]
+  assert.ok(syncDlgBtn)
+  const syncStart = Date.now()
+  const syncSnap = await session.click(syncDlgBtn)
+  assert.ok(Date.now() - syncStart < 3_500, 'synchronous onclick confirm() must not stall click() until timeout')
+  assert.match(syncSnap, /Open dialog|Sync proceed/i)
+  await session.dialog('accept')
+  const afterSyncDialog = await session.snapshotText()
+  assert.match(afterSyncDialog, /SYNC_ACCEPTED/u)
 
   // 7. PageLedger newTab + finish({ keep: false }) closes task-created tab while keeping initial tab.
   const tabInfo = await session.newTab(`${baseUrl}/page-b`)
@@ -454,6 +476,17 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
       res.end(`<!doctype html><html><head><title>PAC Worker Guard</title></head><body>
         <p id="pac-out">pending</p>
         <script>
+          const nestedCode = \`
+            (async () => {
+              const nf = await fetch('http://169.254.169.254/latest/meta-data/').then(() => 'fetched', () => 'fetch-blocked');
+              const nw = await new Promise(resolve => {
+                const ws = new WebSocket('ws://rebind-meta.example/ws');
+                ws.onopen = () => { ws.close(); resolve('open'); };
+                ws.onclose = e => resolve('nested-ws:' + e.code);
+              });
+              postMessage(nf + '|' + nw);
+            })();
+          \`;
           const code = \`
             (async () => {
               const fRes = await fetch('http://169.254.169.254/latest/meta-data/').then(() => 'fetched', () => 'fetch-blocked');
@@ -465,7 +498,11 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
               const w1 = await probeWs('ws://169.254.169.254/ws');
               const w2 = await probeWs('ws://rebind-meta.example/ws');
               const w3 = await probeWs('http://169.254.169.254/ws');
-              postMessage([fRes, w1, w2, w3].join('|'));
+              const nestedRes = await new Promise(resolve => {
+                const nw = new Worker(URL.createObjectURL(new Blob([\${JSON.stringify(nestedCode)}], { type: 'application/javascript' })));
+                nw.onmessage = (ev) => { nw.terminate(); resolve(ev.data); };
+              });
+              postMessage([fRes, w1, w2, w3, nestedRes].join('|'));
             })();
           \`;
           const w = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
@@ -619,10 +656,10 @@ test('WS_GUARD_INIT_SCRIPT resists tampering, blocks http:/https: upgrades & IMD
   })
   await pacSession.open(`http://127.0.0.1:${port}/pac-worker`)
   const pacSnap = await pacSession.snapshotText({
-    waitFor: 'fetch-blocked|ws-close:1008|ws-close:1008|ws-close:1008',
+    waitFor: 'fetch-blocked|ws-close:1008|ws-close:1008|ws-close:1008|fetch-blocked|nested-ws:1008',
     waitMs: 5_000,
   })
-  assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008/)
+  assert.match(pacSnap, /fetch-blocked\|ws-close:1008\|ws-close:1008\|ws-close:1008\|fetch-blocked\|nested-ws:1008/)
 
   // Native CDP web-fetch Tier 2B with strict connect-src CSP + binary ArrayBuffer WebSocket.
   const fetcher = createNativeCdpBrowserFetch({

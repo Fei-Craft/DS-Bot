@@ -577,6 +577,24 @@ export class CdpGateway extends EventEmitter {
     }
   }
 
+  #cleanupWorkerDescendants(seedSessionIds, err) {
+    const removed = new Set(seedSessionIds)
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const [workerSessionId, info] of Array.from(this.#workerSessions.entries())) {
+        if (removed.has(info.parentSessionId)) {
+          this.#workerSessions.delete(workerSessionId)
+          this.#invalidateIsolatedWorldsFor(workerSessionId)
+          if (err) this.#transport.rejectSessionPending?.(workerSessionId, err)
+          this.#transport.forgetSession(workerSessionId)
+          removed.add(workerSessionId)
+          changed = true
+        }
+      }
+    }
+  }
+
   #cleanupTarget(targetId) {
     const record = this.#pageSessions.get(targetId)
     if (!record) return
@@ -591,19 +609,15 @@ export class CdpGateway extends EventEmitter {
     this.#invalidateIsolatedWorldsFor(record.sessionId)
     this.#transport.rejectSessionPending?.(record.sessionId, closedErr)
     this.#transport.forgetSession(record.sessionId)
+    const seedSessions = [record.sessionId]
     for (const childId of record.childSessions.keys()) {
+      seedSessions.push(childId)
       this.#sessionToTarget.delete(childId)
       this.#invalidateIsolatedWorldsFor(childId)
       this.#transport.rejectSessionPending?.(childId, closedErr)
       this.#transport.forgetSession(childId)
     }
-    for (const [workerSessionId, info] of Array.from(this.#workerSessions.entries())) {
-      if (info.parentSessionId === record.sessionId || record.childSessions.has(info.parentSessionId)) {
-        this.#workerSessions.delete(workerSessionId)
-        this.#transport.rejectSessionPending?.(workerSessionId, closedErr)
-        this.#transport.forgetSession(workerSessionId)
-      }
-    }
+    this.#cleanupWorkerDescendants(seedSessions, closedErr)
   }
 
   #onTransportEvent(evt) {
@@ -616,18 +630,17 @@ export class CdpGateway extends EventEmitter {
       const detachedSessionId = params?.sessionId
       if (detachedSessionId) {
         const ownerTargetId = this.#sessionToTarget.get(detachedSessionId)
+        const detachErr = new BrowserEngineError(
+          BROWSER_ERROR_CODES.TARGET_CLOSED,
+          `CDP session ${detachedSessionId} detached while command was in flight.`,
+          { retryability: 'transient' },
+        )
         this.#sessionToTarget.delete(detachedSessionId)
         this.#workerSessions.delete(detachedSessionId)
         this.#invalidateIsolatedWorldsFor(detachedSessionId)
-        this.#transport.rejectSessionPending?.(
-          detachedSessionId,
-          new BrowserEngineError(
-            BROWSER_ERROR_CODES.TARGET_CLOSED,
-            `CDP session ${detachedSessionId} detached while command was in flight.`,
-            { retryability: 'transient' },
-          ),
-        )
+        this.#transport.rejectSessionPending?.(detachedSessionId, detachErr)
         this.#transport.forgetSession(detachedSessionId)
+        this.#cleanupWorkerDescendants([detachedSessionId], detachErr)
         if (ownerTargetId) {
           const record = this.#pageSessions.get(ownerTargetId)
           if (record?.sessionId === detachedSessionId) {
@@ -895,7 +908,15 @@ export class CdpGateway extends EventEmitter {
           type: info.type,
           url: info.url || '',
         })
+        // Pipeline nested-worker Target.setAutoAttach + guard setup BEFORE resuming the worker
+        // so nested Dedicated Workers spawned by a Worker/SharedWorker are also paused and guarded.
         const workerCmds = [
+          this.#transport.send('Target.setAutoAttach', {
+            autoAttach: true,
+            waitForDebuggerOnStart: true,
+            flatten: true,
+            filter: [{}],
+          }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
           this.#onWorkerGuard(info, childSessionId).catch(() => {}),
         ]
         if (waiting) {

@@ -669,6 +669,8 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
     let backend = null
     let context = null
     let externalBrowser = undefined
+    let connectDownloadDir = null
+    let connectDirOwnedByContext = false
     let closedDuringInit = false
     const onEarlyClose = () => { closedDuringInit = true }
     const detachEarlyClose = () => { context?.off?.('close', onEarlyClose) }
@@ -687,18 +689,19 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
         assertAlive()
         // Allocate an approved temporary staging directory and register it with Electron BotViews
         // (or any connected CDP relay) so Browser.downloadWillBegin stages files cleanly for saveAs().
-        const connectDownloadDir = await mkdtemp(join(tmpdir(), 'dsb-browser-downloads-'))
+        connectDownloadDir = await mkdtemp(join(tmpdir(), 'dsb-browser-downloads-'))
         assertAlive()
         await backend.transport.send('Browser.setDownloadBehavior', {
           behavior: 'allowAndName',
           downloadPath: connectDownloadDir,
           eventsEnabled: true,
         }).catch(() => {})
+        const ownedConnectDir = connectDownloadDir
         const closeBackendWithStaging = async () => {
           try {
             await backend.close()
           } finally {
-            await rm(connectDownloadDir, { recursive: true, force: true }).catch(() => {})
+            await rm(ownedConnectDir, { recursive: true, force: true }).catch(() => {})
           }
         }
         context = createCdpContext({
@@ -708,6 +711,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
           ledgerDir: join(userDataDir, 'ledger'),
           downloadDir: connectDownloadDir,
         })
+        connectDirOwnedByContext = true
         externalBrowser = {
           isNativeExternal: true,
           close: () => context.close(),
@@ -793,6 +797,9 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       detachEarlyClose()
       if (context) await context.close().catch(() => {})
       else if (backend) await backend.close().catch(() => {})
+      if (connectDownloadDir && !connectDirOwnedByContext) {
+        await rm(connectDownloadDir, { recursive: true, force: true }).catch(() => {})
+      }
       if (isBrowserEngineError(error) && error.code === BROWSER_ERROR_CODES.TARGET_CLOSED && /no chromium|no browser|could not find/i.test(error.message)) {
         error.code = 'browser/unavailable'
       }

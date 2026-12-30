@@ -188,6 +188,11 @@ export class PageLedgerStore {
     return next
   }
 
+  /** Wait until all queued intra-process ledger updates have flushed to disk and memory. */
+  async flush() {
+    await this.#writeQueue
+  }
+
   async #cleanupOldSeqFiles(keepSeq) {
     const files = await this.#listSeqFiles()
     // Retain the previous 2 sequence files so concurrent external readers never hit ABA ENOENT.

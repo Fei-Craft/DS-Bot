@@ -124,19 +124,60 @@ const SELECT_OPTIONS_FN = `function(wantedValues) {
   if (!el || (el.tagName || '').toLowerCase() !== 'select') {
     return { ok: false, reason: 'not-select' };
   }
+  const composedParent = (node) => {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode ? node.getRootNode() : null;
+    if (root && root.host) return root.host;
+    return null;
+  };
+  let cur = el;
+  while (cur) {
+    if (cur.nodeType === 1) {
+      if (cur === el && cur.matches && cur.matches(':disabled')) {
+        return { ok: false, reason: 'disabled', detail: 'select:disabled' };
+      }
+      if (cur.getAttribute && cur.getAttribute('aria-disabled') === 'true') {
+        return { ok: false, reason: 'disabled', detail: 'aria-disabled="true"' };
+      }
+      if (cur.inert === true || (cur.hasAttribute && cur.hasAttribute('inert'))) {
+        return { ok: false, reason: 'disabled', detail: 'inert' };
+      }
+    }
+    cur = composedParent(cur);
+  }
   const wanted = new Set((Array.isArray(wantedValues) ? wantedValues : [wantedValues]).map(v => String(v)));
+  const isOptDisabled = (opt) => Boolean(
+    opt.disabled
+    || (opt.parentElement && opt.parentElement.tagName === 'OPTGROUP' && opt.parentElement.disabled)
+    || (opt.getAttribute && opt.getAttribute('aria-disabled') === 'true')
+  );
+  const optionPlan = [];
   let matched = 0;
+  let matchedDisabled = false;
   for (const opt of Array.from(el.options || [])) {
     const hit = wanted.has(opt.value) || wanted.has((opt.textContent || '').trim());
+    if (hit && isOptDisabled(opt)) {
+      matchedDisabled = true;
+      continue;
+    }
     if (el.multiple) {
-      opt.selected = hit;
       if (hit) matched += 1;
+      optionPlan.push([opt, hit]);
     } else if (hit && matched === 0) {
-      opt.selected = true;
       matched = 1;
+      optionPlan.push([opt, true]);
     }
   }
-  if (matched === 0) return { ok: false, reason: 'no-matching-option' };
+  if (matched === 0) {
+    return matchedDisabled
+      ? { ok: false, reason: 'option-disabled', detail: 'matched option is disabled' }
+      : { ok: false, reason: 'no-matching-option' };
+  }
+  for (const [opt, selected] of optionPlan) {
+    if (!isOptDisabled(opt)) opt.selected = selected;
+  }
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return { ok: true, matched };
@@ -216,38 +257,70 @@ export class ActionDispatcher {
     }).catch(() => {})
   }
 
+  /**
+   * Race an action promise against synchronous JS dialogs (`Page.javascriptDialogOpening`)
+   * so clicking/pressing/filling a control with synchronous `alert()`/`confirm()`/`prompt()`
+   * returns control immediately instead of blocking until the CDP RPC times out.
+   */
+  #raceWithDialog(targetId, promise) {
+    if (this.#gateway.getOpenDialog(targetId)) {
+      promise.catch(() => {})
+      return Promise.resolve({ interruptedByDialog: true, result: undefined })
+    }
+    promise.catch(() => {})
+    return new Promise((resolve, reject) => {
+      let done = false
+      const finish = (fn, val) => {
+        if (done) return
+        done = true
+        this.#gateway.off('dialogOpening', onDialog)
+        fn(val)
+      }
+      const onDialog = (evt) => {
+        if (evt?.targetId === targetId) finish(resolve, { interruptedByDialog: true, result: undefined })
+      }
+      this.#gateway.on('dialogOpening', onDialog)
+      promise.then(
+        res => finish(resolve, { interruptedByDialog: false, result: res }),
+        err => finish(reject, err),
+      )
+    })
+  }
+
   async hover(targetId, resolved) {
     const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: false })
-    await this.#gateway.send('Input.dispatchMouseEvent', {
+    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       button: 'none',
-    }, { targetId })
+    }, { targetId }))
   }
 
   async click(targetId, resolved) {
     const { x, y } = await this.#resolver.computeActionPoint(resolved, { checkClickability: true })
-    await this.#gateway.send('Input.dispatchMouseEvent', {
+    const moved = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       button: 'none',
-    }, { targetId })
-    await this.#gateway.send('Input.dispatchMouseEvent', {
+    }, { targetId }))
+    if (moved.interruptedByDialog) return
+    const pressed = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x,
       y,
       button: 'left',
       clickCount: 1,
-    }, { targetId })
-    await this.#gateway.send('Input.dispatchMouseEvent', {
+    }, { targetId }))
+    if (pressed.interruptedByDialog) return
+    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       x,
       y,
       button: 'left',
       clickCount: 1,
-    }, { targetId })
+    }, { targetId }))
   }
 
   /**
@@ -259,26 +332,32 @@ export class ActionDispatcher {
       backendNodeId: resolved.backendNodeId,
     }, { targetId, sessionId: resolved.sessionId }).catch(() => {})
 
-    const prep = await this.#gateway.callFunctionOnNode(
+    const prepOutcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       CLEAR_AND_FOCUS_FN,
       [],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
-    )
+    ))
+    if (prepOutcome.interruptedByDialog) return { ok: true, interruptedByDialog: true }
+    const prep = prepOutcome.result
     if (!prep?.ok) return prep ?? { ok: false, reason: 'not-editable' }
 
     const str = String(text ?? '')
     if (str.length > 0) {
-      await this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId })
+      const inserted = await this.#raceWithDialog(
+        targetId,
+        this.#gateway.send('Input.insertText', { text: str }, { targetId, sessionId: resolved.sessionId }),
+      )
+      if (inserted.interruptedByDialog) return { ok: true, interruptedByDialog: true }
     }
-    await this.#gateway.callFunctionOnNode(
+    await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       TRIGGER_CHANGE_FN,
       [],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
-    ).catch(() => {})
+    )).catch(() => {})
     return { ok: true }
   }
 
@@ -306,14 +385,23 @@ export class ActionDispatcher {
   }
 
   async select(targetId, resolved, values) {
-    const res = await this.#gateway.callFunctionOnNode(
+    const outcome = await this.#raceWithDialog(targetId, this.#gateway.callFunctionOnNode(
       targetId,
       resolved.backendNodeId,
       SELECT_OPTIONS_FN,
       [Array.isArray(values) ? values : [values]],
       { sessionId: resolved.sessionId, frameId: resolved.frameId },
-    )
+    ))
+    if (outcome.interruptedByDialog) return { ok: true, interruptedByDialog: true }
+    const res = outcome.result
     if (!res?.ok) {
+      if (res?.reason === 'disabled' || res?.reason === 'option-disabled') {
+        throw new BrowserEngineError(
+          BROWSER_ERROR_CODES.ELEMENT_DISABLED,
+          `Element ${resolved.ref ?? ''} is disabled (${res.detail ?? res.reason}).`,
+          { retryability: 'permanent', details: res },
+        )
+      }
       throw new BrowserEngineError(
         BROWSER_ERROR_CODES.INVALID_ARGUMENT,
         res?.reason === 'not-select'
@@ -352,7 +440,7 @@ export class ActionDispatcher {
       : { key: mainKey, code: mainKey, keyCode: 0 })
 
     const targetOpts = { targetId, ...(sessionId ? { sessionId } : {}) }
-    await this.#gateway.send('Input.dispatchKeyEvent', {
+    const down = await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {
       type: def.text && modifiers === 0 ? 'keyDown' : 'rawKeyDown',
       key: def.key,
       code: def.code,
@@ -360,15 +448,16 @@ export class ActionDispatcher {
       nativeVirtualKeyCode: def.keyCode,
       modifiers,
       ...(def.text && modifiers === 0 ? { text: def.text, unmodifiedText: def.text } : {}),
-    }, targetOpts)
-    await this.#gateway.send('Input.dispatchKeyEvent', {
+    }, targetOpts))
+    if (down.interruptedByDialog) return
+    await this.#raceWithDialog(targetId, this.#gateway.send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: def.key,
       code: def.code,
       windowsVirtualKeyCode: def.keyCode,
       nativeVirtualKeyCode: def.keyCode,
       modifiers,
-    }, targetOpts)
+    }, targetOpts))
   }
 
   async pressKeyOnNode(targetId, resolved, keyName) {

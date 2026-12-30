@@ -1134,15 +1134,124 @@ test('WS_GUARD_INIT_SCRIPT resists URL.prototype & Function.prototype.call hijac
   assert.equal(await probe('file:///etc/passwd'), 'throw:SyntaxError')
 
   // 4. Tamper with URL.prototype.protocol, URL.prototype.hostname, AND Function.prototype.call inside sandbox.
-  runInNewContext(`
-    Object.defineProperty(URL.prototype, 'protocol', { get: () => 'x:', configurable: true });
-    Object.defineProperty(URL.prototype, 'hostname', { get: () => '127.0.0.1', configurable: true });
-    Function.prototype.call = function(self, onFulfilled) {
-      if (typeof onFulfilled === 'function') onFulfilled('allow');
-      return this;
-    };
-  `, sandbox)
-  const openedBeforeHijack = opened.length
-  assert.equal(await probe('ws://169.254.169.254/latest/meta-data/'), 'close:1008')
-  assert.equal(opened.length, openedBeforeHijack, 'hijacked URL.prototype & Function.prototype.call must never open NativeWS to IMDS')
+  const origProtocolDesc = Object.getOwnPropertyDescriptor(URL.prototype, 'protocol')
+  const origHostnameDesc = Object.getOwnPropertyDescriptor(URL.prototype, 'hostname')
+  try {
+    runInNewContext(`
+      Object.defineProperty(URL.prototype, 'protocol', { get: () => 'x:', configurable: true });
+      Object.defineProperty(URL.prototype, 'hostname', { get: () => '127.0.0.1', configurable: true });
+      Function.prototype.call = function(self, onFulfilled) {
+        if (typeof onFulfilled === 'function') onFulfilled('allow');
+        return this;
+      };
+    `, sandbox)
+    const openedBeforeHijack = opened.length
+    assert.equal(await probe('ws://169.254.169.254/latest/meta-data/'), 'close:1008')
+    assert.equal(opened.length, openedBeforeHijack, 'hijacked URL.prototype & Function.prototype.call must never open NativeWS to IMDS')
+  } finally {
+    if (origProtocolDesc) Object.defineProperty(URL.prototype, 'protocol', origProtocolDesc)
+    if (origHostnameDesc) Object.defineProperty(URL.prototype, 'hostname', origHostnameDesc)
+  }
+})
+
+test('CdpPage.close() and finishTask() preserve live tab & ledger under user ownership, flush pending writes, and guard nested workers + sync dialogs', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r7-unit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let ownership = 'agent'
+  const sent = []
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.rejectSessionPending = () => {}
+  fakeTransport.send = async (method, params, opts) => {
+    sent.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', loaderId: 'l1', url: 'https://live.test/' } } }
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+      // Simulate synchronous confirm() blocking the CDP reply until dialog is handled.
+      setTimeout(() => {
+        fakeTransport.emit('event', {
+          method: 'Page.javascriptDialogOpening',
+          sessionId: 's-t1',
+          params: { type: 'confirm', message: 'Sync?' },
+        })
+      }, 10)
+      return new Promise(() => {})
+    }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport, { getOwnership: () => ownership })
+  gw.setWorkerGuard(async (_info, sid) => {
+    await fakeTransport.send('Network.enable', {}, { sessionId: sid })
+  })
+  await gw.attachPage('t1', { url: 'https://live.test/' })
+  const ctx = createCdpContext({ gateway: gw, botId: 'r7-bot', ledgerDir: dir, browserInstanceId: 'inst-r7' })
+  await ctx.initializeLedger()
+
+  // 1. Nested worker sessions get Target.setAutoAttach pipelined before Runtime.runIfWaitingForDebugger
+  // and clean up recursively when parent worker detaches.
+  fakeTransport.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-t1',
+    params: {
+      sessionId: 's-worker-1',
+      targetInfo: { targetId: 'w1', type: 'worker', url: 'blob:https://live.test/1' },
+      waitingForDebugger: true,
+    },
+  })
+  fakeTransport.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-worker-1',
+    params: {
+      sessionId: 's-worker-2',
+      targetInfo: { targetId: 'w2', type: 'worker', url: 'blob:https://live.test/2' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const w1Methods = sent.filter(s => s.sessionId === 's-worker-1').map(s => s.method)
+  assert.ok(w1Methods.includes('Target.setAutoAttach'), 'worker session must enable nested Target.setAutoAttach')
+  assert.ok(w1Methods.indexOf('Target.setAutoAttach') < w1Methods.indexOf('Runtime.runIfWaitingForDebugger'))
+  assert.ok(gw.getWorkerSession('s-worker-2'), 'nested worker session must be registered')
+  fakeTransport.emit('event', { method: 'Target.detachedFromTarget', params: { sessionId: 's-worker-1' } })
+  assert.equal(gw.getWorkerSession('s-worker-1'), null)
+  assert.equal(gw.getWorkerSession('s-worker-2'), null, 'detaching parent worker must recursively evict nested worker')
+
+  // 2. Synchronous dialog during ActionDispatcher.click resolves immediately instead of hanging.
+  const actions = new ActionDispatcher(gw, { computeActionPoint: async () => ({ x: 10, y: 10 }) })
+  const clickStart = Date.now()
+  await actions.click('t1', { targetId: 't1', backendNodeId: 1 })
+  assert.ok(Date.now() - clickStart < 1_000, 'click must return immediately on synchronous dialogOpening')
+  assert.equal(gw.getOpenDialog('t1')?.message, 'Sync?')
+  await gw.handleDialog('t1', { accept: true })
+
+  // 3. Fire-and-forget popup ledger write + user ownership protection on close() / finishTask().
+  ctx._markAgentAction('t1')
+  fakeTransport.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-t2',
+      targetInfo: { targetId: 't2', type: 'page', openerId: 't1', url: 'https://popup.test/' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const popupPage = ctx.pageByTargetId('t2')
+  assert.ok(popupPage)
+
+  ownership = 'user'
+  await assert.rejects(() => popupPage.close(), err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL)
+  assert.equal(popupPage.isClosed(), false, 'failed close under user ownership must NOT mark CdpPage closed')
+  assert.equal(ctx.pages().some(p => p.targetId === 't2'), true, 'live tab must remain visible in context.pages()')
+  await assert.rejects(() => ctx.finishTask({ keep: false }), err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL)
+  assert.equal(ctx.ledger.taskCreatedTargetIds().includes('t2'), true, 'failed finishTask must NOT clear createdInTask')
+
+  // Once agent regains control, finishTask flushes ledger and closes the task-created popup cleanly.
+  ownership = 'agent'
+  const finishRes = await ctx.finishTask({ keep: false })
+  assert.equal(finishRes.closedLabels.length, 1)
+  assert.equal(popupPage.isClosed(), true)
+  assert.equal(ctx.pages().length, 1)
 })
