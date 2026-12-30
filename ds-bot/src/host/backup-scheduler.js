@@ -2,7 +2,7 @@
 // maxBackups retention pruning, secrets.json credential storage, and channel RPC routes.
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, realpath, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
@@ -587,7 +587,9 @@ export function createBackupScheduler({
           ? await target.uploadFile(archive.filename, archive.archivePath)
           : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
       } finally {
-        if (archive.archivePath) {
+        if (archive.tempDir) {
+          await rm(archive.tempDir, { recursive: true, force: true }).catch(() => {})
+        } else if (archive.archivePath) {
           await rm(archive.archivePath, { force: true }).catch(() => {})
         }
       }
@@ -745,6 +747,7 @@ export function createBackupScheduler({
     assertCanRestore()
     let archiveBuffer = null
     let validatedArchivePath = ''
+    let tempDownloadDir = ''
     let tempDownloadPath = ''
 
     try {
@@ -811,7 +814,9 @@ export function createBackupScheduler({
         } else {
           const adapter = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
           if (typeof adapter.downloadToFile === 'function') {
-            tempDownloadPath = join(tmpdir(), `ds-bot-restore-dl-${process.pid}-${randomUUID()}.zip`)
+            tempDownloadDir = await mkdtemp(join(tmpdir(), 'ds-bot-restore-dl-'))
+            await chmod(tempDownloadDir, 0o700).catch(() => {})
+            tempDownloadPath = join(tempDownloadDir, cleanFilename)
             await adapter.downloadToFile(cleanFilename, tempDownloadPath)
             validatedArchivePath = tempDownloadPath
           } else {
@@ -851,7 +856,9 @@ export function createBackupScheduler({
       await reloadCfg
       return res
     } finally {
-      if (tempDownloadPath) {
+      if (tempDownloadDir) {
+        await rm(tempDownloadDir, { recursive: true, force: true }).catch(() => {})
+      } else if (tempDownloadPath) {
         await rm(tempDownloadPath, { force: true }).catch(() => {})
       }
     }

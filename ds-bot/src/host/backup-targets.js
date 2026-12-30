@@ -2,7 +2,7 @@
 // Remote credentials are stored in secrets.json via the host secrets vault, never in plain-text config.
 import { createHash, createHmac } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { access, constants as fsConstants, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { access, chmod, constants as fsConstants, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -185,7 +185,7 @@ export function createLocalTarget({ dir }) {
       const dest = resolveArchivePath(filename)
       const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
       try {
-        await writeFileFlushed(temp, buffer)
+        await writeFileFlushed(temp, buffer, { mode: 0o600 })
         await replaceFile(temp, dest)
       } catch (err) {
         await rm(temp, { force: true }).catch(() => {})
@@ -199,6 +199,7 @@ export function createLocalTarget({ dir }) {
       const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
       try {
         await copyFile(srcPath, temp)
+        await chmod(temp, 0o600).catch(() => {})
         await replaceFile(temp, dest)
       } catch (err) {
         await rm(temp, { force: true }).catch(() => {})
@@ -416,10 +417,11 @@ export function createWebdavTarget({
       }
       await mkdir(dirname(destPath), { recursive: true })
       if (res.body && typeof res.body.getReader === 'function') {
-        await pipeline(Readable.fromWeb(res.body), createWriteStream(destPath))
+        await pipeline(Readable.fromWeb(res.body), createWriteStream(destPath, { mode: 0o600 }))
       } else {
-        await writeFileFlushed(destPath, Buffer.from(await res.arrayBuffer()))
+        await writeFileFlushed(destPath, Buffer.from(await res.arrayBuffer()), { mode: 0o600 })
       }
+      await chmod(destPath, 0o600).catch(() => {})
       return destPath
     },
     async remove(filename) {
@@ -703,10 +705,11 @@ export function createS3Target({
       }
       await mkdir(dirname(destPath), { recursive: true })
       if (res.body && typeof res.body.getReader === 'function') {
-        await pipeline(Readable.fromWeb(res.body), createWriteStream(destPath))
+        await pipeline(Readable.fromWeb(res.body), createWriteStream(destPath, { mode: 0o600 }))
       } else {
-        await writeFileFlushed(destPath, Buffer.from(await res.arrayBuffer()))
+        await writeFileFlushed(destPath, Buffer.from(await res.arrayBuffer()), { mode: 0o600 })
       }
+      await chmod(destPath, 0o600).catch(() => {})
       return destPath
     },
     async remove(filename) {

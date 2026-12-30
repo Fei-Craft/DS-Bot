@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync } from 'node:fs'
 import http from 'node:http'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -4957,6 +4957,151 @@ test('createS3Target listUrl encodes query parameters with RFC 3986 (%20, not +)
     rawQuery.includes('prefix=my%20backups%2Fteam%20%281%29%27s%2F'),
     `expected RFC 3986 encoded prefix in wire URL, got: ${rawQuery}`,
   )
+})
+
+test('backup temp archive, local upload, and WebDAV/S3 downloadToFile enforce 0700/0600 POSIX permissions', async () => {
+  if (process.platform === 'win32') return
+  const root = makeTempHome()
+  const home = join(root, 'bot')
+  const localOutDir = join(root, 'local-backups')
+  const dlDir = join(root, 'dl')
+  let tempDirToClean = ''
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    const res = await createBackupArchive({
+      home,
+      dshHome: root,
+      keepTempFile: true,
+      skipDeferralCheck: true,
+    })
+    assert.ok(res.tempDir, 'keepTempFile should return private tempDir')
+    tempDirToClean = res.tempDir
+    assert.equal(dirname(res.archivePath), res.tempDir)
+    assert.equal(statSync(res.tempDir).mode & 0o777, 0o700)
+    assert.equal(statSync(res.archivePath).mode & 0o777, 0o600)
+
+    const localTarget = createLocalTarget({ dir: localOutDir })
+    const uploaded = await localTarget.uploadFile(res.filename, res.archivePath)
+    assert.equal(statSync(uploaded.location).mode & 0o777, 0o600)
+
+    const archiveBytes = readFileSync(res.archivePath)
+    const dav = createWebdavTarget({
+      url: 'https://dav.example.test/backups',
+      username: 'u',
+      password: 'p',
+      fetchImpl: async () => new Response(archiveBytes, { status: 200 }),
+    })
+    const davDest = join(dlDir, 'dav.zip')
+    await dav.downloadToFile(res.filename, davDest)
+    assert.equal(statSync(davDest).mode & 0o777, 0o600)
+
+    const s3 = createS3Target({
+      endpoint: 'https://s3.example.test',
+      bucket: 'b',
+      prefix: 'p/',
+      region: 'us-east-1',
+      accessKeyId: 'AKIA',
+      secretAccessKey: 'SECRET',
+      fetchImpl: async () => new Response(archiveBytes, { status: 200 }),
+    })
+    const s3Dest = join(dlDir, 's3.zip')
+    await s3.downloadToFile(res.filename, s3Dest)
+    assert.equal(statSync(s3Dest).mode & 0o777, 0o600)
+  } finally {
+    if (tempDirToClean) rmSync(tempDirToClean, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('readZipFile rejects archives whose central directory size exceeds maxCentralSize before allocating', async () => {
+  const dir = makeTempHome()
+  try {
+    // 70 KiB payload + 22-byte EOCD claiming centralOffset = 0, centralSize = 70000, entryCount = 0.
+    // With maxEntries = 1, maxCentralSize = max(64 KiB, 512) = 65536 bytes, so 70000 must be rejected.
+    const fakeCentralSize = 70_000
+    const buf = Buffer.alloc(fakeCentralSize + 22, 0)
+    const eocdOffset = fakeCentralSize
+    buf.writeUInt32LE(0x06054b50, eocdOffset)
+    buf.writeUInt16LE(0, eocdOffset + 8)
+    buf.writeUInt16LE(0, eocdOffset + 10)
+    buf.writeUInt32LE(fakeCentralSize, eocdOffset + 12)
+    buf.writeUInt32LE(0, eocdOffset + 16)
+    buf.writeUInt16LE(0, eocdOffset + 20)
+    const zipPath = join(dir, 'huge-cd.zip')
+    writeFileSync(zipPath, buf)
+
+    await assert.rejects(
+      () => readZipFile(zipPath, async () => {}, { maxEntries: 1 }),
+      /central directory size exceeds limit/i,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive rejects whitespace-only passphrase when includeSecrets is true', async () => {
+  const root = makeTempHome()
+  const home = join(root, 'bot')
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [{ name: 'K', value: 'V' }] }))
+
+    await assert.rejects(
+      () => createBackupArchive({
+        home,
+        dshHome: root,
+        includeSecrets: true,
+        passphrase: '        ',
+        skipDeferralCheck: true,
+      }),
+      /empty or whitespace-only/i,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('preserveLocalFilesForReplace propagates non-ENOENT readdir errors on browser cookie directories', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  const unreadableDir = join(dstHome, 'browser-profiles', 'p1', 'Default')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+
+    mkdirSync(unreadableDir, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { keep: { id: 'keep', name: 'Keep' } },
+      rooms: {},
+    }))
+    writeFileSync(join(unreadableDir, 'Cookies'), 'cookie-data')
+    chmodSync(unreadableDir, 0o000)
+
+    await assert.rejects(
+      () => restoreBackupArchive({
+        archiveBuffer: backup.buffer,
+        home: dstHome,
+        dshHome: dstRoot,
+        mode: 'replace',
+      }),
+      /EACCES|EPERM|permission denied/i,
+    )
+    // Existing home must remain intact because replace aborted before swap.
+    const stillThere = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.ok(stillThere.bots.keep)
+  } finally {
+    try { chmodSync(unreadableDir, 0o700) } catch { /* ignore */ }
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
 })
 
 

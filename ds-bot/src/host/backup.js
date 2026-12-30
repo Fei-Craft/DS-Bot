@@ -5,7 +5,7 @@
 // Uses SQLite VACUUM INTO for consistent WAL-safe snapshots and streaming file-backed ZIP I/O.
 import { randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -477,6 +477,9 @@ export async function createBackupArchive({
   }
 
   if (includeSecrets) {
+    if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
+      throw new Error('Archive passphrase cannot be empty or whitespace-only when including secrets.')
+    }
     cleanPassphrase(passphrase)
   }
 
@@ -495,8 +498,8 @@ export async function createBackupArchive({
   })
   const isExcluded = compileExclusionMatcher(excludedSubpaths)
 
-  const tempWorkDir = join(tmpdir(), `ds-bot-backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  await mkdir(tempWorkDir, { recursive: true })
+  const tempWorkDir = await mkdtemp(join(tmpdir(), 'ds-bot-backup-'))
+  await chmod(tempWorkDir, 0o700).catch(() => {})
 
   const zipEntries = []
   let botCount = 0
@@ -558,6 +561,7 @@ export async function createBackupArchive({
       if (item.sqliteSidecars === true && st.isFile()) {
         const snapPath = join(tempWorkDir, `${basename(item.name)}.snapshot`)
         snapshotSqliteDatabase(fullPath, snapPath)
+        await chmod(snapPath, 0o600).catch(() => {})
         tempFilesToClean.push(snapPath)
         const snapStat = statSync(snapPath)
         zipEntries.push({
@@ -585,6 +589,7 @@ export async function createBackupArchive({
             sessionSnapSeq += 1
             const snapPath = join(tempWorkDir, `session-snap-${sessionSnapSeq}-${parsedSession.fileName}`)
             await copyFile(entry.filePath, snapPath)
+            await chmod(snapPath, 0o600).catch(() => {})
             tempFilesToClean.push(snapPath)
             const snapStat = statSync(snapPath)
             entry.filePath = snapPath
@@ -648,17 +653,23 @@ export async function createBackupArchive({
     const finalZipPath = outputPath ? resolve(outputPath) : ''
     const tempSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     let stagingZipPath = ''
+    let tempArchiveDir = ''
     let deliveredZipPath = ''
 
     try {
       if (finalZipPath) {
         await mkdir(dirname(finalZipPath), { recursive: true })
         stagingZipPath = join(dirname(finalZipPath), `.${basename(finalZipPath)}.${tempSuffix}.tmp`)
+      } else if (keepTempFile) {
+        tempArchiveDir = await mkdtemp(join(tmpdir(), 'ds-bot-archive-'))
+        await chmod(tempArchiveDir, 0o700).catch(() => {})
+        stagingZipPath = join(tempArchiveDir, filename)
       } else {
-        stagingZipPath = join(tmpdir(), `ds-bot-archive-${tempSuffix}.zip`)
+        stagingZipPath = join(tempWorkDir, filename)
       }
 
-      const { sizeBytes } = await createZipFile(stagingZipPath, allEntries)
+      const { sizeBytes } = await createZipFile(stagingZipPath, allEntries, { mode: 0o600 })
+      await chmod(stagingZipPath, 0o600).catch(() => {})
       const verification = await verifyZipFile(stagingZipPath)
       if (!verification.ok) {
         throw new Error(`Backup archive self-verification failed: ${verification.error}`)
@@ -688,6 +699,7 @@ export async function createBackupArchive({
           deferred: false,
           filename,
           archivePath: stagingZipPath,
+          tempDir: tempArchiveDir,
           sizeBytes,
           verified,
           ...warningsField,
@@ -708,6 +720,9 @@ export async function createBackupArchive({
     } finally {
       if (stagingZipPath && stagingZipPath !== deliveredZipPath) {
         await rm(stagingZipPath, { force: true }).catch(() => {})
+      }
+      if (tempArchiveDir && stagingZipPath !== deliveredZipPath) {
+        await rm(tempArchiveDir, { recursive: true, force: true }).catch(() => {})
       }
     }
   } finally {
@@ -2237,7 +2252,13 @@ async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
       ]) {
         const srcSub = join(srcProfileDir, subRel)
         if (!existsSync(srcSub)) continue
-        const subEntries = await readdir(srcSub, { withFileTypes: true }).catch(() => [])
+        let subEntries
+        try {
+          subEntries = await readdir(srcSub, { withFileTypes: true })
+        } catch (err) {
+          if (err?.code === 'ENOENT') continue
+          throw err
+        }
         for (const sub of subEntries) {
           if (!sub.isFile() || !prefixRe.test(sub.name)) continue
           const srcFile = join(srcSub, sub.name)

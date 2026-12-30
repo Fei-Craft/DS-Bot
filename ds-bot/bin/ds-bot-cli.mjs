@@ -704,26 +704,42 @@ export async function main(argv) {
             throw new Error(`Unsupported backup target "${targetKind}". Expected local, webdav, or s3.`)
           }
         } finally {
-          if (!explicitOut && result.archivePath) {
-            await rm(result.archivePath, { force: true }).catch(() => {})
+          if (!explicitOut) {
+            if (result.tempDir) {
+              await rm(result.tempDir, { recursive: true, force: true }).catch(() => {})
+            } else if (result.archivePath) {
+              await rm(result.archivePath, { force: true }).catch(() => {})
+            }
           }
         }
+        const warnings = Array.isArray(result.warnings) ? result.warnings : []
         const summary = {
-          ok: true,
+          ok: result.verified,
           filename: result.filename,
           target: targetKind,
           location: outputLocation,
           sizeBytes: result.sizeBytes,
           verified: result.verified,
+          ...(warnings.length > 0 ? { warnings } : {}),
           botCount: result.manifest.botCount,
           roomCount: result.manifest.roomCount,
           includesSessions: result.manifest.includesSessions,
           includesSecrets: result.manifest.includesSecrets,
           pruned,
         }
-        if (asJson) console.log(JSON.stringify(summary, null, 2))
-        else console.log(`Backup written: ${outputLocation} (${result.sizeBytes} bytes, ${result.manifest.botCount} bots, ${result.manifest.roomCount} groups)`)
-        return 0
+        if (asJson) {
+          console.log(JSON.stringify(summary, null, 2))
+        } else {
+          for (const warning of warnings) {
+            console.error(`Warning: ${warning}`)
+          }
+          const statusSuffix = result.verified ? '' : ' [UNVERIFIED]'
+          console.log(`Backup written${statusSuffix}: ${outputLocation} (${result.sizeBytes} bytes, ${result.manifest.botCount} bots, ${result.manifest.roomCount} groups)`)
+          if (!result.verified) {
+            console.error('Warning: backup archive is unverified because one or more session logs failed validation.')
+          }
+        }
+        return result.verified ? 0 : 1
       }
 
       if (command === 'restore') {

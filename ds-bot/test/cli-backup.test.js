@@ -893,5 +893,42 @@ test('CLI backup rejects combining --out with an explicit non-local --target', (
   }
 })
 
+test('CLI backup surfaces warnings and exits non-zero when session log validation fails (verified=false)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-cli-unverified-'))
+  try {
+    const home = join(root, 'bot')
+    const badSessDir = join(root, 'sessions', '_no-cwd', 'sess-corrupt')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(badSessDir, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(badSessDir, 'session.v4.jsonl'), 'not valid jsonl at all\n')
+
+    const jsonOut = join(root, 'unverified-json.zip')
+    const jsonProc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--home', home, '--dsh-home', root, '--out', jsonOut, '--json'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(jsonProc.status, 1, 'unverified backup must exit with non-zero status')
+    const payload = JSON.parse(jsonProc.stdout)
+    assert.equal(payload.ok, false)
+    assert.equal(payload.verified, false)
+    assert.ok(Array.isArray(payload.warnings) && payload.warnings.length > 0, 'JSON summary must include warnings')
+
+    const textOut = join(root, 'unverified-text.zip')
+    const textProc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--home', home, '--dsh-home', root, '--out', textOut],
+      { encoding: 'utf8' },
+    )
+    assert.equal(textProc.status, 1, 'unverified backup in text mode must exit with non-zero status')
+    assert.match(textProc.stdout, /\[UNVERIFIED\]/)
+    assert.match(textProc.stderr, /Warning:/i)
+    assert.match(textProc.stderr, /unverified/i)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 

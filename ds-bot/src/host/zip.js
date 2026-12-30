@@ -233,9 +233,9 @@ export function needsLocalZip64Header(uncompSize, method) {
  * Stream a ZIP archive directly to `outputPath` on disk without buffering all entry data in RAM.
  * Each entry supports `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean }`.
  */
-export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32' } = {}) {
+export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32', mode } = {}) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
-  const out = createWriteStream(outputPath)
+  const out = createWriteStream(outputPath, mode !== undefined ? { mode } : undefined)
   let outError = null
   const onOutError = (err) => {
     outError = err
@@ -575,6 +575,9 @@ export async function readZipFile(
         : await readExact(fh, eocdOffset - 20, 20)
       if (locBuf.length === 20 && locBuf.readUInt32LE(0) === ZIP64_EOCD_LOCATOR_SIG) {
         const z64EocdOffset = Number(locBuf.readBigUInt64LE(8))
+        if (!Number.isSafeInteger(z64EocdOffset) || z64EocdOffset < 0 || z64EocdOffset + 56 > eocdOffset - 20) {
+          throw new Error('Invalid ZIP64 archive: Zip64 EOCD offset out of bounds')
+        }
         const z64Buf = await readExact(fh, z64EocdOffset, 56)
         if (z64Buf.length < 56 || z64Buf.readUInt32LE(0) !== ZIP64_EOCD_SIG) {
           throw new Error('Invalid ZIP64 archive: bad Zip64 EOCD record')
@@ -585,11 +588,24 @@ export async function readZipFile(
       }
     }
 
+    if (!Number.isSafeInteger(entryCount) || entryCount < 0) {
+      throw new Error('Invalid ZIP archive: invalid entry count')
+    }
     if (entryCount > maxEntries) {
       throw new Error(`ZIP archive exceeds maximum entry count (${maxEntries})`)
     }
+    if (
+      !Number.isSafeInteger(centralOffset) || centralOffset < 0
+      || !Number.isSafeInteger(centralSize) || centralSize < 0
+    ) {
+      throw new Error('Invalid ZIP archive: invalid central directory bounds')
+    }
     if (centralOffset + centralSize > eocdOffset) {
       throw new Error('Invalid ZIP archive: central directory bounds exceed file size')
+    }
+    const maxCentralSize = Math.min(64 * 1024 * 1024, Math.max(64 * 1024, maxEntries * 512))
+    if (centralSize > maxCentralSize) {
+      throw new Error(`Invalid ZIP archive: central directory size exceeds limit (${maxCentralSize} bytes)`)
     }
 
     const centralBuf = await readExact(fh, centralOffset, centralSize)
