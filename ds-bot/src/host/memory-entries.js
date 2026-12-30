@@ -342,14 +342,33 @@ const STOP_HAN_SPLIT_RE = new RegExp(
   'gu',
 )
 
+const CJK_STRIP_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu
+const WORD_TOK_RE = /[\p{L}\p{N}]+/gu
+const ASCII_WORD_TOK_RE = /[A-Za-z0-9]+/g
+function hasNonAscii(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    if (str.charCodeAt(i) > 127) return true
+  }
+  return false
+}
+const HAS_LETTER_RE = /\p{L}/u
+const CAMEL_TEST_RE = /[a-z][A-Z]|[A-Z]{2,}[a-z]/
+const CAMEL_SPLIT_1_RE = /([a-z0-9])([A-Z])/g
+const CAMEL_SPLIT_2_RE = /([A-Z]+)([A-Z][a-z])/g
+const HAN_RUN_RE = /\p{Script=Han}+/gu
+const CJK_COMPOUND_RE = /(?<![a-z0-9])[a-z0-9]\p{Script=Han}|\p{Script=Han}[a-z0-9](?![a-z0-9])/gu
+const KANA_RUN_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu
+const ASCII_STEM_RE = /^[a-z]+$/
+const SIBILANT_ES_RE = /(?:sh|ch|x|z|s)es$/
+
 // Light English suffix folding so inflections ("flights"/"flight", "deploying"/"deploy")
 // share one token without needing a dictionary.
 function stemWord(word) {
-  if (word.length <= 4 || !/^[a-z]+$/.test(word)) return word
+  if (word.length <= 4 || !ASCII_STEM_RE.test(word)) return word
   if (word.endsWith('ies') && word.length >= 6) return `${word.slice(0, -3)}y`
   if (word.endsWith('ing') && word.length >= 6) return word.slice(0, -3)
   if (word.endsWith('ed') && word.length >= 5) return word.slice(0, -2)
-  if (word.endsWith('es') && word.length >= 5 && /(?:sh|ch|x|z|s)es$/.test(word)) return word.slice(0, -2)
+  if (word.endsWith('es') && word.length >= 5 && SIBILANT_ES_RE.test(word)) return word.slice(0, -2)
   if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is')) return word.slice(0, -1)
   return word
 }
@@ -358,7 +377,7 @@ function addLatinToken(words, rawTok) {
   const tok = rawTok.toLowerCase()
   if (tok.length >= 3) {
     if (!STOP_WORDS.has(tok)) words.add(stemWord(tok))
-  } else if (tok.length === 2 && /\p{L}/u.test(tok) && !STOP_SHORT.has(tok)) {
+  } else if (tok.length === 2 && HAS_LETTER_RE.test(tok) && !STOP_SHORT.has(tok)) {
     words.add(tok)
   }
 }
@@ -370,19 +389,19 @@ function addLatinToken(words, rawTok) {
 export const wordsOf = (text) => {
   const lower = squash(text)
   const words = new Set()
-  const nonCjk = lower.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu, ' ')
-  for (const tok of nonCjk.match(/[\p{L}\p{N}]+/gu) ?? []) addLatinToken(words, tok)
-  for (const run of lower.match(/\p{Script=Han}+/gu) ?? []) {
+  const nonCjk = lower.replace(CJK_STRIP_RE, ' ')
+  for (const tok of nonCjk.match(WORD_TOK_RE) ?? []) addLatinToken(words, tok)
+  for (const run of lower.match(HAN_RUN_RE) ?? []) {
     if (run.length >= 2) {
       for (let at = 0; at + 1 < run.length; at += 1) words.add(run.slice(at, at + 2))
     } else if (!STOP_HAN_SINGLE.has(run)) {
       words.add(run)
     }
   }
-  for (const compound of lower.match(/(?<![a-z0-9])[a-z0-9]\p{Script=Han}|\p{Script=Han}[a-z0-9](?![a-z0-9])/gu) ?? []) {
+  for (const compound of lower.match(CJK_COMPOUND_RE) ?? []) {
     words.add(compound)
   }
-  for (const run of lower.match(/[\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu) ?? []) {
+  for (const run of lower.match(KANA_RUN_RE) ?? []) {
     for (let at = 0; at + 1 < run.length; at += 1) words.add(run.slice(at, at + 2))
   }
   return words
@@ -393,17 +412,27 @@ export const wordsOf = (text) => {
 // bigrams (such as "欢使" inside "喜欢使用") from causing false-positive BM25 collisions.
 export const searchWordsOf = (text) => {
   const raw = String(text ?? '')
-  const lower = squash(raw)
   const words = new Set()
-  const rawNonCjk = raw.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu, ' ')
-  for (const tok of rawNonCjk.match(/[\p{L}\p{N}]+/gu) ?? []) {
+  if (!hasNonAscii(raw)) {
+    for (const tok of raw.match(ASCII_WORD_TOK_RE) ?? []) {
+      addLatinToken(words, tok)
+      if (CAMEL_TEST_RE.test(tok)) {
+        const split = tok.replace(CAMEL_SPLIT_1_RE, '$1 $2').replace(CAMEL_SPLIT_2_RE, '$1 $2').split(' ')
+        for (const part of split) addLatinToken(words, part)
+      }
+    }
+    return words
+  }
+  const lower = squash(raw)
+  const rawNonCjk = raw.replace(CJK_STRIP_RE, ' ')
+  for (const tok of rawNonCjk.match(WORD_TOK_RE) ?? []) {
     addLatinToken(words, tok)
-    if (/[a-z][A-Z]|[A-Z]{2,}[a-z]/.test(tok)) {
-      const split = tok.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ')
+    if (CAMEL_TEST_RE.test(tok)) {
+      const split = tok.replace(CAMEL_SPLIT_1_RE, '$1 $2').replace(CAMEL_SPLIT_2_RE, '$1 $2').split(' ')
       for (const part of split) addLatinToken(words, part)
     }
   }
-  for (const run of lower.match(/\p{Script=Han}+/gu) ?? []) {
+  for (const run of lower.match(HAN_RUN_RE) ?? []) {
     for (const seg of run.split(STOP_HAN_SPLIT_RE)) {
       if (seg.length >= 2) {
         for (let at = 0; at + 1 < seg.length; at += 1) words.add(seg.slice(at, at + 2))
@@ -412,10 +441,10 @@ export const searchWordsOf = (text) => {
       }
     }
   }
-  for (const compound of lower.match(/(?<![a-z0-9])[a-z0-9]\p{Script=Han}|\p{Script=Han}[a-z0-9](?![a-z0-9])/gu) ?? []) {
+  for (const compound of lower.match(CJK_COMPOUND_RE) ?? []) {
     words.add(compound)
   }
-  for (const run of lower.match(/[\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu) ?? []) {
+  for (const run of lower.match(KANA_RUN_RE) ?? []) {
     for (let at = 0; at + 1 < run.length; at += 1) words.add(run.slice(at, at + 2))
   }
   return words

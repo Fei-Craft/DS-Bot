@@ -572,7 +572,12 @@ export function install(rt) {
       const workers = rt.publicWorkersOf?.(undefined, room.id) ?? []
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
       const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
-      const raw = (log ?? []).filter(line => line.kind === undefined).at(-1)
+      let raw
+      if (Array.isArray(log)) {
+        for (let i = log.length - 1; i >= 0; i -= 1) {
+          if (log[i].kind === undefined) { raw = log[i]; break }
+        }
+      }
       const last = raw === undefined ? undefined : rt.projectRoomLine(room, raw)
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
       return { ...room, ...(workers.length ? { workers } : {}), sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
@@ -810,14 +815,23 @@ export function install(rt) {
   /** @type {Record<string, { version: number, value: any }>} */
   const domainCache = Object.create(null)
 
-  const buildBotTails = () => Object.fromEntries(Object.values(state.bots).flatMap((bot) => {
-    const entry = botTailOf(bot.id)
-    const hasData = (entry.lastAt ?? 0) > 0
-      || (entry.preview ?? '') !== ''
-      || entry.lastBotAt !== undefined
-      || entry.latestTurn !== undefined
-    return hasData ? [[bot.id, entry]] : []
-  }))
+  const buildBotTails = () => {
+    const tails = {}
+    const bots = Object.values(state.bots)
+    for (let i = 0; i < bots.length; i += 1) {
+      const botId = bots[i].id
+      const entry = botTailOf(botId)
+      if (
+        (entry.lastAt ?? 0) > 0
+        || (entry.preview ?? '') !== ''
+        || entry.lastBotAt !== undefined
+        || entry.latestTurn !== undefined
+      ) {
+        tails[botId] = entry
+      }
+    }
+    return tails
+  }
 
   const buildWorkBase = (approvals) => ({
     bots: rt.workView(),

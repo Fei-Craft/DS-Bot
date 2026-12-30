@@ -216,16 +216,180 @@ export function redactor(entries, { anonymous = false, metadata = [] } = {}) {
     }
     bucket.push(needle)
   }
+  // Pure-literal Aho-Corasick prefilter for bounded needles (<= 512 chars, <= 32 KiB total
+  // trie budget) so large multiline secrets cannot bloat trie build/memory. Scans text in
+  // O(|text|), checks any overflow/oversized fallback needles via text.includes(), then
+  // hands deduplicated indices (sorted in original longest-first priority order) to the
+  // exact existing word-boundary replacement loop.
+  const AC_MIN_ENTRIES = 8
+  const AC_MAX_NEEDLE_LEN = 512
+  const AC_MAX_TOTAL_CHARS = 32_768
+  let acPrefilter = null
+  const acEntries = []
+  const fallbackEntries = []
+  let acTotalChars = 0
+  let minFallbackLen = Infinity
+  for (let i = 0; i < unique.length; i += 1) {
+    const entry = unique[i]
+    const len = entry[0].length
+    if (len <= AC_MAX_NEEDLE_LEN && acTotalChars + len <= AC_MAX_TOTAL_CHARS) {
+      acEntries.push({ idx: i, needle: entry[0] })
+      acTotalChars += len
+    } else {
+      fallbackEntries.push({ idx: i, entry })
+      if (len < minFallbackLen) minFallbackLen = len
+    }
+  }
+  if (acEntries.length >= AC_MIN_ENTRIES) {
+    const rootAscii = new Int32Array(128)
+    let rootOther = null
+    const nodes = [null]
+    const getNonRootNext = (state, code) => {
+      const node = nodes[state]
+      if (node.c0 === code) return node.n0
+      return node.extra !== null ? (node.extra.get(code) ?? 0) : 0
+    }
+    const getNext = (state, code) => (state === 0
+      ? (code < 128 ? rootAscii[code] : (rootOther !== null ? (rootOther.get(code) ?? 0) : 0))
+      : getNonRootNext(state, code))
+    const setNext = (state, code, target) => {
+      if (state === 0) {
+        if (code < 128) rootAscii[code] = target
+        else {
+          if (rootOther === null) rootOther = new Map()
+          rootOther.set(code, target)
+        }
+        return
+      }
+      const node = nodes[state]
+      if (node.c0 === -1) {
+        node.c0 = code
+        node.n0 = target
+      } else {
+        if (node.extra === null) node.extra = new Map()
+        node.extra.set(code, target)
+      }
+    }
+    for (let i = 0; i < acEntries.length; i += 1) {
+      const { idx, needle } = acEntries[i]
+      let state = 0
+      for (let j = 0; j < needle.length; j += 1) {
+        const code = needle.charCodeAt(j)
+        let next = getNext(state, code)
+        if (next === 0) {
+          next = nodes.length
+          nodes.push({ c0: -1, n0: 0, extra: null, fail: 0, out: -1, dictFail: 0 })
+          setNext(state, code, next)
+        }
+        state = next
+      }
+      if (nodes[state].out === -1) nodes[state].out = idx
+    }
+    const queue = []
+    for (let code = 0; code < 128; code += 1) {
+      const child = rootAscii[code]
+      if (child !== 0) queue.push(child)
+    }
+    if (rootOther !== null) {
+      for (const child of rootOther.values()) queue.push(child)
+    }
+    const linkChild = (uFail, code, child) => {
+      let f = uFail
+      while (f !== 0 && getNonRootNext(f, code) === 0) f = nodes[f].fail
+      const fc = f === 0
+        ? (code < 128 ? rootAscii[code] : (rootOther !== null ? (rootOther.get(code) ?? 0) : 0))
+        : getNonRootNext(f, code)
+      const cn = nodes[child]
+      cn.fail = fc
+      if (fc === 0) {
+        cn.dictFail = 0
+      } else {
+        const fn = nodes[fc]
+        cn.dictFail = fn.out !== -1 ? fc : fn.dictFail
+      }
+      queue.push(child)
+    }
+    for (let qHead = 0; qHead < queue.length; qHead += 1) {
+      const u = queue[qHead]
+      const node = nodes[u]
+      if (node.c0 !== -1) {
+        linkChild(node.fail, node.c0, node.n0)
+        if (node.extra !== null) {
+          for (const [code, child] of node.extra) linkChild(node.fail, code, child)
+        }
+      }
+    }
+    const seenHit = new Uint8Array(unique.length)
+    const hitIndices = []
+    const hasFallback = fallbackEntries.length > 0
+    acPrefilter = (text, textLen) => {
+      let state = 0
+      for (let i = 0; i < textLen; i += 1) {
+        const code = text.charCodeAt(i)
+        if (state === 0) {
+          state = code < 128 ? rootAscii[code] : (rootOther !== null ? (rootOther.get(code) ?? 0) : 0)
+        } else {
+          let next = getNonRootNext(state, code)
+          if (next === 0) {
+            let f = nodes[state].fail
+            while (f !== 0) {
+              const cand = getNonRootNext(f, code)
+              if (cand !== 0) { next = cand; break }
+              f = nodes[f].fail
+            }
+            if (next === 0) next = code < 128 ? rootAscii[code] : (rootOther !== null ? (rootOther.get(code) ?? 0) : 0)
+          }
+          state = next
+        }
+        if (state === 0) continue
+        const node = nodes[state]
+        let matchState = node.out !== -1 ? state : node.dictFail
+        while (matchState !== 0) {
+          const mn = nodes[matchState]
+          const idx = mn.out
+          if (seenHit[idx] !== 0) break
+          seenHit[idx] = 1
+          hitIndices.push(idx)
+          matchState = mn.dictFail
+        }
+      }
+      if (hasFallback && textLen >= minFallbackLen) {
+        for (let i = 0; i < fallbackEntries.length; i += 1) {
+          const fb = fallbackEntries[i]
+          if (fb.entry[0].length <= textLen && text.includes(fb.entry[0]) && seenHit[fb.idx] === 0) {
+            seenHit[fb.idx] = 1
+            hitIndices.push(fb.idx)
+          }
+        }
+      }
+      if (hitIndices.length === 0) return null
+      if (hitIndices.length > 1) hitIndices.sort((a, b) => a - b)
+      const hits = []
+      for (let i = 0; i < hitIndices.length; i += 1) {
+        const idx = hitIndices[i]
+        seenHit[idx] = 0
+        hits.push(unique[idx])
+      }
+      hitIndices.length = 0
+      return hits
+    }
+  }
   const mask = (text) => {
     if (typeof text !== 'string') return text
     const textLen = text.length
     if (textLen < minNeedleLen) return text
-    const hits = []
-    for (let i = 0; i < unique.length; i += 1) {
-      const entry = unique[i]
-      if (entry[0].length <= textLen && text.includes(entry[0])) hits.push(entry)
+    let hits
+    if (acPrefilter !== null) {
+      hits = acPrefilter(text, textLen)
+      if (hits === null) return text
+    } else {
+      hits = []
+      for (let i = 0; i < unique.length; i += 1) {
+        const entry = unique[i]
+        if (entry[0].length <= textLen && text.includes(entry[0])) hits.push(entry)
+      }
+      if (hits.length === 0) return text
     }
-    if (hits.length === 0) return text
     const positions = hits.map(entry => findNextMatch(text, entry, 0))
     let out = ''
     let cursor = 0
