@@ -2623,3 +2623,98 @@ test('PR #4530 R17: G11 PowerShell bare variable case-insensitive lookup and bin
   const posixMeta = privacyExports.expandShellExprVariantsWithMeta('$P-$p', { home: priv.home }, priv.project, new Map([['P', ['a']], ['p', ['b']]]), 0, 4096, { powerShell: false })
   assert.deepEqual(posixMeta.values, ['a-b'])
 })
+
+test('PR #4530 R17b: MF1 compound case subject words with adjacent command substitutions keep one word count and outer subshell intact (M-CRIT-4)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const attacks = [
+    'x=safe; echo $( x=../../../dia; case a$(echo b) in ab) cat "${x}ry/notes.txt";; esac )',
+    'x=safe; echo $( x=../../../dia; case $(echo a)b in ab) cat "${x}ry/notes.txt";; esac )',
+    'x=safe; echo $( x=../../../dia; case $(echo a)$(echo b) in ab) cat "${x}ry/notes.txt";; esac )',
+    'x=safe; echo $( x=../../../dia; case "a$(echo b)" in ab) cat "${x}ry/notes.txt";; esac )',
+    'x=safe; echo $( x=../../../dia; case a`echo b` in ab) cat "${x}ry/notes.txt";; esac )',
+  ]
+  for (const command of attacks) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'compound subject must not pop case head before in and let pattern ) pop outer subshell: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, R17_PRIVATE_MSG)
+    const evs = privacyExports.parseShellFlow(command)
+    assert.equal(evs.filter(e => e.kind === 'push').length, evs.filter(e => e.kind === 'pop').length, 'push/pop must stay balanced for compound case subject')
+    const candidates = privacyExports.analyzeShellFlow(command, priv.project, { home: priv.home }).candidates.map(c => c.raw)
+    assert.ok(candidates.some(raw => raw.endsWith('diary/notes.txt')), 'expected expanded diary/notes.txt candidate: ' + JSON.stringify(candidates))
+  }
+
+  assert.deepEqual(await priv.run('bash', { command: 'case a$(echo b) in ab) echo ok;; esac', workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: 'case a b in ab) echo ok;; esac', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17b: MF2 scanBalancedArithParens tracks # comments inside $(...) frames so comment )) does not close arithmetic early (F-P0-2, M-CRIT-1)', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: false })
+  t.after(priv.stop)
+  const vars = { home: priv.home, dshHome: priv.dsh, botHome: priv.home, userProfile: priv.home, username: 'u' }
+
+  const command = 'echo $(( $(echo 1 # )))\ncd /tmp\n) ))\ncat ../../../DSH/bot/state.json'
+  const res = await priv.run('bash', { command, workdir: priv.project })
+  assert.equal(res.ran, false, 'comment )) inside $(...) must not close arithmetic early or leak inner cd /tmp to outer cwd: ' + JSON.stringify(res))
+  assert.match(res.error, /host state/)
+
+  const flowRes = privacyExports.analyzeShellFlow(command, priv.project, vars)
+  assert.ok(flowRes.endState.cwds.has(priv.project) && !flowRes.endState.cwds.has('/tmp'), 'outer cwdSet must remain project and not be replaced by /tmp from inside $(...) comment: ' + JSON.stringify([...flowRes.endState.cwds]))
+  assert.ok(flowRes.candidates.some(c => c.raw.includes('state.json')), 'expected state.json path candidate after arithmetic: ' + JSON.stringify(flowRes.candidates.map(c => c.raw)))
+
+  assert.deepEqual(await priv.run('bash', { command: 'echo $(( $(echo 1 # )))\necho ok\n) ))\necho done', workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: 'echo $(( 1 + 2 ))', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17b: MF3 PowerShell unquoted backslash-newline is a literal backslash plus newline, never POSIX line continuation', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+  const vars = { home: priv.home, dshHome: priv.dsh, botHome: priv.home, userProfile: priv.home, username: 'u' }
+
+  // Force psRawFlow with $env:NOOP on line 1 so e2e exercises parseShellFlow(powerShell: true) directly.
+  const rawPsAttack = ['Write-Output $env:NOOP C:\\dir\\', "$p = '../../../dia'", "$q = 'ry/notes.txt'", 'Get-Content "$p$q"'].join('\n')
+  const resRaw = await priv.run('pwsh', { command: rawPsAttack, workdir: priv.project })
+  assert.equal(resRaw.ran, false, 'PowerShell backslash before newline must not glue $p assignment into Write-Output argument: ' + JSON.stringify(resRaw))
+  assert.match(resRaw.error, R17_PRIVATE_MSG)
+
+  const reviewPs = ['Write-Output C:\\dir\\', "$p = '../../../dia'", "$q = 'ry/notes.txt'", 'Get-Content "$p$q"'].join('\n')
+  const evsReview = privacyExports.parseShellFlow(reviewPs, { powerShell: true })
+  assert.ok(!evsReview.some(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value.includes('C:\\dir') && tok.value.includes('../../../dia'))), 'Write-Output and $p assignment must not share one glued token: ' + JSON.stringify(evsReview))
+  const unitPs = privacyExports.analyzeShellFlow(reviewPs, priv.project, vars, { powerShell: true })
+  assert.ok((unitPs.endState.localVars.get('p') || []).includes('../../../dia'), 'localVars.p must bind ../../../dia under powerShell:true: ' + JSON.stringify(unitPs.endState.localVars.get('p')))
+
+  const inlinePs = ['Write-Output C:\\dir\\', 'python3 -c "print(1)"'].join('\n')
+  const evsInline = privacyExports.parseShellFlow(inlinePs, { powerShell: true })
+  assert.ok(evsInline.some(e => e.kind === 'cmd' && e.tokens[0] && e.tokens[0].value === 'python3'), 'python3 after backslash newline must be its own command verb: ' + JSON.stringify(evsInline))
+
+  assert.deepEqual(await priv.run('pwsh', { command: 'Write-Output C:\\dir\\\nWrite-Output ok', workdir: priv.project }), { ran: true })
+})
+
+test('PR #4530 R17b: MF4 heredoc consumers on pipe downstream, leading redirection and exec wrapper are resolved on full logical line', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    "cat <<'EOF' | bash\nA=../../../dia\nB=ry\ncat $A$B/notes.txt\nEOF",
+    "cat <<'EOF' | python3\nopen('../../../diary/notes.txt').read()\nEOF",
+    "cat <<'EOF' | python3\nopen('../../../dia' + 'ry/notes.txt').read()\nEOF",
+    "<<'EOF' bash\nA=../../../dia\nB=ry\ncat $A$B/notes.txt\nEOF",
+    "exec bash <<'EOF'\nA=../../../dia\nB=ry\ncat $A$B/notes.txt\nEOF",
+  ]
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    assert.equal(res.ran, false, 'piped/prefix-redir/exec heredoc body must not be skipped: ' + JSON.stringify({ command, res }))
+    assert.match(res.error, /Diary is a private Bot|host state/)
+  }
+
+  // Structural unit check: pipe downstream python3 is emitted as a heredoc script carrier cmd event.
+  const pyBody = "open('../../../diary/notes.txt').read()"
+  const pyCmd = "cat <<'EOF' | python3\n" + pyBody + '\nEOF'
+  const flowPy = privacyExports.parseShellFlow(pyCmd)
+  assert.ok(flowPy.some(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value.trim() === pyBody)), 'expected heredoc body token in synthetic script cmd event: ' + JSON.stringify(flowPy))
+
+  assert.deepEqual(await priv.run('bash', { command: "cat <<'EOF' | bash\necho ok\nEOF", workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: "<<'EOF' cat\necho ok\nEOF", workdir: priv.project }), { ran: true })
+  assert.deepEqual(await priv.run('bash', { command: "cat <<'EOF'\n$(cat ../../../diary/notes.txt)\nEOF", workdir: priv.project }), { ran: true })
+})
