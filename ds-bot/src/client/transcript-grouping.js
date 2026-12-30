@@ -717,7 +717,9 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   }, [sessionId, preview])
   const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
   const [view, setView] = useState(() => (rowsKey === undefined ? null : lruGet(settledRows, rowsKey) ?? null))
-  const quiet = view?.open === true && view.active !== true
+  const roundOpen = view?.roundOpen === true || view?.open === true
+  const roundActive = view?.roundActive === true || view?.active === true
+  const quiet = roundOpen && !roundActive
   const quietRevision = useRoster?.(value => (quiet ? value.revision : undefined))
   const quietKey = quiet ? (quietRevision ?? roster.revision) : undefined
   useEffect(() => {
@@ -738,10 +740,12 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000
-          if (!next.open) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
+          const nextRoundOpen = next.roundOpen === true || next.open === true
+          const nextRoundActive = next.roundActive === true || next.active === true
+          if (!nextRoundOpen) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
           const key = JSON.stringify(next)
           if (key !== seen) { seen = key; setView(next) }
-          if (!next.open || next.active !== true) return
+          if (!nextRoundOpen || !nextRoundActive) return
         } else {
           delay = Math.min(delay * 2, 30_000)
         }
@@ -787,12 +791,17 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
   const awaitingOpenRows = range !== undefined && view === null && live.replies.length > 0
-  const latestRound = range === undefined || view?.open === true || awaitingOpenRows
-  const trackLiveFailures = range !== undefined ? (view?.open === true || awaitingOpenRows) : done !== true
+  const latestRound = range === undefined || roundOpen || awaitingOpenRows
+  const trackLiveFailures = range !== undefined ? (roundOpen || awaitingOpenRows) : done !== true
   let lastPausedIndex = -1
   const liveFailureIndexByBot = new Map()
   if (latestRound) {
     const resolvedBots = new Set(pending)
+    if (Array.isArray(view?.resolvedBots)) {
+      for (const botId of view.resolvedBots) {
+        if (typeof botId === 'string' && botId !== '') resolvedBots.add(botId)
+      }
+    }
     for (let at = compacted.length - 1; at >= 0; at -= 1) {
       const entry = compacted[at]
       if (entry.kind === 'event-group') {

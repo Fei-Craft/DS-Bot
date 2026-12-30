@@ -784,6 +784,78 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   assert.equal(resolvedRelays.length, 1)
   assert.equal(resolvedRelays[0].props.liveFailure, true, 'resolved open groupRows must keep liveFailure=true')
 
+  // Case 5: Multi-anchor split round (`open: false` because a later anchor joined the same running round)
+  // keeps unresolved failures interactive via `roundOpen: true` and settles them when `resolvedBots` reports recovery.
+  let splitView = {
+    rows: [
+      { kind: 'failed', botId: 'b1', code: 'RATE_LIMIT', text: '429', time: 20, roomSeq: 51 },
+      { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'timeout', time: 21, roomSeq: 52 },
+    ],
+    open: false,
+    active: false,
+    roundOpen: true,
+    roundActive: true,
+    speaking: [],
+    resolvedBots: ['b1'],
+  }
+  let splitCalls = 0
+  const splitActions = {
+    ...openActions,
+    groupRows: async () => { splitCalls += 1; return splitView },
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const splitActiveTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  const splitActiveRelays = walk(splitActiveTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(splitActiveRelays.length, 2)
+  assert.equal(splitActiveRelays[0].props.liveFailure, false, 'b1 failure resolved in a later segment of the same round must settle')
+  assert.equal(splitActiveRelays[1].props.liveFailure, true, 'b2 unresolved failure in an earlier segment of an active round must stay live')
+
+  // Once the round is superseded (`roundOpen: false`), a remount fetches fresh data (was not prematurely cached) and settles.
+  splitView = { ...splitView, roundOpen: false, roundActive: false, resolvedBots: undefined }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  await flush()
+  assert.ok(splitCalls >= 2, 'active multi-anchor segment must not be cached in settledRows while roundOpen is true')
+  scope = ''; cursor = 0
+  const splitSupersededTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  const splitSupersededRelays = walk(splitSupersededTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.ok(splitSupersededRelays.every(n => n.props.liveFailure === false), 'superseded multi-anchor round must settle all failures')
+
   // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
   assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
   assert.match(TURN_ERROR_CSS, /\.bt-group-fail-details \.bt-fail-copy\{[^}]*min-height:28px/)

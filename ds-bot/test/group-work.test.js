@@ -6073,6 +6073,68 @@ test('the rows of the newest call say whether the group is still at work', async
   assert.deepEqual([quiet.open, quiet.active, quiet.rows.map(row => row.text)], [true, false, ['写好了。']])
 })
 
+test('multi-anchor group-rows keeps roundOpen/roundActive on earlier segments of the same round and reports resolvedBots', async (t) => {
+  const host = await start(t)
+  host.emit('r1', 'user/message', host.say('@Writer 写第一句'))
+  const seg1 = JSON.parse(await host.tool('group_relay', {}, 'r1', { callId: 'c1', signal: new AbortController().signal }))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+
+  // A second group_relay appends a new anchor while the same round is still running.
+  host.emit('r1', 'user/message', host.say('@Tester 写第二句'))
+  const seg2 = JSON.parse(await host.tool('group_relay', {}, 'r1', { callId: 'c2', signal: new AbortController().signal }))
+  assert.notEqual(seg2.anchor, seg1.anchor)
+
+  const during = (await host.call('group-rows', { roomId: 'r1', from: seg1.from, anchor: seg1.anchor })).value
+  assert.equal(during.open, false, 'earlier segment is bounded by the joined anchor')
+  assert.equal(during.active, false, 'active stays tied to open tail segment')
+  assert.equal(during.roundOpen, true, 'earlier segment remains part of the live round')
+  assert.equal(during.roundActive, true, 'earlier segment reflects the still-running round')
+
+  host.begin('gb')
+  host.finish('gb', '第一句写好了。')
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  host.finish('gc', '第二句写好了。')
+  await settle(() => rt.roomRounds('r1').length === 0)
+
+  const afterFinish = (await host.call('group-rows', { roomId: 'r1', from: seg1.from, anchor: seg1.anchor })).value
+  assert.equal(afterFinish.open, false)
+  assert.equal(afterFinish.roundOpen, true, 'earlier segment stays open until a newer round starts')
+  assert.equal(afterFinish.roundActive, false)
+  assert.ok(afterFinish.resolvedBots?.includes('b'), 'replies in later segment of the same round resolve b')
+
+  // Starting a brand-new round closes the previous multi-anchor round.
+  host.emit('r1', 'user/message', host.say('@Writer 新回合'))
+  await host.tool('group_relay', {}, 'r1', { callId: 'c3', signal: new AbortController().signal })
+  const superseded = (await host.call('group-rows', { roomId: 'r1', from: seg1.from, anchor: seg1.anchor })).value
+  assert.equal(superseded.roundOpen, false)
+  assert.equal(superseded.roundActive, false)
+})
+
+test('lateRoomFailure marks delegated only for bot-invoked turns and not for user-originated rw_caller works', async (t) => {
+  await start(t)
+  const room = rt.roomOf('r1')
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b')])
+  const parentWorkId = opened.parentWork.workId
+  const childWorkId = opened.children[0].work.workId
+
+  // User-originated caller work (`rw_caller_*`) with no `askedBy` must NOT be marked delegated.
+  await rt.lateRoomFailure('ga', { roomId: 'r1', role: 'room', workId: parentWorkId }, { code: 'TIMEOUT', message: 'caller timed out' })
+  // Bot-delegated child work (`room_call`) MUST be marked delegated.
+  await rt.lateRoomFailure('gb', { roomId: 'r1', role: 'room', workId: childWorkId, askedBy: 'a' }, { code: 'TIMEOUT', message: 'child timed out' })
+  // Bot-delegated turn without workId (e.g. unwritable coordination DB) with `askedBy` MUST still be marked delegated.
+  await rt.lateRoomFailure('gc', { roomId: 'r1', role: 'room', askedBy: 'a' }, { code: 'TIMEOUT', message: 'no-db child timed out' })
+
+  const failedRows = rt.groupRows('r1', 1).filter(row => row.kind === 'failed')
+  const rowA = failedRows.find(row => row.botId === 'a')
+  const rowB = failedRows.find(row => row.botId === 'b')
+  const rowC = failedRows.find(row => row.botId === 'c')
+  assert.ok(rowA, 'expected failed row for user-originated caller a')
+  assert.notEqual(rowA.delegated, true, 'user-originated rw_caller failure must not be marked delegated')
+  assert.equal(rowB?.delegated, true, 'room_call child failure must be marked delegated')
+  assert.equal(rowC?.delegated, true, 'askedBy failure without workId must be marked delegated')
+})
+
 // The member that finished was renamed before the restart: its result still wakes the
 // Bot that asked when the missing sibling exits at startup.
 test('after a restart a batch whose finished member was renamed still wakes the caller', async (t) => {
