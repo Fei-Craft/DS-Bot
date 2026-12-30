@@ -3150,7 +3150,6 @@ export function install(rt) {
     const workerModel = worker?.model ?? ''
     const localBot = rt.isLocalAgentRef?.(worker?.model ?? self?.model ?? self?.appliedModel) === true ? 1 : 0
     const botPrivate = self?.private === true ? 1 : 0
-    const botWorkMode = self?.workMode ?? ''
     const botCodeMode = self?.codeMode ?? ''
     const botModel = self?.model ?? ''
     const botAppliedModel = self?.appliedModel ?? ''
@@ -3166,7 +3165,7 @@ export function install(rt) {
       hasSystemPromptContext,
       routerTurn,
       refs,
-      fp: `bot:${id}\x1d${botId}\x1d${installed}\x1d${readOnly}\x1d${isTask}\x1d${isWorker}\x1d${workerModel}\x1d${localBot}\x1d${botPrivate}\x1d${botWorkMode}\x1d${botCodeMode}\x1d${codeMode}\x1d${botModel}\x1d${botAppliedModel}\x1d${routerTurn ? 1 : 0}\x1d${routerPrimary}\x1d${capFlags}\x1d${scopeKey}\x1d${hiddenBuiltin}\x1d${teamToolsKeyOf(passCache)}\x1d${externalToolsEpoch}\x1d${connectorKey}\x1d${pluginKey}\x1d${workerDeniedKey}`,
+      fp: `bot:${id}\x1d${botId}\x1d${installed}\x1d${readOnly}\x1d${isTask}\x1d${isWorker}\x1d${workerModel}\x1d${localBot}\x1d${botPrivate}\x1d${botCodeMode}\x1d${codeMode}\x1d${botModel}\x1d${botAppliedModel}\x1d${routerTurn ? 1 : 0}\x1d${routerPrimary}\x1d${capFlags}\x1d${scopeKey}\x1d${hiddenBuiltin}\x1d${teamToolsKeyOf(passCache)}\x1d${externalToolsEpoch}\x1d${connectorKey}\x1d${pluginKey}\x1d${workerDeniedKey}`,
     }
   }
   const isHeldCleanForFastPath = (agent, held, kind, hasSystemPromptContext, routerTurn = false) => {

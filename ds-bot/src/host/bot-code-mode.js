@@ -1,4 +1,4 @@
-import { readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
@@ -146,6 +146,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const managers = new Map()
   const sessionStores = new Map()
   const storeKeys = new Map()
+  const storeLatestSession = new Map()
   const workerScriptOutcomes = new Map()
   const pendingSettlements = new Map()
   const disposedAgents = new WeakSet()
@@ -366,12 +367,32 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     // By now the task may be gone from the team, and with it what storeKeyFor() goes by.
     const key = storeKeys.get(id) ?? storeKeyFor(id)
     storeKeys.delete(id)
-    if (!isDurableStoreKey(key)) sessionStores.delete(key)
+    if (!isDurableStoreKey(key)) {
+      sessionStores.delete(key)
+      storeLatestSession.delete(key)
+    }
   }
 
+  const coordDbFilePath = rt.home ? join(rt.home, 'coordination.sqlite') : undefined
   const listCoordWorkers = () => {
+    const hasCoordWiring = typeof rt.existingCoordDb === 'function'
+      || typeof rt.hasExistingCoordDb === 'function'
+      || 'coordDb' in rt
+    if (!hasCoordWiring) return []
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-    if (!coordDb || coordDb.isClosed?.() === true || typeof coordDb.workers?.list !== 'function') return null
+    if (!coordDb || coordDb.isClosed?.() === true || typeof coordDb.workers?.list !== 'function') {
+      // Only treat Workers as known-empty when coordination.sqlite genuinely does not exist on disk
+      // and the host has no open error (so closed/disposed/unreadable DBs fail safe and skip deletion).
+      if (
+        typeof rt.hasExistingCoordDb === 'function'
+        && rt.hasExistingCoordDb() === false
+        && !rt.coordDbError?.()
+        && (coordDbFilePath === undefined || !existsSync(coordDbFilePath))
+      ) {
+        return []
+      }
+      return null
+    }
     try {
       return coordDb.workers.list()
     } catch {
@@ -379,7 +400,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
 
-  const collectActiveLogSessions = ({ ignoreTaskSessionId } = {}) => {
+  const collectActiveLogSessions = ({ ignoreTaskSessionId, dbWorkers = listCoordWorkers() } = {}) => {
     const active = new Set()
     const keep = sid => {
       if (typeof sid === 'string' && sid !== '') {
@@ -397,7 +418,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     for (const [sid, w] of rt.workerOwners?.entries?.() ?? []) {
       if (w?.status !== 'retired') keep(sid)
     }
-    for (const w of listCoordWorkers() ?? []) {
+    for (const w of dbWorkers ?? []) {
       if (!w || w.status === 'retired') continue
       keep(w.sessionId)
       for (const prevSid of w.previousSessions ?? []) keep(prevSid)
@@ -434,11 +455,14 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
     // Never delete logs for a session that is live in runtime registries or owned by an active agent.
     if (scopes.has(id) || managers.has(id) || fallbackKeys.has(id) || rt.agentOf?.(id) !== undefined) return
+    const dbWorkers = listCoordWorkers()
+    if (dbWorkers === null) return
     const dirNames = new Set([sanitizeLogSession(id)])
     const legacy = legacyLogSession(id)
     if (legacy !== undefined) dirNames.add(legacy)
     const active = collectActiveLogSessions({
       ignoreTaskSessionId: reason === 'task-archived' ? id : undefined,
+      dbWorkers,
     })
     let removedAny = false
     for (const dirName of dirNames) {
@@ -493,6 +517,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
             if (!workersKnown && key.startsWith('worker-')) continue
             if (live.has(storeFileName(key))) continue
             sessionStores.delete(key)
+            storeLatestSession.delete(key)
             store.destroy()
           }
           for (const name of readdirSync(storeDir)) {
@@ -508,8 +533,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         }
       }
     }
-    if (logDir !== undefined) {
-      const liveLogSessions = collectActiveLogSessions()
+    if (logDir !== undefined && workersKnown) {
+      const liveLogSessions = collectActiveLogSessions({ dbWorkers })
       const logSnapshot = JSON.stringify([...liveLogSessions].sort())
       if (logSnapshot !== prunedLogs) {
         try {
@@ -557,11 +582,24 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
   }
 
+  const redactForSession = (sessionId, text) => {
+    if (typeof text !== 'string') return text
+    return typeof rt.redactWorkerText === 'function'
+      ? rt.redactWorkerText(sessionId, text)
+      : (rt.redactSecrets?.(text) ?? text)
+  }
+
+  const redactorFor = sessionId => (
+    typeof rt.redactWorkerText === 'function' || typeof rt.redactSecrets === 'function'
+      ? text => redactForSession(sessionId, text)
+      : undefined
+  )
+
   const deliverBackgroundNotice = (sessionId, text, images) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
     // A tool result is masked on its way to the model. A notice does not go that way.
-    return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
+    return deliverCodeModeNotice(agent, redactForSession(sessionId, text), (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
     }, images)
   }
@@ -572,7 +610,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       outcomes = new Map()
       workerScriptOutcomes.set(sessionId, outcomes)
     }
-    const next = { ...(outcomes.get(toolCallId) ?? {}), ...patch }
+    const next = { ...outcomes.get(toolCallId), ...patch }
     outcomes.set(toolCallId, next)
     return next
   }
@@ -587,10 +625,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         .map(b => b.text)
         .join('\n')
         .trim()
-      const output = rawOutput ? (rt.redactSecrets?.(rawOutput) ?? rawOutput) : ''
+      const output = rawOutput ? redactForSession(sessionId, rawOutput) : ''
+      const redactedError = error !== undefined ? redactForSession(sessionId, error) : undefined
       const saved = recordWorkerScriptOutcome(sessionId, toolCallId, {
         status,
-        ...(error !== undefined ? { error } : {}),
+        ...(redactedError !== undefined ? { error: redactedError } : {}),
         closingLine,
         ...(output ? { output } : {}),
         ...(logPath ? { logPath } : {}),
@@ -619,9 +658,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const onRunSettled = ({ sessionId, toolCallId, status, error, closingLine, logPath, willNotifyBackground }) => {
     if (!rt.workerOwners?.has?.(sessionId)) return
+    const redactedError = error !== undefined ? redactForSession(sessionId, error) : undefined
     const saved = recordWorkerScriptOutcome(sessionId, toolCallId, {
       status,
-      ...(error !== undefined ? { error } : {}),
+      ...(redactedError !== undefined ? { error: redactedError } : {}),
       closingLine,
       ...(logPath ? { logPath } : {}),
     })
@@ -641,10 +681,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const getSessionStore = id => {
     const key = storeKeyFor(id)
     storeKeys.set(id, key)
+    storeLatestSession.set(key, id)
     let store = sessionStores.get(key)
     if (store === undefined) {
       store = new ScriptSessionStore({
-        redact: rt.redactSecrets,
+        redact: (typeof rt.redactWorkerText === 'function' || typeof rt.redactSecrets === 'function')
+          ? text => redactForSession(storeLatestSession.get(key) ?? id, text)
+          : undefined,
         filePath: storeDir !== undefined && isDurableStoreKey(key) ? join(storeDir, storeFileName(key)) : undefined,
         canPersist: canWriteTeam,
         onPersistError: (op, error) => {
@@ -766,7 +809,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         manager,
         sessionStore: getSessionStore(id),
         logDir,
-        redactSecrets: rt.redactSecrets,
+        redactSecrets: redactorFor(id),
         getUnloadedPacks,
         canYieldOnSteer,
         onBackgroundComplete,
@@ -1060,6 +1103,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
           const existing = sessionStores.get(key)
           if (existing !== undefined) {
             sessionStores.delete(key)
+            storeLatestSession.delete(key)
             existing.destroy()
           } else if (storeDir !== undefined && canWriteTeam()) {
             try { rmSync(join(storeDir, storeFileName(key)), { force: true }) } catch { /* ignore ENOENT */ }
@@ -1184,6 +1228,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       rt.codeModeScriptOutcome = undefined
     }
     workerScriptOutcomes.clear()
+    storeLatestSession.clear()
     if (rt.projectCodeModeHistory === projectCodeModeHistory) rt.projectCodeModeHistory = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true, disposeManager: true })))
