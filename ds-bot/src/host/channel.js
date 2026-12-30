@@ -667,6 +667,7 @@ export function install(rt) {
     learningEnabled: rt.learningEnabled?.() === true,
     learningAvailable: rt.learningAvailable?.() === true,
     codeModeAvailable: typeof rt.codeModeFor === 'function',
+    codeModeDefault: typeof rt.codeModeFor === 'function' && rt.codeModeDefault !== false,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.

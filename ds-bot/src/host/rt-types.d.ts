@@ -425,6 +425,8 @@ export interface HostRuntime {
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
   /** @owner src/host/bot-code-mode.js */
+  codeModeDefault: any
+  /** @owner src/host/bot-code-mode.js */
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any

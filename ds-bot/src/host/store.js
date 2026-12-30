@@ -885,7 +885,10 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           migrated = true
         } else bot.pace = pace
       }
-      if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+      // LEGACY: Code Mode is now a single default-on host architecture with no per-Bot UI toggle.
+      // Clear persisted legacy per-Bot overrides (`layered`/`hybrid`/`script`/`code-only`/`off`/`on`)
+      // on load so upgraded Bots neither stay stranded off nor defeat host `codeMode.enabled: false`.
+      if ('codeMode' in bot) {
         delete bot.codeMode
         migrated = true
       }
