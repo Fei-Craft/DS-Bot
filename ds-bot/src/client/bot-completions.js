@@ -1,6 +1,7 @@
+import { isChatCovered, isWindowWatching } from './chat-visibility.js'
 import { currentPart, turnOutlineOf } from './text.js'
 
-export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile }) {
+export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile, isCovered = isChatCovered, subscribeCover }) {
   const seen = new Map()
   let lastTarget = null
   let pendingTarget = null
@@ -9,10 +10,10 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     const list = sessions.getSnapshot()
     const statusMap = statuses?.getSnapshot()
     const uiSnap = ui?.getSnapshot?.()
-    const inboxOpen = uiSnap?.inbox === true
-    const covered = inboxOpen || uiSnap?.chatCovered === true
+    const covered = isCovered(uiSnap)
+    const watching = isWindowWatching() && !covered
     const rawTarget = typeof uiSnap?.inboxTarget === 'string' && uiSnap.inboxTarget !== '' ? uiSnap.inboxTarget : null
-    if (inboxOpen) {
+    if (covered) {
       lastTarget = null
       pendingTarget = null
     } else if (rawTarget !== lastTarget) {
@@ -27,7 +28,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
       const id = currentPart(bot)
       parts.add(id)
       const row = list.byId[id]
-      const active = (row?.retainedBy?.mainView ?? 0) > 0 && !covered && (pendingTarget === null || pendingTarget === id)
+      const active = (row?.retainedBy?.mainView ?? 0) > 0 && watching && (pendingTarget === null || pendingTarget === id)
       const status = statusMap?.get(id)
       const hidden = team.exchangeTurns?.[id] ?? []
       const outline = turnOutlineOf(list, id)
@@ -59,10 +60,16 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id)
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some(id => previous[id] !== true)) unread.set(next)
   }
+  // Returning to the window need not change any store snapshot.
+  const doc = globalThis.document
+  const win = globalThis.window
+  doc?.addEventListener?.('visibilitychange', sync)
+  win?.addEventListener?.('focus', sync)
   const offRoster = roster.subscribe(sync)
   const offSessions = sessions.subscribe(sync)
   const offStatus = statuses?.subscribe(sync)
   const offUi = ui?.subscribe?.(sync)
+  const offCover = subscribeCover?.(sync)
   const offReconcile = typeof onReconcile === 'function'
     ? onReconcile((sessionId, maxTurn) => {
       if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return
@@ -73,5 +80,14 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     })
     : null
   sync()
-  return () => { offRoster(); offSessions(); offStatus?.(); offUi?.(); offReconcile?.() }
+  return () => {
+    doc?.removeEventListener?.('visibilitychange', sync)
+    win?.removeEventListener?.('focus', sync)
+    offRoster()
+    offSessions()
+    offStatus?.()
+    offUi?.()
+    offCover?.()
+    offReconcile?.()
+  }
 }

@@ -1,6 +1,7 @@
 // Live SSE feed event merger and connection lifecycle controller for standalone
 // frontends (desktop app and future own-UI hosts).
 import { mergeActivityTime } from '../../shared/conversation-order.js'
+import { isChatCovered, isWindowWatching } from '../chat-visibility.js'
 import { currentPart } from '../text.js'
 import { reconcileFailedSends } from './drafts.js'
 import { appendTurnOutline } from './sessions.js'
@@ -13,7 +14,7 @@ export function createFeedController({
   openFeed,
   read,
   onNoteLive,
-  isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = isChatCovered,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS,
 } = {}) {
   const { roster, ui } = store
@@ -69,7 +70,7 @@ export function createFeedController({
           if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, 'reply', null)
           // Set completionUnread BEFORE updating turnOutline so watchBotCompletions sees the
           // unread flag on the first turnOutline snapshot for a background Bot.
-          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true })
+          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot()) || !isWindowWatching()) setStatus(sessionId, { completionUnread: true })
         }
         let effectiveTurn = null
         editRow(sessionId, (row) => {
@@ -109,7 +110,7 @@ export function createFeedController({
       const prevSeq = hasSeq ? (lastGroupNoticeSeq.get(roomSession) ?? -1) : -1
       const isReplay = hasSeq && data.seq <= prevSeq
       if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq)
-      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true })
+      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()) || !isWindowWatching())) setStatus(roomSession, { completionUnread: true })
       if (data.text && !isReplay) {
         editRow(roomSession, (row) => {
           const next = appendTurnOutline(row, {

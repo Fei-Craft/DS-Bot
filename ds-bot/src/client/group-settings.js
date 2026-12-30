@@ -81,7 +81,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
   const mode = shownMode(room, roster)
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? ''
   const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
-  const openBot = (id) => { actions.closeSettings(); actions.openSession(id) }
+  const openBot = (id) => { actions.openSession(id); actions.closeSettings() }
   const remove = () => {
     if (readOnly) return
     if (!confirming) { setConfirming(true); return }

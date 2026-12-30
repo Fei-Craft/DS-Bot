@@ -35658,6 +35658,17 @@ function collectArchivedTaskSessionIds(task, out = null) {
   return target;
 }
 
+// src/client/chat-visibility.js
+function isWindowWatching() {
+  if (typeof document === "undefined") return true;
+  if (document.hidden === true || document.visibilityState === "hidden") return false;
+  if (typeof document.hasFocus === "function" && document.hasFocus() === false) return false;
+  return true;
+}
+function isChatCovered(snap) {
+  return snap?.inbox === true || snap?.chatCovered === true || Boolean(snap?.newChat || snap?.settings || snap?.memory);
+}
+
 // src/client/avatar/clips.js
 var TURN = 5;
 function bezier(x1, y1, x2, y2) {
@@ -39375,6 +39386,7 @@ var confirmedUserKey = (msg) => {
 var textMatchesPending = (pendingText, msgText) => pendingText === msgText || pendingText.trim() === msgText.trim();
 function createSessionStore({
   store,
+  isCovered = isChatCovered,
   workPhrase: workPhrase2 = () => "",
   onNoteLive = null,
   onShow = null,
@@ -39457,7 +39469,7 @@ function createSessionStore({
     shown.set(id);
     if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
     editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
-    setStatus(id, { completionUnread: false });
+    if (isWindowWatching() && !isCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false });
   };
   const mergeSessionQueues = (nextMap) => {
     if (!nextMap || typeof nextMap !== "object") return;
@@ -41055,7 +41067,7 @@ function createFeedController({
   openFeed,
   read,
   onNoteLive,
-  isCovered = (snap) => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = isChatCovered,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS
 } = {}) {
   const { roster, ui } = store;
@@ -41102,7 +41114,7 @@ function createFeedController({
       if (!isReplay && !coveredByFacts) {
         if (item.kind === "bot") {
           if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, "reply", null);
-          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true });
+          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot()) || !isWindowWatching()) setStatus(sessionId, { completionUnread: true });
         }
         let effectiveTurn = null;
         editRow(sessionId, (row) => {
@@ -41140,7 +41152,7 @@ function createFeedController({
       const prevSeq = hasSeq ? lastGroupNoticeSeq.get(roomSession) ?? -1 : -1;
       const isReplay = hasSeq && data.seq <= prevSeq;
       if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq);
-      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true });
+      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()) || !isWindowWatching())) setStatus(roomSession, { completionUnread: true });
       if (data.text && !isReplay) {
         editRow(roomSession, (row) => {
           const next = appendTurnOutline(row, {
@@ -99700,8 +99712,8 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? "";
   const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch));
   const openBot = (id) => {
-    actions.closeSettings();
     actions.openSession(id);
+    actions.closeSettings();
   };
   const remove = () => {
     if (readOnly) return;
@@ -111904,7 +111916,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
       ),
       provider.key.writable && !readOnly ? (0, import_react112.createElement)(KeyEditor, { provider, apply: apply2, actions, compact: true }) : (0, import_react112.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("models") }, t("Open"))
     )),
-    // Close Settings before opening the conversation that reported the failure.
+    // Select the conversation before dismissing Settings to keep the previous chat unread.
     stuck.map((bot) => (0, import_react112.createElement)(
       "div",
       { key: `blocked:${bot.id}`, className: "bt-ov-alert" },
@@ -111916,8 +111928,8 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         (0, import_react112.createElement)("span", { className: "bt-ov-alert-meta" }, bot.blocked.status !== void 0 ? t("The model failed ({code} {status})", { code: bot.blocked.code, status: bot.blocked.status }) : t("The model failed ({code})", { code: bot.blocked.code }))
       ),
       canOpen ? (0, import_react112.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-        actions.closeSettings?.();
         actions.openSession(bot.blocked.roomId ?? bot.id);
+        actions.closeSettings?.();
       } }, t("Open chat")) : null
     )),
     missing.length === 0 && needsModel ? (0, import_react112.createElement)(
@@ -119045,9 +119057,9 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   (0, import_react121.useEffect)(() => {
     const shell = bridge();
     const offSession = shell?.onOpenSession?.((sessionId) => {
+      if (actionsRef.current?.openSession?.(sessionId) === false) return;
       actionsRef.current?.closeSettings?.();
       actionsRef.current?.closeMemory?.();
-      actionsRef.current?.openSession?.(sessionId);
     });
     const offSettings = shell?.onOpenSettings?.(() => {
       actionsRef.current?.openSettings?.("overview");
@@ -119073,7 +119085,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   }, []);
   (0, import_react121.useEffect)(() => {
     const prefs = current;
-    const open = document.hasFocus?.() !== false && document.visibilityState !== "hidden";
+    const open = isWindowWatching() && !actionsRef.current?.chatCovered?.();
     const rows2 = notificationRows({ statuses, roster });
     const next = /* @__PURE__ */ new Map();
     for (const row of rows2) {
@@ -146868,7 +146880,7 @@ function installAgentForks({ sessions: sessions3, ownerOf, hasAgent, pending, ad
 
 // src/client/bot-completions.js
 init_text();
-function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui, onReconcile }) {
+function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui, onReconcile, isCovered = isChatCovered, subscribeCover }) {
   const seen = /* @__PURE__ */ new Map();
   let lastTarget = null;
   let pendingTarget = null;
@@ -146877,10 +146889,10 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     const list = sessions3.getSnapshot();
     const statusMap = statuses?.getSnapshot();
     const uiSnap = ui?.getSnapshot?.();
-    const inboxOpen = uiSnap?.inbox === true;
-    const covered = inboxOpen || uiSnap?.chatCovered === true;
+    const covered = isCovered(uiSnap);
+    const watching2 = isWindowWatching() && !covered;
     const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
-    if (inboxOpen) {
+    if (covered) {
       lastTarget = null;
       pendingTarget = null;
     } else if (rawTarget !== lastTarget) {
@@ -146895,7 +146907,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
       const id = currentPart(bot);
       parts.add(id);
       const row = list.byId[id];
-      const active = (row?.retainedBy?.mainView ?? 0) > 0 && !covered && (pendingTarget === null || pendingTarget === id);
+      const active = (row?.retainedBy?.mainView ?? 0) > 0 && watching2 && (pendingTarget === null || pendingTarget === id);
       const status = statusMap?.get(id);
       const hidden = team.exchangeTurns?.[id] ?? [];
       const outline2 = turnOutlineOf(list, id);
@@ -146924,10 +146936,15 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
   };
+  const doc = globalThis.document;
+  const win = globalThis.window;
+  doc?.addEventListener?.("visibilitychange", sync);
+  win?.addEventListener?.("focus", sync);
   const offRoster = roster.subscribe(sync);
   const offSessions = sessions3.subscribe(sync);
   const offStatus = statuses?.subscribe(sync);
   const offUi = ui?.subscribe?.(sync);
+  const offCover = subscribeCover?.(sync);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
     if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
     if (seen.get(sessionId) > maxTurn) {
@@ -146937,10 +146954,13 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
   }) : null;
   sync();
   return () => {
+    doc?.removeEventListener?.("visibilitychange", sync);
+    win?.removeEventListener?.("focus", sync);
     offRoster();
     offSessions();
     offStatus?.();
     offUi?.();
+    offCover?.();
     offReconcile?.();
   };
 }
@@ -147182,6 +147202,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   };
   const shownSessionId = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
+  const chatCovered = () => isChatCovered(ui.getSnapshot()) || Boolean(ctx.layout.panelInfo?.getSnapshot().activePanelId);
   const installTheme = () => {
     const style = installStyles("", "theme");
     const look = installStyles("", "appearance");
@@ -147399,9 +147420,16 @@ ${rules.join("\n")}` : rules.join("\n");
   const endOpening = () => {
     openingWait.end();
   };
+  const clearReadTarget = () => {
+    if (ui.getSnapshot().inboxTarget) ui.set((state) => ({ ...state, inboxTarget: null }));
+  };
+  const dismissOpening = () => {
+    endOpening();
+    clearReadTarget();
+  };
   const failOpening = (target, reason = "missing") => {
     if (ownerOfSession2(target) === void 0) {
-      endOpening();
+      dismissOpening();
       actions.reportError(new Error(t(reason === "timeout" ? "This session is not available yet." : "This session is no longer available.")), "open-session");
       return;
     }
@@ -147421,9 +147449,10 @@ ${rules.join("\n")}` : rules.join("\n");
     onRecovered: (target) => {
       nav.bumpNavSeq();
       setPlain(false);
+      if (target === mainView()) clearReadTarget();
       show2(target);
     },
-    onMissingAfterRecover: () => endOpening(),
+    onMissingAfterRecover: dismissOpening,
     shouldAbortLand: (last) => {
       const now3 = mainView();
       if (!last || now3 === void 0 || now3 === last.sessionId) return false;
@@ -147522,8 +147551,9 @@ ${rules.join("\n")}` : rules.join("\n");
         if (await steerQueued(session, steerBatch) === "failed") reportSteerError();
       },
       isAgentSession: (id) => isAgentSessionId(id),
-      openTeamSession: ({ id, target, fromInbox, message }) => {
-        ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
+      openTeamSession: ({ id, target, message }) => {
+        const covered = chatCovered();
+        ui.set((state) => covered || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && target !== mainView() ? target : null } : state);
         dismissShellPanel();
         setPlain(false);
         show2(target);
@@ -147531,6 +147561,8 @@ ${rules.join("\n")}` : rules.join("\n");
         const seq = nav.actions.navSeq();
         cancelMessageJump?.();
         clearEarlierJump();
+        const pending = ui.getSnapshot().pendingOpen;
+        if (pending?.failed && pending.target === target) return false;
         cancelMessageJump = jump && target === id ? jumpToMessageThroughHistory(document, jump, mainView, () => seq === nav.actions.navSeq(), historyPaging(target), {
           continuation: jump.group === true ? earlierContinuation(target, jump.messageId) : void 0,
           onFinished: (outcome) => {
@@ -147548,8 +147580,8 @@ ${rules.join("\n")}` : rules.join("\n");
         cancelMessageJump?.();
         cancelMessageJump = null;
         clearEarlierJump();
-        const fromInbox = ui.getSnapshot().inbox === true;
-        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
+        const covered = chatCovered();
+        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && sessionId !== mainView() ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
         dismissShellPanel();
         setPlain(true);
         show2(sessionId);
@@ -147846,6 +147878,7 @@ ${rules.join("\n")}` : rules.join("\n");
       holdSettingsLook: () => holdSettingsLookFn()
     },
     extra: {
+      chatCovered,
       // DSH-only settings shell onboarding & seat coordination.
       openHarnessOnboarding: (id) => settingsShell?.openOnboarding(id),
       seatAccount: (on2) => ui.set((state) => state.accountSeated === on2 ? state : { ...state, accountSeated: on2 })
@@ -147932,13 +147965,11 @@ ${rules.join("\n")}` : rules.join("\n");
     work,
     roster,
     shownSession: shownSessionId,
-    chatCovered: () => {
-      const { settings, inbox, newChat } = ui.getSnapshot();
-      return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId);
-    },
+    chatCovered,
     openSession: (id) => {
-      actions.closeSettings();
       actions.openSession(id);
+      actions.closeSettings();
+      actions.closeMemory();
     }
   }), "ds-bot: approval notifications");
   const assistantFace = (sessionId) => {
@@ -148397,6 +148428,7 @@ ${rules.join("\n")}` : rules.join("\n");
       previous = main;
       const ours = expected2 !== null && main === expected2;
       expected2 = null;
+      if (main !== void 0) clearReadTarget();
       if (ours || main === void 0) return;
       if (surface.getSnapshot().mode !== "bot") return;
       const agentId = before !== void 0 ? agentOfSession(before) : void 0;
@@ -148433,7 +148465,9 @@ ${rules.join("\n")}` : rules.join("\n");
     sessions: ctx.sessions.list,
     statuses: sessionStatus.source,
     unread: botCompletions,
-    ui
+    ui,
+    isCovered: chatCovered,
+    subscribeCover: (sync) => ctx.layout.panelInfo?.subscribe?.(sync)
   }), "ds-bot: sidebar completions");
   ctx.effect(() => {
     const history = createSessionHistory();
