@@ -253,9 +253,27 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.equal(isLocalProvider('my-cloud', { baseURL: 'http://[::ffff:8.8.8.8]/v1' }), false)
   assert.equal(isLocalProvider('my-cloud', { baseURL: 'https://api.example.com/v1' }), false)
 
-  // Custom gateway on a subscription preset must not be silently billed as $0.00 subscription
+  // Custom gateway on a subscription preset must not be silently billed as $0.00 subscription,
+  // even if metadata also carries billing: 'subscription' or 'token-plan'.
   const customSub = resolveModelPricing('stepfun-plan/step-3.5-flash', {}, { customRoute: true })
   assert.notEqual(customSub.source, 'subscription')
+  const customSubWithBilling = resolveModelPricing('stepfun-plan/step-3.5-flash', {}, { billing: 'subscription', customRoute: true })
+  assert.notEqual(customSubWithBilling.source, 'subscription')
+  const customTokenPlanWithBilling = resolveModelPricing('stepfun-plan/step-3.5-flash', {}, { billing: 'token-plan', customRoute: true })
+  assert.notEqual(customTokenPlanWithBilling.source, 'subscription')
+
+  // resolveReferenceRates must ignore inherited prototype properties on customTable
+  const protoTable = Object.assign(
+    Object.create({ 'custom/proto-ref': { input: 99, output: 199 } }),
+    { 'ollama/local-proto-check': { local: true, referenceModel: 'custom/proto-ref' } },
+  )
+  const localWithProtoRef = resolveModelPricing('ollama/local-proto-check', protoTable)
+  assert.equal(localWithProtoRef.local, true)
+  assert.equal(localWithProtoRef.referenceRates, null)
+  const localWithToStringRef = resolveModelPricing('ollama/local-tostring', {
+    'ollama/local-tostring': { local: true, referenceModel: 'toString' },
+  })
+  assert.equal(localWithToStringRef.referenceRates, null)
 
   const lanModel = resolveModelPricing('my-mac/qwen3-32b', {}, { baseURL: 'http://192.168.1.42:11434/v1' })
   assert.equal(lanModel.local, true)

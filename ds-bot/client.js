@@ -111619,8 +111619,8 @@ function isLocalAgentProvider(provider, meta = {}) {
   return LOCAL_AGENT_PROVIDERS.has(base);
 }
 function isSubscriptionProvider(provider, meta = {}) {
-  if (meta?.billing === "subscription" || meta?.billing === "token-plan") return true;
   if (meta?.customRoute === true) return false;
+  if (meta?.billing === "subscription" || meta?.billing === "token-plan") return true;
   if (typeof provider !== "string" || provider.trim() === "") return false;
   const clean = provider.trim().toLowerCase();
   const base = clean.includes("@") ? clean.slice(0, clean.indexOf("@")) : clean;
@@ -111685,7 +111685,7 @@ function resolveReferenceRates(entry, customTable) {
   if (direct) return direct;
   const refId = typeof entry?.referenceModel === "string" ? entry.referenceModel.trim() : "";
   if (refId === "") return null;
-  const customRef = customTable && typeof customTable === "object" ? customTable[refId] : null;
+  const customRef = customTable && typeof customTable === "object" && !Array.isArray(customTable) && Object.hasOwn(customTable, refId) ? customTable[refId] : null;
   if (customRef && customRef.local !== true) {
     const customRates = sanitizeRates(customRef);
     if (customRates) return customRates;
@@ -120180,9 +120180,9 @@ var readSystemDark = () => typeof window !== "undefined" && typeof window.matchM
 var BUDGET_SEEN_KEY = "ds-bot:budget-alert-seen";
 var readBudgetSeen = () => {
   try {
-    return typeof localStorage === "undefined" ? null : localStorage.getItem(BUDGET_SEEN_KEY);
+    return typeof localStorage === "undefined" ? void 0 : localStorage.getItem(BUDGET_SEEN_KEY);
   } catch {
-    return null;
+    return void 0;
   }
 };
 var prefsNow = () => readNotifyPrefs(typeof localStorage === "undefined" ? null : localStorage.getItem(NOTIFY_KEY));
@@ -120195,8 +120195,12 @@ var savePrefs = (next) => {
 };
 var listeners5 = /* @__PURE__ */ new Set();
 var current = prefsNow();
+var budgetSeen = void 0;
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === BUDGET_SEEN_KEY) {
+      budgetSeen = event.key === BUDGET_SEEN_KEY ? typeof event.newValue === "string" ? event.newValue : null : readBudgetSeen();
+    }
     if (event.key !== null && event.key !== NOTIFY_KEY) return;
     current = prefsNow();
     for (const run2 of listeners5) run2();
@@ -120252,7 +120256,6 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       if (typeof offSettings === "function") offSettings();
     };
   }, []);
-  const lastBudgetKey = (0, import_react121.useRef)(void 0);
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== "object") return;
     const day = typeof alert.day === "string" && alert.day !== "" ? alert.day : null;
@@ -120260,8 +120263,9 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const level = alert.level === "exceeded" ? "exceeded" : "warn";
     const rev = Number.isFinite(alert.at) ? String(alert.at) : "";
     const key = rev !== "" ? `${day}:${level}:${rev}` : `${day}:${level}`;
-    if (lastBudgetKey.current === void 0) lastBudgetKey.current = readBudgetSeen();
-    const seen = lastBudgetKey.current;
+    const stored = readBudgetSeen();
+    if (stored !== void 0) budgetSeen = stored;
+    const seen = budgetSeen;
     if (seen === key) return;
     if (typeof seen === "string") {
       const [seenDay, seenLevel, seenRev] = seen.split(":");
@@ -120270,7 +120274,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       }
     }
     if (enabledRef.current !== true) return;
-    lastBudgetKey.current = key;
+    budgetSeen = key;
     try {
       if (typeof localStorage !== "undefined") localStorage.setItem(BUDGET_SEEN_KEY, key);
     } catch {

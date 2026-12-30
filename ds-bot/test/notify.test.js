@@ -179,3 +179,66 @@ test('NotificationWatcher respects runtime notification toggle changes for budge
   assert.equal(notices.length, 2)
 })
 
+test('NotificationWatcher deduplicates daily budget alerts across tabs via storage events and live localStorage', async (t) => {
+  const code = await loadClientBundle("export { NotificationWatcher, changeNotify } from './src/client/notification-watcher.js'; export { emitBudgetAlert } from './src/client/notify.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevStorage = globalThis.localStorage
+  const store = new Map()
+  const storageListeners = []
+  globalThis.document = { hasFocus: () => true, visibilityState: 'visible' }
+  globalThis.window = {
+    addEventListener: (type, fn) => { if (type === 'storage') storageListeners.push(fn) },
+    removeEventListener: () => {},
+  }
+  globalThis.localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, val) => { store.set(key, String(val)) },
+    removeItem: (key) => { store.delete(key) },
+    clear: () => { store.clear() },
+  }
+  t.after(() => {
+    harness.unmount()
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+  const { NotificationWatcher, emitBudgetAlert: emitAlert } = mod.exports
+
+  const notices = []
+  const hook = value => select => select(value)
+  const props = {
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useRoster: hook({ ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }),
+    actions: { notice: (text, opts) => notices.push({ text, opts }), openSettings: () => {} },
+  }
+
+  harness.render(harness.React.createElement(NotificationWatcher, props))
+
+  // Simulate another tab writing BUDGET_SEEN_KEY and firing a storage event.
+  const seenKey = '2026-06-03:warn:1000'
+  store.set('ds-bot:budget-alert-seen', seenKey)
+  for (const fn of storageListeners) fn({ key: 'ds-bot:budget-alert-seen', newValue: seenKey })
+  emitAlert({ day: '2026-06-03', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 1000 })
+  assert.equal(notices.length, 0)
+
+  // Simulate another tab writing BUDGET_SEEN_KEY before the storage event even arrives.
+  store.set('ds-bot:budget-alert-seen', '2026-06-03:exceeded:2000')
+  emitAlert({ day: '2026-06-03', level: 'exceeded', unit: 'usd', used: 10.5, limit: 10, pct: 105, at: 2000 })
+  assert.equal(notices.length, 0)
+
+  // Simulate storage clear (event.key === null): subsequent alert should fire normally.
+  store.clear()
+  for (const fn of storageListeners) fn({ key: null, newValue: null })
+  emitAlert({ day: '2026-06-04', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 3000 })
+  assert.equal(notices.length, 1)
+  assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-04:warn:3000')
+})
+

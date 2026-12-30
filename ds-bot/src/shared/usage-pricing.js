@@ -162,8 +162,8 @@ export function isLocalAgentProvider(provider, meta = {}) {
 }
 
 export function isSubscriptionProvider(provider, meta = {}) {
-  if (meta?.billing === 'subscription' || meta?.billing === 'token-plan') return true
   if (meta?.customRoute === true) return false
+  if (meta?.billing === 'subscription' || meta?.billing === 'token-plan') return true
   if (typeof provider !== 'string' || provider.trim() === '') return false
   const clean = provider.trim().toLowerCase()
   const base = clean.includes('@') ? clean.slice(0, clean.indexOf('@')) : clean
@@ -239,7 +239,9 @@ function resolveReferenceRates(entry, customTable) {
   if (direct) return direct
   const refId = typeof entry?.referenceModel === 'string' ? entry.referenceModel.trim() : ''
   if (refId === '') return null
-  const customRef = customTable && typeof customTable === 'object' ? customTable[refId] : null
+  const customRef = customTable && typeof customTable === 'object' && !Array.isArray(customTable) && Object.hasOwn(customTable, refId)
+    ? customTable[refId]
+    : null
   if (customRef && customRef.local !== true) {
     const customRates = sanitizeRates(customRef)
     if (customRates) return customRates

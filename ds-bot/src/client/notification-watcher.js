@@ -18,7 +18,7 @@ const readSystemDark = () => (typeof window !== 'undefined' && typeof window.mat
   : false)
 const BUDGET_SEEN_KEY = 'ds-bot:budget-alert-seen'
 const readBudgetSeen = () => {
-  try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return null }
+  try { return typeof localStorage === 'undefined' ? undefined : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return undefined }
 }
 const prefsNow = () => readNotifyPrefs(typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTIFY_KEY))
 const savePrefs = (next) => {
@@ -28,8 +28,14 @@ const savePrefs = (next) => {
 
 const listeners = new Set()
 let current = prefsNow()
+let budgetSeen = undefined
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event) => {
+    if (event.key === null || event.key === BUDGET_SEEN_KEY) {
+      budgetSeen = event.key === BUDGET_SEEN_KEY
+        ? (typeof event.newValue === 'string' ? event.newValue : null)
+        : readBudgetSeen()
+    }
     if (event.key !== null && event.key !== NOTIFY_KEY) return
     current = prefsNow()
     for (const run of listeners) run()
@@ -86,7 +92,6 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     }
   }, [])
 
-  const lastBudgetKey = useRef(undefined)
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== 'object') return
     const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
@@ -94,8 +99,9 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     const level = alert.level === 'exceeded' ? 'exceeded' : 'warn'
     const rev = Number.isFinite(alert.at) ? String(alert.at) : ''
     const key = rev !== '' ? `${day}:${level}:${rev}` : `${day}:${level}`
-    if (lastBudgetKey.current === undefined) lastBudgetKey.current = readBudgetSeen()
-    const seen = lastBudgetKey.current
+    const stored = readBudgetSeen()
+    if (stored !== undefined) budgetSeen = stored
+    const seen = budgetSeen
     if (seen === key) return
     if (typeof seen === 'string') {
       const [seenDay, seenLevel, seenRev] = seen.split(':')
@@ -104,7 +110,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       }
     }
     if (enabledRef.current !== true) return
-    lastBudgetKey.current = key
+    budgetSeen = key
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
     const copy = budgetNoticeText(alert)
     const shell = bridge()
