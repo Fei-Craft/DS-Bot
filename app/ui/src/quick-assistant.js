@@ -186,6 +186,7 @@ export function QuickAssistantApp({
   const streamTerminalRef = useRef(false)
   const sendSeqRef = useRef(0)
   const selectSeqRef = useRef(0)
+  const pendingPrivateTargetRef = useRef(false)
   const isPrivateBotRef = useRef(false)
   const pendingRetryRef = useRef(null)
   const copyTimerRef = useRef(null)
@@ -339,6 +340,7 @@ export function QuickAssistantApp({
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
       if (!isPinned) {
         selectSeqRef.current += 1
+        pendingPrivateTargetRef.current = false
         setAllowPrivateSelection(false)
         setSelectedBotId(readSavedBotId())
       }
@@ -352,6 +354,7 @@ export function QuickAssistantApp({
         pendingRetryRef.current = null
         if (!isPinned) {
           selectSeqRef.current += 1
+          pendingPrivateTargetRef.current = false
           setAllowPrivateSelection(false)
           setSelectedBotId(readSavedBotId())
         }
@@ -499,10 +502,11 @@ export function QuickAssistantApp({
     if (!botId) return
     const isPrivate = bot?.private === true
     const seq = ++selectSeqRef.current
+    pendingPrivateTargetRef.current = isPrivate
     botMenu.close()
     const commit = () => {
       if (!mountedRef.current || selectSeqRef.current !== seq) {
-        if (isPrivate && mountedRef.current && !isPrivateBotRef.current) {
+        if (isPrivate && mountedRef.current && !isPrivateBotRef.current && !pendingPrivateTargetRef.current) {
           void Promise.resolve(bridge?.quickAssistant?.setContentProtection?.(false)).catch(() => {})
         }
         return

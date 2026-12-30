@@ -1287,4 +1287,93 @@ describe('Quick Assistant renderer real contracts', () => {
 
     app.unmount()
   })
+
+  test('rapidly switching between two private Bots does not disable content protection when the first IPC resolves early', async () => {
+    const { mod, mount } = createHarness()
+    const pendingProtects = []
+    const protectionCalls = []
+
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: (enabled) => {
+          protectionCalls.push(enabled)
+          if (enabled) {
+            return new Promise((resolve) => {
+              pendingProtects.push(() => resolve({ contentProtected: true }))
+            })
+          }
+          return Promise.resolve({ contentProtected: false })
+        },
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const roster = {
+      mainBotId: 'bot-main',
+      bots: [
+        { id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main' },
+        { id: 'bot-secret-a', name: 'Vault A', private: true, sessionId: 'sess-secret-a' },
+        { id: 'bot-secret-b', name: 'Vault B', private: true, sessionId: 'sess-secret-b' },
+      ],
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async () => roster,
+      followFeed: () => () => {},
+      followSession: () => ({ close: () => {}, reopen: () => {} }),
+      applyMode: () => {},
+    })
+
+    let tree = app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    protectionCalls.length = 0
+
+    // Start switching to Vault A (private)
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0].props.onClick()
+    tree = app.render()
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault A'))[0].props.onClick()
+    tree = app.render()
+
+    // Immediately switch to Vault B (private) before Vault A's IPC resolves
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0].props.onClick()
+    tree = app.render()
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault B'))[0].props.onClick()
+    tree = app.render()
+
+    assert.equal(pendingProtects.length, 2)
+
+    // Vault A's setContentProtection(true) resolves first while Vault B is still pending
+    pendingProtects[0]()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    // Must NOT have disabled content protection while Vault B is the latest private target
+    assert.deepEqual(protectionCalls, [true, true])
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+
+    // Now Vault B's setContentProtection(true) resolves and renders Vault B with protection still enabled
+    pendingProtects[1]()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    assert.equal(protectionCalls.includes(false), false)
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Vault B/)
+
+    app.unmount()
+  })
 })
