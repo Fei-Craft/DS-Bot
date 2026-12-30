@@ -203,6 +203,7 @@ const PERSISTENT_PRELUDE = `'use strict';
     const keep = limit > suffix.length ? limit - suffix.length : 0
     return StringSlice.call(value, 0, keep) + suffix
   }
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
   const noop = () => {}
   let lastTimer = 0
   return function execRound(namesJson, body) {
@@ -257,7 +258,6 @@ const PERSISTENT_PRELUDE = `'use strict';
     }
     let run
     try {
-      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
       const fnArgs = []
       for (let i = 0; i < names.length; i += 1) ArrayPush.call(fnArgs, names[i])
       ArrayPush.call(fnArgs, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)

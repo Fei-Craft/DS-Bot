@@ -1492,15 +1492,37 @@ export function createNativeCdpBrowserFetch({
       if (navRes?.errorText && !blockedRedirectHost) {
         throw new WebError(`browser navigation failed: ${navRes.errorText}`, 'WEB_PROVIDER_ERROR')
       }
-      await raceWithSignal(Promise.race([domLoaded, new Promise(r => setTimeout(r, navTimeout))]), deadline.signal).catch(() => {})
-      if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
+      let domWaitTimer = null
+      try {
         await raceWithSignal(
           Promise.race([
-            new Promise(resolve => { idleResolve = resolve; bumpIdle() }),
-            new Promise(r => setTimeout(r, 2_500)),
+            domLoaded,
+            new Promise(r => {
+              domWaitTimer = setTimeout(r, navTimeout)
+              domWaitTimer.unref?.()
+            }),
           ]),
           deadline.signal,
         ).catch(() => {})
+      } finally {
+        if (domWaitTimer) { clearTimeout(domWaitTimer); domWaitTimer = null }
+      }
+      if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
+        let idleWaitTimer = null
+        try {
+          await raceWithSignal(
+            Promise.race([
+              new Promise(resolve => { idleResolve = resolve; bumpIdle() }),
+              new Promise(r => {
+                idleWaitTimer = setTimeout(r, 2_500)
+                idleWaitTimer.unref?.()
+              }),
+            ]),
+            deadline.signal,
+          ).catch(() => {})
+        } finally {
+          if (idleWaitTimer) { clearTimeout(idleWaitTimer); idleWaitTimer = null }
+        }
       }
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
       if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)

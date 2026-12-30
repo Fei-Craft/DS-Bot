@@ -597,7 +597,15 @@ export class CdpGateway extends EventEmitter {
   async closeTarget(targetId) {
     this.assertAgentControl()
     const record = this.#pageSessions.get(targetId)
-    await this.send('Target.closeTarget', { targetId }).catch(() => {})
+    try {
+      await this.send('Target.closeTarget', { targetId })
+    } catch (error) {
+      const msg = String(error?.cdpMessage ?? error?.message ?? '')
+      const alreadyGone = error?.code === BROWSER_ERROR_CODES.TARGET_CLOSED
+        || isSessionClosedCdpError(error)
+        || /no target with given id|target closed/i.test(msg)
+      if (!alreadyGone) throw error
+    }
     if (record) this.#cleanupTarget(targetId)
   }
 

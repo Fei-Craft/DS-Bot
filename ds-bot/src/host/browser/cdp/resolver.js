@@ -222,9 +222,17 @@ export class ElementResolver {
       }
     }
 
-    // Search main frame first, then any attached OOPIF sessions if not found in main.
+    // Search main frame first, then same-origin child iframes, then attached OOPIF sessions.
+    const sameOriginFrames = [...(record.frames?.values?.() ?? [])]
+      .filter(f => f?.frameId && f.frameId !== record.mainFrameId && f.provenance !== 'oopif')
+      .map(f => ({
+        sessionId: f.sessionId || record.sessionId,
+        frameId: f.frameId,
+        provenance: 'same-origin',
+      }))
     const framesToCheck = [
       { sessionId: record.sessionId, frameId: record.mainFrameId ?? targetId, provenance: 'main' },
+      ...sameOriginFrames,
       ...[...record.childSessions.values()].map(c => ({
         sessionId: c.sessionId,
         frameId: c.frameId || c.targetId,

@@ -3,7 +3,7 @@
 // opens it: profiles are not copied across the team.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
 import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './url-safety.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
@@ -721,6 +721,8 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
         resolvedHeadless = false
       } else {
         await mkdir(userDataDir, { recursive: true })
+        // Prune any orphaned staging files left behind by a prior crashed standalone session.
+        await rm(stagingDownloadDir, { recursive: true, force: true }).catch(() => {})
         assertAlive()
         backend = await launchNativeBrowser({
           userDataDir,
@@ -738,9 +740,16 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
         })
         assertAlive()
         resolvedHeadless = Boolean(backend.headless)
+        const closeStandaloneWithStaging = async () => {
+          try {
+            await backend.close()
+          } finally {
+            await rm(stagingDownloadDir, { recursive: true, force: true }).catch(() => {})
+          }
+        }
         context = createCdpContext({
           gateway: backend.gateway,
-          closeBackend: backend.close,
+          closeBackend: closeStandaloneWithStaging,
           botId,
           ledgerDir: join(userDataDir, 'ledger'),
           downloadDir: stagingDownloadDir,
@@ -991,7 +1000,22 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           activeDownloads.items.push({ download, page: target })
           activeDownloads.notify?.()
         } else if (getHold?.()?.by === 'user') {
-          // User has taken over the standalone window; let their manual download proceed.
+          // User has taken over the standalone/system-browser window; move their manual
+          // download out of hidden .downloads-staging/<guid> to its real suggested filename.
+          if (isNative && !browser) {
+            void (async () => {
+              try {
+                const targetDir = (await downloadDir?.()) || join(homedir(), 'Downloads')
+                await mkdir(targetDir, { recursive: true })
+                const dest = await reserveDownloadPath(download.suggestedFilename(), targetDir)
+                try {
+                  await download.saveAs(dest)
+                } catch {
+                  await unlink(dest).catch(() => {})
+                }
+              } catch { /* keep staged file if target directory is unwritable */ }
+            })()
+          }
         } else {
           const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
           const notices = downloadNotices.get(target) ?? []
@@ -2713,7 +2737,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     async frame() {
       const target = activePage()
       if (!target) return undefined
-      const image = await target.screenshot({ type: 'jpeg', quality: 40 })
+      // Host live-preview streaming bypasses ownership checks so users keep seeing the
+      // live page during browser_handoff and standalone/system-browser takeover.
+      const image = await target.screenshot({ type: 'jpeg', quality: 40, skipOwnershipCheck: true })
       return { mime: 'image/jpeg', data: image.toString('base64'), url: target.url(), title: await target.title().catch(() => '') }
     },
     // `origin` names the call and Session that asked, so a card can answer them.

@@ -337,6 +337,7 @@ export class CdpPage extends EventEmitter {
     return this.#context.actions.screenshot(this.#targetId, {
       format: options.type ?? 'jpeg',
       quality: options.quality ?? 32,
+      skipOwnershipCheck: options.skipOwnershipCheck === true,
     })
   }
 

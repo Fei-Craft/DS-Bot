@@ -663,8 +663,12 @@ export class ActionDispatcher {
     return false
   }
 
-  async screenshot(targetId, { format = 'jpeg', quality = 32 } = {}) {
-    const res = await this.#gateway.send('Page.captureScreenshot', { format, quality }, { targetId })
+  async screenshot(targetId, { format = 'jpeg', quality = 32, skipOwnershipCheck = false } = {}) {
+    const res = await this.#gateway.send(
+      'Page.captureScreenshot',
+      { format, quality },
+      { targetId, skipOwnershipCheck: skipOwnershipCheck === true },
+    )
     return Buffer.from(res?.data ?? '', 'base64')
   }
 

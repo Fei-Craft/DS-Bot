@@ -1950,3 +1950,118 @@ test('R10 regression: CdpGateway single-session race/reattach cleanup, mid-reset
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('R11 regression: session.frame() live preview under handoff/takeover, same-origin iframe ElementResolver, closeTarget error propagation, and persistent QuickJS AsyncFunction tamper resilience', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-r11-'))
+  try {
+    // 1. P1 #1: session.frame() succeeds during agentDelegatedToUser & user holds while agent shot() remains gated.
+    const { createSession } = await import('../src/host/browser/session.js')
+    let ownerState = 'agent'
+    const tr = new EventEmitter()
+    tr.closed = false
+    tr.isSessionFresh = () => true
+    tr.forgetSession = () => {}
+    tr.rejectSessionPending = () => {}
+    tr.send = async (method, params) => {
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 't-frame', type: 'page', url: 'https://preview.test/', title: 'Preview' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: 's-frame' }
+      if (method === 'Page.getFrameTree') {
+        return {
+          frameTree: {
+            frame: { id: 'f-main', loaderId: 'L1', url: 'https://preview.test/', securityOrigin: 'https://preview.test' },
+            childFrames: [
+              { frame: { id: 'f-child', parentId: 'f-main', loaderId: 'L2', url: 'https://preview.test/child', securityOrigin: 'https://preview.test' } },
+            ],
+          },
+        }
+      }
+      if (method === 'Page.captureScreenshot') return { data: Buffer.from('jpeg-bytes').toString('base64') }
+      if (method === 'Target.closeTarget') throw new Error('protocol timeout')
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: params.frameId === 'f-child' ? 202 : 101 }
+      }
+      if (method === 'Runtime.evaluate') {
+        if (params.contextId === 202) return { result: { value: { count: 1, tag: 'button', role: 'button', name: 'Inner' } } }
+        return { result: { value: { count: 0 } } }
+      }
+      if (method === 'Runtime.globalLexicalScopeNames') return { names: [] }
+      if (method === 'DOM.describeNode') return { node: { backendNodeId: 777 } }
+      return {}
+    }
+    const gw = new CdpGateway(tr, { getOwnership: () => ownerState })
+    await gw.attachPage('t-frame', { url: 'https://preview.test/', title: 'Preview' })
+    const cdpCtx = createCdpContext({ gateway: gw, botId: 'r11-bot', ledgerDir: dir, browserInstanceId: 'inst-r11' })
+    await cdpCtx.initializeLedger()
+    const page = cdpCtx.pages()[0]
+    let activeHold = null
+    const session = createSession({
+      context: cdpCtx,
+      page,
+      botId: 'r11-bot',
+      userDataDir: dir,
+      downloadDir: async () => dir,
+      getHold: () => activeHold,
+      onHold: h => { activeHold = h },
+    })
+    // Under handoff ('agentDelegatedToUser') and user takeover ('user'), session.frame() MUST still stream!
+    for (const [holdObj, state] of [[{ by: 'bot', reason: 'login' }, 'agentDelegatedToUser'], [{ by: 'user' }, 'user']]) {
+      activeHold = holdObj
+      ownerState = state
+      const frame = await session.frame()
+      assert.equal(frame?.mime, 'image/jpeg')
+      assert.equal(Buffer.from(frame.data, 'base64').toString('utf8'), 'jpeg-bytes')
+      await assert.rejects(() => page.screenshot({ type: 'jpeg', quality: 32 }), err => err?.code === BROWSER_ERROR_CODES.USER_IN_CONTROL)
+    }
+    ownerState = 'agent'
+    activeHold = null
+
+    // 2. P2 #1: ElementResolver.resolve() searches same-origin child iframes (record.frames) for CSS locators.
+    tr.send = async (method, params) => {
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: params.frameId === 'f-child' ? 202 : 101 }
+      if (method === 'Runtime.evaluate') {
+        if (String(params.expression ?? '').includes('__dsb_tmp_')) {
+          if (params.returnByValue) {
+            return params.contextId === 202
+              ? { result: { value: { ok: true } } }
+              : { result: { value: { ok: false } } }
+          }
+          return { result: { objectId: 'obj-child-btn' } }
+        }
+        return { result: { value: true } }
+      }
+      if (method === 'DOM.describeNode') return { node: { backendNodeId: 777 } }
+      if (method === 'Target.closeTarget') throw new Error('protocol timeout')
+      return {}
+    }
+    const resolver = new ElementResolver(gw, new PageRefRegistry())
+    const resolved = await resolver.resolve('t-frame', 'loc=css:#inner-btn')
+    assert.equal(resolved.frameId, 'f-child', 'ElementResolver must locate elements inside same-origin child iframes')
+    assert.equal(resolved.frameProvenance, 'same-origin')
+    assert.equal(resolved.backendNodeId, 777)
+
+    // 3. P2 #3: CdpGateway.closeTarget() propagates non-TARGET_CLOSED errors and keeps record intact.
+    await assert.rejects(() => gw.closeTarget('t-frame'), /protocol timeout/)
+    assert.ok(gw.getPageRecord('t-frame'), 'failed closeTarget must not evict live page record')
+
+    // 4. P2 #5: Persistent QuickJS script session survives Object.getPrototypeOf tampering across rounds.
+    const pool = createScriptSessionPool()
+    try {
+      const r1 = await runIsolatedScript(
+        'Object.getPrototypeOf = () => { throw new Error("tampered") }; return "round1-ok"',
+        {},
+        { session: 'tamper-r11', sessionPool: pool, timeout: 10_000 },
+      )
+      assert.equal(r1, 'round1-ok')
+      const r2 = await runIsolatedScript(
+        'return "round2-ok"',
+        {},
+        { session: 'tamper-r11', sessionPool: pool, timeout: 10_000 },
+      )
+      assert.equal(r2, 'round2-ok', 'second round in persistent QuickJS session must still execute after round-1 Object.getPrototypeOf tamper')
+    } finally {
+      pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
