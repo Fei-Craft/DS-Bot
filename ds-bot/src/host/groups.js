@@ -6502,15 +6502,16 @@ export function install(rt) {
   // instead of stranding a zombie invite.
   /** @type {Map<string, Set<object>>} exchangeId -> invites pending true turn end */
   const pendingLateTurnInvites = new Map()
-  /** @type {Map<string, { finalize: Function, onDrop?: Function }>} exchangeId -> pending durable delivery finalizer (registered before deliver, popped once on confirm/reply or dropped on abort/failure) */
+  /** @type {Map<string, { finalize: Function, onDrop?: Function, onFail?: Function }>} exchangeId -> pending durable delivery finalizer (registered before deliver, popped once on confirm/reply or dropped on abort/failure) */
   const pendingLateTurnDeliveries = new Map()
   /** @type {Set<string>} bounded set of room exchanges already terminated before deferral */
   const endedLateRoomExchanges = new Set()
-  const deferDeliveryFinalizationForLateTurn = (exchangeId, finalize, onDrop) => {
+  const deferDeliveryFinalizationForLateTurn = (exchangeId, finalize, onDrop, onFail) => {
     if (typeof exchangeId !== 'string' || exchangeId === '' || typeof finalize !== 'function') return
     pendingLateTurnDeliveries.set(exchangeId, {
       finalize,
       ...(typeof onDrop === 'function' ? { onDrop } : {}),
+      ...(typeof onFail === 'function' ? { onFail } : {}),
     })
     if (pendingLateTurnDeliveries.size > 500) {
       pendingLateTurnDeliveries.delete(pendingLateTurnDeliveries.keys().next().value)
@@ -6523,12 +6524,14 @@ export function install(rt) {
     pendingLateTurnDeliveries.delete(exchangeId)
     entry.finalize()
   }
-  const dropLateTurnDelivery = (exchangeId) => {
-    if (typeof exchangeId !== 'string' || exchangeId === '') return
+  const dropLateTurnDelivery = (exchangeId, { failed = false } = {}) => {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
     const entry = pendingLateTurnDeliveries.get(exchangeId)
-    if (entry === undefined) return
+    if (entry === undefined) return undefined
     pendingLateTurnDeliveries.delete(exchangeId)
+    if (failed && typeof entry.onFail === 'function') return entry.onFail()
     entry.onDrop?.()
+    return undefined
   }
   const rememberEndedLateRoomExchange = (exchangeId) => {
     endedLateRoomExchanges.add(exchangeId)
@@ -9365,13 +9368,19 @@ export function install(rt) {
         && slot.workId === undefined
         && slot.resumedUpstream !== true
         && slot.finished === undefined
+        && (slot.resultWorkIds?.size ?? 0) === 0
         && slot.hasNonLedgerDispatch !== true
       ) {
         if (!hadCancelled && !hadUnknown && !hadClaimed) onDelivered()
         return null
       }
     }
-    const stableLedgerKey = slot.workId === undefined && ledgerDispatchSeqs.length > 0
+    const hasNonLedgerWork = () => slot.workId !== undefined
+      || slot.resumedUpstream === true
+      || slot.finished !== undefined
+      || (slot.resultWorkIds?.size ?? 0) > 0
+      || slot.hasNonLedgerDispatch === true
+    const stableLedgerKey = !hasNonLedgerWork() && ledgerDispatchSeqs.length > 0
       ? roomLedgerBatchDispatchKey(room.id, ledgerDispatchSeqs, member.id)
       : undefined
     const exchangeId = stableLedgerKey ?? randomUUID()
@@ -9565,31 +9574,39 @@ export function install(rt) {
             skipReason = 'cancelled'
             return false
           }
+          const nonLedgerWork = hasNonLedgerWork()
           if (ledgerDispatchSeqs.length > 0) {
             const book = bookOf(room.id)
             const records = rt.ledger?.records?.(book)
             const { dispatchedAll, dispatchedBots, cancelledAll, cancelledBots } = dispatchedStateOf(records)
-            for (const seq of ledgerDispatchSeqs) {
-              if (cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true) {
+            const cancelledSeqs = ledgerDispatchSeqs.filter(seq => (
+              cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true
+            ))
+            if (cancelledSeqs.length > 0) {
+              if (!nonLedgerWork) {
                 enqueueSkipped = true
                 skipReason = 'cancelled'
                 return false
               }
+              for (const seq of cancelledSeqs) slot.ledgerDispatchSeqs?.delete(seq)
             }
             const remaining = ledgerDispatchSeqs.filter(seq => (
-              dispatchedAll?.has(seq) !== true
+              cancelledAll?.has(seq) !== true
+              && cancelledBots?.get(seq)?.has(member.id) !== true
+              && dispatchedAll?.has(seq) !== true
               && dispatchedBots?.get(seq)?.has(member.id) !== true
             ))
-            if (
-              remaining.length === 0
-              && slot.workId === undefined
-              && slot.resumedUpstream !== true
-              && slot.finished === undefined
-              && slot.hasNonLedgerDispatch !== true
-            ) {
+            if (remaining.length === 0 && !nonLedgerWork) {
               enqueueSkipped = true
               skipReason = 'already-dispatched'
               return false
+            }
+            if (nonLedgerWork) {
+              for (const seq of ledgerDispatchSeqs) {
+                if (dispatchedAll?.has(seq) === true || dispatchedBots?.get(seq)?.has(member.id) === true) {
+                  slot.ledgerDispatchSeqs?.delete(seq)
+                }
+              }
             }
           }
           // Defense-in-depth at the exact pre-enqueue boundary: `deliver` has just resolved
@@ -9619,21 +9636,29 @@ export function install(rt) {
                 return false
               }
             }
-            if (ledgerDispatchSeqs.length > 0) {
+            const activeLedgerSeqs = nonLedgerWork ? [...(slot.ledgerDispatchSeqs ?? [])] : ledgerDispatchSeqs
+            if (activeLedgerSeqs.length > 0) {
               const consumed = []
+              const existingSeqs = []
               let hasExisting = false
-              for (const seq of ledgerDispatchSeqs) {
+              let hasPendingExisting = false
+              for (const seq of activeLedgerSeqs) {
                 const state = inspectRoomLedgerReceiptInEvents(liveEvents, room.id, seq, member.id, {
                   liveStatus: agent.status,
                   liveInbox: agent.inbox,
                 })
                 if (state.status === 'consumed') {
                   consumed.push(seq)
+                  existingSeqs.push(seq)
                   hasExisting = true
                 } else if (state.status === 'claimed') {
+                  existingSeqs.push(seq)
                   hasExisting = true
+                  hasPendingExisting = true
                 } else if (state.status === 'queued') {
+                  existingSeqs.push(seq)
                   hasExisting = true
+                  hasPendingExisting = true
                   const found = findParkedRoomLedgerDelivery(agent, room.id, seq, member.id)
                   if (found !== undefined && parkedInLiveAgent === undefined) {
                     parkedInLiveAgent = {
@@ -9646,13 +9671,24 @@ export function install(rt) {
                 }
               }
               if (hasExisting) {
-                if (consumed.length > 0) {
-                  alreadyConsumedSeqs = consumed
-                  liveAgentAtSkip = agent
+                if (nonLedgerWork) {
+                  // Preserve merged non-ledger work (e.g. cross-group report wake or room_call):
+                  // strip only the already-handled ledger seqs instead of skipping enqueue.
+                  for (const seq of existingSeqs) slot.ledgerDispatchSeqs?.delete(seq)
+                  if (consumed.length > 0) {
+                    alreadyConsumedSeqs = consumed
+                    liveAgentAtSkip = agent
+                  }
+                  if (hasPendingExisting) schedulePendingRoomLedgerRetry(room.id)
+                } else {
+                  if (consumed.length > 0) {
+                    alreadyConsumedSeqs = consumed
+                    liveAgentAtSkip = agent
+                  }
+                  enqueueSkipped = true
+                  skipReason = parkedInLiveAgent !== undefined ? 'already-queued' : (consumed.length > 0 ? 'already-consumed' : 'already-claimed')
+                  return false
                 }
-                enqueueSkipped = true
-                skipReason = parkedInLiveAgent !== undefined ? 'already-queued' : (consumed.length > 0 ? 'already-consumed' : 'already-claimed')
-                return false
               }
             }
           }
@@ -9671,27 +9707,27 @@ export function install(rt) {
           throw error
         }
       }
-      if (enqueueSkipped) {
-        dropLateTurnDelivery(exchangeId)
-        const markBackfilledSeqs = async (seqs) => {
-          if (!Array.isArray(seqs) || seqs.length === 0) return
-          const book = bookOf(room.id)
-          let marked = false
-          for (const seq of seqs) {
-            if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
-              markRoomLedgerDispatched(room, seq, { botId: member.id })
-              slot.ledgerDispatchSeqs?.delete(seq)
-              marked = true
-            }
-          }
-          if (marked) {
-            try {
-              await rt.ledger.written?.(book)
-            } catch (error) {
-              warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
-            }
+      const markBackfilledSeqs = async (seqs) => {
+        if (!Array.isArray(seqs) || seqs.length === 0) return
+        const book = bookOf(room.id)
+        let marked = false
+        for (const seq of seqs) {
+          if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
+            markRoomLedgerDispatched(room, seq, { botId: member.id })
+            slot.ledgerDispatchSeqs?.delete(seq)
+            marked = true
           }
         }
+        if (marked) {
+          try {
+            await rt.ledger.written?.(book)
+          } catch (error) {
+            warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+          }
+        }
+      }
+      if (enqueueSkipped) {
+        dropLateTurnDelivery(exchangeId)
         if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
           const check = await confirmLiveMemberReceiptsPersisted(
             room,
@@ -9727,6 +9763,17 @@ export function install(rt) {
         const idx = started.indexOf(turn)
         if (idx !== -1) started.splice(idx, 1)
         return null
+      }
+      if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
+        const check = await confirmLiveMemberReceiptsPersisted(
+          room,
+          member.id,
+          alreadyConsumedSeqs,
+          sessionId,
+          liveAgentAtSkip ?? ctx.get?.('agents')?.get?.(sessionId),
+        )
+        if (check.persistedSeqs.length > 0) await markBackfilledSeqs(check.persistedSeqs)
+        if (check.unpersistedSeqs.length > 0) schedulePendingRoomLedgerRetry(room.id)
       }
       // An in-flight delivery can finish flushing after a clean part advances the cursor.
       advanceRoomCursor(room, member.id, cursorSnapshot)
@@ -10547,7 +10594,31 @@ export function install(rt) {
             ...(Array.isArray(slot.finished.reports) && slot.finished.reports.length > 0 ? { reports: [...slot.finished.reports] } : {}),
           }
         : undefined
-      const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
+      const finished = await finishedLines(room, slot)
+      const hadFinishedSnapshot = slot.finished !== undefined
+        && ((slot.finished.results?.length ?? 0) > 0
+          || (slot.finished.names?.length ?? 0) > 0
+          || (slot.finished.reports?.length ?? 0) > 0)
+      const finishedBecameEmpty = hadFinishedSnapshot
+        && finished.results.length === 0
+        && finished.quiet.length === 0
+        && finished.reports.length === 0
+      const allResultWakesStale = deliveredResultGenerations.size > 0
+        && [...deliveredResultGenerations].every(([rwId, gen]) => shouldSkipResultWake(rwId, gen, { isNested: false }))
+      if (
+        slot.resultOnly === true
+        && slot.workId === undefined
+        && hadResultWorkIds
+        && (finishedBecameEmpty || allResultWakesStale)
+      ) {
+        for (const [rwId, gen] of deliveredResultGenerations) {
+          if (gen > 0) releaseSynthesisWake(rwId, gen)
+        }
+        slot.status = 'cancelled'
+        slot.pendingResultPosts = []
+        return
+      }
+      const prompt = await roomPrompt(room, member, round, slot, finished, session.id)
       if (prompt.untrusted === true) slot.trust = 'external_untrusted'
       round.shown?.push(member.id)
       const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
@@ -10673,6 +10744,22 @@ export function install(rt) {
               }
               for (const [rwId, generation] of deliveredResultGenerations) {
                 if (generation > 0) releaseSynthesisWake(rwId, generation)
+              }
+            },
+            async () => {
+              const wakeSeq = (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) ? slot.throughSeq : consumedResultSeq
+              if (slot.resumedUpstream === true && slot.workId !== undefined && Number.isInteger(wakeSeq) && wakeSeq > 0) {
+                releaseSynthesisWake(slot.workId, wakeSeq)
+              }
+              if (slot.durableResultWakeFinalized !== true && slot.resultWorkIds?.size > 0) {
+                await abandonUndeliveredResultWakes(writableDb(), slot, {
+                  reason: 'Group turn failed before durable result delivery',
+                  stopCallers: true,
+                })
+              } else {
+                for (const [rwId, generation] of deliveredResultGenerations) {
+                  if (generation > 0) releaseSynthesisWake(rwId, generation)
+                }
               }
             },
           )
@@ -10835,9 +10922,12 @@ export function install(rt) {
       }
       if (slot.status !== 'left' && slot.resultWorkIds?.size > 0 && slot.durableResultWakeFinalized !== true) {
         if (slot.status === 'failed') {
+          dropLateTurnDelivery(slot.exchangeId)
           await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn failed before result delivery', stopCallers: true })
         } else if (slot.status === 'cancelled') {
-          await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group round stopped', stopCallers: !disposed && signal.aborted })
+          if (!(!signal.aborted && slot.deliveredResultWake === true && pendingLateTurnDeliveries.has(slot.exchangeId))) {
+            await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group round stopped', stopCallers: !disposed && signal.aborted })
+          }
         }
       }
     } else if (slot.status === 'missed') {
@@ -12557,7 +12647,9 @@ export function install(rt) {
           if (!signal.aborted && !stoppedFinishing.has(room.id) && !disposed && rt.roomOf(room.id) === room) {
             const undeliveredResults = []
             for (const slot of round.slots) {
-              if (slot.status !== 'waiting') continue
+              const carryWaiting = slot.status === 'waiting'
+              const carryCancelled = slot.status === 'cancelled' && slot.durableResultWakeFinalized !== true
+              if (!carryWaiting && !carryCancelled) continue
               if (!Array.isArray(slot.pendingResultPosts) || slot.pendingResultPosts.length === 0) continue
               for (const pending of slot.pendingResultPosts) {
                 const rwId = pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch
@@ -12590,7 +12682,7 @@ export function install(rt) {
               // When a round closes naturally (`!signal.aborted`) after `onDelivered({ persisted: false })`
               // (e.g. approval/working yield while flush settles), `pendingLateTurnDeliveries` still
               // owns finalization, so keep `synthesisWakeSeq` claimed until it settles or drops.
-              if (!signal.aborted && slot.deliveredResultWake === true) continue
+              if (!signal.aborted && slot.deliveredResultWake === true && pendingLateTurnDeliveries.has(slot.exchangeId)) continue
               for (const rwId of slot.resultWorkIds) {
                 if (carriedSynthesisWorks.has(rwId)) continue
                 const gen = slot.resultWakeSeqs?.get(rwId) ?? 0
@@ -15360,7 +15452,11 @@ export function install(rt) {
   })
 
   async function lateRoomFailure(sessionId, info, failure) {
-    dropLateTurnDelivery(info?.exchangeId)
+    try {
+      await dropLateTurnDelivery(info?.exchangeId, { failed: true })
+    } catch (error) {
+      rt.warn('ds-bot: abandoning undelivered result wakes on late failure failed: %s', error)
+    }
     const owner = rt.groupOwners.get(sessionId)
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)

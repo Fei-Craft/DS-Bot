@@ -3838,3 +3838,260 @@ test('Issue #4844 R5: memberTurn stale slot cancellation, finishedLines acked/ar
     assert.equal(h.next('rA'), undefined, 'no duplicate re-wake relay on rA')
   })
 })
+
+test('Issue #4844 R6: merged user-ledger shouldEnqueue report survival, lateRoomFailure re-anchor after dispatch-timeout, and post-groupSessionFor stale resultOnly cancellation', async (t) => {
+  await t.test('R6/P1-1: cross-group report merged into waiting user-ledger slot survives cancelled and live already-consumed/already-queued ledger seqs in shouldEnqueue', async (st) => {
+    const runMergedLedgerCase = async (sst, mode, marker) => {
+      const h = await startTwoGroupHost(sst)
+      const callerWork = h.rt.coordDb.createWork({
+        workId: `rw_caller_r6_ledger_${mode}_4844`,
+        botId: 'a',
+        kind: 'room_work',
+        logicalAddress: 'room:rA:a',
+        status: 'waiting',
+        priority: 'background',
+        roomId: 'rA',
+        originKind: 'group',
+        sessionId: 'ga',
+        meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+      }).work
+      h.rt.coordDb.receiveMessage({
+        workId: callerWork.workId,
+        kind: 'result',
+        dedupKey: `call:report:r6-ledger-${mode}:result`,
+        senderAddress: `room-report:rB:r6-ledger-${mode}`,
+        senderBotId: 'a',
+        bodyPreview: marker,
+        payload: {
+          role: 'report',
+          roomId: 'rB',
+          roomName: 'Beta',
+          reportId: `r6-ledger-${mode}`,
+          renderedText: `[Group chat "Beta" · replies to your post]\n${marker}`,
+          outcome: 'done',
+        },
+        wake: true,
+      })
+
+      // Hold Lead busy in Turn 1 so a follow-up user ledger message queues a `waiting`
+      // user-ledger slot on Lead, then merge the cross-group report wake into that slot.
+      h.userPostToRoom('rA', '@Lead Hold Turn 1 for merged user-ledger test.')
+      const roundA = h.runRoom('rA')
+      await waitFor(() => h.next('ga'), 'Lead Turn 1 prompt')
+      h.begin('ga')
+
+      const activeRound = [...h.rt.roomProgress.values()].find(r => r.roomId === 'rA')
+      h.userPostToRoom('rA', '@Lead Follow-up user ledger line.')
+      activeRound.nudge()
+      const waitingSlot = await waitFor(
+        () => activeRound.slots.find(s => s.id === 'a' && s.status === 'waiting' && (s.ledgerDispatchSeqs?.size ?? 0) > 0),
+        'waiting user-ledger slot on Lead',
+      )
+      const userSeq = [...waitingSlot.ledgerDispatchSeqs][0]
+      assert.ok(Number.isInteger(userSeq), 'waiting slot must carry a real user ledgerDispatchSeq')
+
+      // Merge the cross-group report wake into the waiting user-ledger slot.
+      await h.rt.wakeGroupReportParent(callerWork.workId)
+      assert.equal(waitingSlot.resultWorkIds?.has(callerWork.workId), true, 'cross-group report must merge onto waiting user-ledger slot')
+
+      // Inject the ledger cancellation or live already-consumed/already-queued receipt right
+      // at the pre-enqueue boundary (after roomTurn's cold pre-check, right before shouldEnqueue).
+      const origDeliver = h.rt.deliver
+      let injected = false
+      h.rt.deliver = async (args) => {
+        if (!injected && args.toId === 'a' && args.role === 'room' && Array.isArray(args.ledgerDispatchSeqs) && args.ledgerDispatchSeqs.includes(userSeq)) {
+          injected = true
+          if (mode === 'cancelled') {
+            h.rt.ledger.append('room:rA', { event: 'dispatched', targetSeq: userSeq, botId: 'a', cancelled: true, time: Date.now() })
+          } else if (mode === 'consumed') {
+            const gaAgent = h.agent('ga')
+            gaAgent.session.snapshotEvents = () => ([
+              {
+                type: 'user/message',
+                seq: 1,
+                data: {
+                  source: { kind: 'bot', form: 'relay', role: 'room', roomId: 'rA', ledgerDispatchSeqs: [userSeq] },
+                },
+              },
+            ])
+          } else if (mode === 'queued') {
+            const gaAgent = h.agent('ga')
+            gaAgent.inbox.nextTurn.push({
+              id: 'parked-ledger-existing',
+              content: [{ type: 'text', text: 'already parked user ledger line' }],
+              source: { kind: 'bot', form: 'relay', role: 'room', roomId: 'rA', ledgerDispatchSeqs: [userSeq] },
+            })
+          }
+        }
+        return origDeliver(args)
+      }
+
+      h.finish('ga', 'Turn 1 done.')
+      const mergedPrompt = await waitFor(
+        () => h.agent('ga').inbox.nextTurn.find(m => messageText(m).includes(marker))
+          ?? h.agent('ga').inbox.nextStep.find(m => messageText(m).includes(marker)),
+        `Lead prompt carrying merged report (${mode})`,
+        5000,
+      )
+      assert.equal(injected, true, 'pre-enqueue boundary fault must have executed')
+      assert.match(messageText(mergedPrompt), new RegExp(marker), `merged cross-group report must still be delivered when user ledger seq is ${mode}`)
+
+      // Remove any synthetic parked item before completing the merged turn.
+      h.agent('ga').inbox.remove('parked-ledger-existing')
+      h.begin('ga')
+      h.finish('ga', `Delivered merged report (${mode}).`)
+      h.rt.deliver = origDeliver
+      await roundA
+
+      assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'done', `callerWork must settle done after merged delivery (${mode})`)
+      assert.deepEqual(
+        h.rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false }),
+        [],
+        `unread report inbox row must be acknowledged (${mode})`,
+      )
+    }
+
+    await st.test('cancelled ledger seq does not drop merged cross-group report wake', sst =>
+      runMergedLedgerCase(sst, 'cancelled', 'R6_CANCELLED_LEDGER_SURVIVES_4844'))
+    await st.test('live already-consumed ledger seq does not drop merged cross-group report wake', sst =>
+      runMergedLedgerCase(sst, 'consumed', 'R6_CONSUMED_LEDGER_SURVIVES_4844'))
+    await st.test('live already-queued ledger seq does not drop merged cross-group report wake', sst =>
+      runMergedLedgerCase(sst, 'queued', 'R6_QUEUED_LEDGER_SURVIVES_4844'))
+  })
+
+  await t.test('R6/P1-2: lateRoomFailure after coordination/dispatch-timeout (persisted:false) re-anchors top-level room_caller report onto fg:<botId>', async (st) => {
+    const h = await startTwoGroupHost(st)
+    assert.equal(h.rt.coordDb.getWork('fg:a'), undefined)
+
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r6_late_failure_reanchor_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r6-late-fail:result',
+      senderAddress: 'room-report:rB:r6-late-fail',
+      senderBotId: 'a',
+      bodyPreview: 'R6_LATE_FAILURE_REANCHOR_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r6-late-fail',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR6_LATE_FAILURE_REANCHOR_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+
+    await h.rt.wakeGroupReportParent(callerWork.workId)
+    const wakeRelay = await waitFor(() => h.next('rA'), 'wake relay on rA')
+
+    // Enqueue into `ga`, simulate post-enqueue flush timeout (`delivered:true, coordination/dispatch-timeout`),
+    // and let the turn yield into deferred approval-waiting so the round exits with pendingLateTurnDeliveries active.
+    let capturedExchangeId
+    const origDeliver = h.rt.deliver
+    const origWaitsForApproval = h.rt.waitsForApproval
+    h.rt.deliver = async (args) => {
+      if (args.toId === 'a' && args.role === 'room') {
+        capturedExchangeId = args.exchangeId
+        await origDeliver(args)
+        throw Object.assign(new Error('post-enqueue flush timed out'), {
+          delivered: true,
+          code: 'coordination/dispatch-timeout',
+        })
+      }
+      return origDeliver(args)
+    }
+    h.rt.waitsForApproval = sid => (sid === 'ga' ? true : origWaitsForApproval?.(sid) === true)
+
+    await h.runRoom('rA', wakeRelay)
+    h.rt.deliver = origDeliver
+    h.rt.waitsForApproval = origWaitsForApproval
+
+    assert.ok(capturedExchangeId, 'expected captured exchangeId for deferred late turn')
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'waiting', 'callerWork stays waiting while flush finalization is deferred')
+    assert.equal(h.rt.coordDb.getWork('fg:a'), undefined, 'fg:a must not be created before late turn actually fails')
+
+    // Deferred turn later fails -> lateRoomFailure MUST stop callerWork and re-anchor report onto fg:a!
+    await h.rt.lateRoomFailure('ga', { roomId: 'rA', exchangeId: capturedExchangeId }, { code: 'MODEL_ERROR', message: 'provider failure' })
+
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'stopped', 'lateRoomFailure must stop undelivered top-level room_caller')
+    assert.ok(h.rt.coordDb.getWork('fg:a'), 'lateRoomFailure must create fg:a and re-anchor unread cross-group report')
+    const fgMsg = await waitFor(() => h.next('a'), 're-anchored report on Lead foreground after lateRoomFailure', 5000)
+    assert.match(messageText(fgMsg), /R6_LATE_FAILURE_REANCHOR_4844/)
+  })
+
+  await t.test('R6/P2-1: memberTurn cancels resultOnly slot after await groupSessionFor if callerWork stopped mid-await (zero ghost turn)', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const roomA = h.rt.roomOf('rA')
+    delete roomA.sessions.a
+
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r6_session_wait_stale_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r6-session-stale:result',
+      senderAddress: 'room-report:rB:r6-session-stale',
+      senderBotId: 'a',
+      bodyPreview: 'R6_SESSION_WAIT_STALE_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r6-session-stale',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR6_SESSION_WAIT_STALE_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+
+    await h.rt.wakeGroupReportParent(callerWork.workId)
+    const wakeRelay = await waitFor(() => h.next('rA'), 'wake relay on rA')
+
+    let createEntered
+    const createEnteredPromise = new Promise((resolve) => { createEntered = resolve })
+    let releaseCreate
+    const createGate = new Promise((resolve) => { releaseCreate = resolve })
+    const origCreate = h.rt.ctx.sessionController.create
+    h.rt.ctx.sessionController.create = async () => {
+      createEntered()
+      await createGate
+      return { sessionId: 'ga-new-r6' }
+    }
+
+    const roundA = h.runRoom('rA', wakeRelay)
+    await createEnteredPromise
+
+    // Stop callerWork while memberTurn is awaiting groupSessionFor -> re-anchors onto fg:a!
+    await h.rt.stopMemberWork('rA', 'a', { wake: false })
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'stopped')
+    const fgMsg = await waitFor(() => h.next('a'), 're-anchored report on fg:a while groupSessionFor was pending', 5000)
+    assert.match(messageText(fgMsg), /R6_SESSION_WAIT_STALE_4844/)
+
+    releaseCreate()
+    await roundA
+    h.rt.ctx.sessionController.create = origCreate
+
+    assert.equal(h.next('ga-new-r6'), undefined, 'memberTurn must cancel stale resultOnly slot after groupSessionFor without starting a ghost turn')
+  })
+})
