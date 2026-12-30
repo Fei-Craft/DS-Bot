@@ -86845,9 +86845,9 @@ function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
       continue;
     }
     output ??= rows2.slice(0, i);
-    let group = groups.get(key);
-    if (!group || row.time - (group.end ?? group.endTime) >= GAP_MS) {
-      group = {
+    let active = groups.get(key);
+    if (!active || row.time - active.lastEnd >= GAP_MS) {
+      const group2 = {
         kind: "progress-group",
         key: `progress:${rowKey(row)}`,
         items: [],
@@ -86857,12 +86857,17 @@ function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
         name: row.name,
         color: row.color
       };
-      groups.set(key, group);
-      output.push(group);
-      lastVisibleGroup = group;
+      active = { group: group2, lastEnd: void 0 };
+      groups.set(key, active);
+      output.push(group2);
+      lastVisibleGroup = group2;
     }
+    const { group } = active;
     group.items.push(row);
-    if (group === lastVisibleGroup && Number.isFinite(end)) group[row.kind === "post" ? "end" : "endTime"] = end;
+    if (Number.isFinite(end)) {
+      active.lastEnd = end;
+      if (group === lastVisibleGroup) group[row.kind === "post" ? "end" : "endTime"] = end;
+    }
     if (unreadHere) group.unreadHere = true;
   }
   return output ?? rows2;
@@ -87309,11 +87314,12 @@ function revealExpandedGroup(root) {
 function summarizeProgress(items, bot) {
   const last = items.at(-1);
   const text = (last?.texts?.join(" ") ?? last?.text ?? "").trim().replace(/\s+/g, " ");
+  const clipped = /^(.{59}).{2}/u.exec(text);
   return {
     bots: bot ? [bot] : [],
     headline: items.length === 1 ? t("1 progress update") : t("{count} progress updates", { count: items.length }),
     // Repeating a single short message would defeat the purpose of folding it.
-    batchPreview: text.length > 60 ? `${text.slice(0, 59)}…` : items.length > 1 ? text : ""
+    batchPreview: clipped ? `${clipped[1]}…` : items.length > 1 ? text : ""
   };
 }
 function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, progress, preview, className = "", dataAttrs = null, reveal = false, children }) {
@@ -89603,8 +89609,12 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     if (!auto) autoScan.current = { empty: 0, tried: /* @__PURE__ */ new Set() };
     busy.current = true;
     if (!silent) setView((current2) => ({ ...current2, loading: true, failed: false }));
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === "function").then((page) => {
+    actions.earlier(sessionId, cursor, typeof renderDeliverables === "function").then(async (page) => {
       if (mine !== generation.current) return;
+      if (GroupMessage.preload && Array.isArray(page?.items) && page.items.some((item) => item?.kind === "post")) {
+        await GroupMessage.preload();
+        if (mine !== generation.current) return;
+      }
       busy.current = false;
       const hasVisible = Array.isArray(page?.items) && page.items.some((item) => item?.kind !== "divider") || Array.isArray(page?.btw) && page.btw.length > 0;
       if (auto) {

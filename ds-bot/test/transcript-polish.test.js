@@ -249,6 +249,10 @@ test('group progress uses its own Bot, exchange and part, preserving unrelated s
   const minute = 60_000
   const timeline = [{ ...first, time: 0 }, { ...regular, time: minute }, { ...next, time: 20 * minute },
     { ...latest, time: 40 * minute }, { ...end, time: 41 * minute }]
+  const continuous = foldRoomProgress(timeline, row => row.key)
+  assert.deepEqual(continuous.map(row => row.key), ['progress:Inspecting', regular.key, end.key])
+  assert.deepEqual(continuous[0].items.map(row => row.time), [0, 20 * minute, 40 * minute])
+  assert.equal(continuous[0].end, 0, 'the visible clock stays before the interleaved message')
   const split = foldRoomProgress(timeline, row => row.key, row => row.time > minute)
   assert.deepEqual(split.map(row => row.key), ['progress:Inspecting', regular.key, 'progress:Comparing', end.key])
   assert.equal(split[2].end, 40 * minute)
@@ -258,6 +262,16 @@ test('group progress uses its own Bot, exchange and part, preserving unrelated s
   const busy = foldRoomProgress([timeline[0], { ...otherBot, time: 20 * minute }, { ...regular, time: 40 * minute },
     { ...next, time: 50 * minute }, { ...end, time: 51 * minute }], row => row.key)
   assert.deepEqual(busy.map(row => row.end ?? row.time), [0, 20, 40, 50, 51].map(n => n * minute))
+})
+
+test('progress previews keep supplementary characters intact at the truncation boundary', () => {
+  const preview = text => {
+    const el = expand(react.createElement(EventGroup, { items: [{ text: 'First' }, { text }], progress: {} }))
+    return textOf(walk(el, node => node.props?.className === 'bt-event-group-preview')[0])
+  }
+  const prefix = 'a'.repeat(58)
+  assert.equal(preview(prefix + '🚀xyz'), prefix + '🚀…')
+  assert.equal(preview(prefix + '𠮷好'), prefix + '𠮷好')
 })
 
 test('EventGroup summarizes participating bots and latest preview, and toggles aria-expanded on click', () => {

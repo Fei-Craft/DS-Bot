@@ -968,8 +968,13 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     if (!auto) autoScan.current = { empty: 0, tried: new Set() }
     busy.current = true
     if (!silent) setView(current => ({ ...current, loading: true, failed: false }))
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then((page) => {
+    actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then(async (page) => {
       if (mine !== generation.current) return
+      // A cold desktop post would otherwise mount at zero height during prepend restoration.
+      if (GroupMessage.preload && Array.isArray(page?.items) && page.items.some(item => item?.kind === 'post')) {
+        await GroupMessage.preload()
+        if (mine !== generation.current) return
+      }
       busy.current = false
       const hasVisible = (Array.isArray(page?.items) && page.items.some(item => item?.kind !== 'divider'))
         || (Array.isArray(page?.btw) && page.btw.length > 0)

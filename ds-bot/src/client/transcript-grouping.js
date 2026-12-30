@@ -333,11 +333,13 @@ function revealExpandedGroup(root) {
 function summarizeProgress(items, bot) {
   const last = items.at(-1)
   const text = (last?.texts?.join(' ') ?? last?.text ?? '').trim().replace(/\s+/g, ' ')
+  // Check only the first 61 code points and reserve one place for the ellipsis.
+  const clipped = /^(.{59}).{2}/u.exec(text)
   return {
     bots: bot ? [bot] : [],
     headline: items.length === 1 ? t('1 progress update') : t('{count} progress updates', { count: items.length }),
     // Repeating a single short message would defeat the purpose of folding it.
-    batchPreview: text.length > 60 ? `${text.slice(0, 59)}…` : items.length > 1 ? text : '',
+    batchPreview: clipped ? `${clipped[1]}…` : items.length > 1 ? text : '',
   }
 }
 

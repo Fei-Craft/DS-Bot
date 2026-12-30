@@ -1275,6 +1275,30 @@ test('PR #3859 R7: cross-part event:N anchor requires matching data-bt-message-s
   await page.evaluate(() => window.setHoldPages(false))
 })
 
+test('a cold earlier page waits for group posts before reporting its final height', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const gate = page.__chunkGate
+  gate.match = /transcript-grouping/
+  gate.mode = 'hold'
+  const earlier = {
+    items: [{ kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 1, time: 1699990000000, text: 'Earlier group reply' }],
+    cursor: null, btw: [], startedAt: 1699990000000,
+  }
+  await openChat(page, 'cold-post', false, { parts: ['part-0'], earlier })
+  await deliver(page, historyOf(2, 'text'))
+  await page.waitForFunction(() => window.earlierCalls.length > 0)
+  await position(page)
+  assert.ok(gate.held.length > 0)
+  assert.equal(await page.locator('.bt-earlier').getAttribute('aria-busy'), 'true')
+  gate.mode = 'allow'
+  for (const route of gate.held.splice(0)) {
+    await route.fulfill({ body: files.get(new URL(route.request().url()).pathname), contentType: 'text/javascript' })
+  }
+  await page.waitForSelector('.bt-earlier[aria-busy="false"]')
+  assert.match(await page.locator('.bt-earlier').innerText(), /Earlier group reply/)
+})
+
 test('PR #3859 R8: EarlierParts cross-part anchor defers exhaustion until earlier part settles and restores row', async t => {
   const page = await fixture(t)
   if (!page) return

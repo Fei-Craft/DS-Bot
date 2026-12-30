@@ -16,10 +16,14 @@ function loadGrouping({ bustedUrl, importBusted }) {
 }
 const GROUPING_RE = /\/transcript-grouping(?:-[^/?#]+)?\.js(?:$|[?#])/i
 
-const lazyGrouping = (name, pick) => createCompactLazy({ name, load: loadGrouping, chunkPattern: GROUPING_RE, pick })
+const lazyGrouping = (name, pick, load = loadGrouping) => createCompactLazy({ name, load, chunkPattern: GROUPING_RE, pick })
 const GroupMessageView = lazyGrouping('group-message', m => m.GroupMessageView)
-export const createGroupMessage = (Bubbles, PresentedFiles) => function GroupMessage(props) {
-  return h(GroupMessageView, { ...props, Bubbles, PresentedFiles })
+export function createGroupMessage(Bubbles, PresentedFiles) {
+  function GroupMessage(props) {
+    return h(GroupMessageView, { ...props, Bubbles, PresentedFiles })
+  }
+  GroupMessage.preload = GroupMessageView.preload
+  return GroupMessage
 }
 
 const loadProgress = createChunkLoader(loadGrouping, GROUPING_RE)
@@ -50,4 +54,9 @@ export function useProgressFolding(enabled) {
 export const EventGroup = lazyGrouping('event-group', m => m.EventGroup)
 export const RelayEvent = lazyGrouping('relay-event', m => m.RelayEvent)
 export const MemoryEvent = lazyGrouping('memory-event', m => m.MemoryEvent)
-export const GroupReplies = lazyGrouping('group-replies', m => m.GroupReplies)
+// Both views share the same chunk. Resolve the nested lazy view before the first reply mounts.
+export const GroupReplies = lazyGrouping('group-replies', m => m.GroupReplies, async options => {
+  const mod = await loadGrouping(options)
+  await GroupMessageView.preload()
+  return mod
+})

@@ -27,20 +27,25 @@ function foldProgress(rows, progressKey, rowKey, isUnread, checkpoints) {
       continue
     }
     output ??= rows.slice(0, i)
-    let group = groups.get(key)
-    // Other Bots can keep the room busy across a long pause in this task.
-    if (!group || row.time - (group.end ?? group.endTime) >= GAP_MS) {
-      group = {
+    let active = groups.get(key)
+    // Measure pauses between this task's own updates, independent of the visible clock.
+    if (!active || row.time - active.lastEnd >= GAP_MS) {
+      const group = {
         kind: 'progress-group', key: `progress:${rowKey(row)}`, items: [],
         time: row.time, sessionId: row.sessionId, botId: row.botId, name: row.name, color: row.color,
       }
-      groups.set(key, group)
+      active = { group, lastEnd: undefined }
+      groups.set(key, active)
       output.push(group)
       lastVisibleGroup = group
     }
+    const { group } = active
     group.items.push(row)
-    // The clock of an earlier disclosure must not advance past intervening rows.
-    if (group === lastVisibleGroup && Number.isFinite(end)) group[row.kind === 'post' ? 'end' : 'endTime'] = end
+    if (Number.isFinite(end)) {
+      active.lastEnd = end
+      // The clock of an earlier disclosure must not advance past intervening rows.
+      if (group === lastVisibleGroup) group[row.kind === 'post' ? 'end' : 'endTime'] = end
+    }
     if (unreadHere) group.unreadHere = true
   }
   return output ?? rows
