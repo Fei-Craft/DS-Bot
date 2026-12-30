@@ -1143,7 +1143,16 @@ export function install(rt) {
     if (typeof catalog?.list !== 'function') return { skills: [] }
     try {
       const value = await catalog.list({ sessionId }, signal ?? AbortSignal.timeout(15_000))
-      return { skills: Array.isArray(value?.skills) ? value.skills : [] }
+      const raw = Array.isArray(value?.skills) ? value.skills : []
+      const seen = new Set()
+      const skills = []
+      for (const skill of raw) {
+        const norm = typeof skill?.name === 'string' ? skill.name.trim().replace(/^\/+/, '').toLowerCase() : ''
+        if (norm === '' || seen.has(norm)) continue
+        seen.add(norm)
+        skills.push(skill)
+      }
+      return { skills }
     } catch {
       return { skills: [] }
     }
