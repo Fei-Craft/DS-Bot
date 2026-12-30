@@ -13,7 +13,7 @@ import { NEW_WORKER } from './side-model.js'
 import { elapsedLabel, relativeShort } from './text.js'
 import { hostText, mdLabels, t } from './i18n.js'
 import { isImeComposing, sendsOnEnter, submitModeForKey } from './enter-key.js'
-import { Collapse } from './motion.js'
+import { Collapse, SPRING_SLIDE, spring } from './motion.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
 import { useCardAction } from './ui/deep-view-blocks.js'
 import { isWorkerPending } from './transcript-compaction.js'
@@ -368,7 +368,7 @@ export const WORKER_CSS = `
 .bt-wk-fold{display:inline-flex;align-items:center;gap:2px;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer}
 .bt-wk-fold:hover{color:var(--bt-ink)}
 .bt-wk-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
-.bt-wk-fold-chev{display:inline-flex;transition:rotate .16s ease}
+.bt-wk-fold-chev{display:inline-flex;transition:${spring(SPRING_SLIDE, 'rotate')}}
 .bt-wk-fold[aria-expanded=true] .bt-wk-fold-chev{rotate:90deg}
 .bt-wk-steps{list-style:none;display:flex;flex-direction:column;gap:6px;margin:0;padding:0}
 .bt-wk-steps li{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
