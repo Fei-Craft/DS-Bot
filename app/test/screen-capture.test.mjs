@@ -2647,3 +2647,94 @@ test('heterogeneous X11 combined-source fallback retries from groupList[0] when 
   env.controller.cancelActive()
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })
+
+test('confirm IPC and computeCropRect reject non-finite viewport dimensions by falling back to bounds/image size', async () => {
+  // 1. computeCropRect falls back to imageSize when viewport dimensions are non-finite or non-positive
+  assert.deepEqual(
+    computeCropRect(
+      { x: 100, y: 200, width: 400, height: 300 },
+      { width: Infinity, height: -Infinity },
+      { width: 2560, height: 1600 },
+    ),
+    { x: 100, y: 200, width: 400, height: 300 },
+  )
+
+  // 2. confirm IPC with viewportWidth: Infinity falls back to entry.bounds.width instead of producing a 1px edge crop
+  const displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }]
+  const env = makeFakeEnv({ displays, platform: 'darwin' })
+  const promise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { x: 10, y: 20, width: 100, height: 150, viewportWidth: Infinity, viewportHeight: 800 },
+  )
+
+  const res = await promise
+  assert.equal(res.ok, true)
+  assert.equal(res.width, 200, 'Infinity viewportWidth must fall back to entry.bounds.width (2x scale)')
+  assert.equal(res.height, 300)
+  const thumb = env.capturedThumbnailsByDisplay.get('1').at(-1)
+  assert.deepEqual(thumb.crops, [{ x: 20, y: 40, width: 200, height: 300 }])
+})
+
+test('overlay backdrop.onload starts decode() only once per init payload on cached data URLs', async () => {
+  const h = runOverlayScriptHarness({
+    width: 1280,
+    height: 800,
+    scaleFactor: 2,
+    autoLoadBackdrop: false,
+  })
+  const backdrop = h.elements.get('backdrop')
+  let decodeCalls = 0
+  let resolveDecode
+  backdrop.decode = () => {
+    decodeCalls += 1
+    return new Promise((resolve) => { resolveDecode = resolve })
+  }
+
+  // Override src setter to simulate Chromium marking cached data URL complete immediately,
+  // followed by a queued async load event firing before the first decode() settles.
+  let currentSrc = ''
+  Object.defineProperty(backdrop, 'src', {
+    get: () => currentSrc,
+    set: (val) => {
+      currentSrc = val
+      backdrop.complete = Boolean(val)
+      backdrop.naturalWidth = val ? 1280 : 0
+      backdrop.naturalHeight = val ? 800 : 0
+    },
+    configurable: true,
+  })
+
+  // First init: synchronous complete && naturalWidth > 0 path invokes onload() -> decode() once
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,first', scaleFactor: 2 })
+  assert.equal(decodeCalls, 1, 'synchronous cached-image check must start decode() once')
+  assert.equal(h.getPreviewReadyCalls(), 0, 'previewReady must wait for decode() to resolve')
+
+  // Queued async load event arrives before first decode() settles -> must NOT invoke decode() again
+  backdrop.onload()
+  assert.equal(decodeCalls, 1, 'duplicate onload before decode settles must not call decode() twice')
+
+  resolveDecode()
+  await new Promise(r => setImmediate(r))
+  assert.equal(h.getPreviewReadyCalls(), 1, 'previewReady must fire once decode() resolves')
+
+  // Second init with a new dataUrl resets loadStarted and invokes decode() once for the new payload
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,second', scaleFactor: 2 })
+  assert.equal(decodeCalls, 2, 'new init payload must reset loadStarted and decode once')
+  backdrop.onload()
+  assert.equal(decodeCalls, 2, 'duplicate onload on second init must also be ignored')
+  resolveDecode()
+  await new Promise(r => setImmediate(r))
+  assert.equal(h.getPreviewReadyCalls(), 2)
+})

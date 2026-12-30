@@ -46,10 +46,14 @@ function previewDataUrlOf(thumbnail) {
  * display-local CSS/DIP selection rectangle.
  */
 export function computeCropRect(selection, viewport, imageSize) {
-  const imgW = Math.max(1, Math.round(Number(imageSize?.width) || 0))
-  const imgH = Math.max(1, Math.round(Number(imageSize?.height) || 0))
-  const vpW = Math.max(1, Number(viewport?.width) || imgW)
-  const vpH = Math.max(1, Number(viewport?.height) || imgH)
+  const rawImgW = Number(imageSize?.width)
+  const rawImgH = Number(imageSize?.height)
+  const imgW = Math.max(1, Math.round(Number.isFinite(rawImgW) && rawImgW > 0 ? rawImgW : 0))
+  const imgH = Math.max(1, Math.round(Number.isFinite(rawImgH) && rawImgH > 0 ? rawImgH : 0))
+  const rawVpW = Number(viewport?.width)
+  const rawVpH = Number(viewport?.height)
+  const vpW = Math.max(1, Number.isFinite(rawVpW) && rawVpW > 0 ? rawVpW : imgW)
+  const vpH = Math.max(1, Number.isFinite(rawVpH) && rawVpH > 0 ? rawVpH : imgH)
 
   const rawX = Number(selection?.x)
   const rawY = Number(selection?.y)
@@ -224,9 +228,11 @@ export function createScreenCapture({
     if (!entry || !active || !entry.initialized || !entry.previewReady) return
     try {
       const imgSize = entry.image.getSize()
+      const rawViewportWidth = Number(payload?.viewportWidth)
+      const rawViewportHeight = Number(payload?.viewportHeight)
       const viewport = {
-        width: Number(payload?.viewportWidth) > 0 ? Number(payload.viewportWidth) : entry.bounds.width,
-        height: Number(payload?.viewportHeight) > 0 ? Number(payload.viewportHeight) : entry.bounds.height,
+        width: Number.isFinite(rawViewportWidth) && rawViewportWidth > 0 ? rawViewportWidth : entry.bounds.width,
+        height: Number.isFinite(rawViewportHeight) && rawViewportHeight > 0 ? rawViewportHeight : entry.bounds.height,
       }
       const cropRect = computeCropRect(payload, viewport, imgSize)
       if (!cropRect) {
@@ -1571,6 +1577,7 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
             : 5000;
           const expectedSrc = payload.dataUrl;
           let settledLoad = false;
+          let loadStarted = false;
           const markReady = () => {
             if (settledLoad || backdrop.src !== expectedSrc) return;
             settledLoad = true;
@@ -1589,6 +1596,8 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
             markFailed('overlay-preview-timeout');
           }, previewTimeoutMs);
           backdrop.onload = () => {
+            if (loadStarted || settledLoad || backdrop.src !== expectedSrc) return;
+            loadStarted = true;
             if (typeof backdrop.decode === 'function') {
               Promise.resolve(backdrop.decode()).then(markReady, () => { markFailed('overlay-preview-failed'); });
             } else {
