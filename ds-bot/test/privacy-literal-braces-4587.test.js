@@ -148,3 +148,41 @@ test('MF1: nested brace ranges stay glob-matched while benign ranges outside hom
   await assert.rejects(run('bash', 'cat ../{{a..b}}pi-tokens.json', team), REFUSED_RE)
   await assert.doesNotReject(run('bash', 'echo {1..3}', outside))
 })
+
+test('P0: quoted closing brace inside comma expansion cat ../{\'\',s}ecrets.json is blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  const team = join(H, 'team')
+  mkdirSync(team, { recursive: true })
+  writeFileSync(join(H, 'secrets.json'), '{}')
+  await assert.rejects(run('bash', "cat ../{'}',s}ecrets.json", team), REFUSED_RE)
+})
+
+test('P0: quoted opening brace inside comma expansion cat ../{s,\'{\'}ecrets.json is blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  const team = join(H, 'team')
+  mkdirSync(team, { recursive: true })
+  writeFileSync(join(H, 'secrets.json'), '{}')
+  await assert.rejects(run('bash', "cat ../{s,'{'}ecrets.json", team), REFUSED_RE)
+})
+
+test('P0: escaped opening brace inside comma expansion is blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  const team = join(H, 'team')
+  mkdirSync(team, { recursive: true })
+  writeFileSync(join(H, 'secrets.json'), '{}')
+  await assert.rejects(run('bash', 'cat ../{s,\\{}ecrets.json', team), REFUSED_RE)
+})
+
+test('P0: quoted brace comma expansion targeting secret-refs subpath is blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  const team = join(H, 'team')
+  mkdirSync(join(H, 'secret-refs'), { recursive: true })
+  mkdirSync(team, { recursive: true })
+  writeFileSync(join(H, 'secret-refs', 'x'), '{}')
+  await assert.rejects(run('bash', "cat ../{'}',s}ecret-refs/x", team), REFUSED_RE)
+})
+
+test('P0: quoted brace comma expansion hiding mcp.json stem is blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  await assert.rejects(run('bash', "cat mc{'}',p}.json", H), REFUSED_RE)
+})

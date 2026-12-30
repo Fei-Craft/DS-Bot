@@ -541,7 +541,7 @@ const asShell = (path) => {
 
 const SHELL_GLOB_RE = /[*?[{`$]/
 const SHELL_PATH_GLOB_RE = /[*?[`$]/
-const SHELL_BRACE_RANGE_RE = /\{[^{}]*\.\.[^{}]*\}/
+const SHELL_BRACE_EXPAND_RE = /\{[\s\S]*(?:,|\.\.)[\s\S]*\}/
 const SHELL_VAR_UNSET = Symbol('shell-var-unset')
 const SHELL_VAR_INDETERMINATE = Symbol('shell-var-indeterminate')
 const PS_ENV_VAR_STICKY_RE = /env:([A-Za-z_][A-Za-z0-9_]*)/iy
@@ -4870,7 +4870,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
     for (const expanded of meta.values) {
-      const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || SHELL_BRACE_RANGE_RE.test(expanded) || findExpandableBraceSpan(expanded, { includeDollarBraces: true }) !== null
+      const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || SHELL_BRACE_EXPAND_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true)
