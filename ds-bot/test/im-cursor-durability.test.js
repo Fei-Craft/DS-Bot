@@ -6265,3 +6265,180 @@ test('host PR4910 R8 P1: cross-bot group card redelivery of "1" checks confirmSt
   assert.equal(s.fake.edits.length, editsBeforeV)
   assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-v')), true)
 })
+
+test('host PR4910 R9 P1: confirmStaleActionReceipt matching THIS open question/view on a rotated member segment finalizes host state, wait, and IM card', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+
+  s.rt.state.rooms.roomR9 = {
+    id: 'roomR9',
+    name: 'R9 Room',
+    members: ['a'],
+    sessions: { a: 'g-r9-a-now' },
+    segments: { a: [{ sessionId: 'g-r9-a-old', at: 1 }] },
+    log: [],
+    seq: 0,
+  }
+  one.chats['grp-r9'] = { kind: 'group', title: 'R9 Room', at: 1, target: { roomId: 'roomR9' } }
+  await s.rt.save()
+  s.rt.groupOwners.set('g-r9-a-now', { botId: 'a', roomId: 'roomR9' })
+  s.rt.pastOwners.set('g-r9-a-old', { botId: 'a', roomId: 'roomR9' })
+
+  const groupOrigin = { connId: conn.id, chatKey: 'grp-r9', senderId: 'u1', binding: 'room:roomR9' }
+  const sendGroupNum = (messageId) => s.fake.handlers.onMessage({
+    chat: { key: 'grp-r9', kind: 'group', title: 'R9 Room' },
+    sender: { id: 'u1', name: 'U1' },
+    text: '1',
+    mentioned: true,
+    messageId,
+  })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, kind) => {
+    const wait = { waitId, workId: `wk-${waitId}`, kind: 'user_question', targetId: `${kind}:${cardId}`, status: 'open' }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const qWait = installCoordWait('q-r9-seg', 'wt-r9-seg-q', 'question')
+  const vWait = installCoordWait('v-r9-seg', 'wt-r9-seg-v', 'view')
+  const prevExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = prevExistingCoordDb })
+
+  // 1) Open question on current member session `g-r9-a-now`, while its durable
+  // receipt lives on rotated member segment `g-r9-a-old` (so `confirmActionAdmission`
+  // on `g-r9-a-now` returns 'absent' and `confirmStaleActionReceipt` finds it).
+  s.rt.state.questions['g-r9-a-now'] = {
+    id: 'q-r9-seg',
+    callId: 'call-r9-q',
+    question: 'R9 rotated question?',
+    options: [{ label: 'OptA' }, { label: 'OptB' }],
+    imOrigin: groupOrigin,
+    roomId: 'roomR9',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R9 rotated question?'))),
+    'question card must be sent to group chat')
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r9:msg-r9-q`
+  s.agentOf('g-r9-a-old').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r9-q',
+        questions: [{ id: 'q-r9-seg', question: 'R9 rotated question?', options: [{ label: 'OptA' }, { label: 'OptB' }], multiSelect: false }],
+        answers: [{ id: 'q-r9-seg', selected: ['OptA'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r9-q', rpcId: typedReqQ },
+    },
+  })
+
+  // Confirm precondition: scoped `confirmActionAdmission` misses the rotated segment.
+  const directCheckQ = await s.rt.findAdmittedForSend({
+    ref: 'g-r9-a-now',
+    refs: ['g-r9-a-now'],
+    requestId: typedReqQ,
+    callerSupplied: true,
+    targetOnly: true,
+  })
+  assert.equal(directCheckQ.admitted, false, 'direct session scan must miss rotated member segment so stale branch runs')
+
+  const followupsNowBeforeQ = s.agentOf('g-r9-a-now').followups.length
+  const editsBeforeQ = s.fake.edits.length
+  await sendGroupNum('msg-r9-q')
+
+  assert.equal(s.agentOf('g-r9-a-now').followups.length, followupsNowBeforeQ, 'must not append duplicate followup')
+  assert.equal(s.rt.state.questions['g-r9-a-now'], undefined, 'matching stale proof must clear live host question')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions['g-r9-a-now'], undefined,
+    'matching stale proof must persist question deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'matching stale proof must resolve user_question wait')
+  assert.deepEqual(resolvedWaits.at(-1)?.resolution, {
+    kind: 'question',
+    cardId: 'q-r9-seg',
+    sessionId: 'g-r9-a-now',
+    answer: { selected: ['OptA'] },
+  })
+  assert.ok(s.fake.edits.length > editsBeforeQ, 'matching stale proof must settle IM question card')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r9:msg-r9-q')), true)
+
+  // 2) Same flow for a view card on `g-r9-a-now` with durable receipt on `g-r9-a-old`.
+  s.rt.state.views['g-r9-a-now'] = {
+    id: 'v-r9-seg',
+    callId: 'call-r9-v',
+    title: 'R9 rotated view?',
+    view: { type: 'confirm', id: 'r9-confirm' },
+    imOrigin: groupOrigin,
+    roomId: 'roomR9',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r9-seg:'))), 100),
+    'view card must be sent to group chat')
+
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r9:msg-r9-v`
+  s.agentOf('g-r9-a-old').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r9-v',
+        views: [{ id: 'v-r9-seg', title: 'R9 rotated view?', view: { type: 'confirm', id: 'r9-confirm' } }],
+        answers: [{ id: 'v-r9-seg', action: 'r9-confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r9-v', rpcId: typedReqV },
+    },
+  })
+
+  const directCheckV = await s.rt.findAdmittedForSend({
+    ref: 'g-r9-a-now',
+    refs: ['g-r9-a-now'],
+    requestId: typedReqV,
+    callerSupplied: true,
+    targetOnly: true,
+  })
+  assert.equal(directCheckV.admitted, false, 'direct session scan must miss rotated member segment so stale branch runs for view')
+
+  const followupsNowBeforeV = s.agentOf('g-r9-a-now').followups.length
+  const editsBeforeV = s.fake.edits.length
+  await sendGroupNum('msg-r9-v')
+
+  assert.equal(s.agentOf('g-r9-a-now').followups.length, followupsNowBeforeV, 'must not append duplicate followup for view')
+  assert.equal(s.rt.state.views['g-r9-a-now'], undefined, 'matching stale proof must clear live host view')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views['g-r9-a-now'], undefined,
+    'matching stale proof must persist view deletion to state.json')
+  assert.equal(vWait.status, 'resolved', 'matching stale proof must resolve view user_question wait')
+  assert.deepEqual(resolvedWaits.at(-1)?.resolution, {
+    kind: 'view',
+    cardId: 'v-r9-seg',
+    sessionId: 'g-r9-a-now',
+    action: 'r9-confirm',
+    values: { confirmed: true },
+  })
+  assert.ok(s.fake.edits.length > editsBeforeV, 'matching stale proof must settle IM view card')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r9:msg-r9-v')), true)
+})

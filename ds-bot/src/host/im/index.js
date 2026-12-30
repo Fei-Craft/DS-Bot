@@ -3808,6 +3808,27 @@ export function install(rt) {
     })
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
   }
+  const settleConfirmedCardProof = async ({ proof, sessionId, kind, cardId, cardKey, label, resolution, proofRef }, conn, expectedEpoch, expectedRunner) => {
+    const claimMatched = rt.matchesPendingImCardClaim?.(proof.requestId, kind, cardId) === true
+    await confirmDurableCardClaim(proof, conn, expectedEpoch, expectedRunner)
+    assertDurableProof(proof)
+    const matches = await receiptMatchesCard(proof.sessionId, proof.requestId, kind, cardId, { claimMatched })
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+    if (matches) {
+      await finalizeConfirmedCardState({
+        sessionId,
+        kind,
+        cardId,
+        resolution,
+      }, conn, expectedEpoch, expectedRunner)
+      await settleCard(conn.id, cardKey, label, expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settledEdits(conn)
+    }
+    assertDurableProof(proof)
+    if (proofRef !== undefined) proofRef.proof = proof
+    return 'answered'
+  }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const admitted = await rt.findAdmittedForSend({
@@ -3975,35 +3996,23 @@ export function install(rt) {
       // or a crash confirms the flush instead of appending the answer again.
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (prior.status === 'confirmed') {
-        const claimMatched = rt.matchesPendingImCardClaim?.(prior.proof.requestId, 'view', found.view.id) === true
-        await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
-        const matches = await receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'view', found.view.id, { claimMatched })
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        if (matches) {
-          await finalizeConfirmedCardState({
-            sessionId: found.sessionId,
-            kind: 'view',
-            cardId: found.view.id,
-            resolution: { action: choice.action, ...(choice.values !== undefined ? { values: choice.values } : {}) },
-          }, conn, expectedEpoch, expectedRunner)
-          await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
-          assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-          await settledEdits(conn)
-        }
-        assertDurableProof(prior.proof)
-        if (proofRef !== undefined) proofRef.proof = prior.proof
-        return 'answered'
-      }
       if (prior.status === 'unconfirmed') throw undurableActionError()
-      const stale = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
-      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (stale.status === 'unconfirmed') throw undurableActionError()
-      if (stale.status === 'confirmed') {
-        await confirmDurableCardClaim(stale.proof, conn, expectedEpoch, expectedRunner)
-        assertDurableProof(stale.proof)
-        if (proofRef !== undefined) proofRef.proof = stale.proof
-        return 'answered'
+      const confirmed = prior.status === 'confirmed'
+        ? prior
+        : await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      if (prior.status !== 'confirmed') assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (confirmed.status === 'unconfirmed') throw undurableActionError()
+      if (confirmed.status === 'confirmed') {
+        return settleConfirmedCardProof({
+          proof: confirmed.proof,
+          sessionId: found.sessionId,
+          kind: 'view',
+          cardId: found.view.id,
+          cardKey,
+          label: choice.label,
+          resolution: { action: choice.action, ...(choice.values !== undefined ? { values: choice.values } : {}) },
+          proofRef,
+        }, conn, expectedEpoch, expectedRunner)
       }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
@@ -4138,35 +4147,23 @@ export function install(rt) {
     if (deterministic) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (prior.status === 'confirmed') {
-        const claimMatched = rt.matchesPendingImCardClaim?.(prior.proof.requestId, 'question', found.question.id) === true
-        await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
-        const matches = await receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'question', found.question.id, { claimMatched })
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        if (matches) {
-          await finalizeConfirmedCardState({
-            sessionId: found.sessionId,
-            kind: 'question',
-            cardId: found.question.id,
-            resolution: { answer: { selected: valid } },
-          }, conn, expectedEpoch, expectedRunner)
-          await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
-          assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-          await settledEdits(conn)
-        }
-        assertDurableProof(prior.proof)
-        if (proofRef !== undefined) proofRef.proof = prior.proof
-        return 'answered'
-      }
       if (prior.status === 'unconfirmed') throw undurableActionError()
-      const stale = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
-      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (stale.status === 'unconfirmed') throw undurableActionError()
-      if (stale.status === 'confirmed') {
-        await confirmDurableCardClaim(stale.proof, conn, expectedEpoch, expectedRunner)
-        assertDurableProof(stale.proof)
-        if (proofRef !== undefined) proofRef.proof = stale.proof
-        return 'answered'
+      const confirmed = prior.status === 'confirmed'
+        ? prior
+        : await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      if (prior.status !== 'confirmed') assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (confirmed.status === 'unconfirmed') throw undurableActionError()
+      if (confirmed.status === 'confirmed') {
+        return settleConfirmedCardProof({
+          proof: confirmed.proof,
+          sessionId: found.sessionId,
+          kind: 'question',
+          cardId: found.question.id,
+          cardKey: held.cardKey,
+          label: valid.join(', '),
+          resolution: { answer: { selected: valid } },
+          proofRef,
+        }, conn, expectedEpoch, expectedRunner)
       }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)

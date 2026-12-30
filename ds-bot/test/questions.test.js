@@ -1361,6 +1361,18 @@ test('R7 P1: pumpDirectContinuation post-followup throw, enqueued activation fai
   assert.equal(rt.state.questions.chief?.id, asked2.id, 'stopped continuation must restore question')
   assert.equal(rt.coordDb.listWaits({ workId: w2.workId, status: 'open' }).length, 1)
 
+  // Lease loss combined with durable: false must preserve ELOCKLOST + durable: false
+  // and must NOT retain a deferred IM claim in pendingImCardClaims.
+  const imLockLostReqId = `im:telegram:c1:action:bot1:act-r9-locklost-${asked2.id}`
+  rt.sendDirectContinuation = async () => ({ sent: false, held: false, stopped: true, durable: false })
+  await assert.rejects(
+    () => rt.answerQuestion('chief', asked2.id, { selected: ['Lookout'] }, imLockLostReqId),
+    error => error?.code === 'ELOCKLOST' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.chief?.id, asked2.id, 'stopped+undurable continuation must restore question')
+  assert.equal(rt.matchesPendingImCardClaim(imLockLostReqId, 'question', asked2.id), false,
+    'lease loss must not retain a deferred IM card claim')
+
   rt.sendDirectContinuation = async () => ({ sent: false, held: false, unavailable: true })
   await assert.rejects(
     () => rt.answerQuestion('chief', asked2.id, { selected: ['Lookout'] }),

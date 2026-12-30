@@ -2663,6 +2663,31 @@ export function install(rt) {
     )
   }
 
+  const throwContinuationFailure = (sessionId, contRes) => {
+    if (contRes?.stopped === true) {
+      const base = contRes.error instanceof Error && contRes.error.code === 'ELOCKLOST'
+        ? contRes.error
+        : Object.assign(
+          new Error('ds-bot lost the state lock during continuation dispatch', contRes.error !== undefined ? { cause: contRes.error } : undefined),
+          { code: 'ELOCKLOST' },
+        )
+      if (contRes.durable === false && base.durable !== false) {
+        if (Object.isExtensible(base)) base.durable = false
+        else throw Object.assign(new Error(base.message, { cause: base }), { code: 'ELOCKLOST', durable: false })
+      }
+      throw base
+    }
+    if (contRes?.durable === false) {
+      throw flushFailedError(sessionId, contRes.error)
+    }
+    if (contRes?.unavailable === true) {
+      throw contRes.error ?? Object.assign(
+        new Error(`Direct continuation for ${sessionId} is unavailable`),
+        { code: 'bot/unavailable' },
+      )
+    }
+  }
+
   const flushReplySession = async (sessionId, agent) => {
     let flushed
     try {
@@ -3069,15 +3094,7 @@ export function install(rt) {
           content,
           source,
         })
-        if (contRes?.durable === false) {
-          throw flushFailedError(sessionId, contRes.error)
-        }
-        if (contRes?.unavailable === true || contRes?.stopped === true) {
-          throw contRes.error ?? Object.assign(
-            new Error(contRes.stopped === true ? 'ds-bot lost the state lock during continuation dispatch' : `Direct continuation for ${sessionId} is unavailable`),
-            { code: contRes.stopped === true ? 'ELOCKLOST' : 'bot/unavailable' },
-          )
-        }
+        throwContinuationFailure(sessionId, contRes)
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         agent = await rt.resolveAgent(sessionId)
@@ -3168,15 +3185,7 @@ export function install(rt) {
           content,
           source,
         })
-        if (contRes?.durable === false) {
-          throw flushFailedError(sessionId, contRes.error)
-        }
-        if (contRes?.unavailable === true || contRes?.stopped === true) {
-          throw contRes.error ?? Object.assign(
-            new Error(contRes.stopped === true ? 'ds-bot lost the state lock during continuation dispatch' : `Direct continuation for ${sessionId} is unavailable`),
-            { code: contRes.stopped === true ? 'ELOCKLOST' : 'bot/unavailable' },
-          )
-        }
+        throwContinuationFailure(sessionId, contRes)
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }), { idempotencyKey })
