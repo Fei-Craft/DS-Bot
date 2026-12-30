@@ -688,11 +688,10 @@ export function install(rt) {
   const TX_CONFLICT_RETRY = Symbol('goal-conflict-retry')
   const MAX_GOAL_TX_ATTEMPTS = 4
 
-  // Structural fingerprint of every room field that affects goal invariants or
-  // can be mutated in place by unlocked synchronous helpers (`goalAdminCleared`,
-  // `goalUserStopped`, `goalMemberRemoved`, `goalTask*`, `goalUserMessage`,
-  // `updateRoom`, `deleteBot`) during `store.js`'s async writeFile window.
-  const goalTxFingerprint = (room) => JSON.stringify({
+  // Structural fingerprint of goal + admin state (excluding `members`), used by
+  // `goalDrive` to distinguish a harmless roster change (such as adding a member)
+  // or renewed room activity from a change to the goal or admin themselves.
+  const goalCoreFingerprint = (room) => JSON.stringify({
     hasGoal: Object.hasOwn(room, 'goal'),
     goal: room.goal,
     hasPastGoals: Object.hasOwn(room, 'pastGoals'),
@@ -701,8 +700,22 @@ export function install(rt) {
     adminAlive: room.admin !== undefined && room.admin !== null && typeof rt.botOf === 'function'
       ? rt.botOf(room.admin) !== undefined
       : null,
+  })
+
+  // Structural fingerprint of every room field that affects goal invariants or
+  // can be mutated in place by unlocked synchronous helpers (`goalAdminCleared`,
+  // `goalUserStopped`, `goalMemberRemoved`, `goalTask*`, `goalUserMessage`,
+  // `updateRoom`, `deleteBot`) during `store.js`'s async writeFile window.
+  const goalTxFingerprint = (room) => JSON.stringify({
+    core: goalCoreFingerprint(room),
     members: Array.isArray(room.members) ? room.members : null,
   })
+
+  const isRoomIdleFor = (room) => (
+    (rt.workingInRoom?.(room) ?? []).length === 0
+    && rt.roomBatchPending?.(room.id) !== true
+    && (rt.roomInbox?.get?.(room.id)?.length ?? 0) === 0
+  )
 
   // Persist a goal mutation transactionally through store.js's stage /
   // beforeCommit / commit (`syncRename: true`) contract so:
@@ -893,6 +906,13 @@ export function install(rt) {
       }
 
       try {
+        // Use atomic flushed rename (`syncRename: true`) matching all other single-store
+        // `state.json` transactional writers (`roster.js`, `computer/index.js`, `capabilities.js`,
+        // `memory.js`). `requireDurable: true` is intentionally reserved for cross-store
+        // credential-swap barriers (`im/index.js`): on POSIX filesystems where directory fsync
+        // returns EINVAL/ENOTSUP, `requireDurable` rejects with `EDURABILITY` (`published: true`)
+        // AFTER `renameSync` + `commit()` have already published the new goal state, which would
+        // strand an already-committed goal without its post-commit relay/stopWork/announcement.
         await rt.save({ required: true, stage, beforeCommit, commit, syncRename: true })
       } catch (error) {
         if (staged) activeRevert?.()
@@ -1130,53 +1150,106 @@ export function install(rt) {
     if (room === undefined || rt.readOnly?.() !== undefined || !isLiveRoom(room)) return
     const step = await withRoomGoalLock(room.id, async () => {
       if (rt.readOnly?.() !== undefined || !isLiveRoom(room)) return { action: 'none' }
-      const goal = room.goal
+      const initialGoal = room.goal
       const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
-      if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return { action: 'none' }
+      if (initialGoal === undefined || initialGoal.status !== 'active' || initialGoal.idle === true || admin === undefined || !room.members.includes(admin.id)) return { action: 'none' }
       // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
       if (round.stoppedOnly === true || round.slots.length === 0) return { action: 'none' }
       const resetNudges = round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
-      const effectiveNudges = resetNudges ? 0 : goal.nudges
+      const adminPassedNudge = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
       const entryUserMsgGen = userMessageGenOf(room.id)
-      const isNoNewUserMessage = () => userMessageGenOf(room.id) === entryUserMsgGen
-      const isRoomIdle = () => (
-        (rt.workingInRoom?.(room) ?? []).length === 0
-        && rt.roomBatchPending?.(room.id) !== true
-        && (rt.roomInbox?.get?.(room.id)?.length ?? 0) === 0
-      )
-      if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
-        await commitGoalTransaction(room, (shadow) => {
-          shadow.goal.nudges = effectiveNudges
-          shadow.goal.idle = true
-          shadow.goal.revision += 1
-          shadow.goal.updatedAt = Date.now()
-          return { goal: shadow.goal }
-        }, { abortIfStale: true, guard: isNoNewUserMessage })
-        return { action: 'none' }
-      }
-      if (!isRoomIdle()) {
-        if (resetNudges) goal.nudges = 0
-        return { action: 'none' }
-      }
-      if (effectiveNudges >= GOAL_IDLE_NUDGES) {
-        const tx = await commitGoalTransaction(room, (shadow) => {
-          shadow.goal.nudges = effectiveNudges
-          shadow.goal.idle = true
-          shadow.goal.revision += 1
-          shadow.goal.updatedAt = Date.now()
-          return { goal: shadow.goal }
-        }, { abortIfStale: true, guard: () => isNoNewUserMessage() && isRoomIdle() })
-        return tx.committed ? { action: 'parked', goal: tx.outcome.goal } : { action: 'none' }
-      }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
-      const goalId = goal.id
-      const tx = await commitGoalTransaction(room, (shadow) => {
-        shadow.goal.nudges = effectiveNudges + 1
-        shadow.goal.revision += 1
-        shadow.goal.updatedAt = Date.now()
-        return { goal: shadow.goal }
-      }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: () => isNoNewUserMessage() && isRoomIdle() })
-      return tx.committed ? { action: 'nudge', entryStopGen, entryUserMsgGen, goalId } : { action: 'none' }
+      const entryGoalRef = initialGoal
+      const entryGoalCore = goalCoreFingerprint(room)
+      const goalId = initialGoal.id
+      const isNoNewUserMessage = () => userMessageGenOf(room.id) === entryUserMsgGen
+      const isSameStopGen = () => (rt.roomStopGenOf?.(room.id) ?? 0) === entryStopGen
+      const isRoomIdle = () => isRoomIdleFor(room)
+      const isGoalAndAdminStillEligible = () => (
+        rt.readOnly?.() === undefined
+        && isLiveRoom(room)
+        && isNoNewUserMessage()
+        && isSameStopGen()
+        && room.goal === entryGoalRef
+        && goalCoreFingerprint(room) === entryGoalCore
+        && room.admin === admin.id
+        && Array.isArray(room.members)
+        && room.members.includes(admin.id)
+      )
+
+      // Persist a progress-only `nudges = 0` reset when the room is busy (either at
+      // entry or because renewed non-user work arrived while a check save was in flight)
+      // without overriding any concurrent goal mutation, stop, deletion, or read-only flip.
+      const persistProgressReset = async () => {
+        if (!resetNudges) return
+        for (let resetAttempt = 0; resetAttempt < MAX_GOAL_TX_ATTEMPTS; resetAttempt += 1) {
+          if (!isGoalAndAdminStillEligible()) return
+          if (room.goal.nudges === 0) return
+          const tx = await commitGoalTransaction(room, (shadow) => {
+            shadow.goal.nudges = 0
+            shadow.goal.revision += 1
+            shadow.goal.updatedAt = Date.now()
+            return { goal: shadow.goal }
+          }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: isNoNewUserMessage })
+          if (tx.committed || !tx.superseded) return
+          if (!isGoalAndAdminStillEligible()) return
+        }
+      }
+
+      for (let attempt = 0; attempt < MAX_GOAL_TX_ATTEMPTS; attempt += 1) {
+        if (!isGoalAndAdminStillEligible()) return { action: 'none' }
+        const effectiveNudges = resetNudges ? 0 : room.goal.nudges
+        if (adminPassedNudge) {
+          const tx = await commitGoalTransaction(room, (shadow) => {
+            shadow.goal.nudges = effectiveNudges
+            shadow.goal.idle = true
+            shadow.goal.revision += 1
+            shadow.goal.updatedAt = Date.now()
+            return { goal: shadow.goal }
+          }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: isNoNewUserMessage })
+          if (tx.committed || !tx.superseded) return { action: 'none' }
+          if (!isGoalAndAdminStillEligible()) return { action: 'none' }
+          continue
+        }
+        if (!isRoomIdle()) {
+          await persistProgressReset()
+          return { action: 'none' }
+        }
+        if (effectiveNudges >= GOAL_IDLE_NUDGES) {
+          const tx = await commitGoalTransaction(room, (shadow) => {
+            shadow.goal.nudges = effectiveNudges
+            shadow.goal.idle = true
+            shadow.goal.revision += 1
+            shadow.goal.updatedAt = Date.now()
+            return { goal: shadow.goal }
+          }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: () => isNoNewUserMessage() && isRoomIdle() })
+          if (tx.committed) return { action: 'parked', goal: tx.outcome.goal }
+          if (!tx.superseded) return { action: 'none' }
+          if (!isGoalAndAdminStillEligible()) return { action: 'none' }
+          continue
+        }
+        const tx = await commitGoalTransaction(room, (shadow) => {
+          shadow.goal.nudges = effectiveNudges + 1
+          shadow.goal.revision += 1
+          shadow.goal.updatedAt = Date.now()
+          return { goal: shadow.goal }
+        }, { abortIfStale: true, expectedStopGen: entryStopGen, guard: () => isNoNewUserMessage() && isRoomIdle() })
+        if (tx.committed) {
+          return {
+            action: 'nudge',
+            entryStopGen,
+            entryUserMsgGen,
+            goalId,
+            committedRevision: tx.outcome.goal?.revision,
+          }
+        }
+        if (!tx.superseded) return { action: 'none' }
+        if (!isGoalAndAdminStillEligible()) return { action: 'none' }
+      }
+      if (isGoalAndAdminStillEligible() && !isRoomIdle()) {
+        await persistProgressReset()
+      }
+      return { action: 'none' }
     })
 
     if (step.action === 'parked') {
@@ -1193,26 +1266,42 @@ export function install(rt) {
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
       const parked = await withRoomGoalLock(room.id, async () => {
-        if (rt.readOnly?.() !== undefined
-          || !isLiveRoom(room)
-          || userMessageGenOf(room.id) !== step.entryUserMsgGen
-          || room.goal?.id !== step.goalId
-          || room.goal?.status !== 'active'
-          || room.goal?.idle === true) {
-          return false
+        const isCatchFallbackStillValid = () => (
+          rt.readOnly?.() === undefined
+          && isLiveRoom(room)
+          && userMessageGenOf(room.id) === step.entryUserMsgGen
+          && (rt.roomStopGenOf?.(room.id) ?? 0) === step.entryStopGen
+          && room.goal?.id === step.goalId
+          && room.goal?.status === 'active'
+          && room.goal?.idle !== true
+          && room.goal?.revision === step.committedRevision
+          && isRoomIdleFor(room)
+        )
+        if (!isCatchFallbackStillValid()) return false
+        const entryGoalRef = room.goal
+        const entryGoalCore = goalCoreFingerprint(room)
+        for (let attempt = 0; attempt < MAX_GOAL_TX_ATTEMPTS; attempt += 1) {
+          if (!isCatchFallbackStillValid()) return false
+          try {
+            const tx = await commitGoalTransaction(room, (shadow) => {
+              shadow.goal.idle = true
+              shadow.goal.revision += 1
+              shadow.goal.updatedAt = Date.now()
+              return { goal: shadow.goal }
+            }, {
+              abortIfStale: true,
+              expectedStopGen: step.entryStopGen,
+              guard: isCatchFallbackStillValid,
+            })
+            if (tx.committed) return true
+            if (!tx.superseded) return false
+            if (room.goal !== entryGoalRef || goalCoreFingerprint(room) !== entryGoalCore) return false
+          } catch (saveError) {
+            rt.warn('ds-bot: goal park save after relay failure in %s failed: %s', room.name, saveError)
+            return false
+          }
         }
-        try {
-          const tx = await commitGoalTransaction(room, (shadow) => {
-            shadow.goal.idle = true
-            shadow.goal.revision += 1
-            shadow.goal.updatedAt = Date.now()
-            return { goal: shadow.goal }
-          }, { abortIfStale: true, guard: () => userMessageGenOf(room.id) === step.entryUserMsgGen })
-          return tx.committed
-        } catch (saveError) {
-          rt.warn('ds-bot: goal park save after relay failure in %s failed: %s', room.name, saveError)
-          return false
-        }
+        return false
       })
       if (parked && isLiveRoom(room)) void rt.settleRoomReports?.(room.id).catch(() => {})
     }

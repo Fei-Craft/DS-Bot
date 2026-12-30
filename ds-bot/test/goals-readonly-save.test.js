@@ -1873,3 +1873,241 @@ test('rolled room.sessionId and canonical room.id share the same withRoomGoalLoc
   await secondPark
   assert.equal(parkSaves, 2)
 })
+
+test('member added during goalDrive save re-evaluates and schedules one check while deletion, admin removal, and user stop still suppress it', async (t) => {
+  // 1) Adding a member during writeFile aborts the stale-roster snapshot in beforeCommit,
+  //    then re-evaluates against the live quiet room and persists the check with the updated roster.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    h.rt.state.bots.d = { id: 'd', name: 'Reviewer', role: 'Review', sessionId: 'd', createdAt: 4 }
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.roomOf('r1').members = ['a', 'b', 'c', 'd']
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.deepEqual(h.rt.roomOf('r1').members, ['a', 'b', 'c', 'd'])
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 1, 're-evaluated goalDrive must persist check after member addition')
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined)
+    const diskRoom = h.readDiskState().rooms.r1
+    assert.deepEqual(diskRoom.members, ['a', 'b', 'c', 'd'], 'persisted state.json must include the newly added member')
+    assert.equal(diskRoom.goal.nudges, 1)
+    assert.equal(h.agentOf('r1').calls.length, 1, 'room must receive exactly one [Goal check] relay')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 2) Room deletion during writeFile still suppresses the check (no retry, no relay, no disk write).
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    const room = h.rt.roomOf('r1')
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      delete h.rt.state.rooms.r1
+    })
+
+    await h.rt.goalDrive(room, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.equal(room.goal.nudges, 0)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+
+  // 3) Admin removal during writeFile still suppresses the check.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    const restore = h.injectInWriteFileWindow(() => {
+      const room = h.rt.roomOf('r1')
+      room.admin = null
+      room.members = ['b', 'c']
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+
+  // 4) User stop during writeFile still suppresses the check and preserves idle=true.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    let stopPromise
+    const restore = h.injectInWriteFileWindow(() => {
+      stopPromise = h.rt.stopRoomWork('r1')
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(restore(), 1)
+    await stopPromise
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(h.rt.roomOf('r1').goal.idle, true)
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, true)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+})
+
+test('goalDrive preserves durable nudges=0 reset when a Bot post arrives mid-writeFile or room is busy at entry', async (t) => {
+  // 1) At GOAL_IDLE_NUDGES unanswered checks, a non-admin Bot works (progress reset needed).
+  //    While goalDrive saves the reset + check, a Bot post enters roomInbox (without goalUserMessage).
+  //    The check must be cancelled, nudges=0 must STILL persist durably to disk, and a subsequent
+  //    admin-only round must NOT prematurely park at the old unanswered count.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: GOAL_IDLE_NUDGES }))
+    await h.rt.load()
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.roomInbox.set('r1', [{ text: 'Bot request to admin' }])
+    })
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      slots: [{ id: 'b', worked: true }],
+    })
+    assert.equal(restore(), 1)
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0, 'progress reset nudges=0 must be preserved in memory')
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, 'goal must not be parked')
+    assert.equal(h.readDiskState().rooms.r1.goal.nudges, 0, 'progress reset nudges=0 must be durably persisted to disk')
+    assert.equal(h.agentOf('r1').calls.length, 0, 'check relay must be suppressed while inbox has work')
+    assert.equal(h.agentOf('a').calls.length, 0, 'must not notify Main Bot as parked')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+
+    // Drain inbox and finish a subsequent admin-only round: must nudge (0 -> 1), NOT prematurely park!
+    h.rt.roomInbox.delete('r1')
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      slots: [{ id: 'a', worked: false }],
+    })
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 1, 'next admin-only round must start from persisted nudges=0')
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, 'next admin-only round must not prematurely park')
+    assert.equal(h.readDiskState().rooms.r1.goal.nudges, 1)
+    assert.equal(h.agentOf('r1').calls.length, 1, 'admin-only round schedules check #1')
+    assert.equal(h.agentOf('a').calls.length, 0, 'no premature Main Bot parked report')
+  }
+
+  // 2) Room already busy (!isRoomIdle()) at goalDrive entry with nudges > 0 and member progress:
+  //    must durably persist nudges=0 to state.json (not just mutate in memory).
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: GOAL_IDLE_NUDGES }))
+    await h.rt.load()
+    const revBefore = h.rt.roomOf('r1').goal.revision
+    h.rt.roomInbox.set('r1', [{ text: 'queued work' }])
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), {
+      stoppedOnly: false,
+      slots: [{ id: 'b', worked: true }],
+    })
+    assert.equal(h.rt.roomOf('r1').goal.nudges, 0)
+    assert.equal(h.rt.roomOf('r1').goal.revision, revBefore + 1)
+    assert.equal(h.readDiskState().rooms.r1.goal.nudges, 0, 'busy-branch nudges=0 reset must persist to disk')
+    assert.equal(h.readDiskState().rooms.r1.goal.revision, revBefore + 1)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+  }
+})
+
+test('goalDrive relay-failure fallback does not park when goal revision advanced or room became non-idle', async (t) => {
+  // 1) Concurrent group_goal pass advances room.goal.revision while queueGoalRelay is pending,
+  //    then relay fails -> fallback must NOT park the advanced goal or settle room reports.
+  for (const [label, args] of [
+    ['pass', { action: 'pass', evidence: 'stage 1 verified' }],
+    ['revise', { action: 'revise', reason: 'scope updated', title: 'Updated goal' }],
+  ]) {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    let settleCalls = 0
+    const origSettle = h.rt.settleRoomReports
+    h.rt.settleRoomReports = async (...a) => {
+      settleCalls += 1
+      return origSettle?.(...a)
+    }
+    const origFlush = h.ctx.sessions.flush
+    let flushedOnce = false
+    h.ctx.sessions.flush = async (session) => {
+      if (!flushedOnce && session?.id === 'r1') {
+        flushedOnce = true
+        const reply = await h.tool(args, 'ga')
+        assert.match(reply, label === 'pass' ? /Stage 1 passed/i : /Changed\./i)
+        throw new Error(`relay flush failed after ${label}`)
+      }
+      return origFlush(session)
+    }
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(flushedOnce, true)
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, `${label}: relay failure after revision advance must not park goal`)
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, undefined, `${label}: disk must not record stale fallback park`)
+    if (label === 'pass') assert.equal(h.rt.roomOf('r1').goal.current, 1)
+    else assert.equal(h.rt.roomOf('r1').goal.title, 'Updated goal')
+    assert.equal(settleCalls, 0, `${label}: must not settle room reports when fallback park was skipped`)
+  }
+
+  // 2) Room becomes non-idle (roomInbox populated) while queueGoalRelay is pending and then fails:
+  //    fallback must NOT park the active goal.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    let settleCalls = 0
+    const origSettle = h.rt.settleRoomReports
+    h.rt.settleRoomReports = async (...a) => {
+      settleCalls += 1
+      return origSettle?.(...a)
+    }
+    h.ctx.sessions.flush = async () => {
+      h.rt.roomInbox.set('r1', [{ text: 'new room work' }])
+      throw new Error('relay failed after room became busy')
+    }
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, 'relay failure while room is busy must not park goal')
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, undefined)
+    assert.equal(settleCalls, 0)
+  }
+
+  // 3) Room becomes non-idle DURING the fallback park's own writeFile window:
+  //    beforeCommit guard must abort the fallback park without touching disk or settling reports.
+  {
+    const h = makeRealHost(t, makeActiveGoal({ nudges: 0 }))
+    await h.rt.load()
+    let settleCalls = 0
+    const origSettle = h.rt.settleRoomReports
+    h.rt.settleRoomReports = async (...a) => {
+      settleCalls += 1
+      return origSettle?.(...a)
+    }
+    let fallbackSaveArmed = false
+    let injectedInFallback = false
+    const origSave = h.rt.save
+    h.rt.save = function wrappedFallbackSave(opts, ...rest) {
+      if (fallbackSaveArmed && !injectedInFallback && typeof opts?.beforeCommit === 'function') {
+        let calls = 0
+        const origBeforeCommit = opts.beforeCommit
+        return origSave.call(this, {
+          ...opts,
+          beforeCommit: () => {
+            calls += 1
+            if (calls === 2 && !injectedInFallback) {
+              injectedInFallback = true
+              h.rt.roomInbox.set('r1', [{ text: 'work arrived during fallback writeFile' }])
+            }
+            return origBeforeCommit()
+          },
+        }, ...rest)
+      }
+      return origSave.call(this, opts, ...rest)
+    }
+    h.ctx.sessions.flush = async () => {
+      fallbackSaveArmed = true
+      throw new Error('relay failed while room was momentarily idle')
+    }
+
+    await h.rt.goalDrive(h.rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    assert.equal(injectedInFallback, true, 'must have injected roomInbox activity inside fallback park writeFile window')
+    assert.equal(h.rt.roomOf('r1').goal.idle, undefined, 'beforeCommit must abort fallback park when room became non-idle')
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, undefined, 'disk must not receive aborted fallback park')
+    assert.equal(settleCalls, 0)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+})
