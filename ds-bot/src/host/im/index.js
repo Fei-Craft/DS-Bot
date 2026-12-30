@@ -3705,6 +3705,32 @@ export function install(rt) {
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
   }
+  // After a restart (or an in-process flush rejection that restored the card),
+  // `pendingImCardClaims` is empty while `state.questions` / `state.views` may
+  // still carry a card whose answer is already durably flushed in the DSH
+  // session. Clear the host card, persist `state.json`, and resolve its
+  // `user_question` wait before marking the IM card answered.
+  const finalizeConfirmedCardState = async ({ sessionId, kind, cardId, resolution }, conn, expectedEpoch, expectedRunner) => {
+    const bag = kind === 'view' ? state.views : state.questions
+    const liveCard = rt.own(bag, sessionId)
+    if (liveCard === undefined || liveCard.id !== cardId) return
+    delete bag[sessionId]
+    try {
+      await rt.save()
+    } catch (error) {
+      bag[sessionId] ??= liveCard
+      throw error
+    }
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+    rt.resolveUserQuestionWait?.({
+      sessionId,
+      kind,
+      cardId: liveCard.id,
+      callId: liveCard.callId,
+      status: 'resolved',
+      resolution,
+    })
+  }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const admitted = await rt.findAdmittedForSend({
@@ -3855,6 +3881,12 @@ export function install(rt) {
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
         await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
+        await finalizeConfirmedCardState({
+          sessionId: found.sessionId,
+          kind: 'view',
+          cardId: found.view.id,
+          resolution: { action: choice.action, ...(choice.values !== undefined ? { values: choice.values } : {}) },
+        }, conn, expectedEpoch, expectedRunner)
         await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
@@ -3998,6 +4030,12 @@ export function install(rt) {
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
         await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
+        await finalizeConfirmedCardState({
+          sessionId: found.sessionId,
+          kind: 'question',
+          cardId: found.question.id,
+          resolution: { answer: { selected: valid } },
+        }, conn, expectedEpoch, expectedRunner)
         await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)

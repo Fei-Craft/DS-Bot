@@ -5474,3 +5474,124 @@ test('host PR4910 R2 P1: user/message during flush-failed window settles wait an
   assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
     'typed card reply redelivery via checkPriorImAdmission must persist the question card deletion')
 })
+
+test('host PR4910 R3 P1-2: post-restart prior.status === confirmed clears state.questions/views, saves, and resolves waits', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-restart-prior' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  // 1) Question card: post-restart shape (pendingImCardClaims empty, state.questions.a still open,
+  // DSH session already holds durable user/message for this deterministic action).
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-restart-prior', callId: 'call-qr', question: 'Ship release?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  const qWait = installCoordWait('q-restart-prior', 'wt-restart-q', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Ship release?'))),
+    'question card must be sent to IM')
+  const qRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-q`
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: 'Yes' }], source: { kind: 'user', rpcId: qRequestId } },
+  })
+  const qAction = {
+    id: 'cq-restart-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-restart-prior:0',
+  }
+
+  // If rt.save() transiently fails during finalizeConfirmedCardState, the card stays open
+  // in memory and wait stays open so the next retry can persist and resolve cleanly.
+  const originalSave = s.rt.save
+  let failSaveOnce = true
+  s.rt.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw new Error('simulated transient state save error')
+    }
+    return originalSave.apply(s.rt, args)
+  }
+  await assert.rejects(s.fake.handlers.onAction(qAction), /simulated transient state save error/)
+  s.rt.save = originalSave
+  assert.equal(s.rt.state.questions.a?.id, 'q-restart-prior', 'failed save must restore state.questions.a for retry')
+  assert.equal(qWait.status, 'open', 'failed save must not resolve user_question wait prematurely')
+
+  // Retry succeeds via prior.status === 'confirmed': clears state, persists, resolves wait, no duplicate followup.
+  const followupsBeforeQ = s.agentOf('a').followups.length
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeQ, 'must not append duplicate followup on prior confirmed')
+  assert.equal(s.rt.state.questions.a, undefined, 'post-restart prior confirmed must delete state.questions.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'post-restart prior confirmed must persist state.questions deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'post-restart prior confirmed must resolve user_question wait')
+  assert.deepEqual(resolvedWaits.find(item => item.waitId === 'wt-restart-q')?.resolution?.answer, { selected: ['Yes'] })
+
+  // 2) View card: same post-restart shape via submitViewCard -> prior.status === 'confirmed'.
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-view', { messageId: 'pre-restart-prior-v' })
+  s.imTurn('a')
+  s.rt.state.views.a = { id: 'v-restart-prior', callId: 'call-vr', title: 'Confirm rollout?', view: { type: 'confirm', id: 'rollout' } }
+  await s.rt.save()
+  const vWait = installCoordWait('v-restart-prior', 'wt-restart-v', 'view')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-restart-prior:'))), 100),
+    'view card must be sent to IM')
+  const vRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-v`
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: 'Confirm' }], source: { kind: 'user', rpcId: vRequestId } },
+  })
+  const vAction = {
+    id: 'cq-restart-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-restart-prior:0',
+  }
+  const followupsBeforeV = s.agentOf('a').followups.length
+  await s.fake.handlers.onAction(vAction)
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeV, 'must not append duplicate view followup on prior confirmed')
+  assert.equal(s.rt.state.views.a, undefined, 'post-restart prior confirmed must delete state.views.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'post-restart prior confirmed must persist state.views deletion to state.json')
+  assert.equal(vWait.status, 'resolved', 'post-restart prior confirmed must resolve view user_question wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-restart-v').length, 1)
+})

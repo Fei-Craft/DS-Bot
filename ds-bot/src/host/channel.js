@@ -2662,11 +2662,12 @@ export function install(rt) {
     }
   }
 
-  // IM card answers carry deterministic receipts and are redelivered by the IM
-  // adapter until their flush confirms. Keep the in-memory claim on a failed
-  // flush without persisting or settling until the answer is durably confirmed,
-  // so a crash keeps the card open instead of losing the answer.
-  const isImCardAction = requestId => typeof requestId === 'string' && requestId.startsWith('im:')
+  // Only deterministic IM card receipts (`im:<platform>:<connId>:action:<accountId>:<actionId>`,
+  // derived by `cardAnswerRequestId`) can be reconciled on redelivery after a
+  // flush failure. Random `im:<platform>:<uuid>` ids have no deterministic
+  // redelivery receipt and must fall back to restoring the open card.
+  const IM_CARD_ACTION_RE = /^im:[^:]+:[^:]+:action:[\s\S]*:\S[\s\S]*$/
+  const isImCardAction = requestId => typeof requestId === 'string' && IM_CARD_ACTION_RE.test(requestId)
   const IM_CARD_PENDING_MAX = 100
   const IM_CARD_PENDING_HARD_MAX = IM_CARD_PENDING_MAX * 10
   const pendingImCardClaims = new Map()
@@ -2945,8 +2946,8 @@ export function install(rt) {
     delete state.questions[sessionId]
     const idempotencyKey = requestId || `card:question:${sessionId}:${questionId}`
     let agent
-    if (isImCardAction(requestId)) {
-      rememberImCardClaim(requestId, {
+    const imClaim = isImCardAction(requestId)
+      ? rememberImCardClaim(requestId, {
         sessionId,
         kind: 'question',
         cardId: questionId,
@@ -2954,7 +2955,7 @@ export function install(rt) {
         resolution: { answer },
         card: question,
       })
-    }
+      : undefined
     try {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
@@ -2970,11 +2971,8 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         agent = await rt.resolveAgent(sessionId)
-        if (isImCardAction(requestId)) {
-          const activeClaim = pendingImCardClaims.get(requestId)
-          if (activeClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
-            activeClaim.session = agent.session
-          }
+        if (imClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
+          imClaim.session = agent.session
         }
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }), { idempotencyKey })
@@ -2990,7 +2988,7 @@ export function install(rt) {
       }
       throw error
     }
-    const alreadySettled = typeof requestId === 'string' && pendingImCardClaims.get(requestId)?.settled === true
+    const alreadySettled = imClaim?.settled === true
     forgetImCardClaim(requestId)
     if (!alreadySettled) settleQuestionWait()
     await rt.save()
@@ -3021,8 +3019,8 @@ export function install(rt) {
     let agent
     const isPublishIssue = pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true
     const idempotencyKey = requestId || `card:view:${sessionId}:${viewId}`
-    if (!isPublishIssue && isImCardAction(requestId)) {
-      rememberImCardClaim(requestId, {
+    const imClaim = !isPublishIssue && isImCardAction(requestId)
+      ? rememberImCardClaim(requestId, {
         sessionId,
         kind: 'view',
         cardId: viewId,
@@ -3030,7 +3028,7 @@ export function install(rt) {
         resolution: { action, ...(values !== undefined ? { values } : {}) },
         card: pending,
       })
-    }
+      : undefined
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
       agent = await rt.resolveAgent(sessionId)
@@ -3043,11 +3041,8 @@ export function install(rt) {
       }
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
-      if (!consumed && isImCardAction(requestId)) {
-        const activeClaim = pendingImCardClaims.get(requestId)
-        if (activeClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
-          activeClaim.session = agent.session
-        }
+      if (imClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
+        imClaim.session = agent.session
       }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
         await rt.sendDirectContinuation({
@@ -3075,7 +3070,7 @@ export function install(rt) {
       }
       throw error
     }
-    const alreadySettled = typeof requestId === 'string' && pendingImCardClaims.get(requestId)?.settled === true
+    const alreadySettled = imClaim?.settled === true
     forgetImCardClaim(requestId)
     if (!alreadySettled) settleViewWait()
     await rt.save()

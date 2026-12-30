@@ -1107,3 +1107,77 @@ test('concurrent rt.save() while IM answerView is awaiting ensureCapabilities or
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined,
     'successful answerView must clear claim before rt.save() so state.json drops the view')
 })
+
+test('non-deterministic IM requestId restores view on flush failure, and concurrent close skips duplicate settleViewWait', async (t) => {
+  const { home, ctx, show, team, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'Pick', view: CHOICES }, 'call-view-random')
+  const pending = (await team()).views['writer-now']
+  const randomRequestId = 'im:telegram:550e8400-e29b-41d4-a716-446655440000'
+
+  const originalFlush = ctx.sessions.flush
+  ctx.sessions.flush = async () => false
+  await assert.rejects(
+    () => rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, randomRequestId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.views['writer-now']?.id, pending.id, 'non-deterministic IM view request must restore state.views')
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'non-deterministic IM view request must not register in pendingImCardClaims')
+
+  // Concurrent offCardClosed settlement while flushReplySession is parked sets imClaim.settled === true,
+  // so answerView skips calling settleViewWait a second time.
+  const deterministicRequestId = `im:telegram:c1:action:bot1:act-v-conc-${pending.id}`
+  let lookupCalls = 0
+  const resolvedWaits = []
+  const viewWait = { waitId: 'wt-v-conc', workId: 'fg-writer-now', kind: 'user_question', status: 'open', targetId: `view:${pending.id}`, required: true }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      lookupCalls += 1
+      return cardId === pending.id && viewWait.status === 'open' ? [viewWait] : []
+    },
+    getWork: id => (id === viewWait.workId ? { workId: id, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      viewWait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => {
+    rt.existingCoordDb = previousExistingCoordDb
+    ctx.sessions.flush = originalFlush
+  })
+
+  let releaseFlush
+  const flushEntered = new Promise(resolve => { releaseFlush = resolve })
+  let finishFlush
+  const flushGate = new Promise(resolve => { finishFlush = resolve })
+  ctx.sessions.flush = async () => {
+    releaseFlush()
+    return flushGate
+  }
+
+  const pendingAnswer = rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, deterministicRequestId)
+  await flushEntered
+  const lookupsBeforeClose = lookupCalls
+  rt.closeCard('writer-now', pending, 'replied')
+  assert.equal(viewWait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1)
+  const lookupsAfterClose = lookupCalls
+  assert.equal(lookupsAfterClose, lookupsBeforeClose + 1)
+
+  finishFlush(true)
+  assert.equal(await pendingAnswer, true)
+  assert.equal(lookupCalls, lookupsAfterClose,
+    'alreadySettled === true must skip calling settleViewWait / resolveUserQuestionWait a second time')
+  assert.equal(resolvedWaits.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
+})

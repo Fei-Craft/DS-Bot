@@ -770,3 +770,93 @@ test('IM card claims enforce room liveness, missing flush fail-closed, and sessi
   setFlushResult(true)
   assert.equal(await rt.confirmImCardClaim(matchedReqId, { sessionId: 'writer' }), undefined)
 })
+
+test('non-deterministic IM requestId without :action: restores question on flush failure without registering a claim', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const randomRequestId = 'im:telegram:550e8400-e29b-41d4-a716-446655440000'
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, randomRequestId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, asked.id, 'non-deterministic IM request must restore state.questions')
+  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'non-deterministic IM request must not register in pendingImCardClaims')
+  setFlushResult(true)
+  assert.equal(await rt.confirmImCardClaim(randomRequestId, { sessionId: 'writer' }), undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+})
+
+test('answerQuestion skips duplicate resolveUserQuestionWait when imClaim is concurrently settled before flush returns', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-concurrent-settle-${asked.id}`
+
+  let lookupCalls = 0
+  const resolvedWaits = []
+  const wait = { waitId: 'wt-q-conc', workId: 'fg-writer', kind: 'user_question', status: 'open', targetId: `question:${asked.id}`, required: true }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      lookupCalls += 1
+      return cardId === asked.id && wait.status === 'open' ? [wait] : []
+    },
+    getWork: id => (id === wait.workId ? { workId: id, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      wait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  let flushCalls = 0
+  let releaseAnswerFlush
+  const answerFlushEntered = new Promise(resolve => { releaseAnswerFlush = resolve })
+  let finishAnswerFlush
+  const answerFlushGate = new Promise(resolve => { finishAnswerFlush = resolve })
+  const originalFlush = rt.ctx.sessions.flush
+  rt.ctx.sessions.flush = async () => {
+    flushCalls += 1
+    if (flushCalls === 1) {
+      releaseAnswerFlush()
+      return answerFlushGate
+    }
+    return true
+  }
+  t.after(() => { rt.ctx.sessions.flush = originalFlush })
+
+  const pendingAnswer = rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId)
+  await answerFlushEntered
+  // userQuestionReplySource called findUserQuestionWaitsByCard once before followup.
+  const lookupsBeforeSettle = lookupCalls
+  assert.equal(await rt.confirmImCardClaim(requestId, { sessionId: 'writer' }), true)
+  assert.equal(wait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1)
+  const lookupsAfterConcurrentSettle = lookupCalls
+  assert.equal(lookupsAfterConcurrentSettle, lookupsBeforeSettle + 1)
+
+  finishAnswerFlush(true)
+  assert.equal(await pendingAnswer, true)
+  assert.equal(lookupCalls, lookupsAfterConcurrentSettle,
+    'alreadySettled === true must skip calling settleQuestionWait / resolveUserQuestionWait a second time')
+  assert.equal(resolvedWaits.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
