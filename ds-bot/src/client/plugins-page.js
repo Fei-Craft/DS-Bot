@@ -865,6 +865,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const [refreshing, setRefreshing] = useState(false)
   const aliveRef = useRef(true)
   const seqRef = useRef(0)
+  const loadSeqRef = useRef(0)
   const busySeqRef = useRef(0)
   const hasViewRef = useRef(view !== null)
   const busyRef = useRef(false)
@@ -876,6 +877,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     hasViewRef.current = true
     if (viewCache) viewCache.current = next
     setInitialLoadFailed(false)
+    setLoading(false)
+    setRefreshing(false)
     setView(next)
   }, [viewCache])
 
@@ -893,6 +896,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   const load = useCallback((refresh = false, { keepError = false } = {}) => {
     const seq = ++seqRef.current
+    const loadSeq = ++loadSeqRef.current
     if (refresh) setRefreshing(true)
     else if (!hasViewRef.current) setLoading(true)
     if (!keepError) setError('')
@@ -921,7 +925,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         setError(raw || 'Request failed')
       })
       .finally(() => {
-        if (!aliveRef.current || seq !== seqRef.current) return
+        if (!aliveRef.current || loadSeq !== loadSeqRef.current) return
         setLoading(false)
         setRefreshing(false)
       })
@@ -940,7 +944,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     const seq = ++seqRef.current
     const busySeq = ++busySeqRef.current
     setBusyId(id)
-    setError('')
+    if (hasViewRef.current) setError('')
     return Promise.resolve(promise)
       .then((res) => {
         if (!aliveRef.current || seq !== seqRef.current) return res
@@ -1175,12 +1179,12 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const browserSlotError = browserSlot?.status === 'error' || browserSlot?.status === 'unavailable'
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
-  const initialLoadError = Boolean(error && view === null)
+  const initialLoadError = Boolean(view === null && !loading && !refreshing && (error || initialLoadFailed))
   const initialLoadErrorCard = initialLoadError
     ? h('div', { key: 'err', className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
         h('div', { className: 'bt-plg-load-error-body' },
           h('span', { className: 'bt-plg-load-error-icon' }, h(WarnIcon)),
-          h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error))),
+          h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error || 'Request failed'))),
         h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm bt-plg-load-retry',

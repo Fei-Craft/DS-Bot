@@ -1342,6 +1342,71 @@ test('PluginsPage still shows No matching plugins when a catalog is loaded and a
   }
 })
 
+test('PluginsPage clears refreshing when exec() supersedes an in-flight load(true)', async () => {
+  const refreshDeferred = []
+  let toggleStep = 0
+  const updatedView = {
+    ...SAMPLE_VIEW,
+    plugins: SAMPLE_VIEW.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, enabled: false, active: false } : p)),
+  }
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.resolve(SAMPLE_VIEW),
+      pluginsCatalogRefresh: () => new Promise((resolve, reject) => { refreshDeferred.push({ resolve, reject }) }),
+      pluginsToggle: () => {
+        toggleStep += 1
+        if (toggleStep === 1) return Promise.reject(new Error('Toggle failed'))
+        return Promise.resolve({ view: updatedView })
+      },
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const loadedTree = run.draw()
+    const getRefreshBtn = tree => findAll(tree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    const getToggleBtn = tree => findAll(tree, n => n.type === 'button' && n.props?.role === 'switch')[0]
+
+    // 1. Start footer Refresh (load(true)), then trigger a failing plugin toggle (exec()) while refresh is in flight.
+    getRefreshBtn(loadedTree).props.onClick()
+    const duringRefresh1 = run.draw()
+    assert.equal(getRefreshBtn(duringRefresh1).props.disabled, true)
+    assert.equal(getRefreshBtn(duringRefresh1).props['data-spinning'], '')
+
+    getToggleBtn(duringRefresh1).props.onClick()
+    await flush()
+    const afterToggleFail = run.draw()
+    assert.match(textOf(afterToggleFail), /Toggle failed/)
+
+    // When the superseded refresh settles, refreshing must clear (not stick permanently true).
+    refreshDeferred[0].resolve(SAMPLE_VIEW)
+    await flush()
+    const afterRefresh1Settles = run.draw()
+    assert.equal(getRefreshBtn(afterRefresh1Settles).props.disabled, false, 'Refresh button must not stay permanently disabled after exec() supersedes load(true)')
+    assert.equal(getRefreshBtn(afterRefresh1Settles).props['data-spinning'], undefined)
+
+    // 2. Start another footer Refresh, then trigger a succeeding plugin toggle with res.view while refresh is in flight.
+    getRefreshBtn(afterRefresh1Settles).props.onClick()
+    const duringRefresh2 = run.draw()
+    assert.equal(getRefreshBtn(duringRefresh2).props.disabled, true)
+
+    getToggleBtn(duringRefresh2).props.onClick()
+    await flush()
+    const afterToggleSuccess = run.draw()
+    assert.equal(getRefreshBtn(afterToggleSuccess).props.disabled, false, 'receiveView() from exec() should clear refreshing')
+    assert.equal(getRefreshBtn(afterToggleSuccess).props['data-spinning'], undefined)
+
+    // Superseded refresh settling later must neither overwrite the newer view nor re-stick refreshing.
+    refreshDeferred[1].reject(new Error('Stale refresh error'))
+    await flush()
+    const afterRefresh2Settles = run.draw()
+    assert.equal(getRefreshBtn(afterRefresh2Settles).props.disabled, false)
+    assert.doesNotMatch(textOf(afterRefresh2Settles), /Stale refresh error/)
+  } finally {
+    run.unmount()
+  }
+})
+
 test('PluginsPage hides @deepseek-ai/dsh-cua-bundle, renders unsupported installed plugins cleanly without raw code, attaches browser error to stage, and uses full-width list for installed plugins', async () => {
   const linuxSandboxView = {
     managerAvailable: true,

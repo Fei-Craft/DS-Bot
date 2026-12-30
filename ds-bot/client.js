@@ -50362,6 +50362,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-earlier-top:empty{display:none}
 .bt-earlier-top .bt-soft{height:28px;font-size:12px;padding:0 12px}
 .bt-urow{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin:6px 0}
+.bt-uline{display:flex;justify-content:flex-end;width:100%}
 .bt-ububble{max-width:calc(var(--bt-msg-w) * 100%);background:var(--bt-user);color:var(--bt-user-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
@@ -89809,6 +89810,14 @@ var ViaTag = ({ via }) => {
   }
   return (0, import_react75.createElement)("span", { className: "bt-uvia" }, t("via {platform}", { platform: t(imPlatform(via)?.name ?? via) }));
 };
+function SendState({ state }) {
+  return (0, import_react75.createElement)(
+    "span",
+    { className: "dsb-pending-meta dsb-send-state", "data-reconnecting": state === "waiting" || void 0 },
+    (0, import_react75.createElement)("span", { className: "dsb-pending-dot", "aria-hidden": true }),
+    (0, import_react75.createElement)("span", null, state === "waiting" ? t("Waiting to confirm…") : t("Sending…"))
+  );
+}
 function userMessageBody(body, tools) {
   return tools ? (0, import_react75.createElement)("div", { className: "bt-ubody-line" }, body, tools) : body;
 }
@@ -90834,18 +90843,19 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
   const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
+  const bubble = showBubble ? (0, import_react76.createElement)(
+    "div",
+    { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
+    control && fade ? (0, import_react76.createElement)("div", { className: "bt-fold-body" }, area) : area,
+    control,
+    !hasRich && row.images ? (0, import_react76.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
+    fileNames ? (0, import_react76.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
+  ) : null;
   return (0, import_react76.createElement)(
     "div",
-    { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", "data-sending": row.sending, title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? (0, import_react76.createElement)(
-      "div",
-      { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control && fade ? (0, import_react76.createElement)("div", { className: "bt-fold-body" }, area) : area,
-      control,
-      !hasRich && row.images ? (0, import_react76.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
-      fileNames ? (0, import_react76.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
-    ) : null,
+    bubble && (0, import_react76.createElement)("div", { className: "bt-uline" }, row.sending ? (0, import_react76.createElement)(SendState, { state: row.sending }) : null, bubble),
     row.via !== void 0 ? (0, import_react76.createElement)("div", { className: "bt-utime" }, (0, import_react76.createElement)(ViaTag, { via: row.via })) : null
   );
 }
@@ -91145,6 +91155,8 @@ function stableChatRowBaseKey(row) {
   const segId = safeKeyPart(row.sessionId);
   const seg = segId !== "" ? `${segId}:` : "";
   const kind = safeKeyPart(row.kind) || "row";
+  const requestId = row.kind === "user" ? safeKeyPart(row.requestId) : "";
+  if (requestId !== "") return `${seg}user:rpc:${requestId}`;
   const id = safeKeyPart(row.id);
   if (id !== "") return `${seg}${kind}:id:${id}`;
   switch (row.kind) {
@@ -108055,6 +108067,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const [refreshing, setRefreshing] = (0, import_react103.useState)(false);
   const aliveRef = (0, import_react103.useRef)(true);
   const seqRef = (0, import_react103.useRef)(0);
+  const loadSeqRef = (0, import_react103.useRef)(0);
   const busySeqRef = (0, import_react103.useRef)(0);
   const hasViewRef = (0, import_react103.useRef)(view !== null);
   const busyRef = (0, import_react103.useRef)(false);
@@ -108066,6 +108079,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     hasViewRef.current = true;
     if (viewCache) viewCache.current = next;
     setInitialLoadFailed(false);
+    setLoading(false);
+    setRefreshing(false);
     setView(next);
   }, [viewCache]);
   (0, import_react103.useEffect)(() => {
@@ -108082,6 +108097,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }, [initialFilter]);
   const load = (0, import_react103.useCallback)((refresh = false, { keepError = false } = {}) => {
     const seq = ++seqRef.current;
+    const loadSeq = ++loadSeqRef.current;
     if (refresh) setRefreshing(true);
     else if (!hasViewRef.current) setLoading(true);
     if (!keepError) setError("");
@@ -108103,7 +108119,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (!hasViewRef.current) setInitialLoadFailed(true);
       setError(raw || "Request failed");
     }).finally(() => {
-      if (!aliveRef.current || seq !== seqRef.current) return;
+      if (!aliveRef.current || loadSeq !== loadSeqRef.current) return;
       setLoading(false);
       setRefreshing(false);
     });
@@ -108120,7 +108136,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     const seq = ++seqRef.current;
     const busySeq = ++busySeqRef.current;
     setBusyId(id);
-    setError("");
+    if (hasViewRef.current) setError("");
     return Promise.resolve(promise).then((res) => {
       if (!aliveRef.current || seq !== seqRef.current) return res;
       const nextView = res?.view ?? (res?.plugins ? res : null);
@@ -108334,7 +108350,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
-  const initialLoadError = Boolean(error && view === null);
+  const initialLoadError = Boolean(view === null && !loading && !refreshing && (error || initialLoadFailed));
   const initialLoadErrorCard = initialLoadError ? (0, import_react103.createElement)(
     "div",
     { key: "err", className: "bt-plg-banner bt-plg-load-error", "data-tone": "error", role: "alert" },
@@ -108342,7 +108358,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       "div",
       { className: "bt-plg-load-error-body" },
       (0, import_react103.createElement)("span", { className: "bt-plg-load-error-icon" }, (0, import_react103.createElement)(WarnIcon)),
-      (0, import_react103.createElement)("span", { className: "bt-plg-load-error-msg" }, pluginErrorText(error))
+      (0, import_react103.createElement)("span", { className: "bt-plg-load-error-msg" }, pluginErrorText(error || "Request failed"))
     ),
     (0, import_react103.createElement)("button", {
       type: "button",
