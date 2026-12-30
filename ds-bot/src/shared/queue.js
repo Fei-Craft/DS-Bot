@@ -13,7 +13,7 @@ function serializeContent(content) {
     if (!block || typeof block !== 'object') continue
     if (block.type === 'text' && typeof block.text === 'string') {
       out.push({ type: 'text', text: block.text })
-    } else if ((block.type === 'image' || block.type === 'file') && block.attachment !== undefined) {
+    } else if ((block.type === 'image' || block.type === 'file') && block.attachment !== null && typeof block.attachment === 'object') {
       out.push({ type: block.type, attachment: block.attachment })
     }
   }

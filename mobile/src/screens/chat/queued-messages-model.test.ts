@@ -68,6 +68,15 @@ test('editableQueueText and canWithdrawRow allow text-only rows and block attach
   assert.equal(editableQueueText(withFile.content), null)
   assert.equal(canWithdrawRow(withFile), false)
   assert.equal(queueAttachments(withFile.content).length, 1)
+
+  const malformed = [
+    { type: 'image', attachment: null },
+    { type: 'file', attachment: 'bad' },
+    { type: 'file', attachment: { attachmentId: 'a2', name: 'ok.txt' } },
+  ] as unknown as QueuedMessage['content']
+  assert.deepEqual(queueAttachments(malformed), [
+    { type: 'file', attachment: { attachmentId: 'a2', name: 'ok.txt' } },
+  ])
 })
 
 test('isSilentQueueError converges silently on stale item and non-idle steer-unavailable', () => {

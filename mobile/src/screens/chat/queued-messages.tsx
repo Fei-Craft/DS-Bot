@@ -371,7 +371,6 @@ const styles = StyleSheet.create({
     marginVertical: 2,
     paddingHorizontal: 8,
     paddingVertical: 6,
-    borderRadius: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   actions: {

@@ -1381,7 +1381,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
         running={running}
         canStop={canStop}
-        canSteer={kind === 'bot' || kind === 'agent'}
+        canSteer={(kind === 'bot' || kind === 'agent') && queueRunning}
         canAttachImages={canAttachImages}
         canAttachFiles={canAttachFiles}
         canChunkUpload={canChunkUpload}

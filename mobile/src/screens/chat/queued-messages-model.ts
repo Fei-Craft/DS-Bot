@@ -39,7 +39,7 @@ export function queueAttachments(content: readonly QueuedContentBlock[] | undefi
   const out: QueueAttachmentItem[] = []
   if (!Array.isArray(content)) return out
   for (const block of content) {
-    if ((block?.type === 'image' || block?.type === 'file') && block.attachment !== undefined) {
+    if ((block?.type === 'image' || block?.type === 'file') && block.attachment !== null && typeof block.attachment === 'object') {
       out.push({ type: block.type, attachment: block.attachment })
     }
   }

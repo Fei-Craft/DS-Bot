@@ -1235,7 +1235,16 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
     agents: [{ id: 'a1', sessions: ['classic-1'] }],
     sessionQueues: {
       m1: [
-        { id: 'q-user', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user', rpcId: 'r1' } },
+        {
+          id: 'q-user',
+          content: [
+            { type: 'text', text: 'follow up' },
+            { type: 'image', attachment: null },
+            { type: 'file', attachment: 'bad' },
+            { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md' } },
+          ],
+          source: { kind: 'user', rpcId: 'r1' },
+        },
         { id: 'q-sched', content: [{ type: 'text', text: 'cron tick' }], source: { kind: 'schedule' } },
         { id: 'q-reply', content: [{ type: 'text', text: 'yes' }], source: { kind: 'user-question-reply', callId: 'c1' } },
         { id: 'q-bot', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
@@ -1252,6 +1261,10 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
 
   const forPhone = remoteState(raw, { browser: false })
   assert.deepEqual(forPhone.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
+  assert.deepEqual(forPhone.sessionQueues.m1[0].content, [
+    { type: 'text', text: 'follow up' },
+    { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md' } },
+  ])
   assert.deepEqual(forPhone.sessionQueues['classic-1'].map(r => r.id), ['c-user'])
   assert.equal(Object.hasOwn(forPhone.sessionQueues, 'only-bot'), false)
 
