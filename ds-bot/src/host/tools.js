@@ -3203,7 +3203,8 @@ export function install(rt) {
       if (rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)) return true
       if (rt.inScheduledCheck?.() === true && !rt.workerOwners?.has(id) && !rt.taskOwners?.has(id)) {
         const botId = rt.selfOf(id)
-        return Boolean(botId && rt.isPluginToolBlockedForBot?.(botId, name) === true)
+        if (botId && rt.isPluginToolBlockedForBot?.(botId, name) === true) return true
+        return rt.isScheduledCheckToolAllowed?.(name, { isGroup: rt.groupOwners?.has(id) === true }) === false
       }
       return (rt.isBotSession(id) || rt.workerOwners?.has(id) === true) && rt.workerToolAllowed?.(id, name) === false
     }

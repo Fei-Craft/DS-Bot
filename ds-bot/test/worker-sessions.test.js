@@ -1352,6 +1352,49 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     assert.equal(legacyInspect.output_unavailable, true, 'fallback to capped summary on missing evidence must flag output_unavailable')
     assert.equal(legacyInspect.output_length, RECEIPT_SUMMARY_MAX)
 
+    // 3f. A group Worker settling while the vault is locked must NOT persist the lock notice into
+    //     worker_outputs; after unlock, worker_inspect reads the real session transcript cleanly.
+    let vaultLocked = true
+    const grpAccepted = db.workers.accept({ ...brief, roomId: 'room-lock', delivery: 'direct' }, 'grp-lock').worker
+    const grpLive = db.workers.change(grpAccepted, ['queued'], { sessionId: 'ws-grp-lock', status: 'running' })
+    const grpEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: grpLive.runId } } },
+      { type: 'tool/call', data: { callId: 'rep-grp', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'The build passed cleanly.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-grp', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const origRoomOf = rt.roomOf
+    const origGroupOwners = rt.groupOwners
+    const origSelfOf = rt.selfOf
+    const origVaultUnavailable = rt.groupVaultUnavailable
+    const origRedactGroup = rt.redactGroupVaultScope
+    const origReadEvidence = rt.readSessionEvidence
+    rt.roomOf = id => (id === 'room-lock' ? { id: 'room-lock', members: [bot.id] } : origRoomOf?.(id))
+    rt.groupOwners = new Map([['gm-lock', { botId: bot.id, roomId: 'room-lock' }]])
+    rt.selfOf = id => (id === 'gm-lock' ? bot.id : origSelfOf(id))
+    rt.groupVaultUnavailable = () => vaultLocked
+    rt.redactGroupVaultScope = (_scope, val) => (vaultLocked ? '[hidden until vault unlocks]' : String(val))
+    rt.readSessionEvidence = async sid => (sid === 'ws-grp-lock' ? { status: 'ok', events: grpEvents } : origReadEvidence(sid))
+    rt.workerOwners.set('ws-grp-lock', grpLive)
+    try {
+      await cliReportTool.execute({ status: 'completed', summary: 'The build passed cleanly.' }, { agent: { id: 'ws-grp-lock' } })
+      cliTrack({ id: 'ws-grp-lock', snapshotEvents: () => grpEvents }, grpEvents.at(-1))
+      await settle(() => Boolean(db.workers.get(grpLive.id)?.report))
+      assert.equal(db.workers.readOutput(grpLive.id, grpLive.runId), undefined, 'must not persist lock notice in worker_outputs')
+      const whileLocked = JSON.parse(await cliInspectTool.execute({ worker_id: grpLive.id }, { agent: { id: 'gm-lock' }, callId: 'grp-i-locked' }))
+      assert.equal(whileLocked.output, '[hidden until vault unlocks]')
+      vaultLocked = false
+      const afterUnlock = JSON.parse(await cliInspectTool.execute({ worker_id: grpLive.id }, { agent: { id: 'gm-lock' }, callId: 'grp-i-unlocked' }))
+      assert.equal(afterUnlock.output, 'The build passed cleanly.', 'unlocking restores real transcript output')
+    } finally {
+      rt.roomOf = origRoomOf
+      rt.groupOwners = origGroupOwners
+      rt.selfOf = origSelfOf
+      rt.groupVaultUnavailable = origVaultUnavailable
+      rt.redactGroupVaultScope = origRedactGroup
+      rt.readSessionEvidence = origReadEvidence
+    }
+
     // 4. Settle through real session/event trackWorkerTurn -> publish() and verify the Router
     //    wakeup explicitly flags truncation and instructs calling worker_inspect.
     const track = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')

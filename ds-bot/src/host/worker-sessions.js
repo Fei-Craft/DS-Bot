@@ -398,7 +398,10 @@ export function install(rt) {
     try {
       const redactText = value => redact(w, value)
       report = workerReceipt(turn, w.candidate, redactText, { answerOnly: w.answerOnly, job })
-      fullOutput = report.reported ? workerFullOutput(turn, w.candidate, redactText) : undefined
+      // Never persist a group vault lock placeholder as authoritative output: once the
+      // vault unlocks, worker_inspect must fall back to the real session transcript.
+      fullOutput = report.reported && !(w.roomId && rt.groupVaultUnavailable?.())
+        ? workerFullOutput(turn, w.candidate, redactText) : undefined
     } catch (error) {
       rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
       report = unknown
