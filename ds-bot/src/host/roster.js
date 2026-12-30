@@ -2763,10 +2763,25 @@ export function install(rt) {
             if (snap.hadSegments && room.segments !== undefined) room.segments[id] = snap.segments
             if (snap.hadMemberDir && room.memberDirs !== undefined) room.memberDirs[id] = snap.memberDir
             if (snap.hadCleanFloor && room.cleanFloor !== undefined) room.cleanFloor[id] = snap.cleanFloor
-            noteCleanups.push(rt.dropGroupSession(room, id))
-            for (const sid of snap.droppedSids) {
-              if (!parts.has(sid)) markPendingArchiveDone(sid)
-            }
+            noteCleanups.push(
+              Promise.resolve(rt.dropGroupSession(room, id))
+                .then(() => {
+                  if (!isSameLease(deleteLease)) return
+                  for (const sid of snap.droppedSids) {
+                    if (!parts.has(sid)) markPendingArchiveDone(sid)
+                  }
+                })
+                .catch((error) => {
+                  if (isSameLease(deleteLease) && !room.members.includes(id)) {
+                    if (room.sessions !== undefined) delete room.sessions[id]
+                    if (room.segments !== undefined) delete room.segments[id]
+                    if (room.memberDirs !== undefined) delete room.memberDirs[id]
+                    if (room.cleanFloor !== undefined) delete room.cleanFloor[id]
+                  }
+                  rt.warn('ds-bot: dropping group session in %s for deleted Bot %s failed: %s', room.name || room.id, bot.name, error)
+                  cleanupWarnings.push(error?.message ?? String(error))
+                }),
+            )
             postCommitStateChanged = true
           }
           await Promise.allSettled(noteCleanups)
@@ -3182,6 +3197,8 @@ export function install(rt) {
 
   /** @type {Map<string, Promise<unknown>>} */
   const purgingOps = new Map()
+  /** @type {Map<string, Promise<unknown>>} */
+  const pendingCleanupOps = new Map()
 
   async function restoreBot(id, { deletedAt } = {}) {
     assertWritable()
@@ -3202,6 +3219,10 @@ export function install(rt) {
     const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
     restoring.add(targetId)
     try {
+      while (pendingCleanupOps.has(targetId)) {
+        await pendingCleanupOps.get(targetId).catch(() => {})
+      }
+      assertWritable()
       return await holdName('bot', restoredName, async () => {
         if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
         if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
@@ -3632,9 +3653,11 @@ export function install(rt) {
       && (!Array.isArray(pending.archiveSessions) || pending.archiveSessions.length === 0)
       && (!Array.isArray(pending.rooms) || pending.rooms.length === 0))
 
-  async function runPendingDeleteCleanup(botId, botName, pending, { recordExtraSessions } = {}) {
-    if (isPendingCleanupEmpty(pending)) return { changed: false, empty: true }
+  async function runPendingDeleteCleanup(botId, botName, pending, { recordExtraSessions, shouldAbort } = {}) {
+    if (isPendingCleanupEmpty(pending)) return { changed: false, empty: true, aborted: false }
+    const aborted = () => Object.hasOwn(state.bots ?? {}, botId) || restoring.has(botId) || shouldAbort?.() === true
     let changed = false
+    if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
     if (pending.coordWorks === true) {
       const stopRes = await stopCoordWorks({
         botId,
@@ -3643,6 +3666,7 @@ export function install(rt) {
         deletingBotId: botId,
         deletingBotName: botName,
       }).catch(error => ({ error }))
+      if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
       const extraWorkers = await Promise.resolve(rt.retireWorkers?.(botId))
         .catch(() => []) ?? []
       const validExtra = extraWorkers.filter(sid => typeof sid === 'string' && sid !== '')
@@ -3657,10 +3681,16 @@ export function install(rt) {
         delete pending.coordWorks
         changed = true
       }
+      if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
     }
     if (Array.isArray(pending.rooms) && pending.rooms.length > 0) {
       const remainingRooms = []
-      for (const item of pending.rooms) {
+      for (let i = 0; i < pending.rooms.length; i += 1) {
+        if (aborted()) {
+          remainingRooms.push(...pending.rooms.slice(i))
+          break
+        }
+        const item = pending.rooms[i]
         const room = rt.roomOf?.(item.roomId)
         if (room === undefined) {
           changed = true
@@ -3675,6 +3705,10 @@ export function install(rt) {
             roomFailed = true
             rt.warn('ds-bot: pending room-report cleanup for deleted Bot %s failed: %s', botName, error)
           })
+        if (aborted()) {
+          remainingRooms.push(...pending.rooms.slice(i))
+          break
+        }
         try {
           await followMemberNames([room])
         } catch (error) {
@@ -3686,8 +3720,10 @@ export function install(rt) {
       }
       if (remainingRooms.length === 0) delete pending.rooms
       else pending.rooms = remainingRooms
+      if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
     }
     if (pending.secrets === true) {
+      if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
       try {
         await rt.forgetBotSecrets(botId)
         delete pending.secrets
@@ -3695,12 +3731,19 @@ export function install(rt) {
       } catch (error) {
         rt.warn('ds-bot: pending secret cleanup for deleted Bot %s failed: %s', botName, error)
       }
+      if (aborted()) return { changed, empty: isPendingCleanupEmpty(pending), aborted: true }
     }
     if (Array.isArray(pending.archiveSessions) && pending.archiveSessions.length > 0) {
-      const ownedByActive = collectActiveOwnedSessionIds()
       const remainingSessions = []
-      for (const sid of pending.archiveSessions) {
-        if (typeof sid !== 'string' || sid === '' || ownedByActive.has(sid)) {
+      for (let i = 0; i < pending.archiveSessions.length; i += 1) {
+        if (aborted()) {
+          remainingSessions.push(...pending.archiveSessions.slice(i))
+          break
+        }
+        const sid = pending.archiveSessions[i]
+        // Re-compute active ownership before each await so a concurrently restored or
+        // newly created Bot/room session is never archived by stale delete cleanup.
+        if (typeof sid !== 'string' || sid === '' || collectActiveOwnedSessionIds().has(sid)) {
           changed = true
           continue
         }
@@ -3712,10 +3755,12 @@ export function install(rt) {
           })
         if (archived) {
           changed = true
-          try {
-            rt.releaseSession?.(sid, { reason: 'bot-deleted' })
-          } catch (error) {
-            rt.warn('ds-bot: pending session release %s for deleted Bot %s failed: %s', sid, botName, error)
+          if (!aborted() && !collectActiveOwnedSessionIds().has(sid)) {
+            try {
+              rt.releaseSession?.(sid, { reason: 'bot-deleted' })
+            } catch (error) {
+              rt.warn('ds-bot: pending session release %s for deleted Bot %s failed: %s', sid, botName, error)
+            }
           }
         } else {
           remainingSessions.push(sid)
@@ -3724,7 +3769,7 @@ export function install(rt) {
       if (remainingSessions.length === 0) delete pending.archiveSessions
       else pending.archiveSessions = remainingSessions
     }
-    return { changed, empty: isPendingCleanupEmpty(pending) }
+    return { changed, empty: isPendingCleanupEmpty(pending), aborted: aborted() }
   }
 
   let drainingDeleteCleanups = null
@@ -3736,7 +3781,7 @@ export function install(rt) {
       if (entries.length === 0) return
       for (const entry of entries) {
         if (rt.readOnly?.() !== undefined) return
-        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) continue
+        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id) || pendingCleanupOps.has(entry.id)) continue
         let lease
         try {
           lease = captureWriteLease('roster/drain-pending-delete-cleanup')
@@ -3752,26 +3797,39 @@ export function install(rt) {
         }
         const pendingCopy = structuredClone(live.pendingCleanup)
         const extraSessionIds = []
-        const { changed, empty } = await runPendingDeleteCleanup(entry.id, entry.name || entry.id, pendingCopy, {
-          recordExtraSessions: sids => extraSessionIds.push(...sids),
+        let leaseLost = false
+        const op = (async () => {
+          const { changed, empty, aborted } = await runPendingDeleteCleanup(entry.id, entry.name || entry.id, pendingCopy, {
+            recordExtraSessions: sids => extraSessionIds.push(...sids),
+            shouldAbort: () => !isSameLease(lease) || purging.has(entry.id) || deleting.has(entry.id),
+          })
+          if (!isSameLease(lease)) {
+            leaseLost = true
+            return
+          }
+          if (aborted || Object.hasOwn(state.bots ?? {}, entry.id) || restoring.has(entry.id) || purging.has(entry.id)) return
+          const stillLive = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, entry))
+          if (stillLive === undefined) return
+          if (extraSessionIds.length > 0) {
+            const merged = new Set(stillLive.sessionIds ?? [])
+            for (const sid of extraSessionIds) merged.add(sid)
+            stillLive.sessionIds = [...merged]
+          }
+          if (empty) {
+            delete stillLive.pendingCleanup
+          } else if (changed) {
+            stillLive.pendingCleanup = pendingCopy
+          }
+          if (changed || empty || extraSessionIds.length > 0) {
+            await rt.save(lease === undefined ? undefined : { lease })
+              .catch(err => rt.warn('ds-bot: saving pending delete cleanup for %s failed: %s', entry.name || entry.id, err))
+          }
+        })().finally(() => {
+          if (pendingCleanupOps.get(entry.id) === op) pendingCleanupOps.delete(entry.id)
         })
-        if (!isSameLease(lease)) return
-        const stillLive = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, entry))
-        if (stillLive === undefined) continue
-        if (extraSessionIds.length > 0) {
-          const merged = new Set(stillLive.sessionIds ?? [])
-          for (const sid of extraSessionIds) merged.add(sid)
-          stillLive.sessionIds = [...merged]
-        }
-        if (empty) {
-          delete stillLive.pendingCleanup
-        } else if (changed) {
-          stillLive.pendingCleanup = pendingCopy
-        }
-        if (changed || empty || extraSessionIds.length > 0) {
-          await rt.save(lease === undefined ? undefined : { lease })
-            .catch(err => rt.warn('ds-bot: saving pending delete cleanup for %s failed: %s', entry.name || entry.id, err))
-        }
+        pendingCleanupOps.set(entry.id, op)
+        await op
+        if (leaseLost) return
       }
     })().finally(() => {
       drainingDeleteCleanups = null
@@ -3954,7 +4012,14 @@ export function install(rt) {
     if (expectedDeletedAt !== undefined && entry.deletedAt !== expectedDeletedAt) {
       throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
     }
-    const purged = await runTrackedPurge(targetId, () => commitPurgedEntry(entry))
+    const purged = await runTrackedPurge(targetId, async () => {
+      while (pendingCleanupOps.has(targetId)) {
+        await pendingCleanupOps.get(targetId).catch(() => {})
+      }
+      const current = (state.deletedBots ?? []).find(item => sameDeletedEntry(item, entry))
+      if (current === undefined) return true
+      return commitPurgedEntry(current)
+    })
     if (!purged) {
       throw new Error(`Could not permanently delete archived memory for ${entry.name || targetId}. Try again.`)
     }
@@ -3979,7 +4044,7 @@ export function install(rt) {
         }
         targetGenerations.set(item.id, item.deletedAt)
       }
-      const inFlight = [...targetGenerations.keys()].map(id => purgingOps.get(id)).filter(Boolean)
+      const inFlight = [...targetGenerations.keys()].flatMap(id => [purgingOps.get(id), pendingCleanupOps.get(id)]).filter(Boolean)
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
       entries = [...(state.deletedBots ?? [])].filter(entry => targetGenerations.has(entry.id) && deletedGenOf(entry) === targetGenerations.get(entry.id))
@@ -3990,12 +4055,12 @@ export function install(rt) {
         if (typeof id !== 'string' || id.trim() === '') throw new Error('Invalid recycle bin id')
         filterIds.add(id)
       }
-      const inFlight = [...filterIds].map(id => purgingOps.get(id)).filter(Boolean)
+      const inFlight = [...filterIds].flatMap(id => [purgingOps.get(id), pendingCleanupOps.get(id)]).filter(Boolean)
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
       entries = [...(state.deletedBots ?? [])].filter(entry => filterIds.has(entry.id))
     } else {
-      const inFlight = [...purgingOps.values()]
+      const inFlight = [...purgingOps.values(), ...pendingCleanupOps.values()]
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
       entries = [...(state.deletedBots ?? [])]
@@ -4005,8 +4070,9 @@ export function install(rt) {
     const failedNames = []
     for (const entry of entries) {
       let gone = false
-      while (purgingOps.has(entry.id)) {
-        await purgingOps.get(entry.id).catch(() => {})
+      while (purgingOps.has(entry.id) || pendingCleanupOps.has(entry.id)) {
+        const op = purgingOps.get(entry.id) ?? pendingCleanupOps.get(entry.id)
+        await op.catch(() => {})
         const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
         if (!sameDeletedEntry(afterConcurrent, entry)) {
           gone = true
@@ -4064,10 +4130,10 @@ export function install(rt) {
     if (entries.length === 0) return { purged: 0, skipped: 0 }
     const cutoff = now - retentionDays() * DAY_MS
     const expired = entries.filter((entry) => {
-      const isExpired = Number.isFinite(entry.deletedAt) ? entry.deletedAt <= cutoff : allowedKeys !== undefined
+      const isExpired = Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff
       if (!isExpired) return false
       if (allowedKeys !== undefined) {
-        return allowedKeys.has(`${entry.id}\0${Number.isFinite(entry.deletedAt) ? entry.deletedAt : ''}`)
+        return allowedKeys.has(`${entry.id}\0${entry.deletedAt}`)
       }
       return true
     })
@@ -4077,8 +4143,9 @@ export function install(rt) {
     for (const entry of expired) {
       if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) break
       let gone = false
-      while (purgingOps.has(entry.id)) {
-        await purgingOps.get(entry.id).catch(() => {})
+      while (purgingOps.has(entry.id) || pendingCleanupOps.has(entry.id)) {
+        const op = purgingOps.get(entry.id) ?? pendingCleanupOps.get(entry.id)
+        await op.catch(() => {})
         const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
         if (!sameDeletedEntry(afterConcurrent, entry)) {
           gone = true

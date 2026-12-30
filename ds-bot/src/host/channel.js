@@ -1233,8 +1233,8 @@ export function install(rt) {
         cleanupNow = Date.now()
         const cutoff = cleanupNow - nextDays * 86_400_000
         const hostExpiring = (state.deletedBots ?? [])
-          .filter(entry => !Number.isFinite(entry?.deletedAt) || entry.deletedAt <= cutoff)
-          .map(entry => ({ id: entry.id, ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}) }))
+          .filter(entry => Number.isFinite(entry?.deletedAt) && entry.deletedAt <= cutoff)
+          .map(entry => ({ id: entry.id, deletedAt: entry.deletedAt }))
         if (hostExpiring.length > 0) {
           const confirmedKeys = confirmedExpiredEntries === undefined
             ? undefined

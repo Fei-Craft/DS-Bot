@@ -2229,7 +2229,7 @@ test('i18n translates new recycle bin host errors in zh', async () => {
   }
 })
 
-test('RecentlyDeletedSection keeps retention SelectMenu when empty and renders non-finite deletedAt as unknown/expiring soon', async () => {
+test('RecentlyDeletedSection keeps retention SelectMenu when empty and renders non-finite deletedAt as unknown without expiring soon', async () => {
   const { build } = await import('esbuild')
   const React = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
@@ -2280,7 +2280,7 @@ test('RecentlyDeletedSection keeps retention SelectMenu when empty and renders n
     dsh: {},
   })))
   assert.match(badDateHtml, /Deletion date unknown/)
-  assert.match(badDateHtml, /Expiring soon/)
+  assert.doesNotMatch(badDateHtml, /Expiring soon/)
   assert.doesNotMatch(badDateHtml, /30 days left/)
 })
 
@@ -5670,6 +5670,241 @@ test('restoreBot flushes pendingCleanup.coordWorks, retired workers, and archive
     'restoreBot must never archive a session owned by another active Bot',
   )
   assert.deepEqual(unarchived, ['alpha-part-2'], 'restoreBot must only unarchive the primary session after commit')
+})
+
+test('concurrent restoreBot aborts background drainPendingDeleteCleanups without tearing down restored session or secrets', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now() - 10_000,
+        sessionId: 'alpha-primary',
+        sessionIds: ['alpha-seg-1', 'alpha-primary'],
+        segments: [{ sessionId: 'alpha-seg-1', from: 1, to: 2 }],
+        pendingCleanup: {
+          secrets: true,
+          coordWorks: true,
+          archiveSessions: ['alpha-seg-1', 'alpha-primary'],
+        },
+      },
+    ],
+  })
+  t.after(() => host.stop())
+
+  let pauseOldSeg
+  const oldSegPaused = new Promise((resolve) => { pauseOldSeg = resolve })
+  let releaseOldSeg
+  const oldSegGate = new Promise((resolve) => { releaseOldSeg = resolve })
+
+  const events = []
+  host.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    events.push({ type: 'archive', sid, stopActivity: opts?.stopActivity })
+    if (sid === 'alpha-seg-1' && pauseOldSeg !== null) {
+      const notify = pauseOldSeg
+      pauseOldSeg = null
+      notify()
+      await oldSegGate
+    }
+  }
+  host.ctx.workspaceRegistry.unarchiveSession = async (sid) => {
+    events.push({ type: 'unarchive', sid })
+  }
+  const origRelease = host.rt.releaseSession?.bind(host.rt)
+  host.rt.releaseSession = (sid, opts) => {
+    events.push({ type: 'release', sid, reason: opts?.reason })
+    return origRelease?.(sid, opts)
+  }
+  const origForgetSecrets = host.rt.forgetBotSecrets.bind(host.rt)
+  host.rt.forgetBotSecrets = async (botId) => {
+    events.push({ type: 'forgetSecrets', botId })
+    return origForgetSecrets(botId)
+  }
+
+  // Loading triggers background drainPendingDeleteCleanups via rt.onStoreLoaded.
+  await host.rt.load()
+  await oldSegPaused
+
+  // User clicks Restore while background cleanup is paused mid-flight on alpha-seg-1.
+  const restorePromise = host.rt.restoreBot('alpha')
+  // Release the paused archiveSession call so background cleanup resumes and aborts.
+  releaseOldSeg()
+  const restored = await restorePromise
+
+  assert.equal(restored.bot.id, 'alpha')
+  assert.ok(host.rt.botOf('alpha'), 'Alpha must be live after restore')
+  const unarchiveIdx = events.findIndex(e => e.type === 'unarchive' && e.sid === 'alpha-primary')
+  assert.ok(unarchiveIdx >= 0, 'restoreBot must unarchive primary session')
+  const postUnarchiveTears = events
+    .slice(unarchiveIdx + 1)
+    .filter(e => (e.type === 'archive' || e.type === 'release') && e.sid === 'alpha-primary')
+  assert.deepEqual(
+    postUnarchiveTears,
+    [],
+    'background delete cleanup must never re-archive or release the restored Bot primary session after unarchive',
+  )
+  const postUnarchiveSecretWipes = events
+    .slice(unarchiveIdx + 1)
+    .filter(e => e.type === 'forgetSecrets' && e.botId === 'alpha')
+  assert.deepEqual(
+    postUnarchiveSecretWipes,
+    [],
+    'background delete cleanup must never wipe secrets after restore commits',
+  )
+})
+
+test('deleteBot keeps dropped room sessions in pendingCleanup and reports warning when dropGroupSession rejects', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Team Room',
+        members: ['chief', 'helper'],
+        admin: 'chief',
+        sessions: { chief: 'r1-chief', helper: 'r1-helper-sess' },
+        segments: { helper: [{ sessionId: 'r1-helper-seg1', from: 1, to: 2 }] },
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  host.rt.dropGroupSession = async () => {
+    throw new Error('drop-group-boom')
+  }
+  const archived = []
+  host.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    archived.push({ sid, stopActivity: opts?.stopActivity })
+  }
+
+  const delRes = await host.rt.deleteBot('helper')
+  assert.ok(
+    Array.isArray(delRes?.warnings) && delRes.warnings.some(msg => String(msg).includes('drop-group-boom')),
+    'deleteBot must surface dropGroupSession rejection in cleanupWarnings',
+  )
+  const deletedEntry = host.rt.state.deletedBots.find(item => item.id === 'helper')
+  assert.ok(deletedEntry, 'deleted Bot must be in Recently deleted')
+  const pendingSids = deletedEntry.pendingCleanup?.archiveSessions ?? []
+  assert.ok(
+    pendingSids.includes('r1-helper-sess') && pendingSids.includes('r1-helper-seg1'),
+    'failed dropGroupSession must leave dropped room sessions in pendingCleanup.archiveSessions for retry',
+  )
+
+  // Subsequent sweep drains pendingCleanup and archives the dropped room sessions.
+  archived.length = 0
+  await host.rt.purgeExpiredDeletedBots()
+  assert.ok(archived.some(item => item.sid === 'r1-helper-sess' && item.stopActivity === true))
+  assert.ok(archived.some(item => item.sid === 'r1-helper-seg1' && item.stopActivity === true))
+  assert.equal(deletedEntry.pendingCleanup, undefined, 'pendingCleanup must be cleared after retry succeeds')
+})
+
+test('recoverPending discards unapplied WAL when deleted Bot has undefined archivePath instead of recreating memory/bots/<id>', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-wal-no-archive-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const statePath = join(dir, 'state.json')
+  mkdirSync(join(dir, 'memory'), { recursive: true })
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'ghost', name: 'Ghost', role: '', instructions: 'Gone', deletedAt: Date.now(), private: true },
+    ],
+  }, null, 2))
+  // Seed an interrupted WAL for `bot:ghost` whose deletedBots entry has archivePath: undefined.
+  writeFileSync(join(dir, 'memory', 'pending.json'), JSON.stringify({
+    id: 'wal-ghost-1',
+    time: Date.now(),
+    op: 'add',
+    scope: 'bot:ghost',
+    steps: [
+      { action: 'write', path: 'bots/ghost/MEMORY.md', text: '# Ghost\n- Should not recreate active dir\n' },
+    ],
+    row: { id: 'wal-ghost-1', time: Date.now(), op: 'add', scope: 'bot:ghost', actor: 'ghost', actorName: 'Ghost', file: 'MEMORY.md', after: '- Should not recreate active dir' },
+  }))
+
+  const host = startHost(undefined, { home: dir, memory: true })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  assert.equal(
+    existsSync(join(dir, 'memory', 'bots', 'ghost')),
+    false,
+    'recoverPending must not recreate memory/bots/<id> when deleted Bot has archivePath === undefined',
+  )
+  assert.equal(
+    existsSync(join(dir, 'memory', 'pending.json')),
+    false,
+    'unapplied WAL for archivePath-less deleted Bot must be discarded cleanly',
+  )
+})
+
+test('deletedBotsView strips internal persistence fields and non-finite deletedAt stays excluded from retention-shortening expiry', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'internal',
+        name: 'Internal',
+        role: 'Ops',
+        instructions: 'Secret prompt',
+        deletedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        archivePath: '/tmp/fake-archive',
+        avatarImageFile: '0123456789abcdef0123456789abcdef.txt',
+        sessionIds: ['internal-1'],
+        segments: [{ sessionId: 'internal-0', from: 1, to: 2 }],
+        tasks: [{ id: 't1', status: 'stopped' }],
+        sessionState: { closedCards: { 'internal-1': { c1: true } } },
+        pendingCleanup: { secrets: true },
+      },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const view = host.rt.deletedBotsView()
+  assert.equal(view.length, 1)
+  const projected = view[0]
+  assert.equal(projected.id, 'internal')
+  assert.equal(projected.name, 'Internal')
+  assert.equal(projected.hasMemory, true)
+  assert.equal(projected.hasSessions, true)
+  for (const forbidden of ['archivePath', 'pendingCleanup', 'segments', 'tasks', 'sessionIds', 'sessionState', 'avatarImageFile', 'instructions']) {
+    assert.equal(Object.hasOwn(projected, forbidden), false, `deletedBotsView must strip internal field ${forbidden}`)
+  }
+
+  // Non-finite deletedAt in memory must NOT be flagged as expiring by set-prefs or purgeExpiredDeletedBots.
+  host.rt.state.deletedBots[0].deletedAt = Number.NaN
+  const prefsRes = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  assert.equal(prefsRes.ok, true)
+  assert.equal(prefsRes.value?.recycleBinCleanup?.requiresConfirmation, undefined)
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'internal'), true)
+  const sweep = await host.rt.purgeExpiredDeletedBots({
+    now: Date.now(),
+    allowedEntries: [{ id: 'internal' }],
+  })
+  assert.equal(sweep.purged, 0)
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'internal'), true)
 })
 
 

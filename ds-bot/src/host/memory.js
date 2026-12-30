@@ -1892,31 +1892,30 @@ export function install(rt) {
     }
     // If the WAL belongs to a Bot that was already deleted and archived (e.g. while
     // `memory: false`), replay the accepted WAL steps into its archived folder instead
-    // of dropping the write or recreating `memory/bots/<id>`. Only discard the WAL when
-    // the Bot has been permanently purged (absent from both `state.bots` and `state.deletedBots`).
+    // of dropping the write or recreating `memory/bots/<id>`. Discard the WAL cleanly when
+    // the Bot has been permanently purged or was deleted before any archive folder existed
+    // (`archivePath === undefined` or invalid) so recovery never recreates `memory/bots/<id>`.
     const pendingScope = typeof record.row?.scope === 'string' ? record.row.scope : ''
     let stepsToApply = record.steps
     if (pendingScope.startsWith('bot:')) {
       const pendingBotId = pendingScope.slice(4)
       if (isDeletedWithoutActiveBot(pendingBotId, { allowRestoring: true })) {
         const deletedEntry = (state.deletedBots ?? []).find(entry => entry?.id === pendingBotId)
-        if (deletedEntry === undefined) {
+        const targetArchive = deletedEntry === undefined ? undefined : archivedPathInside(deletedEntry.archivePath, pendingBotId)
+        if (targetArchive === undefined || !(await assertRealArchiveDir(targetArchive, { allowMissing: true }))) {
           assertWriteLease(lease, 'memory/recover')
           await unlink(pendingFile).catch(error => { if (error?.code !== 'ENOENT') throw error })
           await syncDir(pendingDir)
           return
         }
-        const targetArchive = archivedPathInside(deletedEntry.archivePath, pendingBotId)
-        if (targetArchive !== undefined && await assertRealArchiveDir(targetArchive, { allowMissing: true })) {
-          const activePrefix = `${relativePath(root, dirOf(ownScope(pendingBotId)))}/`
-          const archivePrefix = `${relativePath(root, targetArchive)}/`
-          stepsToApply = record.steps.map((step) => {
-            if (typeof step.path !== 'string' || !step.path.startsWith(activePrefix)) return step
-            const remapped = `${archivePrefix}${step.path.slice(activePrefix.length)}`
-            inside(targetArchive, inside(root, remapped))
-            return { ...step, path: remapped }
-          })
-        }
+        const activePrefix = `${relativePath(root, dirOf(ownScope(pendingBotId)))}/`
+        const archivePrefix = `${relativePath(root, targetArchive)}/`
+        stepsToApply = record.steps.map((step) => {
+          if (typeof step.path !== 'string' || !step.path.startsWith(activePrefix)) return step
+          const remapped = `${archivePrefix}${step.path.slice(activePrefix.length)}`
+          inside(targetArchive, inside(root, remapped))
+          return { ...step, path: remapped }
+        })
       }
     }
     assertWriteLease(lease, 'memory/recover')

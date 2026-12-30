@@ -117790,7 +117790,7 @@ function deletedAgoText(deletedAt, now3) {
   return t("Deleted {count}d ago", { count: days });
 }
 function daysLeftText(deletedAt, retentionDays, now3) {
-  if (!Number.isFinite(deletedAt)) return t("Expiring soon");
+  if (!Number.isFinite(deletedAt)) return "";
   const remainingMs = deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3;
   if (remainingMs <= 0) return t("Expiring soon");
   const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS);
@@ -117823,7 +117823,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const now3 = Date.now();
   const expiringEntriesFor = (days, at3) => {
     const cutoff = at3 - days * RECYCLE_BIN_DAY_MS;
-    return deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).map((entry) => ({ id: entry.id, ...Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {} }));
+    return deleted.filter((entry) => Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff).map((entry) => ({ id: entry.id, deletedAt: entry.deletedAt }));
   };
   const livePendingEntries = (0, import_react118.useMemo)(() => {
     if (pendingRetention === null) return [];
@@ -118028,7 +118028,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         deletedAgoText(entry.deletedAt, now3),
         daysLeftText(entry.deletedAt, retentionDays, now3),
         isPrivate ? t("Folder stays closed until restored") : t("Instructions, memory, and chats saved")
-      ].join(" · ");
+      ].filter(Boolean).join(" · ");
       return (0, import_react118.createElement)(
         "div",
         { key: entry.id, className: "bt-set-row bt-trash-row" },
