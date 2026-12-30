@@ -2847,4 +2847,180 @@ describe('finding the team', () => {
     assert.equal(existsSync(sessionsBackupDir), false)
     assert.equal(existsSync(keysBackupDir), false)
   })
+
+  test('partial rollback failure clears restored items from journal so startup recoverImportJournals preserves original bot, sessions, and keys', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-partial-rollback-recover-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's1' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's2' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(from, 'sessions', 'g', 's2', 'log.txt'), 'imported-s2')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: m1\n')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' },
+        old2: { id: 'old2', name: 'OriginalBot2', sessionId: 's2' },
+      },
+      rooms: {},
+    }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+    write(join(to, 'sessions', 'g', 's2', 'log.txt'), 'original-s2')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+
+    const realRename = disk.promises.rename
+    let savedS2Path
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof dst === 'string' && dst.includes('-sessions') && src === join(to, 'sessions', 'g', 's2')) {
+        savedS2Path = dst
+        return realRename(src, dst)
+      }
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        throw Object.assign(new Error('simulated patch commit failure'), { code: 'EIO' })
+      }
+      // Fail restoring only s2 while bot/, s1, and .credentials.yaml restore cleanly.
+      if (src === savedS2Path && dst === join(to, 'sessions', 'g', 's2')) {
+        throw Object.assign(new Error('simulated s2 EBUSY'), { code: 'EBUSY' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPartialRollbackFail } = await import('../src/import.mjs?partial-rollback-recover')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithPartialRollbackFail({ from, to, workspace, profile: 'desktop', replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /simulated s2 EBUSY/)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.ok(typeof caught?.journalPath === 'string' && existsSync(caught.journalPath))
+    const journal = readJson(caught.journalPath)
+    assert.equal(journal.status, 'rollback-failed')
+    assert.equal(journal.botSwapped, false, 'restored bot must clear botSwapped in journal')
+    assert.equal(journal.botBackedUp, false, 'restored bot must clear botBackedUp in journal')
+    assert.equal(journal.backupPath, undefined, 'restored bot must not keep stale backupPath')
+    assert.deepEqual(journal.keys, [], 'restored keys must be removed from journal')
+    assert.equal(journal.keysBackupDir, undefined, 'cleaned keysBackupDir must be omitted from journal')
+    assert.equal(journal.sessions.length, 1, 'only un-restored session remains in journal')
+    assert.equal(journal.sessions[0].target, join(to, 'sessions', 'g', 's2'))
+    assert.equal(journal.sessions[0].restoreOnly, true)
+
+    // Restore normal fs behavior and simulate next startup recovery.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+
+    const result = await recoverImportJournals(to)
+    assert.equal(result.recovered, 1)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'original bot/ preserved across startup recovery')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-s1', 'already-restored s1 preserved')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's2', 'log.txt'), 'utf8'), 'original-s2', 'pending s2 restored on startup')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), HOST_CREDENTIALS, 'already-restored key preserved')
+    assert.equal(existsSync(caught.journalPath), false, 'journal deleted after clean startup recovery')
+    assert.equal(existsSync(journal.sessionsBackupDir), false, 'sessionsBackupDir cleaned up after recovery')
+  })
+
+  test('recoverImportJournals never deletes target bot, sessions, or keys when declared backups are missing and prunes recovered entries', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-guard-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const missingBackupBot = join(to, 'bot-backup-2026-01-01')
+    const sessionsBackupDir = `${missingBackupBot}-sessions`
+    const keysBackupDir = `${missingBackupBot}-keys`
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalTeam' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's-missing', 'log.txt'), 'original-s-missing')
+    write(join(to, 'sessions', 'g', 's-valid', 'log.txt'), 'interrupted-s-valid')
+    write(join(sessionsBackupDir, 'g', 's-valid', 'log.txt'), 'original-s-valid')
+    write(join(to, '.credentials.yaml'), 'original-user-creds')
+    write(journalPath, JSON.stringify({
+      status: 'rollback-failed',
+      backupPath: missingBackupBot,
+      botBackedUp: true,
+      botSwapped: true,
+      sessionsBackupDir,
+      sessions: [
+        { target: join(to, 'sessions', 'g', 's-missing'), saved: join(sessionsBackupDir, 'g', 's-missing') },
+        { target: join(to, 'sessions', 'g', 's-valid'), saved: join(sessionsBackupDir, 'g', 's-valid') },
+      ],
+      keysBackupDir,
+      keys: [
+        { target: join(to, '.credentials.yaml'), saved: join(keysBackupDir, '.credentials.yaml') },
+      ],
+    }))
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await recoverImportJournals(to)
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /bot backup is missing/)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'targetBot must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's-missing', 'log.txt'), 'utf8'), 'original-s-missing', 'session target must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), 'original-user-creds', 'key target must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's-valid', 'log.txt'), 'utf8'), 'original-s-valid', 'valid session backup still recovered')
+
+    const updated = readJson(journalPath)
+    assert.equal(updated.sessions.length, 1, 'recovered s-valid pruned from persisted journal')
+    assert.equal(updated.sessions[0].target, join(to, 'sessions', 'g', 's-missing'))
+  })
+
+  test('replace: true aborts before mutating live data when transaction journal cannot be written', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-journal-write-fail-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+
+    const realWriteFile = disk.promises.writeFile
+    t.mock.method(disk.promises, 'writeFile', async (path, ...rest) => {
+      if (typeof path === 'string' && path.includes('.import-journal-')) {
+        throw Object.assign(new Error('simulated journal ENOSPC'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, ...rest)
+    })
+    const { importTeam: importWithJournalWriteFail } = await import('../src/import.mjs?journal-write-enospc')
+
+    await assert.rejects(
+      () => importWithJournalWriteFail({ from, to, workspace, replace: true }),
+      (error) => error?.code === 'ENOSPC' && /simulated journal ENOSPC/u.test(error.message),
+    )
+
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'live bot/ untouched when journal write fails')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-s1', 'live sessions/ untouched when journal write fails')
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [], 'no backup created before journal succeeds')
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('.import-journal-')), [], 'no partial journal left behind')
+  })
 })
