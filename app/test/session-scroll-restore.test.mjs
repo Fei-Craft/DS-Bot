@@ -1606,6 +1606,97 @@ for (const kind of ['text', 'code']) test(`one far jump saves the row on screen,
   }
 })
 
+test('PR #4736: far jump followed immediately by switching chats does not persist an off-screen anchor', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(120, 'text')
+  await openChat(page, 'A')
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  await position(page)
+
+  const snap = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const targetTop = Math.round((node.scrollHeight - node.clientHeight) * 0.05)
+    node.scrollTop = targetTop
+    node.dispatchEvent(new Event('scroll'))
+    const immediate = window.cached('A')
+    window.openChat('B')
+    return { targetTop, immediate }
+  })
+  assert.equal(snap.immediate?.atBottom, false, `must leave bottom on far jump: ${JSON.stringify(snap)}`)
+  assert.ok(Math.abs((snap.immediate?.scrollTop ?? -1) - snap.targetTop) <= 2,
+    `must preserve target scrollTop: ${JSON.stringify(snap)}`)
+  assert.equal(snap.immediate?.anchor, undefined,
+    `must not persist an off-screen anchor before rows mount: ${JSON.stringify(snap)}`)
+
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, historyOf(4))
+  await position(page)
+  const afterSwitch = await page.evaluate(() => window.cached('A'))
+  assert.equal(afterSwitch?.atBottom, false, `switch cleanup must keep atBottom=false: ${JSON.stringify(afterSwitch)}`)
+  assert.ok(Math.abs((afterSwitch?.scrollTop ?? -1) - snap.targetTop) <= 2,
+    `switch cleanup must keep target scrollTop: ${JSON.stringify({ snap, afterSwitch })}`)
+  assert.equal(afterSwitch?.anchor, undefined,
+    `switch cleanup must not save an off-screen anchor: ${JSON.stringify(afterSwitch)}`)
+
+  await openChat(page, 'A', true)
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  const back = await position(page)
+  assert.equal(back.following, false, `returning after aborted recapture must stay unfollowed: ${JSON.stringify(back)}`)
+  assert.ok(back.top < back.end * 0.25,
+    `returning after aborted recapture must stay near top instead of snapping back to bottom: target=${snap.targetTop} back=${JSON.stringify(back)}`)
+})
+
+test('PR #4736: far jump hidden before recapture completes omits off-screen anchor and restores cleanly on reveal', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(120, 'text')
+  await openChat(page, 'A')
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  await position(page)
+
+  const snap = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const targetTop = Math.round((node.scrollHeight - node.clientHeight) * 0.05)
+    node.scrollTop = targetTop
+    node.dispatchEvent(new Event('scroll'))
+    window.setHidden(true)
+    return { targetTop, immediate: window.cached('A') }
+  })
+  assert.equal(snap.immediate?.anchor, undefined, `must not persist off-screen anchor on hidden jump: ${JSON.stringify(snap)}`)
+
+  await page.evaluate(() => new Promise(resolve => {
+    let left = 15
+    const step = () => {
+      if (--left <= 0) resolve()
+      else requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  }))
+  const whileHidden = await page.evaluate(() => window.cached('A'))
+  assert.equal(whileHidden?.anchor, undefined, `aborted recapture while hidden must never write off-screen anchor: ${JSON.stringify(whileHidden)}`)
+
+  await page.evaluate(() => window.setHidden(false))
+  const revealed = await position(page)
+  assert.equal(revealed.following, false, `revealing seat after aborted recapture must stay unfollowed: ${JSON.stringify(revealed)}`)
+  assert.ok(revealed.top < revealed.end * 0.25,
+    `revealing seat after aborted recapture must stay near top instead of snapping back to bottom: target=${snap.targetTop} revealed=${JSON.stringify(revealed)}`)
+  const afterReveal = await page.evaluate(() => {
+    const cached = window.cached('A')
+    const anchor = cached?.anchor
+    if (!anchor) return { cached, onScreen: false }
+    const view = document.querySelector('.dsb-scroll').getBoundingClientRect()
+    const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
+    const row = document.querySelector(`[${attr}="${anchor.key}"]`)?.getBoundingClientRect()
+    return { cached, onScreen: Boolean(row && row.bottom > view.top && row.top < view.bottom) }
+  })
+  assert.ok(!afterReveal.cached?.anchor || afterReveal.onScreen,
+    `after reveal, any saved anchor must be on screen: ${JSON.stringify(afterReveal)}`)
+})
+
 test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the pending restore', async t => {
   const page = await fixture(t)
   if (!page) return

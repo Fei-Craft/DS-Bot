@@ -1028,6 +1028,49 @@ export const Transcript = memo(function Transcript({
     const s = prev.anchor?.kind === 'msg' ? prev.anchor.session : prev.anchor?.msgSession
     if (s && s !== dmDisplaySessionIdRef.current) setRestoreCleared(n => n + 1)
   }
+  const viewingSubagentRef = useRef(Boolean(viewingSubagent))
+  const returningFromSubagent = viewingSubagentRef.current && !viewingSubagent
+  const clearEarlierObserver = () => {
+    earlierObserverRef.current?.disconnect?.()
+    earlierObserverRef.current = null
+  }
+  const saveSnap = (atBottom, scrollTop = 0, anchor = null) => {
+    const sid = activeSessionIdRef.current
+    if (!sid || viewingSubagentRef.current) return
+    lastVisibleSnapshotRef.current = atBottom
+      ? { sessionId: sid, atBottom: true, scrollTop: 0 }
+      : { sessionId: sid, atBottom: false, scrollTop, ...(anchor ? { anchor } : {}) }
+  }
+  const captureOnScreenAnchor = (node) => {
+    const seen = { onScreen: false }
+    const anchor = captureScrollAnchor(node, seen)
+    return { anchor: seen.onScreen ? anchor : null, onScreen: seen.onScreen, hadMounted: anchor !== null }
+  }
+  const cancelAnchorRecapture = () => {
+    if (anchorRecaptureRafRef.current && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(anchorRecaptureRafRef.current)
+    anchorRecaptureRafRef.current = 0
+  }
+  // A jump past the mounted rows (scrollbar track, Home, Page Up) fires its scroll event before the
+  // rows there mount, so the anchor it saves is a far-off row. Save again once a row is on screen.
+  const recaptureAnchor = (top, frames = 10) => {
+    if (typeof requestAnimationFrame !== 'function') return
+    const sessionId = activeSessionIdRef.current
+    if (!sessionId) return
+    anchorRecaptureRafRef.current = requestAnimationFrame(() => {
+      anchorRecaptureRafRef.current = 0
+      const node = scrollerRef.current
+      if (!node || Math.abs((node.scrollTop ?? 0) - top) > 0.5 || activeSessionIdRef.current !== sessionId) return
+      if (follow.current || viewingSubagentRef.current || pendingRestoreRef.current !== null || messageJumpRef.current || stopJumpCentering.current) return
+      // A hidden chat has no rows to measure.
+      if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
+      const curTop = node.scrollTop ?? top
+      const { anchor, onScreen } = captureOnScreenAnchor(node)
+      if (anchor && onScreen) {
+        saveSnap(false, curTop, anchor)
+        rememberScrollPosition(sessionId, { atBottom: false, scrollTop: curTop, anchor })
+      } else if (frames > 1) recaptureAnchor(top, frames - 1)
+    })
+  }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (target && isInsideNestedScrollable(target, node))) return
@@ -1053,26 +1096,18 @@ export const Transcript = memo(function Transcript({
       && node.clientHeight > 0
       && node.clientWidth > 0
     ) {
-      saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node))
+      const top = node.scrollTop ?? 0
+      const { anchor, onScreen } = captureOnScreenAnchor(node)
+      saveSnap(false, top, anchor)
+      if (!onScreen) {
+        cancelAnchorRecapture()
+        recaptureAnchor(top)
+      }
     }
     setFollowing(prev => (prev ? false : prev))
   }, [scrollerRef])
 
   useLayoutEffect(() => () => stopJumpCentering.current?.(), [viewedSessionId])
-
-  const viewingSubagentRef = useRef(Boolean(viewingSubagent))
-  const returningFromSubagent = viewingSubagentRef.current && !viewingSubagent
-  const clearEarlierObserver = () => {
-    earlierObserverRef.current?.disconnect?.()
-    earlierObserverRef.current = null
-  }
-  const saveSnap = (atBottom, scrollTop = 0, anchor = null) => {
-    const sid = activeSessionIdRef.current
-    if (!sid || viewingSubagentRef.current) return
-    lastVisibleSnapshotRef.current = atBottom
-      ? { sessionId: sid, atBottom: true, scrollTop: 0 }
-      : { sessionId: sid, atBottom: false, scrollTop, ...(anchor ? { anchor } : {}) }
-  }
   const armCachedRestore = (node, cached) => {
     const sid = activeSessionIdRef.current
     const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
@@ -1159,15 +1194,16 @@ export const Transcript = memo(function Transcript({
         }
         return
       }
-      const anchor = atBottom ? null : captureScrollAnchor(node)
-      if (!atBottom && anchor === null && keepSnap) {
+      const curTop = node.scrollTop ?? lastScrollTopRef.current ?? 0
+      const captured = atBottom ? { anchor: null, onScreen: false, hadMounted: false } : captureOnScreenAnchor(node)
+      if (!atBottom && captured.anchor === null && keepSnap && (!captured.hadMounted || Math.abs(keepSnap.scrollTop - curTop) <= 0.5)) {
         rememberScrollPosition(activeSessionId, keepSnap)
         return
       }
       rememberScrollPosition(activeSessionId, {
         atBottom,
-        scrollTop: node.scrollTop ?? lastScrollTopRef.current ?? 0,
-        ...(anchor ? { anchor } : {}),
+        scrollTop: curTop,
+        ...(captured.anchor ? { anchor: captured.anchor } : {}),
       })
     }
   }, [activeSessionId, scrollerRef])
@@ -1311,7 +1347,16 @@ export const Transcript = memo(function Transcript({
     const end = scrollEnd(node)
     const finishPending = (fallbackAnchor = null) => {
       clearPendingRestore()
-      if (!follow.current) saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node) ?? fallbackAnchor)
+      if (!follow.current) {
+        const top = node.scrollTop ?? 0
+        const { anchor, onScreen } = captureOnScreenAnchor(node)
+        const savedAnchor = anchor ?? fallbackAnchor
+        saveSnap(false, top, savedAnchor)
+        if (!onScreen && !fallbackAnchor) {
+          cancelAnchorRecapture()
+          recaptureAnchor(top)
+        }
+      }
     }
     if (target.anchor) {
       const found = locateAnchorInLoaded(target.anchor)
@@ -1531,7 +1576,7 @@ export const Transcript = memo(function Transcript({
           && liveSessionId
           && (snap?.sessionId !== liveSessionId || snap.atBottom !== false || Math.abs(snap.scrollTop - top) > 0.5)
         ) {
-          const anchor = captureScrollAnchor(node)
+          const { anchor, onScreen } = captureOnScreenAnchor(node)
           if (anchor || top > 0) {
             lastVisibleSnapshotRef.current = {
               sessionId: liveSessionId,
@@ -1539,6 +1584,10 @@ export const Transcript = memo(function Transcript({
               scrollTop: top,
               ...(anchor ? { anchor } : {}),
             }
+          }
+          if (!onScreen && top > 0) {
+            cancelAnchorRecapture()
+            recaptureAnchor(top)
           }
         }
         if ((end === 0 && !contentLoadingRef.current && !userBrokeFollowRef.current) || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
@@ -1565,31 +1614,6 @@ export const Transcript = memo(function Transcript({
       observer.disconnect()
     }
   }, [messageJump, scrollerRef, pinTail])
-
-  // A jump past the mounted rows (scrollbar track, Home, Page Up) fires its scroll event before the
-  // rows there mount, so the anchor it saves is a far-off row. Save again once a row is on screen.
-  const recaptureAnchor = (top, frames = 10) => {
-    if (typeof requestAnimationFrame !== 'function') return
-    const sessionId = activeSessionId
-    anchorRecaptureRafRef.current = requestAnimationFrame(() => {
-      anchorRecaptureRafRef.current = 0
-      const node = scrollerRef.current
-      if (!node || node.scrollTop !== top || activeSessionIdRef.current !== sessionId) return
-      if (follow.current || viewingSubagentRef.current || pendingRestoreRef.current !== null || messageJumpRef.current) return
-      // A hidden chat has no rows to measure.
-      if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
-      const seen = { onScreen: false }
-      const anchor = captureScrollAnchor(node, seen)
-      if (anchor && seen.onScreen) {
-        saveSnap(false, top, anchor)
-        rememberScrollPosition(sessionId, { atBottom: false, scrollTop: top, anchor })
-      } else if (frames > 1) recaptureAnchor(top, frames - 1)
-    })
-  }
-  const cancelAnchorRecapture = () => {
-    if (anchorRecaptureRafRef.current && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(anchorRecaptureRafRef.current)
-    anchorRecaptureRafRef.current = 0
-  }
 
   const onScroll = () => {
     const node = scrollerRef.current
@@ -1654,11 +1678,10 @@ export const Transcript = memo(function Transcript({
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       cancelAnchorRecapture()
-      const seen = { onScreen: false }
-      const anchor = atBottom ? null : captureScrollAnchor(node, seen)
+      const { anchor, onScreen } = atBottom ? { anchor: null, onScreen: false } : captureOnScreenAnchor(node)
       saveSnap(atBottom, top, anchor)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
-      if (!atBottom && !seen.onScreen) recaptureAnchor(top)
+      if (!atBottom && !onScreen) recaptureAnchor(top)
     }
   }
 
@@ -1826,6 +1849,7 @@ export const Transcript = memo(function Transcript({
       jumpProgress.current = { target: messageJump, tried: new Set(), followedTail: follow.current, retryPreviousPage: busy || failed }
     }
     cancelRestoreSettle()
+    cancelAnchorRecapture()
     pendingRestoreRef.current = null
     follow.current = false
     smoothScrollRef.current = null
