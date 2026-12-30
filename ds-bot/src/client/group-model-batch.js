@@ -4,7 +4,7 @@
 // onto a DS Bot model; the group's own Session is not a Bot, so it moves through its own
 // host call.
 import { isLocalRoute } from '../shared/agent-routes.js'
-import { SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batch.js'
+import { SKIP_CANCELLED, SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batch.js'
 
 // Whether an owner already runs on the pick. `effort` undefined means the level was not
 // part of the pick, so whatever level the owner has is left alone.
@@ -31,7 +31,7 @@ export function planGroupModelChange(members, ref, models, effort) {
 // The group's own Session goes first, so a pick the host refuses changes nothing at all;
 // then one member at a time, so two host calls cannot land at once and one failure never
 // stops the members after it. The group's own entry carries `group: true`.
-export async function runGroupModelChange({ members, room, ref, effort, models, updateBot, setRoomModel, latestMember }) {
+export async function runGroupModelChange({ members, room, ref, effort, models, updateBot, setRoomModel, latestMember, isCancelled }) {
   const results = []
   const served = canUseModel(models, ref)
   if (room !== undefined) {
@@ -58,6 +58,12 @@ export async function runGroupModelChange({ members, room, ref, effort, models, 
     }
     if (entry.action === 'keep') {
       results.push({ id: bot.id, name: bot.name, status: 'unchanged' })
+      continue
+    }
+    // Stop writing unstarted members when the caller closed the panel mid-batch, without
+    // misreporting that cancellation as a concurrent edit conflict.
+    if (typeof isCancelled === 'function' && isCancelled()) {
+      results.push({ id: bot.id, name: bot.name, status: 'skipped', reason: SKIP_CANCELLED })
       continue
     }
     // Re-check against the live roster before writing so an explicit single-member or

@@ -2874,6 +2874,7 @@ export const DE = {
   "Skipped: runs on a local agent": "Übersprungen: läuft auf einem lokalen Agent",
   "Skipped: not available now": "Übersprungen: derzeit nicht verfügbar",
   "Skipped: changed while updating": "Übersprungen: während der Aktualisierung geändert",
+  "Skipped: closed before updating": "Übersprungen: vor der Aktualisierung geschlossen",
   "Could not change: {error}": "Änderung fehlgeschlagen: {error}",
   "Changed {count} of {total} Bots.": "{count} von {total} Bots geändert.",
   "Select {name}": "{name} auswählen",

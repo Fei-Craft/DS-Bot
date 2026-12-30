@@ -2874,6 +2874,7 @@ export const KO = {
   "Skipped: runs on a local agent": "건너뜀: 로컬 에이전트에서 실행 중",
   "Skipped: not available now": "건너뜀: 현재 사용할 수 없음",
   "Skipped: changed while updating": "건너뜀: 업데이트 중 변경됨",
+  "Skipped: closed before updating": "건너뜀: 업데이트 전에 닫힘",
   "Could not change: {error}": "변경하지 못했습니다: {error}",
   "Changed {count} of {total} Bots.": "Bot {total}개 중 {count}개를 변경했습니다.",
   "Select {name}": "{name} 선택",

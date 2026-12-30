@@ -2,6 +2,7 @@
 // group's own Session together, and the Thinking level of the picked model then applies
 // to all of them. `ModelMenu` draws the picker; this only decides what a pick writes.
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { SwitchIcon } from './icons.js'
 import { ModelMenu } from './model-menu.js'
 import { resultLine, summaryLine } from './bot-model-batch.js'
@@ -14,6 +15,9 @@ const matchesWrite = (owner, patch) => owner.model === patch.model
 const pendingWrite = (owner, write, revision) => write != null && (
   Number.isSafeInteger(write.revision) ? !(revision >= write.revision) : !matchesWrite(owner, write.patch)
 )
+// A local-agent route is never a group's own pick (setRoomModel refuses one), so a legacy
+// ref stored on the room is treated as unset instead of locking ModelMenu onto CLI models.
+const sanitizeRoom = current => (isLocalRoute(current?.model) ? { ...current, model: undefined, effort: undefined } : current)
 
 // What a run left behind, in one line: the members' tally, every member that failed with
 // its reason, and the group's own Session, which is not a Bot and can fail on its own.
@@ -30,28 +34,38 @@ export function groupChangeLine(results) {
 // picker that unmounts mid-batch and later remounts reattaches to the same serial queue
 // and busy flag instead of starting a racing batch from scratch.
 const batchesByActions = new WeakMap()
+function makeBatch() {
+  return {
+    last: Promise.resolve(), running: 0,
+    target: { epoch: 0, model: null },
+    written: { room: null, bots: new Map() },
+    lastResults: null,
+    viewers: new Set(), runs: new Set(),
+  }
+}
 function roomBatch(actions, roomId) {
+  if (!actions || typeof actions !== 'object') return makeBatch()
   let rooms = batchesByActions.get(actions)
   if (!rooms) { rooms = new Map(); batchesByActions.set(actions, rooms) }
   let batch = rooms.get(roomId)
   if (!batch) {
-    batch = {
-      last: Promise.resolve(), running: 0,
-      target: { epoch: 0, model: null },
-      written: { room: null, bots: new Map() },
-      lastResults: null,
-      viewers: new Set(), runs: new Set(),
-    }
+    batch = makeBatch()
     rooms.set(roomId, batch)
   }
   return batch
 }
+function pruneBatchIfIdle(actions, roomId, batch) {
+  if (batch.running !== 0 || batch.viewers.size !== 0) return
+  batch.lastResults = null
+  const rooms = actions && typeof actions === 'object' ? batchesByActions.get(actions) : undefined
+  if (rooms?.get(roomId) === batch) rooms.delete(roomId)
+}
 
 export function GroupModelPicker({ room, members, roster, actions, onBusyChange }) {
   const batch = roomBatch(actions, room.id)
-  const [busy, setBusy] = useState(() => batch.running > 0)
-  const [pendingModel, setPendingModel] = useState(() => batch.target.model)
-  const [results, setResults] = useState(() => batch.lastResults)
+  const [busy, setBusy] = useState(batch.running > 0)
+  const [pendingModel, setPendingModel] = useState(batch.target.model)
+  const [results, setResults] = useState(batch.lastResults)
   const busyCb = useRef(onBusyChange)
   busyCb.current = onBusyChange
   useEffect(() => {
@@ -76,6 +90,12 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   }
   useLayoutEffect(() => { batch.viewers.add(viewer.current) })
   useEffect(() => {
+    // Re-attach if an idle cleanup (such as a StrictMode effect replay) pruned this entry.
+    if (actions && typeof actions === 'object') {
+      let rooms = batchesByActions.get(actions)
+      if (!rooms) { rooms = new Map(); batchesByActions.set(actions, rooms) }
+      if (!rooms.has(room.id)) rooms.set(room.id, batch)
+    }
     batch.viewers.add(viewer.current)
     // Reconcile right after registering in case the in-flight batch finished between
     // initial render and commit.
@@ -87,8 +107,9 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       // With no picker left on screen for this room, remaining unstarted member
       // writes must not run from frozen pre-unmount props; the loop still settles.
       if (batch.viewers.size === 0) for (const runState of batch.runs) runState.cancelled = true
+      pruneBatchIfIdle(actions, room.id, batch)
     }
-  }, [batch])
+  }, [actions, room.id, batch])
   useEffect(() => () => { busyCb.current?.(false) }, [])
   const last = { get current() { return batch.last }, set current(v) { batch.last = v } }
   const running = { get current() { return batch.running }, set current(v) { batch.running = v } }
@@ -113,7 +134,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   })
   const overlay = (owner, write, revision) => pendingWrite(owner, write, revision) ? { ...owner, ...write.patch } : owner
   const withWrites = (room, members, revision) => ({
-    own: overlay(room, written.current.room, revision),
+    own: sanitizeRoom(overlay(room, written.current.room, revision)),
     bots: members.map(bot => overlay(bot, written.current.bots.get(bot.id), revision)),
   })
   const readOnly = Boolean(roster?.readOnly)
@@ -136,8 +157,6 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       return reply
     }
     const latestMember = (id) => {
-      // undefined makes runGroupModelChange skip the remaining member (conflict).
-      if (runState.cancelled) return undefined
       const { members: people, roster: team } = latest.current
       const member = people.find(item => item.id === id)
       return member === undefined ? undefined : overlay(member, written.current.bots.get(id), team?.revision)
@@ -147,16 +166,20 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       if (effort !== undefined && expectedEpoch !== undefined && target.current.epoch !== expectedEpoch) return null
       const { room: current, members: people, roster: team } = latest.current
       const { own, bots } = withWrites(current, people, team.revision)
-      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel, latestMember })
+      return runGroupModelChange({
+        members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel,
+        latestMember, isCancelled: () => runState.cancelled,
+      })
     })
     last.current = run.then(() => {}, () => {})
     running.current += 1
     syncViewers()
     return run.then((entries) => {
       if (entries === null) return false
-      // Always publish settled results to batch.lastResults so a remounted picker shows
-      // partial/skipped outcomes instead of silently clearing the spinner.
-      batch.lastResults = entries
+      // Publish settled results only while a picker is still mounted so a remounted picker
+      // shows partial/skipped outcomes instead of silently clearing the spinner, while a
+      // closed drawer never retains a stale summary for later visits.
+      batch.lastResults = batch.viewers.size > 0 ? entries : null
       syncViewers()
       if (runState.cancelled) return false
       // The knob follows the group's own Session, so anything short of a write there sends
@@ -170,6 +193,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       batch.runs.delete(runState)
       running.current -= 1
       if (running.current === 0) target.current.model = null
+      pruneBatchIfIdle(actions, room.id, batch)
       syncViewers()
     })
   }
@@ -197,7 +221,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       onPick: (ref) => {
         if (readOnly || !ref) return
         const { room: currentRoom, roster: currentRoster } = latest.current
-        const activeModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model
+        const activeModel = target.current.model ?? sanitizeRoom(overlay(currentRoom, written.current.room, currentRoster?.revision)).model
         if (activeModel === ref) {
           // Re-clicking the already-active model mid-batch must not invalidate queued effort
           // runs or queue a redundant unchanged batch that overwrites their status.
@@ -211,7 +235,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       },
       onPickEffort: (effort) => {
         const { room: currentRoom, roster: currentRoster } = latest.current
-        const currentModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model
+        const currentModel = target.current.model ?? sanitizeRoom(overlay(currentRoom, written.current.room, currentRoster?.revision)).model
         if (!own.model || currentModel !== own.model) return Promise.resolve(false)
         return apply(own.model, effort === undefined ? null : effort, target.current.epoch)
       },

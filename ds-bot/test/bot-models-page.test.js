@@ -87,6 +87,8 @@ test('each result names its outcome, and a failure keeps the reason', () => {
   assert.equal(resultLine({ status: 'updated' }), 'Changed')
   assert.equal(resultLine({ status: 'unchanged' }), 'Already on this model')
   assert.equal(resultLine({ status: 'skipped', reason: 'local-agent' }), 'Skipped: runs on a local agent')
+  assert.equal(resultLine({ status: 'skipped', reason: 'conflict' }), 'Skipped: changed while updating')
+  assert.equal(resultLine({ status: 'skipped', reason: 'cancelled' }), 'Skipped: closed before updating')
   assert.equal(resultLine({ status: 'skipped', reason: 'unavailable' }), 'Skipped: not available now')
   assert.equal(resultLine({ status: 'failed', message: 'The model is not available' }), 'Could not change: The model is not available')
 })

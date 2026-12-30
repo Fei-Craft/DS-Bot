@@ -2840,6 +2840,7 @@ export const FR = {
   "Skipped: runs on a local agent": "Ignoré : tourne sur un agent local",
   "Skipped: not available now": "Ignoré : indisponible pour le moment",
   "Skipped: changed while updating": "Ignoré : modifié pendant la mise à jour",
+  "Skipped: closed before updating": "Ignoré : fermé avant la mise à jour",
   "Could not change: {error}": "Modification impossible : {error}",
   "Changed {count} of {total} Bots.": "{count} Bots sur {total} modifiés.",
   "Select {name}": "Sélectionner {name}",

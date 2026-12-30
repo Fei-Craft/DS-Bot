@@ -477,21 +477,30 @@ test('unmounting mid-batch stops remaining stale member writes and remount reatt
       actions,
     }
     const mountInstance = (onBusyChange) => {
-      const inst = { slots: [], cleanups: [] }
+      const inst = { slots: [], effects: [] }
+      const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
       const render = () => {
         const savedHooks = hooks; const savedSlot = slot; const savedLayout = layoutEffects
-        const fns = []
+        const nextEffects = []
         hooks = inst.slots; slot = 0; layoutEffects = []
-        react.useEffect = fn => { fns.push(fn) }
+        react.useEffect = (fn, deps) => { nextEffects.push({ fn, deps }) }
         const tree = GroupModelPicker({ ...props, onBusyChange })
         for (const le of layoutEffects) le()
         hooks = savedHooks; slot = savedSlot; layoutEffects = savedLayout
-        for (const c of inst.cleanups.splice(0)) c()
-        inst.cleanups = fns.map(fn => fn()).filter(c => typeof c === 'function')
+        nextEffects.forEach((entry, index) => {
+          const prev = inst.effects[index]
+          if (!prev || !sameDeps(prev.deps, entry.deps)) {
+            if (typeof prev?.cleanup === 'function') prev.cleanup()
+            inst.effects[index] = { deps: entry.deps, cleanup: entry.fn() }
+          }
+        })
         return tree
       }
       const tree = render()
-      return { tree, rerender: render, unmount() { for (const c of inst.cleanups.splice(0)) c() } }
+      return {
+        tree, rerender: render, slots: inst.slots,
+        unmount() { for (const entry of inst.effects.splice(0)) if (typeof entry?.cleanup === 'function') entry.cleanup() },
+      }
     }
     const events = []
     const first = mountInstance(b => events.push(b))
@@ -512,8 +521,92 @@ test('unmounting mid-batch stops remaining stale member writes and remount reatt
     const statusNode = walk(afterSettle).find(node => node.props?.className === 'bt-gm-status')
     assert.ok(statusNode !== undefined, 'remounted picker displays partial/skipped result summary instead of silently clearing spinner')
     assert.match(String(statusNode.props.children), /1 of 3/)
+    const settledEntries = plain(second.slots.find(Array.isArray))
+    assert.deepEqual(
+      settledEntries.filter(entry => !entry.group).map(entry => [entry.id, entry.status, entry.reason]),
+      [['m1', 'updated', undefined], ['m2', 'skipped', 'cancelled'], ['m3', 'skipped', 'cancelled']],
+      'unmount-aborted members record cancelled rather than concurrent conflict',
+    )
     second.unmount()
+    // Closing the drawer once no run is active must drop batch.lastResults so reopening later starts clean.
+    const third = mountInstance(b => events.push(b))
+    assert.equal(walk(third.tree).find(node => node.props?.className === 'bt-gm-status'), undefined, 'reopening after idle close does not show stale batch status')
+    third.unmount()
     assert.deepEqual(writes.map(w => w[0]), ['m1'], 'unmounted loop issues no remaining member writes')
+  } finally {
+    react.useEffect = prevUseEffect
+    react.useLayoutEffect = prevUseLayoutEffect
+  }
+})
+
+test('a legacy local-agent room.model is sanitized so GroupModelPicker never locks onto CLI models', async () => {
+  const { tree, menu, calls } = picker({
+    room: { ...room, id: 'room-legacy-cli', model: 'local-claude-code/default', effort: 'high' },
+    roster: {
+      models: [
+        ...MODELS,
+        { ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'Default' },
+      ],
+    },
+  })
+  assert.equal(menu.props.bot.model, undefined, 'legacy local-agent room.model is treated as unset')
+  assert.equal(menu.props.bot.effort, undefined, 'effort from a legacy local-agent room.model is cleared')
+  assert.equal(menu.props.reapplyEffort, false)
+  assert.equal(walk(menu.props.leading).find(node => node.props?.className === 'bt-gm-scope'), undefined)
+  assert.equal(walk(tree).find(node => node.props?.className === 'bt-gm-status'), undefined)
+  menu.props.onPick('official/flash')
+  await settle()
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'room-legacy-cli', ref: 'official/flash' }],
+    ['bot', 'chief', { model: 'official/flash' }],
+    ['bot', 'writer', { model: 'official/flash' }],
+  ])
+})
+
+test('closing the drawer before or after a batch settles clears stale status for the next visit', async () => {
+  const prevUseEffect = react.useEffect
+  const prevUseLayoutEffect = react.useLayoutEffect
+  try {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const actions = {
+      updateBot: async (id) => { if (id === 'chief') await gate; return { revision: 2 } },
+      sideCall: async () => ({ ref: 'official/flash', effort: null, revision: 2 }),
+      reportError: () => {},
+    }
+    const props = {
+      room: { ...room, id: 'room-stale-banner' },
+      members,
+      roster: { models: MODELS, byId: Object.fromEntries(members.map(b => [b.id, b])) },
+      actions,
+    }
+    const mountInstance = () => {
+      const inst = { slots: [], cleanups: [] }
+      const render = () => {
+        const savedHooks = hooks; const savedSlot = slot; const savedLayout = layoutEffects
+        const fns = []
+        hooks = inst.slots; slot = 0; layoutEffects = []
+        react.useEffect = fn => { fns.push(fn) }
+        const tree = GroupModelPicker(props)
+        for (const le of layoutEffects) le()
+        hooks = savedHooks; slot = savedSlot; layoutEffects = savedLayout
+        for (const c of inst.cleanups.splice(0)) c()
+        inst.cleanups = fns.map(fn => fn()).filter(c => typeof c === 'function')
+        return tree
+      }
+      const tree = render()
+      return { tree, rerender: render, slots: inst.slots, unmount() { for (const c of inst.cleanups.splice(0)) c() } }
+    }
+    const first = mountInstance()
+    walk(first.tree).find(node => typeof node.props?.onPick === 'function').props.onPick('official/flash')
+    await settle()
+    // Unmount while in flight and let it settle with zero viewers mounted.
+    first.unmount()
+    release()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const reopened = mountInstance()
+    assert.equal(walk(reopened.tree).find(node => node.props?.className === 'bt-gm-status'), undefined, 'unobserved settlement leaves no stale banner on next visit')
+    reopened.unmount()
   } finally {
     react.useEffect = prevUseEffect
     react.useLayoutEffect = prevUseLayoutEffect

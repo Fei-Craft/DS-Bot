@@ -2874,6 +2874,7 @@ export const ES = {
   "Skipped: runs on a local agent": "Omitido: se ejecuta en un agente local",
   "Skipped: not available now": "Omitido: no disponible ahora",
   "Skipped: changed while updating": "Omitido: cambió durante la actualización",
+  "Skipped: closed before updating": "Omitido: se cerró antes de actualizar",
   "Could not change: {error}": "No se pudo cambiar: {error}",
   "Changed {count} of {total} Bots.": "Se cambiaron {count} de {total} Bots.",
   "Select {name}": "Seleccionar {name}",

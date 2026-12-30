@@ -2840,6 +2840,7 @@ export const JA = {
   "Skipped: runs on a local agent": "スキップ: ローカル Agent で動作中",
   "Skipped: not available now": "スキップ: 現在利用できません",
   "Skipped: changed while updating": "スキップ: 更新中に変更されました",
+  "Skipped: closed before updating": "スキップ: 更新前に閉じられました",
   "Could not change: {error}": "変更できませんでした: {error}",
   "Changed {count} of {total} Bots.": "{total} 件中 {count} 件の Bot を変更しました。",
   "Select {name}": "{name} を選択",

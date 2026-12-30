@@ -2654,6 +2654,7 @@ export const ZH = {
   "Skipped: runs on a local agent": "已跳过：跑在本地 Agent 上",
   "Skipped: not available now": "已跳过：当前不可用",
   "Skipped: changed while updating": "已跳过：更新期间已被修改",
+  "Skipped: closed before updating": "已跳过：更新前已关闭",
   "Could not change: {error}": "更换失败：{error}",
   "Changed {count} of {total} Bots.": "已更换 {count} / {total} 个 Bot。",
   "Select {name}": "选择 {name}",

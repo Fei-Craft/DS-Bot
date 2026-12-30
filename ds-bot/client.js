@@ -2710,6 +2710,7 @@ var init_zh = __esm({
       "Skipped: runs on a local agent": "已跳过：跑在本地 Agent 上",
       "Skipped: not available now": "已跳过：当前不可用",
       "Skipped: changed while updating": "已跳过：更新期间已被修改",
+      "Skipped: closed before updating": "已跳过：更新前已关闭",
       "Could not change: {error}": "更换失败：{error}",
       "Changed {count} of {total} Bots.": "已更换 {count} / {total} 个 Bot。",
       "Select {name}": "选择 {name}",
@@ -7362,6 +7363,7 @@ var init_ja = __esm({
       "Skipped: runs on a local agent": "スキップ: ローカル Agent で動作中",
       "Skipped: not available now": "スキップ: 現在利用できません",
       "Skipped: changed while updating": "スキップ: 更新中に変更されました",
+      "Skipped: closed before updating": "スキップ: 更新前に閉じられました",
       "Could not change: {error}": "変更できませんでした: {error}",
       "Changed {count} of {total} Bots.": "{total} 件中 {count} 件の Bot を変更しました。",
       "Select {name}": "{name} を選択",
@@ -12289,6 +12291,7 @@ var init_ko = __esm({
       "Skipped: runs on a local agent": "건너뜀: 로컬 에이전트에서 실행 중",
       "Skipped: not available now": "건너뜀: 현재 사용할 수 없음",
       "Skipped: changed while updating": "건너뜀: 업데이트 중 변경됨",
+      "Skipped: closed before updating": "건너뜀: 업데이트 전에 닫힘",
       "Could not change: {error}": "변경하지 못했습니다: {error}",
       "Changed {count} of {total} Bots.": "Bot {total}개 중 {count}개를 변경했습니다.",
       "Select {name}": "{name} 선택",
@@ -17217,6 +17220,7 @@ var init_es = __esm({
       "Skipped: runs on a local agent": "Omitido: se ejecuta en un agente local",
       "Skipped: not available now": "Omitido: no disponible ahora",
       "Skipped: changed while updating": "Omitido: cambió durante la actualización",
+      "Skipped: closed before updating": "Omitido: se cerró antes de actualizar",
       "Could not change: {error}": "No se pudo cambiar: {error}",
       "Changed {count} of {total} Bots.": "Se cambiaron {count} de {total} Bots.",
       "Select {name}": "Seleccionar {name}",
@@ -22101,6 +22105,7 @@ var init_fr = __esm({
       "Skipped: runs on a local agent": "Ignoré : tourne sur un agent local",
       "Skipped: not available now": "Ignoré : indisponible pour le moment",
       "Skipped: changed while updating": "Ignoré : modifié pendant la mise à jour",
+      "Skipped: closed before updating": "Ignoré : fermé avant la mise à jour",
       "Could not change: {error}": "Modification impossible : {error}",
       "Changed {count} of {total} Bots.": "{count} Bots sur {total} modifiés.",
       "Select {name}": "Sélectionner {name}",
@@ -27028,6 +27033,7 @@ var init_de = __esm({
       "Skipped: runs on a local agent": "Übersprungen: läuft auf einem lokalen Agent",
       "Skipped: not available now": "Übersprungen: derzeit nicht verfügbar",
       "Skipped: changed while updating": "Übersprungen: während der Aktualisierung geändert",
+      "Skipped: closed before updating": "Übersprungen: vor der Aktualisierung geschlossen",
       "Could not change: {error}": "Änderung fehlgeschlagen: {error}",
       "Changed {count} of {total} Bots.": "{count} von {total} Bots geändert.",
       "Select {name}": "{name} auswählen",
@@ -96823,6 +96829,7 @@ init_i18n();
 var SKIP_LOCAL_AGENT = "local-agent";
 var SKIP_UNAVAILABLE = "unavailable";
 var SKIP_CONFLICT = "conflict";
+var SKIP_CANCELLED = "cancelled";
 var modelRefOf = (bot) => bot?.model ?? bot?.appliedModel;
 function planModelChange(bots, ref, models2) {
   const served = (models2 ?? []).some((model) => model.ref === ref);
@@ -96865,6 +96872,7 @@ var resultLine = (entry) => {
   if (entry.status === "skipped") {
     if (entry.reason === SKIP_LOCAL_AGENT) return t("Skipped: runs on a local agent");
     if (entry.reason === SKIP_CONFLICT) return t("Skipped: changed while updating");
+    if (entry.reason === SKIP_CANCELLED) return t("Skipped: closed before updating");
     return t("Skipped: not available now");
   }
   return t("Could not change: {error}", { error: entry.message });
@@ -139040,7 +139048,7 @@ function planGroupModelChange(members, ref, models2, effort) {
     return { bot, action: "change" };
   });
 }
-async function runGroupModelChange({ members, room: room2, ref, effort, models: models2, updateBot, setRoomModel, latestMember }) {
+async function runGroupModelChange({ members, room: room2, ref, effort, models: models2, updateBot, setRoomModel, latestMember, isCancelled }) {
   const results = [];
   const served = canUseModel(models2, ref);
   if (room2 !== void 0) {
@@ -139067,6 +139075,10 @@ async function runGroupModelChange({ members, room: room2, ref, effort, models: 
     }
     if (entry.action === "keep") {
       results.push({ id: bot.id, name: bot.name, status: "unchanged" });
+      continue;
+    }
+    if (typeof isCancelled === "function" && isCancelled()) {
+      results.push({ id: bot.id, name: bot.name, status: "skipped", reason: SKIP_CANCELLED });
       continue;
     }
     if (typeof latestMember === "function") {
@@ -139106,6 +139118,7 @@ init_icons();
 init_i18n();
 var matchesWrite = (owner, patch) => owner.model === patch.model && (patch.effort === void 0 || (owner.effort ?? null) === patch.effort);
 var pendingWrite = (owner, write, revision) => write != null && (Number.isSafeInteger(write.revision) ? !(revision >= write.revision) : !matchesWrite(owner, write.patch));
+var sanitizeRoom = (current2) => isLocalRoute(current2?.model) ? { ...current2, model: void 0, effort: void 0 } : current2;
 function groupChangeLine(results) {
   const members = results.filter((entry) => !entry.group);
   const parts = members.length > 0 ? [summaryLine(members)] : [];
@@ -139115,7 +139128,19 @@ function groupChangeLine(results) {
   return parts.join(" · ");
 }
 var batchesByActions = /* @__PURE__ */ new WeakMap();
+function makeBatch() {
+  return {
+    last: Promise.resolve(),
+    running: 0,
+    target: { epoch: 0, model: null },
+    written: { room: null, bots: /* @__PURE__ */ new Map() },
+    lastResults: null,
+    viewers: /* @__PURE__ */ new Set(),
+    runs: /* @__PURE__ */ new Set()
+  };
+}
 function roomBatch(actions, roomId) {
+  if (!actions || typeof actions !== "object") return makeBatch();
   let rooms = batchesByActions.get(actions);
   if (!rooms) {
     rooms = /* @__PURE__ */ new Map();
@@ -139123,24 +139148,22 @@ function roomBatch(actions, roomId) {
   }
   let batch = rooms.get(roomId);
   if (!batch) {
-    batch = {
-      last: Promise.resolve(),
-      running: 0,
-      target: { epoch: 0, model: null },
-      written: { room: null, bots: /* @__PURE__ */ new Map() },
-      lastResults: null,
-      viewers: /* @__PURE__ */ new Set(),
-      runs: /* @__PURE__ */ new Set()
-    };
+    batch = makeBatch();
     rooms.set(roomId, batch);
   }
   return batch;
 }
+function pruneBatchIfIdle(actions, roomId, batch) {
+  if (batch.running !== 0 || batch.viewers.size !== 0) return;
+  batch.lastResults = null;
+  const rooms = actions && typeof actions === "object" ? batchesByActions.get(actions) : void 0;
+  if (rooms?.get(roomId) === batch) rooms.delete(roomId);
+}
 function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange }) {
   const batch = roomBatch(actions, room2.id);
-  const [busy, setBusy] = (0, import_react155.useState)(() => batch.running > 0);
-  const [pendingModel, setPendingModel] = (0, import_react155.useState)(() => batch.target.model);
-  const [results, setResults] = (0, import_react155.useState)(() => batch.lastResults);
+  const [busy, setBusy] = (0, import_react155.useState)(batch.running > 0);
+  const [pendingModel, setPendingModel] = (0, import_react155.useState)(batch.target.model);
+  const [results, setResults] = (0, import_react155.useState)(batch.lastResults);
   const busyCb = (0, import_react155.useRef)(onBusyChange);
   busyCb.current = onBusyChange;
   (0, import_react155.useEffect)(() => {
@@ -139167,6 +139190,14 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     batch.viewers.add(viewer.current);
   });
   (0, import_react155.useEffect)(() => {
+    if (actions && typeof actions === "object") {
+      let rooms = batchesByActions.get(actions);
+      if (!rooms) {
+        rooms = /* @__PURE__ */ new Map();
+        batchesByActions.set(actions, rooms);
+      }
+      if (!rooms.has(room2.id)) rooms.set(room2.id, batch);
+    }
     batch.viewers.add(viewer.current);
     setBusy(batch.running > 0);
     setPendingModel(batch.target.model);
@@ -139174,8 +139205,9 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     return () => {
       batch.viewers.delete(viewer.current);
       if (batch.viewers.size === 0) for (const runState of batch.runs) runState.cancelled = true;
+      pruneBatchIfIdle(actions, room2.id, batch);
     };
-  }, [batch]);
+  }, [actions, room2.id, batch]);
   (0, import_react155.useEffect)(() => () => {
     busyCb.current?.(false);
   }, []);
@@ -139211,7 +139243,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
   });
   const overlay = (owner, write, revision) => pendingWrite(owner, write, revision) ? { ...owner, ...write.patch } : owner;
   const withWrites = (room3, members2, revision) => ({
-    own: overlay(room3, written.current.room, revision),
+    own: sanitizeRoom(overlay(room3, written.current.room, revision)),
     bots: members2.map((bot) => overlay(bot, written.current.bots.get(bot.id), revision))
   });
   const readOnly = Boolean(roster?.readOnly);
@@ -139231,7 +139263,6 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       return reply;
     };
     const latestMember = (id) => {
-      if (runState.cancelled) return void 0;
       const { members: people, roster: team } = latest.current;
       const member = people.find((item) => item.id === id);
       return member === void 0 ? void 0 : overlay(member, written.current.bots.get(id), team?.revision);
@@ -139241,7 +139272,17 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       if (effort !== void 0 && expectedEpoch !== void 0 && target.current.epoch !== expectedEpoch) return null;
       const { room: current2, members: people, roster: team } = latest.current;
       const { own: own2, bots: bots2 } = withWrites(current2, people, team.revision);
-      return runGroupModelChange({ members: bots2, room: own2, ref, effort, models: team.models, updateBot, setRoomModel, latestMember });
+      return runGroupModelChange({
+        members: bots2,
+        room: own2,
+        ref,
+        effort,
+        models: team.models,
+        updateBot,
+        setRoomModel,
+        latestMember,
+        isCancelled: () => runState.cancelled
+      });
     });
     last.current = run2.then(() => {
     }, () => {
@@ -139250,7 +139291,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     syncViewers();
     return run2.then((entries3) => {
       if (entries3 === null) return false;
-      batch.lastResults = entries3;
+      batch.lastResults = batch.viewers.size > 0 ? entries3 : null;
       syncViewers();
       if (runState.cancelled) return false;
       const own2 = entries3.find((entry) => entry.group);
@@ -139262,6 +139303,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       batch.runs.delete(runState);
       running.current -= 1;
       if (running.current === 0) target.current.model = null;
+      pruneBatchIfIdle(actions, room2.id, batch);
       syncViewers();
     });
   };
@@ -139298,7 +139340,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       onPick: (ref) => {
         if (readOnly || !ref) return;
         const { room: currentRoom, roster: currentRoster } = latest.current;
-        const activeModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model;
+        const activeModel = target.current.model ?? sanitizeRoom(overlay(currentRoom, written.current.room, currentRoster?.revision)).model;
         if (activeModel === ref) {
           if (running.current > 0) return;
           target.current = { ...target.current, model: ref };
@@ -139311,7 +139353,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       },
       onPickEffort: (effort) => {
         const { room: currentRoom, roster: currentRoster } = latest.current;
-        const currentModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model;
+        const currentModel = target.current.model ?? sanitizeRoom(overlay(currentRoom, written.current.room, currentRoster?.revision)).model;
         if (!own.model || currentModel !== own.model) return Promise.resolve(false);
         return apply2(own.model, effort === void 0 ? null : effort, target.current.epoch);
       },

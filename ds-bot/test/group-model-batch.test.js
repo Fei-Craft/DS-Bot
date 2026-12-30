@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE } from '../src/client/bot-model-batch.js'
+import { SKIP_CANCELLED, SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE } from '../src/client/bot-model-batch.js'
 import { planGroupModelChange, runGroupModelChange } from '../src/client/group-model-batch.js'
 
 // #1300: one place to move every member of a group chat, and the group's own Session,
@@ -167,5 +167,32 @@ test('host compare-and-set bot/conflict rejection is reported as skipped conflic
     ['r1', 'updated', undefined],
     ['a', 'skipped', SKIP_CONFLICT],
     ['b', 'updated', undefined],
+  ])
+})
+
+test('cancelling mid-batch skips remaining unstarted members with SKIP_CANCELLED instead of SKIP_CONFLICT', async () => {
+  let cancelled = false
+  const writes = []
+  const { result } = run({
+    members: [
+      bot('a', 'official/pro'),
+      bot('b', 'official/pro'),
+      bot('done', 'official/flash'),
+      bot('cli', 'local-claude-code/default'),
+    ],
+    isCancelled: () => cancelled,
+    updateBot: async (id, patch) => {
+      writes.push([id, patch])
+      if (id === 'a') cancelled = true
+    },
+  })
+  const results = await result
+  assert.deepEqual(writes, [['a', { model: 'official/flash' }]])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'updated', undefined],
+    ['a', 'updated', undefined],
+    ['b', 'skipped', SKIP_CANCELLED],
+    ['done', 'unchanged', undefined],
+    ['cli', 'skipped', SKIP_LOCAL_AGENT],
   ])
 })
