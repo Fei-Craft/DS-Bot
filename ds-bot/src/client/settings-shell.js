@@ -314,6 +314,7 @@ export function SettingsShell(props) {
       notesUrl: rnKept.notesUrl ?? updateNotesUrl,
       leaving: rnLeaving,
       readOnly: Boolean(roster.readOnly),
+      connectors: roster.connectors?.connectors,
       prefs: roster.prefs ?? null,
       updateChannel,
       platform: 'plugin',
