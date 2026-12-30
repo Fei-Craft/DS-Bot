@@ -249,7 +249,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false))
   }
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id)), { lock: false }))
-  const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id), { lock: false }); else setConfirming(true) }
+  const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
   const modelNote = modelHint(bot, roster)
   // DSH settings can change the model list at any time; the hint should match it.
   useEffect(() => { void actions.refreshModels?.() }, [bot.id])

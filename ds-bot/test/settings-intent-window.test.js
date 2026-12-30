@@ -2542,4 +2542,113 @@ test('settingsSaveFeedback resets when search overlay is cleared, SettingsPages 
   host.remove()
 })
 
+test('apply() and undo() resolving in a microtask never transiently clear settingsSaveFeedback and always release settingsSaving', async () => {
+  const transitions = []
+  let shouldFailUndo = false
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    more: {
+      setSettingsSaving(saving, feedback) {
+        transitions.push([Boolean(saving), feedback])
+      },
+      setPrefs: async () => {
+        if (shouldFailUndo) throw new Error('Undo refused')
+        return { ok: true }
+      },
+    },
+  })
+  await ui.type('dark mode')
+  await ui.enter()
+  await ui.wait(400)
+  assert.equal(ui.phase(), 'plan')
+
+  // Apply settles in a microtask before React commits phase='saving'.
+  transitions.length = 0
+  await ui.enter()
+  assert.equal(ui.phase(), 'done')
+  assert.ok(
+    !transitions.some(([saving, feedback]) => saving === false && feedback === false),
+    `apply() must not transiently emit (false, false); saw ${JSON.stringify(transitions)}`,
+  )
+  assert.deepEqual(transitions.at(-1), [false, true], 'apply() settles directly to (false, true) with Undo available')
+
+  // Now fail Undo in a microtask while settingsSaveFeedback is already true:
+  // settingsSaving must still release back to false and feedback must stay true.
+  shouldFailUndo = true
+  transitions.length = 0
+  const undoBtn = ui.$('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button is rendered')
+  await act(async () => { undoBtn.click() })
+  assert.equal(ui.phase(), 'plan')
+  assert.ok(
+    !transitions.some(([saving, feedback]) => saving === false && feedback === false),
+    `failing undo() must not transiently emit (false, false); saw ${JSON.stringify(transitions)}`,
+  )
+  assert.deepEqual(transitions.at(-1), [false, true], 'failing undo() releases settingsSaving=false while keeping feedback=true')
+  await ui.close()
+})
+
+test('concurrent trackSave keeps settingsSaveFeedback=true when an earlier save fails before a second save succeeds', async () => {
+  let savingState = false
+  let feedbackState = false
+  let capturedTrackSave = null
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const actions = {
+    setSettingsSaving(saving, feedback) {
+      savingState = Boolean(saving)
+      if (feedback !== undefined) feedbackState = Boolean(feedback)
+    },
+    isSettingsSaving() { return savingState },
+    providers: async () => [],
+  }
+  const context = {
+    roster: { bots: [], groups: [], models: [], prefs: {}, features: {} },
+    actions,
+  }
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    paged: true,
+    onOpen() {},
+    onClose() {},
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return null
+    },
+  })))
+  assert.equal(typeof capturedTrackSave, 'function')
+
+  let rejectFirst
+  let resolveSecond
+  const first = new Promise((_, reject) => { rejectFirst = reject })
+  const second = new Promise((resolve) => { resolveSecond = resolve })
+  let trackedFirst
+  let trackedSecond
+  await act(async () => {
+    trackedFirst = capturedTrackSave(first).catch(() => {})
+    trackedSecond = capturedTrackSave(second)
+  })
+  assert.equal(savingState, true)
+
+  // First save fails while second save is still in flight.
+  await act(async () => {
+    rejectFirst(new Error('First save failed'))
+    await trackedFirst
+  })
+  assert.equal(savingState, true)
+
+  // Second save succeeds; feedback must stay true because the concurrent batch had a failure.
+  await act(async () => {
+    resolveSecond({ ok: true })
+    await trackedSecond
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'concurrent succeeding save must not clear saveFailed from sibling failure')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
 

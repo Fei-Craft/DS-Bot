@@ -81499,7 +81499,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)), { lock: false });
   const remove = () => {
     if (readOnly) return;
-    if (confirming) void run2(actions.deleteBot(bot.id), { lock: false });
+    if (confirming) void run2(actions.deleteBot(bot.id));
     else setConfirming(true);
   };
   const modelNote = modelHint(bot, roster);
@@ -120736,17 +120736,25 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving, failures, done });
   const [inFlight, setInFlight] = (0, import_react123.useState)(0);
   const [saveFailed, setSaveFailed] = (0, import_react123.useState)(false);
+  const [saveSeq, setSaveSeq] = (0, import_react123.useState)(0);
   const inFlightRef = (0, import_react123.useRef)(0);
+  const batchFailedRef = (0, import_react123.useRef)(false);
   const actionsRef = (0, import_react123.useRef)(actions);
   actionsRef.current = actions;
   const saving = phase === "saving" || inFlight > 0;
   const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0;
   const isSaving = (0, import_react123.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
-  const clearSaveFeedback = (0, import_react123.useCallback)(() => setSaveFailed(false), []);
+  const clearSaveFeedback = (0, import_react123.useCallback)(() => {
+    batchFailedRef.current = false;
+    setSaveFailed(false);
+  }, []);
   const trackSave = (0, import_react123.useCallback)((promise) => {
     if (!mounted2.current || latest.current.leaving) return Promise.resolve(promise);
     inFlightRef.current += 1;
-    if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true);
+    if (inFlightRef.current === 1) {
+      batchFailedRef.current = false;
+      actionsRef.current?.setSettingsSaving?.(true);
+    }
     setInFlight((count) => count + 1);
     let rejected = false;
     let commitFailed = false;
@@ -120762,23 +120770,29 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     ).finally(() => {
       if (!mounted2.current) return;
       inFlightRef.current = Math.max(0, inFlightRef.current - 1);
-      if (rejected || commitFailed) setSaveFailed(true);
-      else if (inFlightRef.current === 0) setSaveFailed(false);
-      const hasFeedback = rejected || commitFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
+      if (rejected || commitFailed) {
+        batchFailedRef.current = true;
+        setSaveFailed(true);
+      } else if (inFlightRef.current === 0 && !batchFailedRef.current) {
+        setSaveFailed(false);
+      }
+      const hasFeedback = batchFailedRef.current || rejected || commitFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
       if (inFlightRef.current === 0 && latest.current.phase !== "saving") {
         actionsRef.current?.setSettingsSaving?.(false, hasFeedback);
       }
       setInFlight((count) => Math.max(0, count - 1));
+      setSaveSeq((count) => count + 1);
     });
   }, []);
   (0, import_react123.useLayoutEffect)(() => {
     actions.setSettingsSaving?.(saving, saveFeedback);
-  }, [saving, saveFeedback, actions]);
+  }, [saving, saveFeedback, saveSeq, actions]);
   (0, import_react123.useLayoutEffect)(() => {
     mounted2.current = true;
     return () => {
       mounted2.current = false;
       inFlightRef.current = 0;
+      batchFailedRef.current = false;
       actionsRef.current?.setSettingsSaving?.(false, false);
     };
   }, []);
@@ -120830,7 +120844,10 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [leaving, toInput, pagesRef]);
   const show2 = (nextPhase, nextRows = [], nextNote = "") => {
     setFailures({});
-    if (!isSaving()) setSaveFailed(false);
+    if (!isSaving()) {
+      batchFailedRef.current = false;
+      setSaveFailed(false);
+    }
     setRows(nextRows);
     setNote(nextNote);
     setPhase(nextPhase);
@@ -120969,6 +120986,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const apply2 = () => {
     if (proposals.length === 0 || readOnly || phase !== "plan" || isSaving()) return;
+    latest.current.phase = "saving";
     setPhase("saving");
     void commit(proposals, ({ failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
@@ -120989,6 +121007,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const undo = () => {
     const changes = done?.undo ?? [];
     if (phase !== "done" && phase !== "plan" || changes.length === 0 || isSaving()) return;
+    latest.current.phase = "saving";
     setPhase("saving");
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {

@@ -571,17 +571,25 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving, failures, done })
   const [inFlight, setInFlight] = useState(0)
   const [saveFailed, setSaveFailed] = useState(false)
+  const [saveSeq, setSaveSeq] = useState(0)
   const inFlightRef = useRef(0)
+  const batchFailedRef = useRef(false)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const saving = phase === 'saving' || inFlight > 0
   const saveFeedback = saveFailed || Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
-  const clearSaveFeedback = useCallback(() => setSaveFailed(false), [])
+  const clearSaveFeedback = useCallback(() => {
+    batchFailedRef.current = false
+    setSaveFailed(false)
+  }, [])
   const trackSave = useCallback((promise) => {
     if (!mounted.current || latest.current.leaving) return Promise.resolve(promise)
     inFlightRef.current += 1
-    if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true)
+    if (inFlightRef.current === 1) {
+      batchFailedRef.current = false
+      actionsRef.current?.setSettingsSaving?.(true)
+    }
     setInFlight(count => count + 1)
     let rejected = false
     let commitFailed = false
@@ -597,27 +605,33 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     ).finally(() => {
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
-      if (rejected || commitFailed) setSaveFailed(true)
-      else if (inFlightRef.current === 0) setSaveFailed(false)
-      const hasFeedback = rejected || commitFailed
+      if (rejected || commitFailed) {
+        batchFailedRef.current = true
+        setSaveFailed(true)
+      } else if (inFlightRef.current === 0 && !batchFailedRef.current) {
+        setSaveFailed(false)
+      }
+      const hasFeedback = batchFailedRef.current || rejected || commitFailed
         || Object.keys(latest.current.failures ?? {}).length > 0
         || (latest.current.done?.undo?.length ?? 0) > 0
       if (inFlightRef.current === 0 && latest.current.phase !== 'saving') {
         actionsRef.current?.setSettingsSaving?.(false, hasFeedback)
       }
       setInFlight(count => Math.max(0, count - 1))
+      setSaveSeq(count => count + 1)
     })
   }, [])
   // Share saving state with host/store close paths so shortcuts, surface switches, and external
   // callers cannot dismiss Settings mid-save; always clear on unmount so a crashed dialog never sticks.
   useLayoutEffect(() => {
     actions.setSettingsSaving?.(saving, saveFeedback)
-  }, [saving, saveFeedback, actions])
+  }, [saving, saveFeedback, saveSeq, actions])
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
       inFlightRef.current = 0
+      batchFailedRef.current = false
       actionsRef.current?.setSettingsSaving?.(false, false)
     }
   }, [])
@@ -673,7 +687,10 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
 
   const show = (nextPhase, nextRows = [], nextNote = '') => {
     setFailures({})
-    if (!isSaving()) setSaveFailed(false)
+    if (!isSaving()) {
+      batchFailedRef.current = false
+      setSaveFailed(false)
+    }
     setRows(nextRows)
     setNote(nextNote)
     setPhase(nextPhase)
@@ -813,6 +830,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
   const apply = () => {
     if (proposals.length === 0 || readOnly || phase !== 'plan' || isSaving()) return
+    latest.current.phase = 'saving'
     setPhase('saving')
     void commit(proposals, ({ failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
@@ -835,6 +853,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const undo = () => {
     const changes = done?.undo ?? []
     if ((phase !== 'done' && phase !== 'plan') || changes.length === 0 || isSaving()) return
+    latest.current.phase = 'saving'
     setPhase('saving')
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {
