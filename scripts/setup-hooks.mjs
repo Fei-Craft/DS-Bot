@@ -113,13 +113,13 @@ function main() {
 
   if (worktreeConfigEnabled && worktreeHooksPath !== null) {
     if (worktreeHooksPath !== '.githooks') {
-      execFileSync('git', ['config', '--worktree', 'core.hooksPath', '.githooks'], {
+      execFileSync('git', ['config', '--worktree', '--replace-all', 'core.hooksPath', '.githooks'], {
         cwd: root,
         stdio: 'inherit',
       })
     }
   } else if (localHooksPath !== '.githooks') {
-    execFileSync('git', ['config', '--local', 'core.hooksPath', '.githooks'], {
+    execFileSync('git', ['config', '--local', '--replace-all', 'core.hooksPath', '.githooks'], {
       cwd: root,
       stdio: 'inherit',
     })

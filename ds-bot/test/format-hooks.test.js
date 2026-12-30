@@ -620,6 +620,33 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
     assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-before-env')
     assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
   }
+
+  // Duplicate --worktree and --local core.hooksPath entries: --force must use --replace-all
+  // rather than failing with Git exit status 5 ("cannot overwrite multiple values").
+  gitOk(repo, ['config', '--worktree', '--add', 'core.hooksPath', '.dup-worktree-2'])
+  const forceDupWorktree = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: gitEnv(),
+  })
+  assert.equal(forceDupWorktree.status, 0, `setup-hooks --force on duplicate worktree entries failed: ${forceDupWorktree.stderr}\n${forceDupWorktree.stdout}`)
+  assert.deepEqual(
+    gitOk(repo, ['config', '--worktree', '--get-all', 'core.hooksPath']).trim().split(/\r?\n/),
+    ['.githooks'],
+  )
+
+  gitOk(repo, ['config', '--worktree', '--unset-all', 'core.hooksPath'])
+  gitOk(repo, ['config', '--local', '--add', 'core.hooksPath', '.dup-local-2'])
+  const forceDupLocal = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: gitEnv(),
+  })
+  assert.equal(forceDupLocal.status, 0, `setup-hooks --force on duplicate local entries failed: ${forceDupLocal.stderr}\n${forceDupLocal.stdout}`)
+  assert.deepEqual(
+    gitOk(repo, ['config', '--local', '--get-all', 'core.hooksPath']).trim().split(/\r?\n/),
+    ['.githooks'],
+  )
 })
 
 test('check-format full-tree mode skips tracked Git 120000 symlinks under core.symlinks=false', () => {
