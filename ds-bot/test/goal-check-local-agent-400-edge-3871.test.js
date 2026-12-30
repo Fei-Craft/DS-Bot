@@ -1208,6 +1208,21 @@ test('#3871 R4: member work resets nudges but cannot clear the failed admin in t
   assert.equal(checksOnly(checks).length, 1)
 })
 
+test('#3871 an admin failure from an archived part still lets member work wake the new part', async t => {
+  const { rt, room, checks, failedRound } = goalRoom()
+  const resolve = t.mock.method(rt, 'resolveAgent')
+  const round = failedRound()
+  round.slots[0].exchangeId = 'old'
+  round.started = [{ botId: 'chief', exchangeId: 'old', sessionId: 'gc' }]
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'old' })
+  room.sessions.chief = 'gc2'
+  round.slots.push({ id: 'writer', worked: true, status: 'posted' })
+  await rt.goalDrive(room, round)
+  assert.equal(checksOnly(checks).length, 1)
+  assert.equal(resolve.mock.calls[0].arguments[0], 'gc2')
+  assert.equal(room.goal.failureHold, undefined)
+})
+
 test('#3871 R4: member progress also waits for a failed admin slot without an exchange id', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
   const { rt, room, checks, failedRound } = goalRoom()

@@ -1062,8 +1062,12 @@ export function install(rt) {
       const failureId = outcome.exchangeId
       const turn = failureId === undefined ? undefined
         : round.started?.find(item => item.botId === admin.id && item.exchangeId === failureId)
-      noteGoalTurnFailure(room.id, { by: admin.id, sessionId: turn?.sessionId, failureId })
-      return
+      if (turn?.sessionId === undefined || turn.sessionId === adminSessionIdOf(room)) {
+        noteGoalTurnFailure(room.id, { by: admin.id, sessionId: turn?.sessionId, failureId })
+        return
+      }
+      // Only the member's work earns a check, never the old failure on its own.
+      if (!memberWorked) return
     }
     if (round.settle !== true && (round.userMessage === true || memberWorked || outcome !== undefined)) {
       clearGoalTurnFailures(room.id)
