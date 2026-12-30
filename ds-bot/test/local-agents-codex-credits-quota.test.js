@@ -206,3 +206,33 @@ test('an official credit-only probe can release a Bot, but never clear a runtime
   assert.ok(bots.main.blocked)
   assert.equal(deps.checkQuotaCooldown(route).source, 'runtime')
 })
+
+test('api-key fallback stays cached for its TTL after live credits expire', async () => {
+  let time = start
+  let calls = 0
+  const probes = new QuotaProbes(() => time)
+  const apiKeyProbe = () => {
+    calls++
+    return { status: 'unsupported', unsupportedReason: 'api-key' }
+  }
+  probes.ingestLive(route, parse(exhausted).groups[0].windows, { creditsAvailable: true })
+  time += 10_000
+  const fresh = await probes.read(route, { refresh: true, probe: apiKeyProbe })
+  assert.equal(fresh.stale, undefined)
+  assert.equal(calls, 1)
+  time += QUOTA_TTL_MS - 10_001
+  await probes.read(route, { probe: apiKeyProbe })
+  assert.equal(calls, 1)
+  time += 1
+  const expired = await probes.read(route, { probe: apiKeyProbe })
+  assert.equal(expired.stale, true)
+  assert.equal(calls, 2)
+  time += QUOTA_TTL_MS
+  const cached = await probes.read(route, { probe: apiKeyProbe })
+  assert.equal(cached.stale, true)
+  assert.equal(calls, 2)
+  time += 4 * QUOTA_TTL_MS
+  const retried = await probes.read(route, { probe: apiKeyProbe })
+  assert.equal(retried.stale, true)
+  assert.equal(calls, 3)
+})

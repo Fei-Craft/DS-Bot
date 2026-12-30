@@ -2898,7 +2898,8 @@ export class QuotaProbes {
   cacheGood(route, good, checkedAt, ttl = QUOTA_TTL_MS) {
     const expires = good.creditsAt === undefined ? Infinity : good.creditsAt + QUOTA_TTL_MS
     const view = quotaView({ ...good, status: 'ok' }, good.fetchedAt, { stale: checkedAt >= expires })
-    this.cache.set(route, { checkedAt, retryAt: Math.min(checkedAt + ttl, expires), view })
+    const retryAt = checkedAt < expires ? Math.min(checkedAt + ttl, expires) : checkedAt + ttl
+    this.cache.set(route, { checkedAt, retryAt, view })
     return view
   }
 
