@@ -138,15 +138,16 @@ export function createBotBrowsers(options) {
           const live = () => !disposed && real === next
           if (hasPendingHolds) next.setHolds(pendingHolds)
           if (hasPendingControlling) next.setControlling(pendingControlling)
-          tabs.set(next.tabs.getSnapshot())
-          pages.set(next.pages.getSnapshot())
-          holds.set(next.holds.getSnapshot())
-          controlling.set(next.controlling.getSnapshot())
-          const offTabs = next.tabs.subscribe(() => { if (real === next) tabs.set(next.tabs.getSnapshot()) })
-          const offPages = next.pages.subscribe(() => { if (real === next) pages.set(next.pages.getSnapshot()) })
-          const offHolds = next.holds.subscribe(() => { if (real === next) holds.set(next.holds.getSnapshot()) })
-          const offControlling = next.controlling.subscribe(() => { if (real === next) controlling.set(next.controlling.getSnapshot()) })
-          detachMirrors = () => { offTabs(); offPages(); offHolds(); offControlling() }
+          const offs = [
+            ['tabs', tabs],
+            ['pages', pages],
+            ['holds', holds],
+            ['controlling', controlling],
+          ].map(([key, src]) => {
+            src.set(next[key].getSnapshot())
+            return next[key].subscribe(() => { if (real === next) src.set(next[key].getSnapshot()) })
+          })
+          detachMirrors = () => { for (const off of offs) off() }
           // Native events buffered during cold start go first, so nothing that runs
           // later (retain, deferred ops, onReady listeners) sees a pre-replay state.
           deferredReplay?.()
@@ -231,6 +232,8 @@ export function createBotBrowsers(options) {
     pendingOps.push({ fn, onError: null })
     void ensureReal().catch(() => {})
   }
+  const fwdVoid = key => (...args) => { runVoid(inst => inst[key]?.(...args)) }
+  const fwdAsync = key => (...args) => ensureReal().then(inst => inst?.[key](...args))
 
   return {
     tabs,
@@ -247,24 +250,24 @@ export function createBotBrowsers(options) {
       readyListeners.add(listener)
       return () => { readyListeners.delete(listener) }
     },
-    ensureTabs: (botId) => { runVoid(inst => inst.ensureTabs(botId)) },
+    ensureTabs: fwdVoid('ensureTabs'),
     openTab: (botId) => {
       if (real !== null) return real.openTab(botId)
       runVoid(inst => inst.openTab(botId))
       return null
     },
-    closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
-    activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
-    show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
+    closeTab: fwdAsync('closeTab'),
+    activate: fwdVoid('activate'),
+    show: fwdVoid('show'),
     navigate: (tabId, input, opts) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, opts) : false)),
-    command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
-    focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
-    execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
-    setPreview: (tabId, opts) => ensureReal().then(inst => inst?.setPreview(tabId, opts)),
-    clearConsoleErrors: (tabId) => { runVoid(inst => inst.clearConsoleErrors(tabId)) },
+    command: fwdAsync('command'),
+    focus: fwdAsync('focus'),
+    execute: fwdAsync('execute'),
+    setPreview: fwdAsync('setPreview'),
+    clearConsoleErrors: fwdVoid('clearConsoleErrors'),
     openPages: () => (real !== null ? real.openPages() : {}),
-    read: (...args) => ensureReal().then(inst => inst?.read(...args)),
-    list: (...args) => ensureReal().then(inst => inst?.list(...args)),
+    read: fwdAsync('read'),
+    list: fwdAsync('list'),
     setHolds: (next, syncNative) => {
       pendingHolds = next
       hasPendingHolds = true
@@ -277,25 +280,12 @@ export function createBotBrowsers(options) {
       if (real !== null) real.setControlling(next)
       else controlling.set(next && typeof next === 'object' ? next : {})
     },
-    reconcileLocks: (botId) => {
-      if (real !== null) real.reconcileLocks?.(botId)
-      else runVoid(inst => inst.reconcileLocks?.(botId))
-    },
-    unlockBot: (botId) => {
-      if (real !== null) real.unlockBot?.(botId)
-      else runVoid(inst => inst.unlockBot?.(botId))
-    },
-    clearControlling: (botId) => {
-      if (real !== null) real.clearControlling?.(botId)
-      else runVoid(inst => inst.clearControlling?.(botId))
-    },
-    setLocked: (botId, locked) => {
-      if (real !== null) real.setLocked?.(botId, locked)
-    },
-    releaseLocks: () => {
-      if (real !== null) real.releaseLocks?.()
-    },
-    botIdOfTab: tabId => (real !== null ? real.botIdOfTab?.(tabId) : undefined),
+    reconcileLocks: fwdVoid('reconcileLocks'),
+    unlockBot: fwdVoid('unlockBot'),
+    clearControlling: fwdVoid('clearControlling'),
+    setLocked: (botId, locked) => { real?.setLocked?.(botId, locked) },
+    releaseLocks: () => { real?.releaseLocks?.() },
+    botIdOfTab: tabId => real?.botIdOfTab?.(tabId),
     retain: (ids) => {
       retainSeq += 1
       if (real !== null) return real.retain(ids)

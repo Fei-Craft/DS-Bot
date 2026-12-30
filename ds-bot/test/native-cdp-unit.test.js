@@ -3833,7 +3833,11 @@ test('R24 regression: stale page Target.attachedToTarget after targetDestroyed i
   assert.equal(gw.getPageRecord('t-dead-r24'), null, 'destroyed target must not be re-registered in #pageSessions')
   assert.equal(guardCalls, 0, 'navigation guard must not run for already-destroyed target')
   assert.equal(attachedEvents, 0, 'pageAttached must not emit for already-destroyed target')
-  assert.ok(sent.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-stale-r24'))
+  assert.equal(
+    sent.some(c => c.method === 'Runtime.runIfWaitingForDebugger' && c.sessionId === 's-stale-r24'),
+    false,
+    'already-destroyed target must never be resumed',
+  )
   assert.ok(sent.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-stale-r24'))
 
   // 2. Bonus: allowLoopback=false blocks full 127.0.0.0/8 (e.g. 127.0.0.2) and expanded ::1 synchronously with zero fetch.
@@ -3862,4 +3866,188 @@ test('R24 regression: stale page Target.attachedToTarget after targetDestroyed i
   `, sb)
   assert.deepEqual([...codes], [1008, 1008])
   assert.equal(fetchCalls, 0, 'loopback literals under allowLoopback=false must block synchronously before fetch')
+})
+
+test('R25 regression: attachPage vs setAutoAttach race awaits _guardPromise before resuming, pacOnly page/OOPIF requires Target.setAutoAttach before resume, and persistent QuickJS isolates trailing round microtasks', async () => {
+  // 1a. P1 #1: attachPage wins Target.attachToTarget and pauses in #onNavigationGuard; racing
+  // Target.attachedToTarget (waitingForDebugger: true) must NOT resume before guard resolves.
+  const eventsOk = []
+  let releaseGuardOk = null
+  const trOk = new EventEmitter()
+  trOk.closed = false
+  trOk.isSessionFresh = () => true
+  trOk.forgetSession = () => {}
+  trOk.rejectSessionPending = () => {}
+  trOk.send = async (method, params, opts) => {
+    eventsOk.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-attach-ok' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-ok', loaderId: 'L1', url: 'https://r25.example/' }, childFrames: [] } }
+    return {}
+  }
+  const gwOk = new CdpGateway(trOk)
+  gwOk.setNavigationGuard(async () => {
+    eventsOk.push({ method: 'guard:start' })
+    await new Promise(resolve => { releaseGuardOk = resolve })
+    eventsOk.push({ method: 'guard:done' })
+  })
+  const attOkP = gwOk.attachPage('t-race-ok', { url: 'https://r25.example/' }, { closeOnGuardFailure: true })
+  while (!releaseGuardOk) await new Promise(resolve => setTimeout(resolve, 2))
+  // Browser-level Target.attachedToTarget arrives while #onNavigationGuard is still in flight:
+  trOk.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-dup-ok',
+      targetInfo: { targetId: 't-race-ok', type: 'page', url: 'https://r25.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(
+    eventsOk.some(e => e.method === 'Runtime.runIfWaitingForDebugger'),
+    false,
+    'paused duplicate Target.attachedToTarget must NOT resume target while #onNavigationGuard is in flight',
+  )
+  releaseGuardOk()
+  await attOkP
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const guardDoneIdx = eventsOk.findIndex(e => e.method === 'guard:done')
+  const resumeIdx = eventsOk.findIndex(e => e.method === 'Runtime.runIfWaitingForDebugger' && e.sessionId === 's-dup-ok')
+  assert.ok(guardDoneIdx !== -1 && resumeIdx > guardDoneIdx, 'Runtime.runIfWaitingForDebugger must run only AFTER #onNavigationGuard completes')
+  assert.ok(eventsOk.some(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-dup-ok'))
+
+  // 1b. P1 #1: When attachPage's #onNavigationGuard rejects while paused Target.attachedToTarget is waiting,
+  // NEITHER path sends Runtime.runIfWaitingForDebugger and BOTH fail-closed with Target.closeTarget + detach.
+  const eventsFail = []
+  let rejectGuardFail = null
+  const trFail = new EventEmitter()
+  trFail.closed = false
+  trFail.isSessionFresh = () => true
+  trFail.forgetSession = () => {}
+  trFail.rejectSessionPending = () => {}
+  trFail.send = async (method, params, opts) => {
+    eventsFail.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-attach-fail' }
+    return {}
+  }
+  const gwFail = new CdpGateway(trFail)
+  gwFail.setNavigationGuard(async () => {
+    await new Promise((_, reject) => { rejectGuardFail = reject })
+  })
+  const attFailP = gwFail.attachPage('t-race-fail', { url: 'https://evil.example/' }, { closeOnGuardFailure: true })
+  while (!rejectGuardFail) await new Promise(resolve => setTimeout(resolve, 2))
+  trFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-dup-fail',
+      targetInfo: { targetId: 't-race-fail', type: 'page', url: 'https://evil.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  rejectGuardFail(new Error('guard install failed'))
+  await assert.rejects(attFailP, /guard install failed/)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(
+    eventsFail.some(e => e.method === 'Runtime.runIfWaitingForDebugger'),
+    false,
+    'failed #onNavigationGuard must NEVER allow racing Target.attachedToTarget to resume paused target',
+  )
+  assert.ok(eventsFail.some(e => e.method === 'Target.closeTarget' && e.params?.targetId === 't-race-fail'))
+  assert.ok(eventsFail.some(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-attach-fail'))
+  assert.ok(eventsFail.some(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-dup-fail'))
+  assert.equal(gwFail.getPageRecord('t-race-fail'), null)
+  // Late Target.attachedToTarget arriving after guard failure & Target.closeTarget must also never resume or re-register:
+  trFail.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-late-fail',
+      targetInfo: { targetId: 't-race-fail', type: 'page', url: 'https://evil.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(eventsFail.some(e => e.method === 'Runtime.runIfWaitingForDebugger'), false)
+  assert.ok(eventsFail.some(e => e.method === 'Target.detachFromTarget' && e.params?.sessionId === 's-late-fail'))
+  assert.equal(gwFail.getPageRecord('t-race-fail'), null)
+
+  // 2. P2 #1: In pacOnly mode (#onWorkerGuard set), paused page & OOPIF fail closed if child Target.setAutoAttach fails.
+  const eventsAuto = []
+  const trAuto = new EventEmitter()
+  trAuto.closed = false
+  trAuto.isSessionFresh = () => true
+  trAuto.forgetSession = () => {}
+  trAuto.rejectSessionPending = () => {}
+  trAuto.send = async (method, params, opts) => {
+    eventsAuto.push({ method, params, sessionId: opts?.sessionId })
+    if (method === 'Target.attachToTarget') return { sessionId: 's-root-auto' }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-ra', loaderId: 'L1', url: 'https://r25.example/' }, childFrames: [] } }
+    if (method === 'Target.setAutoAttach' && (opts?.sessionId === 's-pac-page' || opts?.sessionId === 's-pac-oopif')) {
+      throw new Error('child setAutoAttach failed')
+    }
+    return {}
+  }
+  const gwAuto = new CdpGateway(trAuto)
+  await gwAuto.attachPage('t-root-auto', { url: 'https://r25.example/' })
+  gwAuto.setWorkerGuard(async () => {})
+  gwAuto.setNavigationGuard(async () => {})
+  trAuto.emit('event', {
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-pac-page',
+      targetInfo: { targetId: 't-pac-page', type: 'page', url: 'https://r25.example/pop' },
+      waitingForDebugger: true,
+    },
+  })
+  trAuto.emit('event', {
+    method: 'Target.attachedToTarget',
+    sessionId: 's-root-auto',
+    params: {
+      sessionId: 's-pac-oopif',
+      targetInfo: { targetId: 'f-pac-oopif', type: 'iframe', url: 'https://frame.example/' },
+      waitingForDebugger: true,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(
+    eventsAuto.some(e => e.method === 'Runtime.runIfWaitingForDebugger' && (e.sessionId === 's-pac-page' || e.sessionId === 's-pac-oopif')),
+    false,
+    'pacOnly page/OOPIF whose Target.setAutoAttach fails must NEVER be resumed',
+  )
+  assert.ok(eventsAuto.some(e => e.method === 'Target.closeTarget' && e.params?.targetId === 't-pac-page'))
+  assert.ok(eventsAuto.some(e => e.method === 'Runtime.terminateExecution' && e.sessionId === 's-pac-oopif'))
+
+  // 3. P1 #2: Trailing microtasks from Round 1 in a persistent QuickJS session must NOT invoke Round 2 helpers.
+  const pool = createScriptSessionPool()
+  const round1Calls = []
+  const round2Calls = []
+  try {
+    const r1 = await runIsolatedScript(
+      `
+      state.stashedClick = click
+      Promise.resolve()
+        .then(() => Promise.resolve())
+        .then(() => Promise.resolve())
+        .then(() => click('stale-r1'))
+      setTimeout(() => click('stale-timer-r1'), 0)
+      return 'r1-fast'
+      `,
+      { click: async (arg) => { round1Calls.push(arg); return 'ok1' } },
+      { session: 'r25-microtask-iso', sessionPool: pool, timeout: 10_000 },
+    )
+    assert.equal(r1, 'r1-fast')
+    const r2 = await runIsolatedScript(
+      `
+      state.stashedClick('stale-stashed-r1')
+      const out = await click('fresh-r2')
+      return out
+      `,
+      { click: async (arg) => { round2Calls.push(arg); return `clicked:${arg}` } },
+      { session: 'r25-microtask-iso', sessionPool: pool, timeout: 10_000 },
+    )
+    assert.equal(r2, 'clicked:fresh-r2')
+    assert.deepEqual(round2Calls, ['fresh-r2'], 'Round 1 leftover microtasks/timers must NEVER invoke Round 2 helpers')
+    assert.deepEqual(round1Calls, [], 'Round 1 trailing microtasks must stay suppressed after round settlement')
+  } finally {
+    pool.dispose()
+  }
 })

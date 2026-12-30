@@ -199,7 +199,7 @@ export class CdpGateway extends EventEmitter {
    * Attach to a page target, enable safe domains (NEVER main-world Runtime.enable),
    * configure OOPIF auto-attach, and index its initial frame tree.
    */
-  async attachPage(targetId, targetInfo = {}) {
+  async attachPage(targetId, targetInfo = {}, { closeOnGuardFailure = false } = {}) {
     if (!this.#allowExtensionTargets && isExtensionUrl(targetInfo.url)) {
       throw new BrowserEngineError(
         BROWSER_ERROR_CODES.EXTENSION_TARGET_BLOCKED,
@@ -310,37 +310,76 @@ export class CdpGateway extends EventEmitter {
         frames: new Map(),
         childSessions: new Map(),
         _setupPromise: run,
+        _guardPromise: null,
+        _pausedDuplicate: false,
       }
       this.#pageSessions.set(targetId, record)
       this.#sessionToTarget.set(sessionId, targetId)
 
       try {
+        const strictWorkerAutoAttach = typeof this.#onWorkerGuard === 'function'
+        const autoAttachParams = {
+          autoAttach: true,
+          waitForDebuggerOnStart: true,
+          flatten: true,
+          filter: [{}],
+        }
+        // Run mandatory navigation/WS guard (and Target.setAutoAttach in pacOnly mode) FIRST
+        // on record._guardPromise so any racing paused Target.attachedToTarget can await guard
+        // completion without deadlocking behind renderer-side Page.enable / getFrameTree.
+        const guardPhase = (async () => {
+          const guardCmds = []
+          if (strictWorkerAutoAttach) {
+            guardCmds.push(this.#transport.send('Target.setAutoAttach', autoAttachParams, {
+              sessionId,
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }))
+          }
+          if (typeof this.#onNavigationGuard === 'function') {
+            guardCmds.push(this.#onNavigationGuard(record, sessionId))
+          }
+          if (guardCmds.length > 0) await Promise.all(guardCmds)
+        })()
+        record._guardPromise = guardPhase
+        try {
+          await guardPhase
+        } catch (guardErr) {
+          const shouldClose = closeOnGuardFailure || record._pausedDuplicate || strictWorkerAutoAttach
+          if (shouldClose) this.#markTargetDestroyed(targetId)
+          this.#cleanupTarget(targetId)
+          const teardownCmds = [
+            this.#transport.send('Target.detachFromTarget', { sessionId }, {
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}),
+          ]
+          if (shouldClose) {
+            teardownCmds.push(this.#transport.send('Target.closeTarget', { targetId }, {
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}))
+          }
+          await Promise.all(teardownCmds)
+          throw guardErr
+        } finally {
+          if (record._guardPromise === guardPhase) record._guardPromise = null
+        }
+
         // Enable Page, DOM, Network (for write/popup observation), and OOPIF iframe auto-attach.
         // Explicitly NEVER send Runtime.enable on the main world!
-        await Promise.all([
+        const enableCmds = [
           this.#transport.send('Page.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
           this.#transport.send('DOM.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
           this.#transport.send('Network.enable', {}, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-          this.#transport.send('Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: true,
-            flatten: true,
-            filter: [{}],
-          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-        ])
-
-        await this.refreshFrameTree(targetId).catch(() => {})
-        if (typeof this.#onNavigationGuard === 'function') {
-          try {
-            await this.#onNavigationGuard(record, sessionId)
-          } catch (guardErr) {
-            this.#cleanupTarget(targetId)
-            await this.#transport.send('Target.detachFromTarget', { sessionId }, {
+        ]
+        if (!strictWorkerAutoAttach) {
+          enableCmds.push(
+            this.#transport.send('Target.setAutoAttach', autoAttachParams, {
+              sessionId,
               timeoutMs: SESSION_SETUP_WAIT_MS,
-            }).catch(() => {})
-            throw guardErr
-          }
+            }).catch(() => {}),
+          )
         }
+        await Promise.all(enableCmds)
+        await this.refreshFrameTree(targetId).catch(() => {})
         return record
       } finally {
         if (record._setupPromise === run) record._setupPromise = null
@@ -742,7 +781,7 @@ export class CdpGateway extends EventEmitter {
       )
     }
     const { targetId } = await this.send('Target.createTarget', { url }, { skipOwnershipCheck })
-    return this.attachPage(targetId, { url, type: 'page' })
+    return this.attachPage(targetId, { url, type: 'page' }, { closeOnGuardFailure: true })
   }
 
   async closeTarget(targetId) {
@@ -821,6 +860,15 @@ export class CdpGateway extends EventEmitter {
       this.#transport.forgetSession(sid)
     }
     this.#cleanupWorkerDescendants([...detachedSessions], detachErr)
+  }
+
+  #markTargetDestroyed(targetId) {
+    if (!targetId) return
+    this.#destroyedTargets.add(targetId)
+    if (this.#destroyedTargets.size > 500) {
+      const oldest = this.#destroyedTargets.values().next().value
+      if (oldest !== undefined) this.#destroyedTargets.delete(oldest)
+    }
   }
 
   #cleanupTarget(targetId) {
@@ -932,11 +980,7 @@ export class CdpGateway extends EventEmitter {
     if (method === 'Target.targetDestroyed') {
       const targetId = params?.targetId
       if (targetId) {
-        this.#destroyedTargets.add(targetId)
-        if (this.#destroyedTargets.size > 500) {
-          const oldest = this.#destroyedTargets.values().next().value
-          if (oldest !== undefined) this.#destroyedTargets.delete(oldest)
-        }
+        this.#markTargetDestroyed(targetId)
         this.#cleanupTarget(targetId)
         this.emit('targetDestroyed', { targetId })
       }
@@ -1137,7 +1181,10 @@ export class CdpGateway extends EventEmitter {
     if (info.type !== 'iframe') {
       if (info.type === 'page') {
         if (this.#destroyedTargets.has(info.targetId)) {
-          await resumeAndDetach()
+          await this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+            sessionId: parentSessionId ?? undefined,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }).catch(() => {})
           return
         }
         if (!this.#pageSessions.has(info.targetId)) {
@@ -1159,37 +1206,59 @@ export class CdpGateway extends EventEmitter {
           // listeners (request/requestfailed/download) are wired before the first byte leaves.
           this.emit('pageAttached', { info, record })
 
-          // Start domain enables without awaiting them before Runtime.runIfWaitingForDebugger
+          // Start renderer domain enables without awaiting them before Runtime.runIfWaitingForDebugger
           // (avoiding DevToolsThrottle deadlock when renderer-side enables wait on resume), but
-          // ALWAYS await the mandatory #onNavigationGuard BEFORE sending Runtime.runIfWaitingForDebugger
-          // so a paused target is never resumed unguarded if guard setup fails.
+          // ALWAYS await mandatory #onNavigationGuard (and Target.setAutoAttach in pacOnly mode)
+          // BEFORE sending Runtime.runIfWaitingForDebugger so a paused target is never resumed unguarded.
           const setupPromise = (async () => {
+            const strictWorkerAutoAttach = typeof this.#onWorkerGuard === 'function'
+            const autoAttachParams = {
+              autoAttach: true,
+              waitForDebuggerOnStart: true,
+              flatten: true,
+              filter: [{}],
+            }
             const cmds = [
               this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
               this.#transport.send('DOM.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
               this.#transport.send('Network.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-              this.#transport.send('Target.setAutoAttach', {
-                autoAttach: true,
-                waitForDebuggerOnStart: true,
-                flatten: true,
-                filter: [{}],
-              }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
             ]
-            if (typeof this.#onNavigationGuard === 'function') {
-              try {
-                await this.#onNavigationGuard(record, childSessionId)
-              } catch {
-                this.#cleanupTarget(info.targetId)
-                await Promise.all([
-                  this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
-                    timeoutMs: SESSION_SETUP_WAIT_MS,
-                  }).catch(() => {}),
-                  this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
-                    timeoutMs: SESSION_SETUP_WAIT_MS,
-                  }).catch(() => {}),
-                ])
-                return record
+            if (!strictWorkerAutoAttach) {
+              cmds.push(this.#transport.send('Target.setAutoAttach', autoAttachParams, {
+                sessionId: childSessionId,
+                timeoutMs: SESSION_SETUP_WAIT_MS,
+              }).catch(() => {}))
+            }
+            const guardPhase = (async () => {
+              const guardCmds = []
+              if (strictWorkerAutoAttach) {
+                guardCmds.push(this.#transport.send('Target.setAutoAttach', autoAttachParams, {
+                  sessionId: childSessionId,
+                  timeoutMs: SESSION_SETUP_WAIT_MS,
+                }))
               }
+              if (typeof this.#onNavigationGuard === 'function') {
+                guardCmds.push(this.#onNavigationGuard(record, childSessionId))
+              }
+              if (guardCmds.length > 0) await Promise.all(guardCmds)
+            })()
+            record._guardPromise = guardPhase
+            try {
+              await guardPhase
+            } catch {
+              this.#markTargetDestroyed(info.targetId)
+              this.#cleanupTarget(info.targetId)
+              await Promise.all([
+                this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+                  timeoutMs: SESSION_SETUP_WAIT_MS,
+                }).catch(() => {}),
+                this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+                  timeoutMs: SESSION_SETUP_WAIT_MS,
+                }).catch(() => {}),
+              ])
+              return record
+            } finally {
+              if (record._guardPromise === guardPhase) record._guardPromise = null
             }
             if (waiting) {
               cmds.push(this.#transport.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}))
@@ -1221,8 +1290,43 @@ export class CdpGateway extends EventEmitter {
           }
           return
         }
-        // Page target is already attached under another session: resume (if paused) AND detach
-        // the duplicate auto-attached session so it cannot emit duplicate CDP events.
+        // Page target is already attached under another session (e.g. attachPage raced ahead of
+        // browser-level Target.attachedToTarget). NEVER resume a paused target before the owning
+        // record's mandatory guard phase succeeds; if the guard fails or target is destroyed,
+        // close and detach without sending Runtime.runIfWaitingForDebugger.
+        const existing = this.#pageSessions.get(info.targetId)
+        const isSameRootSession = Boolean(existing && existing.sessionId === childSessionId)
+        if (existing) {
+          if (waiting) existing._pausedDuplicate = true
+          if (existing._guardPromise) {
+            await existing._guardPromise.catch(() => {})
+          }
+        }
+        const stillGuarded = existing
+          && this.#pageSessions.get(info.targetId) === existing
+          && !this.#destroyedTargets.has(info.targetId)
+        if (!stillGuarded) {
+          this.#markTargetDestroyed(info.targetId)
+          await Promise.all([
+            this.#transport.send('Target.closeTarget', { targetId: info.targetId }, {
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}),
+            this.#transport.send('Target.detachFromTarget', { sessionId: childSessionId }, {
+              sessionId: parentSessionId ?? undefined,
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {}),
+          ])
+          return
+        }
+        if (isSameRootSession) {
+          if (waiting) {
+            await this.#transport.send('Runtime.runIfWaitingForDebugger', {}, {
+              sessionId: childSessionId,
+              timeoutMs: SESSION_SETUP_WAIT_MS,
+            }).catch(() => {})
+          }
+          return
+        }
         await resumeAndDetach()
         return
       }
@@ -1306,22 +1410,39 @@ export class CdpGateway extends EventEmitter {
     markFrameAsOopif(childInfo.frameId)
 
     // Start domain enables without awaiting them before resume, but ALWAYS await mandatory
-    // #onNavigationGuard BEFORE sending Runtime.runIfWaitingForDebugger so an unguarded paused
-    // OOPIF is never resumed if guard installation fails.
+    // #onNavigationGuard (and Target.setAutoAttach in pacOnly mode) BEFORE sending
+    // Runtime.runIfWaitingForDebugger so an unguarded paused OOPIF is never resumed.
+    const strictOopifAutoAttach = typeof this.#onWorkerGuard === 'function'
+    const oopifAutoAttachParams = {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: true,
+      filter: [{}],
+    }
     const oopifCmds = [
       this.#transport.send('Page.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
       this.#transport.send('DOM.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
       this.#transport.send('Network.enable', {}, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
-      this.#transport.send('Target.setAutoAttach', {
-        autoAttach: true,
-        waitForDebuggerOnStart: true,
-        flatten: true,
-        filter: [{}],
-      }, { sessionId: childSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
     ]
-    if (typeof this.#onNavigationGuard === 'function') {
+    if (!strictOopifAutoAttach) {
+      oopifCmds.push(this.#transport.send('Target.setAutoAttach', oopifAutoAttachParams, {
+        sessionId: childSessionId,
+        timeoutMs: SESSION_SETUP_WAIT_MS,
+      }).catch(() => {}))
+    }
+    if (strictOopifAutoAttach || typeof this.#onNavigationGuard === 'function') {
       try {
-        await this.#onNavigationGuard(record, childSessionId)
+        const oopifGuardCmds = []
+        if (strictOopifAutoAttach) {
+          oopifGuardCmds.push(this.#transport.send('Target.setAutoAttach', oopifAutoAttachParams, {
+            sessionId: childSessionId,
+            timeoutMs: SESSION_SETUP_WAIT_MS,
+          }))
+        }
+        if (typeof this.#onNavigationGuard === 'function') {
+          oopifGuardCmds.push(this.#onNavigationGuard(record, childSessionId))
+        }
+        await Promise.all(oopifGuardCmds)
       } catch {
         this.#cleanupChildSession(childSessionId, record)
         await Promise.all([

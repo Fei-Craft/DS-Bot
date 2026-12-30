@@ -206,9 +206,16 @@ const PERSISTENT_PRELUDE = `'use strict';
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
   const noop = () => {}
   let lastTimer = 0
-  return function execRound(namesJson, body) {
+  return function execRound(namesJson, body, roundToken) {
+    let roundActive = true
+    const finishRound = (answerText, errorText) => {
+      if (!roundActive) return
+      roundActive = false
+      finish(answerText, errorText, roundToken)
+    }
     const names = parse(namesJson)
     const ask = name => (...args) => new PromiseOf((resolve, reject) => {
+      if (!roundActive) return
       while (args.length > 0 && args[args.length - 1] === undefined) args.length -= 1
       const json = stringify(args)
       if (typeof json === 'string' && json.length > 4_000_000) {
@@ -216,27 +223,36 @@ const PERSISTENT_PRELUDE = `'use strict';
         return
       }
       call(name, json, value => {
+        if (!roundActive) return
         try { resolve(value === null ? undefined : parse(value)) } catch (error) { reject(error) }
-      }, message => reject(new ErrorOf(message)))
+      }, message => {
+        if (!roundActive) return
+        reject(new ErrorOf(message))
+      }, roundToken)
     })
     const helpers = []
     for (let index = 0; index < names.length; index += 1) helpers[index] = ask(names[index])
     let answer
-    const done = value => { answer = value }
+    const done = value => { if (roundActive) answer = value }
     const timers = new SetOf()
     const setTimeout = (fn, ms, ...rest) => {
+      if (!roundActive) return 0
       const id = ++lastTimer
       SetAdd.call(timers, id)
-      scheduleTimer(stringify([+ms || 0, id]), () => { if (SetDelete.call(timers, id) && typeof fn === 'function') fn(...rest) })
+      scheduleTimer(stringify([+ms || 0, id]), () => {
+        if (!roundActive) return
+        if (SetDelete.call(timers, id) && typeof fn === 'function') fn(...rest)
+      }, roundToken)
       return id
     }
     const clearTimeout = id => {
-      if (SetDelete.call(timers, id)) cancelTimer(stringify([id]))
+      if (!roundActive) return
+      if (SetDelete.call(timers, id)) cancelTimer(stringify([id]), roundToken)
     }
     const logs = []
     let logChars = 0
     const recordLog = (...args) => {
-      if (logChars >= LOG_LIMIT) return
+      if (!roundActive || logChars >= LOG_LIMIT) return
       const parts = []
       for (let i = 0; i < args.length; i += 1) {
         try { ArrayPush.call(parts, serialize(args[i])) } catch { ArrayPush.call(parts, '[unprintable]') }
@@ -249,12 +265,13 @@ const PERSISTENT_PRELUDE = `'use strict';
     }
     const console = { log: recordLog, info: recordLog, warn: recordLog, error: recordLog, debug: noop }
     const settle = value => {
+      if (!roundActive) return
       let text = null
       try {
         const resolved = value === undefined ? (logs.length > 0 ? ArrayJoin.call(logs, '\\n') : undefined) : value
         text = resolved === undefined ? null : boundText(serialize(resolved), MAX_ANSWER_CHARS, true)
-      } catch (error) { finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)); return }
-      finish(text, null)
+      } catch (error) { finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false)); return }
+      finishRound(text, null)
     }
     let run
     try {
@@ -263,7 +280,7 @@ const PERSISTENT_PRELUDE = `'use strict';
       ArrayPush.call(fnArgs, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)
       run = FunctionApply.call(AsyncFunction, undefined, fnArgs)
     } catch (error) {
-      finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false))
       return
     }
     let promise
@@ -273,13 +290,13 @@ const PERSISTENT_PRELUDE = `'use strict';
       ArrayPush.call(callArgs, done, setTimeout, clearTimeout, console, state)
       promise = FunctionApply.call(run, undefined, callArgs)
     } catch (error) {
-      finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false))
       return
     }
     PromiseThen.call(
       promise,
       value => settle(answer ?? value),
-      error => finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
+      error => finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
     )
   }
 })`
@@ -293,6 +310,8 @@ let ctx = null
 let persistentMode = false
 let persistentExecFn = null
 let activeRunId = null
+let activeRoundToken = null
+let roundSeq = 0
 let ended = false
 let disposed = false
 let oomTriggered = false
@@ -387,6 +406,7 @@ function sendDone(answer, error, { fatal = false } = {}) {
     ? { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: boundAnswer(answer), error: boundError(error) }
     : { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: null, error: 'Script produced an answer that is not text.' }
   activeRunId = null
+  activeRoundToken = null
   send(payload)
 }
 
@@ -553,8 +573,10 @@ const start = async ({ body, names, wait }) => {
 
     const bridgeObj = ctx.newObject()
 
-    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH) => {
-      if (ended) return ctx.undefined
+    const isStaleRoundToken = (tokenH) => persistentMode && (activeRoundToken === null || readStringOrNull(tokenH) !== activeRoundToken)
+
+    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH)) return ctx.undefined
       if (
         !nameH || ctx.typeof(nameH) !== 'string' ||
         !argsH || ctx.typeof(argsH) !== 'string'
@@ -584,7 +606,8 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'call', callFn)
     callFn.dispose()
 
-    const finishFn = ctx.newFunction('finish', (answerH, errorH) => {
+    const finishFn = ctx.newFunction('finish', (answerH, errorH, roundTokenH) => {
+      if (isStaleRoundToken(roundTokenH)) return ctx.undefined
       const answer = readStringOrNull(answerH)
       const error = readStringOrNull(errorH)
       sendDone(answer, error)
@@ -595,8 +618,8 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'finish', finishFn)
     finishFn.dispose()
 
-    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH) => {
-      if (ended || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
+    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH) || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
       let ms = 0
       let timerId
       if (argsH && ctx.typeof(argsH) === 'string') {
@@ -632,8 +655,8 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'scheduleTimer', scheduleTimerFn)
     scheduleTimerFn.dispose()
 
-    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH) => {
-      if (ended || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
+    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH) || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
       try {
         const timerId = JSON.parse(ctx.getString(argsH))?.[0]
         if (Number.isInteger(timerId)) {
@@ -730,6 +753,7 @@ function runPersistentRound({ runId, body, names, wait }) {
     return
   }
   activeRunId = runId
+  activeRoundToken = String(runId ?? ++roundSeq)
   waitLimit = wait
   guestCpuMs = 0
   activeSliceStart = null
@@ -739,12 +763,14 @@ function runPersistentRound({ runId, body, names, wait }) {
   armRuntimeGuards()
   const namesH = ctx.newString(JSON.stringify(names))
   const bodyH = ctx.newString(body)
+  const runIdH = ctx.newString(activeRoundToken)
   let callRes
   try {
-    callRes = withGuestCpu(() => ctx.callFunction(persistentExecFn, ctx.undefined, namesH, bodyH))
+    callRes = withGuestCpu(() => ctx.callFunction(persistentExecFn, ctx.undefined, namesH, bodyH, runIdH))
   } finally {
     namesH.dispose()
     bodyH.dispose()
+    runIdH.dispose()
   }
   if (callRes.error) {
     const errH = callRes.error

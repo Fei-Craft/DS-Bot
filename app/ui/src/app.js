@@ -833,53 +833,42 @@ export function App({ initialTeam } = {}) {
   const runShortcutRef = useRef(runShortcut)
   runShortcutRef.current = runShortcut
 
-  const closeActiveNow = useCallback(({ fromBrowserView = false } = {}) => {
-    const uiSnap = team.snapshots?.ui?.() ?? {}
-    const rosterSnap = team.snapshots?.roster?.() ?? {}
-    const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
-    const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
-    const browserControllingSnap = team.snapshots?.browserControlling?.() ?? {}
-    const browserHoldsSnap = team.snapshots?.browserHolds?.() ?? {}
-    return closeActiveSurface({
-      fromBrowserView,
-      uiSnap,
-      rosterSnap,
-      surfaceMode,
-      browserTabsSnap,
-      browserControllingSnap,
-      browserHoldsSnap,
-      actions,
-      closeTopOverlay: closeTopCloseLayer,
-      closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
-      closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
-      isRecording: isShortcutRecording,
-    })
-  }, [team, actions])
+  const surfaceSnaps = useCallback(() => {
+    const s = team.snapshots
+    return {
+      uiSnap: s?.ui?.() ?? {},
+      rosterSnap: s?.roster?.() ?? {},
+      surfaceMode: s?.surface?.()?.mode ?? 'bot',
+      browserTabsSnap: s?.browserTabs?.() ?? {},
+      browserControllingSnap: s?.browserControlling?.() ?? {},
+      browserHoldsSnap: s?.browserHolds?.() ?? {},
+    }
+  }, [team])
+
+  const closeActiveNow = useCallback(({ fromBrowserView = false } = {}) => closeActiveSurface({
+    fromBrowserView,
+    ...surfaceSnaps(),
+    actions,
+    closeTopOverlay: closeTopCloseLayer,
+    closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+    closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
+    isRecording: isShortcutRecording,
+  }), [surfaceSnaps, actions])
 
   const reloadActiveNow = useCallback(({ fromBrowserView = false, focusEl = null } = {}) => {
-    const uiSnap = team.snapshots?.ui?.() ?? {}
-    const rosterSnap = team.snapshots?.roster?.() ?? {}
-    const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
-    const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
-    const browserControllingSnap = team.snapshots?.browserControlling?.() ?? {}
-    const browserHoldsSnap = team.snapshots?.browserHolds?.() ?? {}
+    const snaps = surfaceSnaps()
     const resolvedFocus = focusEl ?? (typeof document !== 'undefined' ? document.activeElement : null)
     const inRightPanel = Boolean(resolvedFocus && typeof resolvedFocus.closest === 'function' && resolvedFocus.closest('.bt-panel'))
     return reloadActiveSurface({
       fromBrowserView,
       inRightPanel,
-      modal: activeModalOf(uiSnap),
-      uiSnap,
-      rosterSnap,
-      surfaceMode,
-      browserTabsSnap,
-      browserControllingSnap,
-      browserHoldsSnap,
+      modal: activeModalOf(snaps.uiSnap),
+      ...snaps,
       actions,
       triggerWorkspaceRefresh: () => setRightPanelRefreshNonce(n => n + 1),
       isRecording: isShortcutRecording,
     })
-  }, [team, actions, activeModalOf])
+  }, [surfaceSnaps, actions, activeModalOf])
 
   const closeActiveRef = useRef(closeActiveNow)
   closeActiveRef.current = closeActiveNow

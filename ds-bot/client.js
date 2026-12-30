@@ -45372,35 +45372,40 @@ function createBrowserController({
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
-      browserImport: typeof bridge3.importSources === "function" ? {
-        sources: () => bridge3.importSources(),
-        probe: typeof bridge3.importProbe === "function" ? (source) => bridge3.importProbe(source) : null,
-        pick: () => bridge3.importPick(),
-        paste: typeof bridge3.importPaste === "function" ? (text, defaultUrl) => bridge3.importPaste(text, defaultUrl) : null,
-        launch: typeof bridge3.importLaunch === "function" ? (source) => bridge3.importLaunch(source) : null,
-        openPermission: typeof bridge3.importOpenPermission === "function" ? () => bridge3.importOpenPermission() : null,
-        live: (source, close, requestId) => bridge3.importLive(source, close, requestId),
-        apply: (botId, pending, options) => bridge3.importApply(
-          Array.isArray(botId) ? botId.map((id) => `bot:${id}`) : `bot:${botId}`,
-          pending,
-          options
-        ),
-        cancel: (pending) => bridge3.importCancel(pending)
-      } : null
+      browserImport: typeof bridge3.importSources === "function" ? (() => {
+        const opt = (key) => typeof bridge3[key] === "function" ? (...args) => bridge3[key](...args) : null;
+        return {
+          sources: () => bridge3.importSources(),
+          probe: opt("importProbe"),
+          pick: () => bridge3.importPick(),
+          paste: opt("importPaste"),
+          launch: opt("importLaunch"),
+          openPermission: opt("importOpenPermission"),
+          live: (source, close, requestId) => bridge3.importLive(source, close, requestId),
+          apply: (botId, pending, options) => bridge3.importApply(
+            Array.isArray(botId) ? botId.map((id) => `bot:${id}`) : `bot:${botId}`,
+            pending,
+            options
+          ),
+          cancel: (pending) => bridge3.importCancel(pending)
+        };
+      })() : null
     });
   }
   async function openBrowserUrlResult(botId, url, fromUser = false) {
+    const NO_PANEL = "This Bot has no browser panel here.";
+    const fail2 = (error) => ({ ok: false, error });
     const inst = ensureBrowsers();
-    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    if (!inst || typeof botId !== "string" || botId === "") return fail2(NO_PANEL);
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
-    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!target) return fail2(NO_PANEL);
     const userLocked = () => fromUser && botIdLocked(target.ownerId);
-    const userLockedResult = () => ({ ok: false, error: "The Bot is controlling this browser right now." });
+    const userLockedResult = () => fail2("The Bot is controlling this browser right now.");
     if (userLocked()) return userLockedResult();
     const resolved = browserAddress(url);
     if (resolved === null || blockedAddress(resolved)) {
-      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+      return fail2(resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here.");
     }
     const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
     const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null;
@@ -45416,15 +45421,15 @@ function createBrowserController({
       try {
         browsers = await inst.ready();
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        return fail2(error instanceof Error ? error.message : String(error));
       }
     }
-    if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!browsers || !targetHolds()) return fail2(NO_PANEL);
     if (userLocked()) return userLockedResult();
     browsers.ensureTabs(target.ownerId);
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    if (!tabId) return fail2("Could not open a browser tab.");
     let opened = false;
     let navError;
     try {
@@ -45439,9 +45444,9 @@ function createBrowserController({
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
-      return userLocked() ? userLockedResult() : { ok: false, error: navError || "Could not open that page." };
+      return userLocked() ? userLockedResult() : fail2(navError || "Could not open that page.");
     }
-    if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!targetHolds()) return fail2(NO_PANEL);
     if (!panelIntentHolds()) return { ok: true };
     clearPendingOpen();
     ui.set((state) => ({
