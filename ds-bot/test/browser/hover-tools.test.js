@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { CONVERSATION_CSS, SHELL_CSS } from '../../src/client/styles.js'
 // This static sheet is exported beside React view code that needs a UI host.
@@ -274,5 +276,172 @@ test('message hover tools follow the pointer across their geometry without steal
     }
   } finally {
     await browser.close()
+  }
+})
+
+test('real HoverTip bridges across the 6px gap onto a flipped-below portal and keeps .bt-tools and .bt-utools open', async (t) => {
+  const executablePath = process.env.BROWSER_EXECUTABLE_PATH
+  let browser
+  try {
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
+      .catch(error => { if (executablePath) throw error; return chromium.launch({ channel: 'chrome', headless: true }).catch(() => { throw error }) })
+  } catch (error) {
+    if (!process.env.CI && !executablePath && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for real HoverTip geometry')
+      return
+    }
+    throw error
+  }
+  t.after(() => browser.close())
+
+  const { outputFiles } = await build({
+    stdin: {
+      resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      contents: `
+        import { createElement as h } from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { HoverTip } from './src/client/ui/hover.js'
+        function App() {
+          return h('main', null,
+            h('div', { className: 'bt-astack' },
+              h('div', { className: 'bt-msg', id: 'previous' },
+                h('div', { className: 'bt-msg-line' },
+                  h('div', { className: 'bt-bubble' }, 'Message previous.'),
+                  h('div', { className: 'bt-tools' },
+                    h(HoverTip, { label: 'Reply to message', openDelay: 10 },
+                      h('button', { className: 'bt-tool', id: 'previous-reply', type: 'button' }, 'Reply'))))),
+              h('div', { className: 'bt-msg', id: 'tall' },
+                h('div', { className: 'bt-msg-line' },
+                  h('div', { className: 'bt-bubble' }, 'Message tall.')))),
+            h('div', { className: 'bt-umsg', id: 'user-msg' },
+              h('div', { className: 'bt-ustack' },
+                h('div', { className: 'bt-ubody' }, 'User message')),
+              h('div', { className: 'bt-utools' },
+                h(HoverTip, { label: 'Copy message', openDelay: 10 },
+                  h('button', { id: 'user-copy', type: 'button' }, 'Copy')))))
+        }
+        createRoot(document.getElementById('root')).render(h(App))
+      `,
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    banner: { js: 'var require = () => ({});' },
+  })
+
+  const tab = await browser.newPage({ viewport: { width: 900, height: 700 } })
+  try {
+    await tab.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+      <style>${SHELL_CSS}${CONVERSATION_CSS}${USER_MESSAGE_CSS}
+      body { margin: 0; --bt-msg-w: 1 }
+      main { width: 720px; margin: 4px auto }
+      #tall .bt-bubble { width: 100%; height: 220px }
+      #user-msg { margin-top: 80px; position: relative; display: flex; justify-content: flex-end }
+      .bt-tools, .bt-utools { transition: none }
+      </style>
+      <body data-bt-layout="flat"><div id="root"></div></body>`)
+    await tab.addScriptTag({ content: outputFiles[0].text })
+    await tab.locator('#previous-reply').waitFor({ state: 'attached' })
+
+    // 1) Real HoverTip inside .bt-tools (flat layout): positioned near top so it flips
+    // to data-side="bottom" and overlaps #tall. Bridging onto the pointer-events:none portal
+    // hovers #tall (z-index:2) while keeping #previous elevated (z-index:3) and data-tip-open active.
+    const prevBubble = await tab.locator('#previous .bt-bubble').boundingBox()
+    await tab.mouse.move(center(prevBubble).x, center(prevBubble).y)
+    const replyBox = await tab.locator('#previous-reply').boundingBox()
+    const replyCenter = center(replyBox)
+    await tab.mouse.move(replyCenter.x, replyCenter.y)
+    const tipLocator = tab.locator('.bt-hover-tip')
+    await tipLocator.waitFor({ state: 'visible' })
+    const tipBox = await tipLocator.boundingBox()
+    const tipCenter = center(tipBox)
+    // Sweep across the 6px vertical gap onto the flipped-below tooltip portal.
+    await tab.mouse.move(tipCenter.x, tipCenter.y, { steps: 6 })
+    await tab.waitForTimeout(120)
+
+    const flatState = await tab.evaluate(() => {
+      const prev = document.querySelector('#previous')
+      const next = document.querySelector('#tall')
+      const wrap = document.querySelector('#previous .bt-tip-wrap')
+      const tip = document.querySelector('.bt-hover-tip')
+      const btn = document.querySelector('#previous-reply')
+      const rect = btn.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return {
+        side: tip?.getAttribute('data-side'),
+        leaving: tip?.hasAttribute('data-leaving') ?? null,
+        tipPointerEvents: tip ? getComputedStyle(tip).pointerEvents : null,
+        tipOpenAttr: wrap?.hasAttribute('data-tip-open'),
+        hovered: prev.matches(':hover'),
+        nextHovered: next.matches(':hover'),
+        zIndex: getComputedStyle(prev).zIndex,
+        nextZIndex: getComputedStyle(next).zIndex,
+        toolsVisible: getComputedStyle(prev.querySelector('.bt-tools')).visibility,
+        hitId: hit?.id || hit?.className || hit?.tagName,
+      }
+    })
+    assert.equal(flatState.side, 'bottom', 'HoverTip flips below trigger near top edge')
+    assert.equal(flatState.leaving, false, 'HoverTip stays open past GROUP_GAP_MS while pointer is over portal')
+    assert.equal(flatState.tipPointerEvents, 'none', 'portaled HoverTip keeps pointer-events:none')
+    assert.equal(flatState.tipOpenAttr, true, '.bt-tip-wrap keeps data-tip-open while hovering portal')
+    assert.equal(flatState.hovered, false, 'pointer has left #previous')
+    assert.equal(flatState.nextHovered, true, 'pointer over portal hovers underlying #tall')
+    assert.equal(flatState.nextZIndex, '2', 'hovered #tall is at z-index:2')
+    assert.equal(flatState.zIndex, '3', '#previous stays elevated at z-index:3 while real HoverTip is open')
+    assert.equal(flatState.toolsVisible, 'visible', '#previous .bt-tools remains visible')
+    assert.equal(flatState.hitId, 'previous-reply', '#previous-reply remains clickable above #tall')
+
+    // Moving away dismisses the tooltip cleanly.
+    await moveAway(tab)
+    await tipLocator.waitFor({ state: 'detached' })
+    assert.equal(await tab.locator('#previous .bt-tip-wrap[data-tip-open]').count(), 0)
+
+    // 2) Real HoverTip inside .bt-utools: bridging onto the portal outside .bt-umsg keeps
+    // data-tip-open active and .bt-utools visible + pointer-events:auto.
+    const ubodyBox = await tab.locator('#user-msg .bt-ubody').boundingBox()
+    await tab.mouse.move(center(ubodyBox).x, center(ubodyBox).y)
+    const copyBox = await tab.locator('#user-copy').boundingBox()
+    await tab.mouse.move(center(copyBox).x, center(copyBox).y)
+    await tipLocator.waitFor({ state: 'visible' })
+    const userTipBox = await tipLocator.boundingBox()
+    await tab.mouse.move(center(userTipBox).x, center(userTipBox).y, { steps: 6 })
+    await tab.waitForTimeout(120)
+
+    const userState = await tab.evaluate(() => {
+      const msg = document.querySelector('#user-msg')
+      const utools = msg.querySelector('.bt-utools')
+      const wrap = utools.querySelector('.bt-tip-wrap')
+      const tip = document.querySelector('.bt-hover-tip')
+      const btn = document.querySelector('#user-copy')
+      const rect = btn.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      const style = getComputedStyle(utools)
+      return {
+        leaving: tip?.hasAttribute('data-leaving') ?? null,
+        tipOpenAttr: wrap?.hasAttribute('data-tip-open'),
+        msgHovered: msg.matches(':hover'),
+        opacity: style.opacity,
+        pointerEvents: style.pointerEvents,
+        hitId: hit?.id || hit?.className || hit?.tagName,
+      }
+    })
+    assert.equal(userState.leaving, false, 'user toolbar HoverTip stays open while pointer is over portal')
+    assert.equal(userState.tipOpenAttr, true, '.bt-utools .bt-tip-wrap keeps data-tip-open')
+    assert.equal(userState.msgHovered, false, 'pointer has left .bt-umsg onto the portaled tooltip')
+    assert.equal(userState.opacity, '1', '.bt-utools stays opaque via :has(.bt-tip-wrap[data-tip-open])')
+    assert.equal(userState.pointerEvents, 'auto', '.bt-utools keeps pointer-events:auto while HoverTip is open')
+    assert.equal(userState.hitId, 'user-copy', '#user-copy remains clickable')
+
+    await moveAway(tab)
+    await tipLocator.waitFor({ state: 'detached' })
+    const closedUtools = await tab.evaluate(() => {
+      const style = getComputedStyle(document.querySelector('#user-msg .bt-utools'))
+      return { opacity: style.opacity, pointerEvents: style.pointerEvents }
+    })
+    assert.deepEqual(closedUtools, { opacity: '0', pointerEvents: 'none' })
+  } finally {
+    await tab.close()
   }
 })
