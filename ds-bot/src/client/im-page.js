@@ -378,9 +378,19 @@ function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }
 }
 
 // `only`: one platform by itself, for the Settings input.
-export function ImPage({ roster, actions, only = null }) {
+export function ImPage({ roster, actions, only = null, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const [view, setView] = useState(null)
+  const inLocalSubview = view !== null
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('im', inLocalSubview)
+    return () => onLocalSubview('im', false)
+  }, [onLocalSubview, inLocalSubview])
+  const openView = (next) => {
+    if (next) onDismissTour?.()
+    setView(next)
+  }
   const { busy, error, run } = useRun()
   const wanted = id => only === null || id === only
   const list = (roster.im?.connections ?? []).filter(conn => wanted(conn.platform))
@@ -400,11 +410,11 @@ export function ImPage({ roster, actions, only = null }) {
       h('div', { className: 'bt-set-card bt-im-attn' }, waiting.map(conn => h(Requests, { key: conn.id, conn, run, busy, actions, readOnly, withSource: true })))) : null,
     list.length > 0 ? h('section', { className: 'bt-set-section' },
       only !== null ? null : h('h3', null, t('Your IM bots')),
-      h('div', { className: 'bt-set-card' }, list.map(conn => h(BotRow, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))) : null,
+      h('div', { className: 'bt-set-card' }, list.map(conn => h(BotRow, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => openView({ conn: conn.id }) })))) : null,
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
       only !== null || list.length === 0 ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, t('Add an IM bot'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(platform => h(PlatformTile, {
-        key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, hint: only !== null ? t('IM') : null, onOpen: () => { if (!readOnly) setView({ add: platform.id }) },
+        key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, hint: only !== null ? t('IM') : null, onOpen: () => { if (!readOnly) openView({ add: platform.id }) },
       })))))
 }
 
