@@ -47,6 +47,10 @@ interface PendingPersist {
 let persistInFlight = false
 let queuedPersist: PendingPersist | null = null
 
+export function isLanguagePersistInFlight(): boolean {
+  return persistInFlight || queuedPersist !== null
+}
+
 function drainPersistQueue(): void {
   if (persistInFlight || queuedPersist === null) return
   const task = queuedPersist

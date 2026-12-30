@@ -51,9 +51,7 @@ var init_zh = __esm({
   "src/shared/locales/zh.js"() {
     ZH = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。",
-      "DS Bot models": "DS Bot 模型",
       "Profile id": "预设 ID",
-      "Choose a model or local agent": "选择模型或本地 Agent",
       "When should Router pick this profile?": "什么时候用它",
       'Use lowercase letters, digits, "-" or "_" for profile id.': '预设 ID 仅支持小写字母、数字、"-" 或 "_"。',
       "A profile with that id already exists.": "已存在相同 ID 的预设。",
@@ -4727,7 +4725,7 @@ var RUNTIME_OVERRIDES, RUNTIME_PHRASES, RUNTIME_RIGHT_YIELD, RUNTIME_PHRASE_MAP,
 var init_zh_tw_runtime = __esm({
   "src/shared/locales/zh-tw-runtime.js"() {
     RUNTIME_OVERRIDES = { "Revoke": "撤銷", "Undo": "復原", "Undone": "已復原", "Undo this change": "復原這條更改", "Click again to undo": "再點一次復原", "Extensions": "擴充功能", "Items": "項目", "No items": "沒有項目", "In catalog: the Bot loads this only when it needs it.": "清單：Bot 僅在需要時載入此項目。", "Allow it in Shared capabilities.": "請在共享能力中允許此項目。", "One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.": "一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。", "Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.": "選擇 Agent 的工具和工作方式。日常任務用「標準模式」，擴充 DSH 的能力用「創造模式」。", "Preview after": "預覽門檻", "View quota": "查看額度", "Hide quota": "收合額度", "Checking quota…": "正在查詢額度…", "Quotas": "額度", "5h": "5 小時", "Weekly": "每週", "Monthly": "每月", "Monthly spend": "月度消費", "Now": "現在", "{m}m": "{m}分", "{h}h": "{h}小時", "{h}h {m}m": "{h}小時 {m}分", "{d}d": "{d}天", "{d}d {h}h": "{d}天 {h}小時", "Cached": "快取", "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料", "Update CLI to view quota": "升級 CLI 後可查看額度", "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。", "Quota is unavailable.": "額度暫時無法使用。", "Quota is not supported.": "不支援查詢額度。", "Last checked: {time}": "上次查詢：{time}", "Refresh quota": "重新整理額度", "Could not check quota.": "無法查詢額度。", "No quota data reported.": "未回傳額度資料。", "Unnamed model": "未命名模型", "Weekly quota": "每週額度", "5-hour quota": "5 小時額度", "Quota disabled": "額度已停用", "Remaining quota unknown": "剩餘額度未知", "Quota exhausted": "額度已用盡", "{percent} remaining": "剩餘 {percent}", "Resets: {time}": "重設時間：{time}" };
-    RUNTIME_PHRASES = [["默认 Agent 预设集", "預設的 Agent 預設集"], ["默认 Agent 预设", "預設的 Agent 預設集"], ["默认预设集", "預設的預設集"], ["默认预设", "預設的預設集"], ["配置文件", "設定檔"], ["允许的对象", "允許的對象"], ["对话对象", "對話對象"], ["服务商", "供應商"], ["联系人", "聯絡人"], ["剪贴板", "剪貼簿"], ["粘贴板", "剪貼簿"], ["板子", "板子"], ["板面", "板面"], ["板块", "板塊"], ["板材", "板材"], ["文件夹", "資料夾"], ["快捷键", "快捷鍵"], ["终端机", "終端機"], ["二维码", "QR Code"], ["标签页", "分頁"], ["标签", "標籤"], ["书签", "書籤"], ["签名", "簽名"], ["签收", "簽收"], ["签署", "簽署"], ["签字", "簽字"], ["签约", "簽約"], ["签发", "簽發"], ["签到", "簽到"], ["签章", "簽章"], ["签证", "簽證"], ["签核", "簽核"], ["签呈", "簽呈"], ["签注", "簽註"], ["牙签", "牙籤"], ["抽签", "抽籤"], ["求签", "求籤"], ["签筒", "籤筒"], ["竹签", "竹籤"], ["签诗", "籤詩"], ["签文", "籤文"], ["签条", "籤條"], ["请求", "請求"], ["要求", "要求"], ["央求", "央求"], ["恳求", "懇求"], ["祈求", "祈求"], ["乞求", "乞求"], ["征求", "徵求"], ["谋求", "謀求"], ["追求", "追求"], ["寻求", "尋求"], ["需求", "需求"], ["需要", "需要"], ["力求", "力求"], ["强求", "強求"], ["哀求", "哀求"], ["苛求", "苛求"], ["诉求", "訴求"], ["企求", "企求"], ["希求", "希求"], ["渴求", "渴求"], ["奢求", "奢求"], ["服务器", "伺服器"], ["二进位制", "二進位"], ["二进制", "二進位"], ["扩充套件", "擴充功能"], ["安装扩展", "安裝擴充功能"], ["全屏", "全螢幕"], ["屏幕", "螢幕"], ["窗口", "視窗"], ["界面", "介面"], ["菜单", "選單"], ["消息", "訊息"], ["鼠标", "滑鼠"], ["光标", "游標"], ["默认", "預設"], ["设置", "設定"], ["搜索", "搜尋"], ["链接", "連結"], ["粘贴", "貼上"], ["代码", "程式碼"], ["网卡", "網路卡"], ["网络", "網路"], ["登录", "登入"], ["账号", "帳號"], ["账户", "帳戶"], ["账单", "帳單"], ["刷新", "重新整理"], ["重载", "重新載入"], ["视频", "影片"], ["音频", "音訊"], ["发送", "傳送"], ["字符", "字元"], ["插件", "外掛"], ["软件", "軟體"], ["硬盘", "硬碟"], ["磁盘", "磁碟"], ["内存", "記憶體"], ["终端", "終端機"], ["激活", "啟用"], ["归档", "封存"], ["只读", "唯讀"], ["密钥", "金鑰"], ["缓存", "快取"], ["调用", "呼叫"], ["信息", "資訊"], ["复制", "複製"], ["恢复", "恢復"], ["修复", "修復"], ["复原", "復原"], ["重复", "重複"], ["回复", "回覆"], ["答复", "答覆"], ["反复", "反覆"], ["录制", "錄製"], ["制作", "製作"], ["定制", "自訂"], ["自定义", "自訂"], ["准备", "準備"], ["标准", "標準"], ["为准", "為準"], ["准确", "準確"], ["精准", "精準"], ["基准", "基準"], ["干净", "乾淨"], ["干脆", "乾脆"], ["干燥", "乾燥"], ["饼干", "餅乾"], ["干粮", "乾糧"], ["干货", "乾貨"], ["干果", "乾果"], ["干洗", "乾洗"], ["烘干", "烘乾"], ["晾干", "晾乾"], ["擦干", "擦乾"], ["风干", "風乾"], ["晒干", "曬乾"], ["干涸", "乾涸"], ["干枯", "乾枯"], ["干旱", "乾旱"], ["干杯", "乾杯"], ["干扰", "干擾"], ["干预", "干預"], ["干涉", "干涉"], ["干系", "干係"], ["不相干", "不相干"], ["相干", "相干"], ["若干", "若干"], ["无干", "無干"], ["干活", "幹活"], ["干劲", "幹勁"], ["干部", "幹部"], ["干事", "幹事"], ["干将", "幹將"], ["干练", "幹練"], ["干线", "幹線"], ["干道", "幹道"], ["干流", "幹流"], ["干员", "幹員"], ["干才", "幹才"], ["互相", "互相"], ["真相", "真相"], ["长相", "長相"], ["变相", "變相"], ["面相", "面相"], ["首相", "首相"], ["丞相", "丞相"], ["宰相", "宰相"], ["照相", "照相"], ["假若", "假若"], ["倘若", "倘若"], ["如若", "如若"], ["宛若", "宛若"], ["恍若", "恍若"], ["仿若", "仿若"], ["莫若", "莫若"], ["毫无", "毫無"], ["并无", "並無"], ["绝无", "絕無"], ["全无", "全無"], ["再无", "再無"], ["尚无", "尚無"], ["暂无", "暫無"], ["已无", "已無"], ["别无", "別無"], ["虚无", "虛無"], ["关系", "關係"], ["折叠", "摺疊"], ["已通过", "已通過"], ["全部通过", "全部通過"], ["未通过", "未通過"], ["通过的", "通過的"], ["通过验证", "通過驗證"], ["通过校验", "通過校驗"], ["通过审核", "通過審核"], ["通过审批", "通過審批"], ["通过检查", "通過檢查"], ["通过测试", "通過測試"], ["通过", "透過"], ["镜像", "鏡像"], ["全局性", "全域"], ["全局", "全域"], ["性能", "效能"], ["性质", "性質"], ["性格", "性格"], ["性别", "性別"], ["集合", "集合"], ["集群", "叢集"], ["集中", "集中"], ["集成", "整合"], ["访问", "存取"], ["许可权", "權限"], ["权限", "權限"], ["这台", "這台"], ["平台", "平台"], ["后台", "後台"], ["只能", "只能"], ["审核", "審核"], ["添加", "新增"], ["运行", "執行"], ["加载", "載入"], ["连接", "連線"], ["保存", "儲存"], ["文件", "檔案"], ["数据", "資料"], ["支持", "支援"], ["查看", "檢視"], ["实时", "即時"], ["用户", "使用者"], ["创建", "建立"], ["禁用", "停用"], ["卸载", "解除安裝"], ["导入", "匯入"], ["导出", "匯出"], ["打印", "列印"], ["回调", "回呼"], ["进程", "處理程序"], ["线程", "執行緒"], ["日志", "日誌"], ["异步", "非同步"], ["变量", "變數"], ["当前", "目前"], ["脚本", "指令碼"], ["视图", "檢視"], ["交互", "互動"], ["了解", "瞭解"], ["合并", "合併"], ["并入", "併入"], ["并购", "併購"], ["归并", "歸併"], ["吞并", "吞併"], ["兼并", "兼併"], ["一并", "一併"], ["头发", "頭髮"], ["理发", "理髮"], ["发型", "髮型"], ["毛发", "毛髮"], ["白发", "白髮"], ["黑发", "黑髮"], ["长发", "長髮"], ["短发", "短髮"], ["发丝", "髮絲"], ["字段", "欄位"], ["云端", "雲端"], ["绑定", "繫結"], ["设备", "裝置"], ["内置", "內建"], ["字体", "字型"], ["高级", "高階"], ["兼容", "相容"], ["批量", "批次"], ["远程", "遠端"], ["参数", "引數"]];
+    RUNTIME_PHRASES = [["默认 Agent 预设集", "預設的 Agent 預設集"], ["默认 Agent 预设", "預設的 Agent 預設集"], ["默认预设集", "預設的預設集"], ["默认预设", "預設的預設集"], ["配置文件", "設定檔"], ["允许的对象", "允許的對象"], ["对话对象", "對話對象"], ["服务商", "供應商"], ["联系人", "聯絡人"], ["剪贴板", "剪貼簿"], ["粘贴板", "剪貼簿"], ["板子", "板子"], ["板面", "板面"], ["板块", "板塊"], ["板材", "板材"], ["文件夹", "資料夾"], ["快捷键", "快捷鍵"], ["终端机", "終端機"], ["二维码", "QR Code"], ["标签页", "分頁"], ["标签", "標籤"], ["书签", "書籤"], ["签名", "簽名"], ["签收", "簽收"], ["签署", "簽署"], ["签字", "簽字"], ["签约", "簽約"], ["签发", "簽發"], ["签到", "簽到"], ["签章", "簽章"], ["签证", "簽證"], ["签核", "簽核"], ["签呈", "簽呈"], ["签注", "簽註"], ["牙签", "牙籤"], ["抽签", "抽籤"], ["求签", "求籤"], ["签筒", "籤筒"], ["竹签", "竹籤"], ["签诗", "籤詩"], ["签文", "籤文"], ["签条", "籤條"], ["请求", "請求"], ["要求", "要求"], ["央求", "央求"], ["恳求", "懇求"], ["祈求", "祈求"], ["乞求", "乞求"], ["征求", "徵求"], ["谋求", "謀求"], ["追求", "追求"], ["寻求", "尋求"], ["需求", "需求"], ["需要", "需要"], ["力求", "力求"], ["强求", "強求"], ["哀求", "哀求"], ["苛求", "苛求"], ["诉求", "訴求"], ["企求", "企求"], ["希求", "希求"], ["渴求", "渴求"], ["奢求", "奢求"], ["服务器", "伺服器"], ["二进位制", "二進位"], ["二进制", "二進位"], ["扩充套件", "擴充功能"], ["安装扩展", "安裝擴充功能"], ["全屏", "全螢幕"], ["屏幕", "螢幕"], ["窗口", "視窗"], ["界面", "介面"], ["菜单", "選單"], ["消息", "訊息"], ["鼠标", "滑鼠"], ["光标", "游標"], ["默认", "預設"], ["设置", "設定"], ["搜索", "搜尋"], ["链接", "連結"], ["粘贴", "貼上"], ["代码", "程式碼"], ["网卡", "網路卡"], ["网络", "網路"], ["登录", "登入"], ["账号", "帳號"], ["账户", "帳戶"], ["账单", "帳單"], ["刷新", "重新整理"], ["重载", "重新載入"], ["视频", "影片"], ["音频", "音訊"], ["发送", "傳送"], ["字符", "字元"], ["插件", "外掛"], ["软件", "軟體"], ["硬盘", "硬碟"], ["磁盘", "磁碟"], ["内存", "記憶體"], ["终端", "終端機"], ["激活", "啟用"], ["归档", "封存"], ["只读", "唯讀"], ["密钥", "金鑰"], ["缓存", "快取"], ["调用", "呼叫"], ["信息", "資訊"], ["复制", "複製"], ["恢复", "恢復"], ["修复", "修復"], ["复原", "復原"], ["重复", "重複"], ["回复", "回覆"], ["答复", "答覆"], ["反复", "反覆"], ["录制", "錄製"], ["制作", "製作"], ["定制", "自訂"], ["自定义", "自訂"], ["准备", "準備"], ["标准", "標準"], ["为准", "為準"], ["准确", "準確"], ["精准", "精準"], ["基准", "基準"], ["准时", "準時"], ["准则", "準則"], ["水准", "水準"], ["占用", "佔用"], ["占有", "佔有"], ["占比", "佔比"], ["占据", "佔據"], ["占领", "佔領"], ["独占", "獨佔"], ["抢占", "搶佔"], ["旅游", "旅遊"], ["游戏", "遊戲"], ["漫游", "漫遊"], ["游玩", "遊玩"], ["游客", "遊客"], ["游览", "遊覽"], ["干净", "乾淨"], ["干脆", "乾脆"], ["干燥", "乾燥"], ["饼干", "餅乾"], ["干粮", "乾糧"], ["干货", "乾貨"], ["干果", "乾果"], ["干洗", "乾洗"], ["烘干", "烘乾"], ["晾干", "晾乾"], ["擦干", "擦乾"], ["风干", "風乾"], ["晒干", "曬乾"], ["干涸", "乾涸"], ["干枯", "乾枯"], ["干旱", "乾旱"], ["干杯", "乾杯"], ["干扰", "干擾"], ["干预", "干預"], ["干涉", "干涉"], ["干系", "干係"], ["不相干", "不相干"], ["相干", "相干"], ["若干", "若干"], ["无干", "無干"], ["干活", "幹活"], ["干劲", "幹勁"], ["干部", "幹部"], ["干事", "幹事"], ["干将", "幹將"], ["干练", "幹練"], ["干线", "幹線"], ["干道", "幹道"], ["干流", "幹流"], ["干员", "幹員"], ["干才", "幹才"], ["互相", "互相"], ["真相", "真相"], ["长相", "長相"], ["变相", "變相"], ["面相", "面相"], ["首相", "首相"], ["丞相", "丞相"], ["宰相", "宰相"], ["照相", "照相"], ["假若", "假若"], ["倘若", "倘若"], ["如若", "如若"], ["宛若", "宛若"], ["恍若", "恍若"], ["仿若", "仿若"], ["莫若", "莫若"], ["毫无", "毫無"], ["并无", "並無"], ["绝无", "絕無"], ["全无", "全無"], ["再无", "再無"], ["尚无", "尚無"], ["暂无", "暫無"], ["已无", "已無"], ["别无", "別無"], ["虚无", "虛無"], ["关系", "關係"], ["折叠", "摺疊"], ["已通过", "已通過"], ["全部通过", "全部通過"], ["未通过", "未通過"], ["通过的", "通過的"], ["通过验证", "通過驗證"], ["通过校验", "通過校驗"], ["通过审核", "通過審核"], ["通过审批", "通過審批"], ["通过检查", "通過檢查"], ["通过测试", "通過測試"], ["通过", "透過"], ["镜像", "鏡像"], ["全局性", "全域"], ["全局", "全域"], ["性能", "效能"], ["性质", "性質"], ["性格", "性格"], ["性别", "性別"], ["集合", "集合"], ["集群", "叢集"], ["集中", "集中"], ["集成", "整合"], ["访问", "存取"], ["许可权", "權限"], ["权限", "權限"], ["这台", "這台"], ["平台", "平台"], ["后台", "後台"], ["只能", "只能"], ["审核", "審核"], ["添加", "新增"], ["运行", "執行"], ["加载", "載入"], ["连接", "連線"], ["保存", "儲存"], ["文件", "檔案"], ["数据", "資料"], ["支持", "支援"], ["查看", "檢視"], ["实时", "即時"], ["用户", "使用者"], ["创建", "建立"], ["禁用", "停用"], ["卸载", "解除安裝"], ["导入", "匯入"], ["导出", "匯出"], ["打印", "列印"], ["回调", "回呼"], ["进程", "處理程序"], ["线程", "執行緒"], ["日志", "日誌"], ["异步", "非同步"], ["变量", "變數"], ["当前", "目前"], ["脚本", "指令碼"], ["视图", "檢視"], ["交互", "互動"], ["了解", "瞭解"], ["合并", "合併"], ["并入", "併入"], ["并购", "併購"], ["归并", "歸併"], ["吞并", "吞併"], ["兼并", "兼併"], ["一并", "一併"], ["头发", "頭髮"], ["理发", "理髮"], ["发型", "髮型"], ["毛发", "毛髮"], ["白发", "白髮"], ["黑发", "黑髮"], ["长发", "長髮"], ["短发", "短髮"], ["发丝", "髮絲"], ["字段", "欄位"], ["云端", "雲端"], ["绑定", "繫結"], ["设备", "裝置"], ["内置", "內建"], ["字体", "字型"], ["高级", "高階"], ["兼容", "相容"], ["批量", "批次"], ["远程", "遠端"], ["参数", "引數"]];
     RUNTIME_RIGHT_YIELD = /* @__PURE__ */ new Set(["求签", "无干", "全局性", "粘贴板", "许可权", "默认预设集", "默认 Agent 预设集"]);
     RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES);
     RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0);
@@ -4806,7 +4804,6 @@ var init_zh_tw = __esm({
       "1. Open Full Disk Access in System Settings and turn on DS Bot.": "1. 在系統設定中開啟「完全磁碟存取權限」，開啟 DS Bot。",
       "2. If macOS asks to quit and reopen DS Bot, click Quit & Reopen, then try again.": "2. 如果 macOS 提示退出並重新開啟 DS Bot，點選確認後再重試。",
       "Open System Settings": "開啟系統設定",
-      "This browser’s cookie database is busy. Quit the browser and try again.": "這個瀏覽器的 cookie 資料庫正被佔用。請退出該瀏覽器後重試。",
       "View releases": "檢視釋出頁",
       "Unread marks, badges, and the brand mark.": "未讀標記、徽標和品牌標誌。",
       "Message layout": "訊息佈局",
@@ -4929,7 +4926,6 @@ var init_zh_tw = __esm({
       "Toggle Bot browser": "開啟 / 關閉 Bot 瀏覽器",
       "Open terminal": "開啟終端機",
       "Open memory": "開啟記憶",
-      "Already used by {name}": "已被「{name}」佔用",
       "Speaker notes": "演講者備註",
       "Click to copy": "點選複製",
       "Click a value to copy": "點選值即可複製",
@@ -4990,8 +4986,6 @@ var init_zh_tw = __esm({
       "Could not open this file": "無法開啟此檔案",
       "Open externally": "用外部應用開啟",
       "Drop to reference file": "鬆手以引用檔案",
-      "Context usage: {pct}%": "上下文佔用：{pct}%",
-      "Context usage": "上下文佔用",
       'Use "+ New Bot" to add a specialist or open the full Team page.': "點選「+ 新 Bot」新增專職成員，或開啟完整「團隊」頁面。",
       "Live counts and health across models, extensions, connections, tools, schedules, appearance, and usage.": "即時展示模型、擴充套件、連線、工具、定時任務、外觀與用量的數量和狀態。",
       "Click any card to jump straight there — amber badges flag items needing attention.": "點選任意卡片直達對應項，琥珀色標記提示待處理事項。",
@@ -5005,7 +4999,6 @@ var init_zh_tw = __esm({
       "Find & reset shortcuts": "查詢與重置快捷鍵",
       'Use "Reset all" to restore every binding to its default.': "點選「全部恢復預設」還原所有快捷鍵繫結。",
       "Click any key badge to bind a new shortcut or side mouse button.": "點選任意按鍵標籤，繫結新的快捷鍵或滑鼠側鍵。",
-      "Set interface effects to Full, Reduced, or Off for calmer visuals or lower GPU use.": "將介面動效設為標準、精簡或關閉，獲得更沉靜觀感或降低 GPU 佔用。",
       "Connect another vendor or your own compatible API gateway.": "接入其他模型廠商或你自己的相容 API 閘道器。",
       'Pick individual Bots or use "Select all" for the whole team.': "逐個勾選 Bot，或點選「全選」覆蓋整個團隊。",
       "Open the picker to select any configured model or local agent.": "開啟選擇器，挑選任意已配置的模型或本地 Agent。",
@@ -5128,9 +5121,7 @@ var init_ja = __esm({
   "src/shared/locales/ja.js"() {
     JA = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
-      "DS Bot models": "DS Bot モデル",
       "Profile id": "プロファイル ID",
-      "Choose a model or local agent": "モデルまたはローカルエージェントを選択",
       "When should Router pick this profile?": "使う場面",
       'Use lowercase letters, digits, "-" or "_" for profile id.': "プロファイル ID には小文字、数字、「-」「_」のみ使用できます。",
       "A profile with that id already exists.": "同じ ID のプロファイルが既に存在します。",
@@ -10323,9 +10314,7 @@ var init_ko = __esm({
   "src/shared/locales/ko.js"() {
     KO = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
-      "DS Bot models": "DS Bot 모델",
       "Profile id": "프로필 ID",
-      "Choose a model or local agent": "모델 또는 로컬 에이전트 선택",
       "When should Router pick this profile?": "사용할 때",
       'Use lowercase letters, digits, "-" or "_" for profile id.': '프로필 ID는 소문자, 숫자, "-", "_"만 사용할 수 있습니다.',
       "A profile with that id already exists.": "같은 ID의 프로필이 이미 존재합니다.",
@@ -15563,9 +15552,7 @@ var init_es = __esm({
   "src/shared/locales/es.js"() {
     ES = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
-      "DS Bot models": "Modelos de DS Bot",
       "Profile id": "ID del perfil",
-      "Choose a model or local agent": "Elige un modelo o agente local",
       "When should Router pick this profile?": "Cuándo usarlo",
       'Use lowercase letters, digits, "-" or "_" for profile id.': 'Usa letras minúsculas, dígitos, "-" o "_" para el ID del perfil.',
       "A profile with that id already exists.": "Ya existe un perfil con ese ID.",
@@ -20803,9 +20790,7 @@ var init_fr = __esm({
   "src/shared/locales/fr.js"() {
     FR = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
-      "DS Bot models": "Modèles DS Bot",
       "Profile id": "ID du profil",
-      "Choose a model or local agent": "Choisir un modèle ou un agent local",
       "When should Router pick this profile?": "Quand l’utiliser",
       'Use lowercase letters, digits, "-" or "_" for profile id.': 'Utilisez des lettres minuscules, des chiffres, "-" ou "_" pour l’ID du profil.',
       "A profile with that id already exists.": "Un profil avec cet ID existe déjà.",
@@ -25998,9 +25983,7 @@ var init_de = __esm({
   "src/shared/locales/de.js"() {
     DE = {
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} Byte, {lines} nicht leere Zeilen, davon {distinct} verschieden.",
-      "DS Bot models": "DS Bot-Modelle",
       "Profile id": "Profil-ID",
-      "Choose a model or local agent": "Modell oder lokalen Agenten wählen",
       "When should Router pick this profile?": "Wann verwenden",
       'Use lowercase letters, digits, "-" or "_" for profile id.': 'Verwende Kleinbuchstaben, Ziffern, "-" oder "_" für die Profil-ID.',
       "A profile with that id already exists.": "Ein Profil mit dieser ID existiert bereits.",
@@ -49904,7 +49887,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .bt-set-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-set-field>.bt-input{background:var(--bt-main)}
-.bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
+.bt-set-field>:is(.bt-sel,.bt-model-trigger[data-wide]){width:100%;max-width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
 .bt-la-login-body{display:flex;flex-direction:column;gap:12px;min-height:0;overflow-y:auto;padding:16px 16px 4px}
 .bt-la-login-body>*{flex:none}
@@ -50922,6 +50905,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-earlier-top:empty{display:none}
 .bt-earlier-top .bt-soft{height:28px;font-size:12px;padding:0 12px}
 .bt-urow{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin:6px 0}
+.bt-uline{display:flex;justify-content:flex-end;width:100%}
 .bt-ububble{max-width:calc(var(--bt-msg-w) * 100%);background:var(--bt-user);color:var(--bt-user-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
@@ -55347,7 +55331,7 @@ function HoverTip({
 var import_react21 = require("react");
 var import_react_dom5 = require("react-dom");
 var MENU_EXIT_MS2 = 120;
-function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
+function useAnchoredMenu(minWidth = 240, align = "right", onDismiss, room2 = 260) {
   const [anchor, setAnchor] = (0, import_react21.useState)(null);
   const [place, setPlace] = (0, import_react21.useState)(null);
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS2);
@@ -55401,8 +55385,8 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8));
     const below = viewBottom() - rect.bottom;
     const originX = align === "left" ? "left" : "right";
-    setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
-  }, [anchor, tick2, minWidth, align]);
+    setPlace(below >= room2 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
+  }, [anchor, tick2, minWidth, align, room2]);
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
@@ -78312,7 +78296,7 @@ function ModelMenu(props) {
   return props.inline ? (0, import_react53.createElement)(InlineModelMenu, props) : (0, import_react53.createElement)(PopupModelMenu, props);
 }
 function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, void 0, withEfforts ? 400 : void 0);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, presets });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -78373,7 +78357,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react53.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react53.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
         hasEfforts && manage ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
@@ -78467,7 +78451,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
     (0, import_react53.createElement)(
       Collapse,
       { open: hasEfforts },
-      hasEfforts ? (0, import_react53.createElement)("div", { className: "bt-model-effort" }, (0, import_react53.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null
+      hasEfforts ? (0, import_react53.createElement)("div", { className: "bt-model-effort" }, (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null
     )
   );
 }
@@ -83099,49 +83083,8 @@ function workerModelLabel(ref, roster) {
   const model = modelOf({ model: ref }, roster);
   return isLocalRoute(ref) && ref.endsWith("/default") ? model?.provider : model?.name;
 }
-function executorOptions(roster, localAgents, extraRefs = []) {
-  const seen = /* @__PURE__ */ new Set();
-  const dshOptions = [];
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || isLocalRoute(entry.ref) || seen.has(entry.ref)) continue;
-    seen.add(entry.ref);
-    dshOptions.push({
-      value: entry.ref,
-      label: entry.name ? `${entry.name} (${entry.providerName || entry.provider || "DSH"})` : entry.ref
-    });
-  }
-  const localOptions = [];
-  for (const agent of localAgents?.agents ?? []) {
-    if (!agent?.route) continue;
-    const ref = `${agent.route}/default`;
-    if (seen.has(ref)) continue;
-    seen.add(ref);
-    localOptions.push({
-      value: ref,
-      label: agent.name || agent.route
-    });
-  }
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || !isLocalRoute(entry.ref) || seen.has(entry.ref)) continue;
-    seen.add(entry.ref);
-    localOptions.push({
-      value: entry.ref,
-      label: workerModelLabel(entry.ref, roster) || entry.ref
-    });
-  }
-  const customOptions = [];
-  for (const ref of extraRefs) {
-    if (typeof ref !== "string" || ref === "" || seen.has(ref)) continue;
-    seen.add(ref);
-    customOptions.push({ value: ref, label: ref });
-  }
-  const groups = [
-    { value: "", label: t("Same model as Bot") }
-  ];
-  if (dshOptions.length > 0) groups.push({ group: t("DS Bot models"), options: dshOptions });
-  if (localOptions.length > 0) groups.push({ group: t("Local agents"), options: localOptions });
-  if (customOptions.length > 0) groups.push({ group: t("Saved"), options: customOptions });
-  return groups;
+function workerEffortLabel(ref, effort, roster) {
+  return effort && (roster.models?.find((model) => model.ref === ref)?.reasoning?.efforts?.find(({ id }) => id === effort)?.name ?? effort);
 }
 function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
   const [pending, setPending] = (0, import_react62.useState)();
@@ -90315,6 +90258,14 @@ var ViaTag = ({ via }) => {
   }
   return (0, import_react74.createElement)("span", { className: "bt-uvia" }, t("via {platform}", { platform: t(imPlatform(via)?.name ?? via) }));
 };
+function SendState({ state }) {
+  return (0, import_react74.createElement)(
+    "span",
+    { className: "dsb-pending-meta dsb-send-state", "data-reconnecting": state === "waiting" || void 0 },
+    (0, import_react74.createElement)("span", { className: "dsb-pending-dot", "aria-hidden": true }),
+    (0, import_react74.createElement)("span", null, state === "waiting" ? t("Waiting to confirm…") : t("Sending…"))
+  );
+}
 function userMessageBody(body, tools) {
   return tools ? (0, import_react74.createElement)("div", { className: "bt-ubody-line" }, body, tools) : body;
 }
@@ -91340,18 +91291,19 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
   const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
+  const bubble = showBubble ? (0, import_react75.createElement)(
+    "div",
+    { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
+    control && fade ? (0, import_react75.createElement)("div", { className: "bt-fold-body" }, area) : area,
+    control,
+    !hasRich && row.images ? (0, import_react75.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
+    fileNames ? (0, import_react75.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
+  ) : null;
   return (0, import_react75.createElement)(
     "div",
-    { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", "data-sending": row.sending, title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? (0, import_react75.createElement)(
-      "div",
-      { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control && fade ? (0, import_react75.createElement)("div", { className: "bt-fold-body" }, area) : area,
-      control,
-      !hasRich && row.images ? (0, import_react75.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
-      fileNames ? (0, import_react75.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
-    ) : null,
+    bubble && (0, import_react75.createElement)("div", { className: "bt-uline" }, row.sending ? (0, import_react75.createElement)(SendState, { state: row.sending }) : null, bubble),
     row.via !== void 0 ? (0, import_react75.createElement)("div", { className: "bt-utime" }, (0, import_react75.createElement)(ViaTag, { via: row.via })) : null
   );
 }
@@ -91651,6 +91603,8 @@ function stableChatRowBaseKey(row) {
   const segId = safeKeyPart(row.sessionId);
   const seg = segId !== "" ? `${segId}:` : "";
   const kind = safeKeyPart(row.kind) || "row";
+  const requestId = row.kind === "user" ? safeKeyPart(row.requestId) : "";
+  if (requestId !== "") return `${seg}user:rpc:${requestId}`;
   const id = safeKeyPart(row.id);
   if (id !== "") return `${seg}${kind}:id:${id}`;
   switch (row.kind) {
@@ -119101,7 +119055,6 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
   const cfg = roster?.prefs?.workerConfig ?? {};
   const defaultWorkMode = roster?.prefs?.defaultWorkMode === "router" ? "router" : "direct";
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
-  const localAgents = useLocalAgents(true);
   const [editing, setEditing] = (0, import_react116.useState)(null);
   const [saving, setSaving] = (0, import_react116.useState)(false);
   const [pendingMode, setPendingMode] = (0, import_react116.useState)(null);
@@ -119189,35 +119142,30 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
       setSavingMode(false);
     }
   };
-  const options = (0, import_react116.useMemo)(
-    () => executorOptions(roster, localAgents, [cfg.defaultModel, ...profiles.map((p) => p.model)]),
-    [roster, localAgents, cfg.defaultModel, profiles]
-  );
-  const saveConfig = async (next) => {
-    if (readOnly || saving) return false;
-    const cleaned = {
-      ...next.defaultModel ? { defaultModel: next.defaultModel } : {},
-      ...next.defaultEffort ? { defaultEffort: next.defaultEffort } : {},
-      ...next.defaultPreset ? { defaultPreset: next.defaultPreset } : {},
-      ...Array.isArray(next.profiles) && next.profiles.length > 0 ? { profiles: next.profiles } : {}
-    };
+  const saves = (0, import_react116.useRef)({ waiting: 0, last: Promise.resolve() }).current;
+  const saveChange = (workerChange) => {
+    if (readOnly) return Promise.resolve(false);
+    saves.waiting += 1;
     setSaving(true);
-    try {
-      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }));
-    } finally {
-      setSaving(false);
-    }
+    const next = saves.last.then(() => run2(actions.setPrefs({ workerChange }))).finally(() => {
+      saves.waiting -= 1;
+      if (saves.waiting === 0) setSaving(false);
+    });
+    saves.last = next.catch(() => {
+    });
+    return next;
   };
   const close = () => setEditing(null);
   const form = (current2) => (0, import_react116.createElement)(ProfileForm2, {
     readOnly,
+    roster,
+    actions,
     key: current2?.id ?? "new",
     current: current2,
     profiles,
     saving,
     close,
-    options: options.filter((entry) => entry.value !== ""),
-    save: (next) => saveConfig({ ...cfg, profiles: next })
+    save: saveChange
   });
   return (0, import_react116.createElement)(
     SettingSection,
@@ -119313,18 +119261,21 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     ),
     (0, import_react116.createElement)(
       SettingRow,
-      { label: t("Worker model"), settingId: "worker-default-executor" },
-      (0, import_react116.createElement)(SelectMenu, {
-        label: t("Worker model"),
-        value: cfg.defaultModel ?? "",
-        options,
-        disabled: readOnly || saving,
-        onChange: (value) => void saveConfig({ ...cfg, defaultModel: value || void 0 })
+      { label: t("Worker model"), className: "bt-set-model", settingId: "worker-default-executor" },
+      (0, import_react116.createElement)(ExecutorMenu, {
+        name: t("Worker model"),
+        model: cfg.defaultModel,
+        effort: cfg.defaultEffort,
+        roster,
+        actions,
+        unsetLabel: t("Same model as Bot"),
+        disabled: readOnly,
+        pick: saveChange
       })
     ),
     ...profiles.map((profile) => editing === profile.id ? form(profile) : (0, import_react116.createElement)(
       SettingRow,
-      { key: profile.id, label: profile.name, hint: [workerModelLabel(profile.model, roster), profile.description].filter(Boolean).join(" · ") },
+      { key: profile.id, label: profile.name, hint: [workerModelLabel(profile.model, roster), workerEffortLabel(profile.model, profile.effort, roster), profile.description].filter(Boolean).join(" · ") },
       readOnly ? null : (0, import_react116.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
@@ -119336,12 +119287,33 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     readOnly ? null : editing === true ? form() : (0, import_react116.createElement)(AddRow, { label: t("Add profile"), disabled: saving, onClick: () => setEditing(true) })
   );
 }
-function ProfileForm2({ current: current2, profiles, options, readOnly, saving, save, close }) {
+function ExecutorMenu({ name, model, effort, roster, actions, disabled, unsetLabel, pick: pick2 }) {
+  const pickModel = (ref) => pick2({ model: ref || null });
+  return (0, import_react116.createElement)(ModelMenu, {
+    bot: { id: "worker-model", name, model, effort },
+    roster,
+    actions,
+    disabled,
+    unsetLabel,
+    wide: true,
+    allowEngineSwitch: true,
+    onPick: pickModel,
+    onStageEngineSwitch: (staged) => {
+      if (staged) pickModel(staged.target);
+    },
+    // The slider can still be sending a level of the model that was there before.
+    onPickEffort: (next) => model ? pick2({ model, effort: next ?? null }) : void 0
+  });
+}
+function ProfileForm2({ current: current2, profiles, roster, actions, readOnly, saving, save, close }) {
   const [draft, setDraft] = (0, import_react116.useState)({ id: "", name: "", model: "", description: "", ...current2 });
   const [error, setError] = (0, import_react116.useState)("");
   const set = (key) => (event) => setDraft({ ...draft, [key]: event.target.value });
-  const store = async (next) => {
-    if (await save(next) !== false) close();
+  const store = async (change) => {
+    try {
+      if (await save(change) !== false) close();
+    } catch {
+    }
   };
   const submit = () => {
     const id = draft.id.trim().toLowerCase();
@@ -119349,7 +119321,7 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
     if (!current2 && profiles.some((entry2) => entry2.id === id)) return setError(t("A profile with that id already exists."));
     if (!draft.model) return setError(t("Choose a model or local agent for this profile."));
     const entry = { ...draft, id, name: draft.name.trim() || id, description: draft.description.trim() };
-    return void store(current2 ? profiles.map((item) => item.id === id ? entry : item) : [...profiles, entry]);
+    return void store(current2 ? { edit: entry } : { add: entry });
   };
   return (0, import_react116.createElement)(
     "div",
@@ -119374,13 +119346,17 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
       "div",
       { className: "bt-set-field" },
       (0, import_react116.createElement)("span", null, t("Model")),
-      (0, import_react116.createElement)(SelectMenu, {
-        label: t("Model"),
-        value: draft.model,
-        placeholder: t("Choose a model or local agent"),
-        options,
-        disabled: saving,
-        onChange: (model) => setDraft({ ...draft, model })
+      (0, import_react116.createElement)(ExecutorMenu, {
+        name: draft.name.trim() || t("Model"),
+        model: draft.model || void 0,
+        effort: draft.effort,
+        roster,
+        actions,
+        disabled: saving || readOnly,
+        pick: ({ model, effort }) => setDraft((prev) => {
+          if (effort !== void 0) return prev.model === model ? { ...prev, effort: effort ?? void 0 } : prev;
+          return prev.model === model ? prev : { ...prev, model, effort: void 0 };
+        })
       })
     ),
     (0, import_react116.createElement)(
@@ -119397,7 +119373,7 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
         type: "button",
         className: "bt-soft bt-soft-sm bt-danger bt-wk-remove",
         disabled: saving || readOnly,
-        onClick: () => void store(profiles.filter((entry) => entry.id !== current2.id))
+        onClick: () => void store({ remove: current2.id })
       }, t("Remove")) : null,
       (0, import_react116.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
       (0, import_react116.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: saving || readOnly, onClick: submit }, t("Save"))
@@ -137199,6 +137175,13 @@ function atSources({ roster, sessions: sessions3, launched, iconFor }) {
   return [bots, chats];
 }
 
+// src/shared/worker-effort.js
+function workerEffort({ profile, model, primary, bot, config }) {
+  if (profile) return profile.effort;
+  if (model && model === config?.defaultModel) return config.defaultEffort;
+  return model && model === primary ? bot.effort : void 0;
+}
+
 // src/client/side-model.js
 init_i18n();
 var SIDE_SOURCE = "ds-bot-side";
@@ -137580,11 +137563,12 @@ function NewWorker({ tab, bot, roster, actions, onBack }) {
     keepDraftText({ chatId: draftKey, part: draftKey, text });
   };
   const [choice, setChoice] = (0, import_react143.useState)({});
-  const { defaultModel, defaultEffort, profiles = [] } = roster.prefs?.workerConfig ?? {};
+  const config = roster.prefs?.workerConfig;
+  const { defaultModel, profiles = [] } = config ?? {};
   const profile = profiles.find(({ id }) => id === choice.profile);
   const primary = bot.model ?? bot.appliedModel;
   const model = profile?.model ?? choice.model ?? bot.workerModel ?? defaultModel ?? primary;
-  const effort = choice.effort !== void 0 ? choice.effort : profile?.effort ?? (model === defaultModel ? defaultEffort : void 0) ?? (model === primary ? bot.effort : void 0);
+  const effort = choice.effort !== void 0 ? choice.effort : workerEffort({ profile, model, primary, bot, config });
   const request2 = (0, import_react143.useRef)({});
   const { busy, error, run: run2 } = useCardAction(async () => {
     const goal = draft.trim();
@@ -137674,7 +137658,7 @@ function WorkerDetail({ worker, owner, roster, actions, useWork = NO_HOOK, visib
     if (body.current && pinned.current) body.current.scrollTop = body.current.scrollHeight;
   }, [lines, worker.updatedAt, doing, approval, visible]);
   const profile = roster.prefs?.workerConfig?.profiles?.find((entry) => entry.id === worker.profile)?.name;
-  const effort = worker.effort && (roster.models?.find(({ ref }) => ref === worker.model)?.reasoning?.efforts?.find(({ id }) => id === worker.effort)?.name ?? worker.effort);
+  const effort = workerEffortLabel(worker.model, worker.effort, roster);
   const time = pending ? tone === "live" && Number.isFinite(worker.startedAt) ? (0, import_react143.createElement)(Elapsed, { at: worker.startedAt }) : null : Number.isFinite(worker.startedAt) && Number.isFinite(worker.finishedAt) ? (0, import_react143.createElement)("span", null, `· ${elapsedLabel(Math.max(1e3, worker.finishedAt - worker.startedAt))}`) : null;
   const settled = tone === "live" && lines ? endedSteps(lines) : lines;
   const story = worker.report && settled?.at(-1)?.role === "answer" && worker.report.summary?.includes(settled.at(-1).text) ? settled.slice(0, -1) : settled;

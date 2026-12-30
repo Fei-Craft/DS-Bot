@@ -28,6 +28,7 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
+import { isLanguagePersistInFlight, readPersistError } from './src/screens/language-persist.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
 import { BrowserSession } from './src/team/BrowserSession'
@@ -79,8 +80,15 @@ function useLang(): string | undefined {
       if (!alive) return
       const next = normalizeMobileLangPref(prefs.lang) as LangPref
       // Never cancel a user-initiated async selectLang() in LanguageSettings,
-      // and do not overwrite Android KEY_LOCALE before the in-flight selection settles.
-      if (isSelectLangInFlight()) {
+      // never let a superseded writePrefs({ lang }) echo revert a newer manual
+      // selection or hide its persist error, and do not overwrite Android
+      // KEY_LOCALE before the in-flight selection settles.
+      const persistErr = readPersistError()
+      if (
+        isSelectLangInFlight() ||
+        isLanguagePersistInFlight() ||
+        (hydrated && persistErr !== null && next !== getLang())
+      ) {
         lastPrefsLang = next
         if (!hydrated) {
           hydrated = true

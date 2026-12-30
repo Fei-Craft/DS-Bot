@@ -11,6 +11,7 @@ import { ensureLocale, installLocale } from '../../ds-bot/src/client/i18n.js'
 import { presetRows, presetState } from '../../ds-bot/src/client/agent-preset.js'
 import { createLocale } from '../ui/src/locale.js'
 import { registerBuiltinPresetLocales } from '../ui/src/preset-locales.js'
+import { createBuiltinPresetLocalesLoader } from '../ui/src/preset-locales-loader.js'
 import { openFeed } from '../ui/src/api.js'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
@@ -115,6 +116,43 @@ test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes bui
   } finally {
     offAsync()
     asyncLocale.dispose()
+  }
+})
+
+test('createBuiltinPresetLocalesLoader retries transient failures, stays retryable after exhaustion, and caches once registered', async () => {
+  const attempts = []
+  let failUntil = 3
+  const loader = createBuiltinPresetLocalesLoader({
+    retries: 1,
+    retryDelayMs: 0,
+    loadChunk: async (attempt) => {
+      attempts.push(attempt)
+      if (attempts.length <= failUntil) throw new Error(`transient-${attempt}`)
+      return { registerBuiltinPresetLocales }
+    },
+  })
+
+  const locale = createLocale('ja-JP', { storage: null, target: null })
+  const off = installLocale(locale)
+  try {
+    // First invocation exhausts its 2 attempts (0, 1) and rejects while staying retryable.
+    await assert.rejects(() => loader.ensure(locale), /transient-1/)
+    assert.deepEqual(attempts, [0, 1])
+    assert.equal(loader.isRegistered(), false)
+
+    // Subsequent retry (e.g. on locale change or online event) fails attempt 2, recovers on attempt 3.
+    const ok = await loader.ensure(locale)
+    assert.equal(ok, true)
+    assert.deepEqual(attempts, [0, 1, 2, 3])
+    assert.equal(loader.isRegistered(), true)
+
+    // Once registered, further calls resolve immediately without re-importing.
+    assert.equal(await loader.ensure(locale), true)
+    assert.deepEqual(attempts, [0, 1, 2, 3])
+    assert.equal(presetState('standard', [{ id: 'standard' }]).name, '標準モード')
+  } finally {
+    off()
+    locale.dispose()
   }
 })
 

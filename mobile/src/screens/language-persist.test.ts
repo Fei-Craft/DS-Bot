@@ -231,24 +231,30 @@ test('persistLanguagePref serializes writes and coalesces superseded intermediat
   const { mod, cleanup } = await loadFreshPersist(state)
   ctx.after(cleanup)
 
+  assert.equal(mod.isLanguagePersistInFlight(), false)
   const p1 = mod.persistLanguagePref('fr')
+  assert.equal(mod.isLanguagePersistInFlight(), true)
   state.lang = 'zh'
   const p2 = mod.persistLanguagePref('zh')
   state.lang = 'en'
   const p3 = mod.persistLanguagePref('en')
+  assert.equal(mod.isLanguagePersistInFlight(), true)
 
   // Only the first write should be dispatched while in flight; 'zh' is coalesced by 'en'.
   assert.deepEqual(started, ['fr'])
   assert.equal(maxConcurrent, 1)
   assert.equal(await p2, false)
+  assert.equal(mod.isLanguagePersistInFlight(), true)
 
   resolvers.shift()!()
   assert.equal(await p1, false)
   assert.deepEqual(started, ['fr', 'en'])
   assert.equal(maxConcurrent, 1)
+  assert.equal(mod.isLanguagePersistInFlight(), true)
 
   resolvers.shift()!()
   assert.equal(await p3, true)
+  assert.equal(mod.isLanguagePersistInFlight(), false)
   assert.equal(mod.readPersistError(), null)
 })
 

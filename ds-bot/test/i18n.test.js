@@ -1121,6 +1121,19 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ['合并分支并入主线', '合併分支併入主線'],
     ['头发与发型', '頭髮與髮型'],
     ['字段名称', '欄位名稱'],
+    ['占用', '佔用'],
+    ['占用内存', '佔用記憶體'],
+    ['占有', '佔有'],
+    ['占比', '佔比'],
+    ['这个浏览器的 cookie 数据库正被占用。', '這個瀏覽器的 cookie 資料庫正被佔用。'],
+    ['旅游', '旅遊'],
+    ['游戏', '遊戲'],
+    ['漫游', '漫遊'],
+    ['准时', '準時'],
+    ['准则', '準則'],
+    ['水准', '水準'],
+    ['批准', '批准'],
+    ['上游与下游', '上游與下游'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)

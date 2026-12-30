@@ -13,6 +13,7 @@ import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { loadEngineSettingsBridgeChunk } from './engine-settings-loader.js'
+import { ensureBuiltinPresetLocales, isBuiltinPresetLocalesRegistered } from './preset-locales-loader.js'
 import { installShortInputSpellcheck } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
@@ -42,10 +43,20 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
-void import('./preset-locales.js').then(mod => mod.registerBuiltinPresetLocales(appLocale)).catch((err) => {
+const loadPresetLocales = () => ensureBuiltinPresetLocales(appLocale).catch((err) => {
   console.error('ds-bot: failed to load builtin preset locales', err)
   noteClientError('preset-locales-load', err)
 })
+const initialPresetLocalesLoad = loadPresetLocales()
+const onOnlinePresetRetry = () => {
+  if (isBuiltinPresetLocalesRegistered()) window.removeEventListener('online', onOnlinePresetRetry)
+  else void loadPresetLocales()
+}
+const offPresetLocaleRetry = appLocale.subscribe(() => {
+  if (isBuiltinPresetLocalesRegistered()) offPresetLocaleRetry()
+  else void loadPresetLocales()
+})
+window.addEventListener('online', onOnlinePresetRetry)
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
@@ -139,7 +150,7 @@ void initialSystemLanguage.then(async () => {
       noteClientError('i18n-load', err)
     })
   await Promise.race([
-    initialLoad,
+    Promise.all([initialLoad, initialPresetLocalesLoad]),
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so
