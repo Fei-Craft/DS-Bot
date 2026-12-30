@@ -1,9 +1,47 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
 
-import { CONVERSATION_CSS, SHELL_CSS } from '../../ds-bot/src/client/styles.js'
 import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
+
+const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const APP_ROOT = join(REPO_ROOT, 'app')
+
+async function loadClientStyles() {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { CONVERSATION_CSS, SHELL_CSS } from '../ds-bot/src/client/styles.js'",
+      resolveDir: APP_ROOT,
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+  })
+  const mod = { exports: {} }
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    useCallback: fn => fn,
+    useEffect() {},
+    useLayoutEffect() {},
+    useRef: current => ({ current }),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+  }
+  runInNewContext(outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: name => (name === 'react' ? reactStub : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  return mod.exports
+}
+
+const { CONVERSATION_CSS, SHELL_CSS } = await loadClientStyles()
 
 const APP_CSS = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
 const COMPOSER_CLASSIC_CSS = readFileSync(new URL('../ui/src/composer-classic.css', import.meta.url), 'utf8')
