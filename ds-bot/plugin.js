@@ -11,9 +11,19 @@ export async function apply(ctx, config = {}) {
   const host = await import('./index.js')
   // On unless switched off. A profile's own `bot` row replaces the whole config of the shipped
   // one, so a row that only sets `workspace` (the Docker image has one) says nothing about it.
-  // `mode: off` is what the setting of a Bot calls it.
-  const { enabled: enabledSetting, mode, ...options } = config.codeMode ?? {}
+  // Legacy `mode: off` still disables Code Mode; other legacy mode names are ignored.
+  const {
+    enabled: enabledSetting,
+    mode,
+    foldMcpInHybrid: _foldMcpInHybrid,
+    strictScriptDirectCalls: _strictScriptDirectCalls,
+    lockPrefixInLayered,
+    ...options
+  } = config.codeMode ?? {}
   const enabled = enabledSetting !== false && mode !== 'off'
+  if (lockPrefixInLayered !== undefined && options.lockPrefix === undefined) {
+    options.lockPrefix = lockPrefixInLayered
+  }
   let codeMode
   let codeConfig
   let installBotCodeMode
@@ -25,7 +35,7 @@ export async function apply(ctx, config = {}) {
       import('./code-mode.js'),
       import('./src/host/bot-code-mode.js'),
     ])
-    codeConfig = codeMode.Config(mode === undefined || mode === 'off' ? options : { ...options, mode })
+    codeConfig = codeMode.Config(options)
   } catch (error) {
     failure = error
   }

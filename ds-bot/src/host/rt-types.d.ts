@@ -396,8 +396,6 @@ export interface HostRuntime {
   clearRunawayGuard: any
   /** @owner src/host/roster.js */
   clearSentKickoff: any
-  /** @owner src/host/local-agents/index.js */
-  clearSessionQuotaFailover: any
   /** @owner src/host/parts.js */
   clearToolHistoryRecovery: any
   /** @owner src/host/parts.js */
@@ -420,6 +418,8 @@ export interface HostRuntime {
   cloudAuthToken: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeDefault: any
   /** @owner src/host/bot-code-mode.js */
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
@@ -1282,6 +1282,8 @@ export interface HostRuntime {
   noteSessionModelRetry: any
   /** @owner src/host/parts.js */
   noteText: any
+  /** @owner src/host/parts.js */
+  noteTextAsync: any
   /** @owner src/host/models.js */
   noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
