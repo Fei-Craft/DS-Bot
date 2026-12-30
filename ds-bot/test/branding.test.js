@@ -10,6 +10,11 @@ import { brandLook, brandNameOf, installTitle, servedName, shownName } from '../
 import { noticeText } from '../src/client/notify.js'
 import { EMPTY_ROSTER, indexRoster } from '../src/client/sources.js'
 import { LIVE_ROSTER_FIELDS, diffLiveRosterFields } from '../src/client/team-core/pull.js'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 test('the browser title stays DS Bot after the host script updates it', () => {
   let callback
@@ -233,6 +238,12 @@ test('a brand name sets the title, the app name and the manifest', () => {
   assert.equal(manifest.name, 'Acme Desk')
   assert.equal(manifest.short_name, 'Acme')
   assert.deepEqual(manifest.icons.map(icon => icon.src), ['./icon-192.png', './icon-512.png', './icon-maskable-512.png'])
+})
+
+test('a product name that is DSH keeps its place in the page', () => {
+  const html = brandHtml('<title>DeepSeek Harness</title><meta name="apple-mobile-web-app-title" content="DSH" />', resolveBrand({ name: 'DSH', shortName: 'Acme' }))
+  assert.match(html, /<meta name="ds-bot-brand" content="DSH">/)
+  assert.match(html, /<meta name="apple-mobile-web-app-title" content="Acme" \/>/)
 })
 
 test('the short name follows the name, and a name is escaped in the page', () => {
@@ -580,7 +591,7 @@ test('Agent mode keeps only the Back button styles, so they must fit the custom 
   // DSH rounds every corner as a superellipse, so a circle has to say it is one.
   assert.match(css, /\.bt-return \.bt-mark\[data-shape=image\]\{overflow:hidden;border-radius:50%;corner-shape:round\}/)
   // DS Bot's own whale draws past its box and must not be cut to a circle.
-  assert.doesNotMatch(css, /\.bt-return \.bt-mark\{[^}]*overflow:hidden/)
+  assert.doesNotMatch(css, /\.bt-return \.bt-mark\s*\{[^}]*overflow\s*:\s*hidden/)
 })
 
 test('an indexed PNG needs its palette, a grey one must not have one, and a colour one may', () => {
@@ -635,4 +646,36 @@ test('before the first state answer the sidebar name and the Back button use the
   const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
   assert.match(sidebar, /\(useRoster \?\? useNoRoster\)\(value => shownName\(value\)\)/)
   assert.match(sidebar, /const name = useRoster\(value => shownName\(value\)\)/)
+})
+
+test('the brand slots and the Back button render the profile brand, and DS Bot without one', async (t) => {
+  // The sidebar imports JSX components, so it is bundled the way the client is.
+  const { outputFiles } = await build({
+    stdin: { contents: "export { BrandMark, BrandName, BotReturn } from './src/client/sidebar.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)), sourcefile: 'brand-slots.js' },
+    bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
+    external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
+  })
+  const load = createRequire(import.meta.url)
+  const host = new Proxy({}, { get: (_, key) => (key === '__esModule' ? true : () => null) })
+  const slots = { exports: {} }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), slots, slots.exports)
+  const { BrandMark, BrandName, BotReturn } = slots.exports
+
+  const before = globalThis.document
+  globalThis.document = { baseURI: 'http://host/app/', head: { querySelector: () => null } }
+  t.after(() => { globalThis.document = before })
+  const views = brand => ({ useRoster: select => select({ ready: true, brand }), useSurface: select => select({ mode: 'agent' }), actions: {}, wide: true })
+  const render = (component, props) => renderToStaticMarkup(createElement(component, props))
+
+  const branded = views({ name: 'Acme Desk', icon: 'a1b2c3d4e5f6' })
+  assert.match(render(BrandName, branded), />Acme Desk</)
+  assert.match(render(BrandMark, branded), /data-shape="image".*src="http:\/\/host\/app\/ds-bot\/brand-a1b2c3d4e5f6\.png"/)
+  assert.match(render(BotReturn, branded), /aria-label="Back to Acme Desk".*data-shape="image".*brand-a1b2c3d4e5f6\.png/)
+
+  const plain = views(null)
+  assert.match(render(BrandName, plain), />DS Bot</)
+  assert.doesNotMatch(render(BrandMark, plain), /data-shape="image"/)
+  assert.match(render(BotReturn, plain), /aria-label="Back to DS Bot"/)
+  assert.doesNotMatch(render(BotReturn, plain), /data-shape="image"/)
+  assert.match(render(BrandName, {}), />DS Bot</)
 })

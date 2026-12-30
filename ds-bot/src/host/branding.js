@@ -201,8 +201,9 @@ export function brandHtml(html, brand = resolveBrand(undefined)) {
   const name = escapeHtml(brand.name)
   const short = escapeHtml(brand.shortName)
   return html
-    .replace('<title>DeepSeek Harness</title>', () => `<title>${name}</title>${brand.name === DEFAULT_NAME ? '' : `<meta name="ds-bot-brand" content="${name}">`}`)
+    // Before the brand's own meta is added: a product named DSH would be taken for the host's.
     .replace('content="DSH"', () => `content="${short}"`)
+    .replace('<title>DeepSeek Harness</title>', () => `<title>${name}</title>${brand.name === DEFAULT_NAME ? '' : `<meta name="ds-bot-brand" content="${name}">`}`)
     .replace('href="./manifest.webmanifest"', 'href="./ds-bot/manifest.webmanifest"')
     .replace('href="./apple-touch-icon.png"', 'href="./ds-bot/apple-touch-icon.png"')
     .replaceAll(/href="\.\/favicon(?:-dark)?\.svg"/g, `href="./ds-bot/${brand.icon === null ? 'icon.svg' : 'icon-192.png'}"`)
