@@ -42,7 +42,7 @@ const react = {
   Fragment: Symbol('Fragment'),
   useEffect() {},
   useLayoutEffect() {},
-  useState: initial => [initial, () => {}],
+  useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   useMemo: make => make(),
   useRef: current => ({ current }),
   useId: () => 'id',
