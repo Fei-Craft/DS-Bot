@@ -700,10 +700,12 @@ export function install(rt, {
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const kind = ENGINES[baseRoute]?.kind
     let view = null
+    let creditUpdate = false
     if (kind === 'codex') {
       const parsed = parseCodexRateLimits(payload, { source: 'live', ignoreNonMain: true })
-      if (parsed?.status === 'ok' && parsed.groups[0]?.windows?.length > 0) {
-        view = quotaProbes.ingestLive(route, parsed.groups[0].windows, { planType: parsed.planType ?? null })
+      if (parsed?.status === 'ok') {
+        creditUpdate = parsed.creditsAvailable === true
+        view = quotaProbes.ingestLive(route, parsed.groups[0]?.windows ?? [], parsed)
       }
     } else if (kind === 'claude') {
       const windows = parseClaudeRateLimitEvent(payload)
@@ -712,9 +714,10 @@ export function install(rt, {
       }
     }
     if (view !== null) {
+      // A credit-only event can be newer than both the last meter and the blocked Bot.
       const unblockOpts = {
         officialOnly: true,
-        ...(typeof view.fetchedAt === 'number' ? { minBlockedBeforeMs: view.fetchedAt } : {}),
+        minBlockedBeforeMs: creditUpdate ? quotaProbes.creditsAt(route) : view.fetchedAt,
       }
       if (quotaCooldown.observeQuota(route, view)) {
         pruneProjectOfficialCooldown(route, view)
@@ -726,7 +729,7 @@ export function install(rt, {
         projectOfficialCooldownRoutes.add(route)
       } else {
         pruneProjectOfficialCooldown(route, view)
-        if (quotaViewProvesHealthy(view, 0) && !hasActiveCooldownNonMutating(route, view)) {
+        if ((creditUpdate || quotaViewProvesHealthy(view, 0)) && !hasActiveCooldownNonMutating(route, view)) {
           unblockRouteBots(route, unblockOpts)
         }
       }
@@ -1362,14 +1365,16 @@ export function install(rt, {
       if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('custom-provider')
     }
+    const healthy = quotaViewProvesHealthy(view, 0)
+    const available = view.status === 'ok' && !view.stale && view.creditsAvailable === true
     const unblockOpts = {
       officialOnly: true,
-      ...(typeof view.fetchedAt === 'number' ? { minBlockedBeforeMs: view.fetchedAt } : {}),
+      minBlockedBeforeMs: available && !healthy ? quotaProbes.creditsAt(route) : view.fetchedAt,
     }
     if (quotaCooldown.observeQuota(route, view)) {
       pruneProjectOfficialCooldown(route, view)
       unblockRouteBots(route, unblockOpts)
-    } else if (quotaViewProvesHealthy(view, 0) && !hasActiveCooldownNonMutating(route, view)) {
+    } else if ((available || healthy) && !hasActiveCooldownNonMutating(route, view)) {
       pruneProjectOfficialCooldown(route, view)
       unblockRouteBots(route, unblockOpts)
     }
