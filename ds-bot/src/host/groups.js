@@ -7307,8 +7307,9 @@ export function install(rt) {
   }
 
   const abandonUndeliveredResultWakes = async (handle, slot, { reason, stopCallers = false, carriedWorks } = {}) => {
-    if (slot?.resultWorkIds === undefined || slot.resultWorkIds.size === 0 || slot.deliveredResultWake === true) return
+    if (slot?.resultWorkIds === undefined || slot.resultWorkIds.size === 0 || slot.durableResultWakeFinalized === true) return
     const reparented = []
+    const abandonedIds = new Set()
     for (const rwId of slot.resultWorkIds) {
       if (carriedWorks?.has(rwId)) continue
       const gen = slot.resultWakeSeqs?.get(rwId) ?? 0
@@ -7318,13 +7319,46 @@ export function install(rt) {
       if (!rw || !isCallerWork(rw) || TERMINAL_STATUSES.has(rw.status) || isHeldRoomStatus(rw.status)) continue
       if (hasPendingChildWork(rwId) || handle.listWaits({ workId: rwId, status: 'open', limit: 1 }).length > 0) continue
       const stopped = stopGroupWorkPreservingReports(handle, rw, { reason: reason ?? 'Group result wake abandoned' })
+      abandonedIds.add(rwId)
       if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
         reparented.push(...stopped.stopRes.wokenParents)
       }
     }
+    if (abandonedIds.size > 0 && Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0) {
+      slot.pendingResultPosts = slot.pendingResultPosts.filter((pending) => {
+        const pendingWorkId = pending?.parentWorkId ?? pending?.batch ?? pending?.route?.callId ?? pending?.route?.batch
+        return !abandonedIds.has(pendingWorkId)
+      })
+    }
     if (handle !== null && reparented.length > 0) {
       await kickReparentedForegrounds(handle, [...new Set(reparented)])
     }
+  }
+
+  // Returns true when a queued/carried `result` wake relay is stale and must NOT be dispatched:
+  // 1) already delivered for this generation (`deliveredResultWakes`),
+  // 2) its SQLite `resultWork` is already terminal (`done`/`failed`/`stopped`) or held
+  //    (`paused`/`needs_verification`/`stopping`) — prevents double report delivery or zombie
+  //    turns after `stopMemberWork`, restart, or `deliveredResultWakes` LRU eviction,
+  // 3) when carrying an explicit SQLite inbox generation (`effectiveGen > 0`), no unread waking
+  //    inbox row remains at or below `effectiveGen` (already consumed).
+  const shouldSkipResultWake = (resultWorkId, effectiveGen, { isNested = false } = {}) => {
+    if (typeof resultWorkId !== 'string' || resultWorkId === '') return false
+    if (!isNested && hasDeliveredResultWake(resultWorkId, effectiveGen > 0 ? effectiveGen : undefined)) {
+      return true
+    }
+    const handle = existingDb()
+    if (handle === null || handle.isClosed?.()) return false
+    const resultWork = handle.getWork(resultWorkId)
+    if (resultWork === undefined) return false
+    if (TERMINAL_STATUSES.has(resultWork.status) || isHeldRoomStatus(resultWork.status)) {
+      return true
+    }
+    if (effectiveGen > 0) {
+      const firstUnread = handle.listInbox(resultWorkId, { unreadOnly: true, includeNotes: false, limit: 1 })[0]
+      if (firstUnread === undefined || firstUnread.seq > effectiveGen) return true
+    }
+    return false
   }
 
   const handleOrphanedResultWakePost = (room, post) => {
@@ -7553,7 +7587,7 @@ export function install(rt) {
     return []
   })
 
-  const activeInRoom = (room, botId, ignoreTaskId, { ignoreSessionSwitch } = {}) => {
+  const activeInRoom = (room, botId, ignoreTaskId, { ignoreSessionSwitch, ignoreWorkIds } = {}) => {
     if (room === undefined || !room.members.includes(botId)) return false
     const sessionId = room.sessions?.[botId]
     if (sessionId !== undefined) {
@@ -7564,6 +7598,7 @@ export function install(rt) {
     if (rt.hasRoomTasks?.(room.id, botId, ignoreTaskId) === true) return true
     if (sessionId !== undefined && (rt.unreadOf?.(sessionId) ?? []).some((args) => {
       if (missedExchanges.has(args.exchangeId)) return false
+      if (ignoreWorkIds !== undefined && args.workId !== undefined && ignoreWorkIds.has(args.workId)) return false
       const samePartStalled = rt.isSamePartStalledSwitch?.(sessionId) === true
       // Direct `rt.deliver()` entries in `pendingDirectBySession` lack `workId`; once a
       // same-part switch stalls before `user/message` clears the entry, ignore it so
@@ -7888,7 +7923,9 @@ export function install(rt) {
     const parentSatisfiedWhileRunning = !parentWoken && res.satisfiedParents?.includes(parentWorkId) === true
     if (stopped && parentWorkId && !disposed) {
       const pWork = handle.getWork(parentWorkId)
-      if (pWork && isCallerWork(pWork) && !TERMINAL_STATUSES.has(pWork.status) && openChildWaitsOf(parentWorkId).length === 0) {
+      if (pWork && isCallerWork(pWork) && !TERMINAL_STATUSES.has(pWork.status)
+        && !hasPendingChildWork(parentWorkId)
+        && handle.listWaits({ workId: parentWorkId, status: 'open', limit: 1 }).length === 0) {
         // Never ack unread CROSS-GROUP REPORT rows ahead of coordination-db's zombie
         // re-anchor scan: acknowledging them before stmt.unreadReportResults runs would
         // make the scan see 0 rows and lose the report for a LIVE caller bot instead of
@@ -10501,6 +10538,7 @@ export function install(rt) {
         durableDeliveryFinalized = true
         pendingLateTurnDeliveries.delete(slot.exchangeId)
         slot.deliveredResultWake = true
+        slot.durableResultWakeFinalized = true
         const handle = existingDb()
         const dbOpen = handle && !handle.isClosed?.()
         if (slot.workId === undefined || !dbOpen || !TERMINAL_STATUSES.has(handle.getWork(slot.workId)?.status)) {
@@ -10704,6 +10742,7 @@ export function install(rt) {
     if (['posted', 'passed', 'failed', 'left', 'cancelled'].includes(slot.status)) {
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
       if (slot.status === 'left') {
+        await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Caller left group before results arrived', stopCallers: false })
         await exitMemberRoomCalls(room, member.id, { round, signal })
       } else if (slot.workId !== undefined) {
         const handle = writableDb()
@@ -10744,18 +10783,25 @@ export function install(rt) {
             })
           }
         }
-      } else if (slot.resultWorkIds?.size > 0 && slot.deliveredResultWake !== true) {
+      }
+      if (slot.status !== 'left' && slot.resultWorkIds?.size > 0 && slot.durableResultWakeFinalized !== true) {
         if (slot.status === 'failed') {
           await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn failed before result delivery', stopCallers: true })
         } else if (slot.status === 'cancelled') {
           await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group round stopped', stopCallers: !disposed && signal.aborted })
         }
       }
-    } else if (slot.status === 'missed' && (!room.members.includes(member.id) || !activeInRoom(room, member.id))) {
-      if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
-      if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
-      else if (slot.resultWorkIds?.size > 0 && slot.deliveredResultWake !== true) {
-        await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn missed before result delivery', stopCallers: true })
+    } else if (slot.status === 'missed') {
+      const missedWorkIds = new Set([
+        ...(slot.workId !== undefined ? [slot.workId] : []),
+        ...(slot.resultWorkIds ?? []),
+      ])
+      if (!room.members.includes(member.id) || !activeInRoom(room, member.id, undefined, missedWorkIds.size > 0 ? { ignoreWorkIds: missedWorkIds } : {})) {
+        if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
+        if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
+        if (slot.resultWorkIds?.size > 0 && slot.durableResultWakeFinalized !== true) {
+          await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn missed before result delivery', stopCallers: true })
+        }
       }
     }
     } finally {
@@ -11167,7 +11213,7 @@ export function install(rt) {
       const postGen = resultGenerationOf(post, resultWorkId)
       const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
       const effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
-      if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId, effectiveGen > 0 ? effectiveGen : undefined)) {
+      if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
         return false
       }
       const resumeWorkId = extra.resumeWorkId ?? (isNested ? resultWorkId : undefined)
@@ -12263,7 +12309,7 @@ export function install(rt) {
           const postGen = resultGenerationOf(post, resultWorkId)
           const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
           const effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
-          if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId, effectiveGen > 0 ? effectiveGen : undefined)) {
+          if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
             continue
           }
           const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
@@ -12433,7 +12479,8 @@ export function install(rt) {
               for (const pending of slot.pendingResultPosts) {
                 const rwId = pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch
                 const pendingGen = resultGenerationOf(pending, rwId)
-                if (pending.resumeWorkId === undefined && rwId !== undefined && hasDeliveredResultWake(rwId, pendingGen > 0 ? pendingGen : undefined)) continue
+                const isNestedPending = pending.resumeWorkId !== undefined || isCallWork(rwId ? db()?.getWork(rwId) : undefined)
+                if (shouldSkipResultWake(rwId, pendingGen, { isNested: isNestedPending })) continue
                 if (pending.resumeWorkId !== undefined) carriedSynthesisWorks.add(pending.resumeWorkId)
                 else if (rwId !== undefined) carriedSynthesisWorks.add(rwId)
                 undeliveredResults.push(pending)
@@ -12451,13 +12498,16 @@ export function install(rt) {
           const abortHandle = signal.aborted && !disposed ? writableDb() : null
           const abortedReparented = []
           for (const slot of round.slots) {
-            if (slot.deliveredResultWake === true) continue
-            if (slot.resumedUpstream === true && slot.workId !== undefined && !carriedSynthesisWorks.has(slot.workId)) {
+            if (slot.deliveredResultWake !== true && slot.resumedUpstream === true && slot.workId !== undefined && !carriedSynthesisWorks.has(slot.workId)) {
               if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
                 releaseSynthesisWake(slot.workId, slot.throughSeq)
               }
             }
-            if (slot.resultWorkIds !== undefined && slot.resultWorkIds.size > 0) {
+            if (slot.durableResultWakeFinalized !== true && slot.resultWorkIds !== undefined && slot.resultWorkIds.size > 0) {
+              // When a round closes naturally (`!signal.aborted`) after `onDelivered({ persisted: false })`
+              // (e.g. approval/working yield while flush settles), `pendingLateTurnDeliveries` still
+              // owns finalization, so keep `synthesisWakeSeq` claimed until it settles or drops.
+              if (!signal.aborted && slot.deliveredResultWake === true) continue
               for (const rwId of slot.resultWorkIds) {
                 if (carriedSynthesisWorks.has(rwId)) continue
                 const gen = slot.resultWakeSeqs?.get(rwId) ?? 0

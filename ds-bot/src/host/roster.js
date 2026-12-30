@@ -112,10 +112,23 @@ export function install(rt) {
           }
         }
 
-        // Pre-pass: ensure deterministic `fg:<botId>` exists for every live owner whose work in
-        // `candidateIds` still holds unread cross-group reports BEFORE any `stopWork({ cascadeChildren: true })`
-        // runs, so Set iteration order can never let a parent cascade archive a child's unread report.
-        for (const workId of candidateIds) {
+        // Pre-pass: BFS across open outgoing calls from `candidateIds` (matching `stopWork`'s
+        // `cascadeChildren: true` traversal) so every non-terminal reachable descendant — even
+        // at depth >= 2 or across rooms — gets deterministic `fg:<botId>` ensured BEFORE any
+        // cascade settlement runs and archives unread cross-group reports.
+        const reachableIds = new Set()
+        const bfsQueue = [...candidateIds]
+        while (bfsQueue.length > 0) {
+          const workId = bfsQueue.shift()
+          if (reachableIds.has(workId)) continue
+          const current = db.getWork(workId)
+          if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
+          reachableIds.add(workId)
+          for (const call of db.listCalls({ parentWorkId: workId, status: 'open', limit: Infinity })) {
+            if (!reachableIds.has(call.childWorkId)) bfsQueue.push(call.childWorkId)
+          }
+        }
+        for (const workId of reachableIds) {
           const current = db.getWork(workId)
           if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
           if (
@@ -127,7 +140,7 @@ export function install(rt) {
           if (ownerBot === undefined) continue
           const existingFg = db.getWork(`fg:${current.botId}`)
           if (existingFg !== undefined && TERMINAL_COORD_STATUSES.has(existingFg.status)) continue
-          const hasUnreadReport = db.listInbox(workId, { unreadOnly: true, includeNotes: false })
+          const hasUnreadReport = db.listInbox(workId, { unreadOnly: true, includeNotes: false, limit: Infinity })
             .some(msg => msg.kind === 'result' && (
               msg.payload?.role === 'report'
               || msg.payload?.callMeta?.kind === 'room_report'
