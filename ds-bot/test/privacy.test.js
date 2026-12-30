@@ -9857,8 +9857,8 @@ test('PR #4632 R24: P0-4 unquoted brace groups inside Bash ${...} expand into br
   const f1 = privacyExports.analyzeShellFlow(s1, '/work/bot-a', {}, r24PosixOpts)
   assert.ok(f1.candidates.some(c => c.raw === '../private-bot/secret.txt'), 'brace branch ../private-bot/secret.txt must become a candidate')
 
-  const f2 = privacyExports.analyzeShellFlow('cat ${u:-{/Users/me/.ds-bot/ap,x}}i-token.json', '/work/bot-a', {}, r24PosixOpts)
-  assert.ok(f2.candidates.some(c => c.raw === '/Users/me/.ds-bot/api-token.json'), 'split absolute brace branches must recombine into protected filename candidate')
+  const f2 = privacyExports.analyzeShellFlow('cat ${u:-{/Users/Shared/.ds-bot/ap,x}}i-token.json', '/work/bot-a', {}, r24PosixOpts)
+  assert.ok(f2.candidates.some(c => c.raw === '/Users/Shared/.ds-bot/api-token.json'), 'split absolute brace branches must recombine into protected filename candidate')
 
   const rangeToken = privacyExports.parseShellFlow('cat ${u:-{a..b}}', r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
   assert.ok(Array.isArray(rangeToken.braceSpans) && rangeToken.braceSpans.length > 0, 'unquoted {a..b} inside ${...} must record braceSpans')
@@ -9996,7 +9996,7 @@ test('PR #4632 R24b: MF1 assignment RHS path and dot-source command heads enter 
 test('PR #4632 R24b: MF2 nested unquoted ${...} brace groups inside outer brace group keep balanced candidates and P2-2', () => {
   const cases = [
     ['cat {a,${u:-{../private-bot/secret.txt,x}},ok}', '{../private-bot/secret.txt,x}'],
-    ['cat {a,${u:-{/Users/me/.ds-bot/ap,x}}i-token.json,ok}', '{/Users/me/.ds-bot/ap,x}i-token.json'],
+    ['cat {a,${u:-{/Users/Shared/.ds-bot/ap,x}}i-token.json,ok}', '{/Users/Shared/.ds-bot/ap,x}i-token.json'],
   ]
   for (const [src, braceBranch] of cases) {
     const tok = privacyExports.parseShellFlow(src, r24PosixOpts).find(e => e.kind === 'cmd').tokens[1]
