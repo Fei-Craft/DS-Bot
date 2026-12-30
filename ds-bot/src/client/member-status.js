@@ -408,7 +408,7 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
       onClick: () => actions.toggleApproval?.(targetId),
     },
     h('span', { className: 'bt-apv-dot', 'aria-hidden': true }),
-    h('span', { className: 'bt-apv-label' }, h('span', { className: 'bt-island-fit' }, label)),
+    h('span', { className: 'bt-apv-label' }, label),
     approvals.length > 1 ? h('span', { className: 'bt-apv-count' }, approvals.length) : null,
     // One Bot is named in the label already.
     bots.length > 1 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },

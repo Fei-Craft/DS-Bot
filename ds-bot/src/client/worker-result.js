@@ -8,7 +8,7 @@ import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-b
 import { asksUser, workerState, workerSummary } from './worker-model.js'
 import { WorkerFiles } from './worker-view.js'
 import { WorkSource } from './work-source.js'
-export { WorkerIslandPod } from './worker-island.js'
+export { WorkerPillStatus } from './worker-island.js'
 export { WorkerDetail, WorkerInspectorView } from './worker-view.js'
 
 const detailsAction = (worker, sessionId, actions) => (typeof actions.openWorker === 'function'
