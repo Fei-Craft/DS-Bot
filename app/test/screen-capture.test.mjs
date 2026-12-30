@@ -57,6 +57,7 @@ function makeFakeEnv({
   initTimeoutMs = 5000,
   throwOnInitSend = false,
   isQuitting = () => false,
+  shouldRestoreWindow = () => true,
   cursorPoint = null,
 } = {}) {
   const windows = []
@@ -239,6 +240,7 @@ function makeFakeEnv({
     openExternal: async (url) => { openedUrls.push(url) },
     getMainWindow: () => mainWin,
     isQuitting,
+    shouldRestoreWindow,
     platform,
     env,
     preload: '/app/src/screen-capture-preload.cjs',
@@ -1407,35 +1409,92 @@ test('non-Wayland multi-display skips unmatched display when display_id is missi
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })
 
-test('Wayland multi-display with empty display_id infers target display from thumbnail physical dimensions', async () => {
-  const displays = [
-    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
-    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
+test('Wayland multi-display with empty display_id infers unambiguous display and avoids cap-collision misattribution', async () => {
+  // 1. Distinct aspect ratio (16:10 active vs 16:9 4K): no cap collision -> unambiguously infers 4K display 2
+  const distinctDisplays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }, // 2880x1800 (16:10)
+    { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 }, // 3840x2160 (16:9)
   ]
-  const img4k = makeFakeImage(3840, 2160)
-  const env = makeFakeEnv({
+  const img4kDistinct = makeFakeImage(3840, 2160)
+  const distinctEnv = makeFakeEnv({
     platform: 'linux',
     env: { XDG_SESSION_TYPE: 'wayland' },
-    displays,
-    sources: [{ id: 'screen:portal', display_id: '', thumbnail: img4k }],
+    displays: distinctDisplays,
+    sources: [{ id: 'screen:portal', display_id: '', thumbnail: img4kDistinct }],
   })
-  const capturePromise = env.controller.capture()
+  const distinctPromise = distinctEnv.controller.capture()
   await new Promise(r => setImmediate(r))
-  assert.equal(env.windows.length, 1)
-  env.ipcListeners.get('ds-bot:screen-capture:ready')({
-    sender: env.windows[0].webContents,
-    senderFrame: env.windows[0].webContents.mainFrame,
+  assert.equal(distinctEnv.windows.length, 1)
+  distinctEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: distinctEnv.windows[0].webContents,
+    senderFrame: distinctEnv.windows[0].webContents.mainFrame,
   })
-  assert.equal(env.windows[0].sent[0][1].displayId, '2', 'must infer 4K display 2 from 3840x2160 thumbnail')
-  assert.equal(env.windows[0].sent[0][1].scaleFactor, 2)
-  assert.equal(env.windows[0].sent[0][1].imageWidth, 3840)
-  assert.equal(env.windows[0].sent[0][1].imageHeight, 2160)
+  assert.equal(distinctEnv.windows[0].sent[0][1].displayId, '2', 'must infer 4K 16:9 display 2 when aspect ratio is unique')
+  assert.equal(distinctEnv.windows[0].sent[0][1].scaleFactor, 2)
+  assert.equal(distinctEnv.windows[0].sent[0][1].imageWidth, 3840)
+  assert.equal(distinctEnv.windows[0].sent[0][1].imageHeight, 2160)
+  distinctEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: distinctEnv.windows[0].webContents,
+    senderFrame: distinctEnv.windows[0].webContents.mainFrame,
+  })
+  assert.deepEqual(await distinctPromise, { ok: false, canceled: true })
 
-  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
-    sender: env.windows[0].webContents,
-    senderFrame: env.windows[0].webContents.mainFrame,
+  // 2. Same aspect ratio (16:9 1080p active vs 16:9 4K) at request cap (3840x2160):
+  //    ambiguous cap collision -> must fall back to activeDisplayInfo without downscaling the thumbnail
+  const sameAspectDisplays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 }, // 1920x1080 (active)
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 }, // 3840x2160
+  ]
+  const img4kAmbiguous = makeFakeImage(3840, 2160)
+  const capEnv = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays: sameAspectDisplays,
+    sources: [{ id: 'screen:portal', display_id: '', thumbnail: img4kAmbiguous }],
   })
-  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+  const capPromise = capEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(capEnv.windows.length, 1)
+  capEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: capEnv.windows[0].webContents,
+    senderFrame: capEnv.windows[0].webContents.mainFrame,
+  })
+  assert.equal(capEnv.windows[0].sent[0][1].displayId, '1', 'ambiguous cap collision must fall back to activeDisplayInfo rather than misattributing larger display 2')
+  assert.equal(capEnv.windows[0].sent[0][1].scaleFactor, 1)
+  assert.equal(capEnv.windows[0].sent[0][1].imageWidth, 3840, 'must not downscale 3840x2160 thumbnail on ambiguous cap collision')
+  assert.equal(capEnv.windows[0].sent[0][1].imageHeight, 2160)
+  assert.equal(img4kAmbiguous.resizes.length, 0)
+  capEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: capEnv.windows[0].webContents,
+    senderFrame: capEnv.windows[0].webContents.mainFrame,
+  })
+  assert.deepEqual(await capPromise, { ok: false, canceled: true })
+
+  // 3. Same aspect ratio (16:9 4K active vs 16:9 1080p) BELOW request cap (1920x1080):
+  //    not at request cap -> unambiguously infers 1080p display 2
+  const belowCapDisplays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 }, // 3840x2160 (active)
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 }, // 1920x1080
+  ]
+  const img1080p = makeFakeImage(1920, 1080)
+  const belowCapEnv = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays: belowCapDisplays,
+    sources: [{ id: 'screen:portal', display_id: '', thumbnail: img1080p }],
+  })
+  const belowCapPromise = belowCapEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  belowCapEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: belowCapEnv.windows[0].webContents,
+    senderFrame: belowCapEnv.windows[0].webContents.mainFrame,
+  })
+  assert.equal(belowCapEnv.windows[0].sent[0][1].displayId, '2', 'thumbnail below request cap must unambiguously infer 1080p display 2')
+  belowCapEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: belowCapEnv.windows[0].webContents,
+    senderFrame: belowCapEnv.windows[0].webContents.mainFrame,
+  })
+  assert.deepEqual(await belowCapPromise, { ok: false, canceled: true })
 })
 
 test('isQuitting prevents restoreMainWindow when overlay closes during app shutdown', async () => {
@@ -2147,6 +2206,100 @@ test('cancelActive({ restore: false, deferRestore: true }) defers mainWindow res
   env3.controller.cancelActive({ restore: false, deferRestore: true })
   assert.deepEqual(await p3, { ok: false, canceled: true })
   env3.controller.dispose()
+  assert.equal(env3.controller.restorePending(), false)
+  assert.equal(env3.mainWin.shows, 0)
+})
+
+test('macOS lock-screen mid-fullscreen-exit followed by rapid unlock arms bounded deferred fullscreen restore', async () => {
+  // 1. Rapid unlock while mainWin.isFullScreen() is still true -> arms once('leave-full-screen') and restores fullscreen
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
+  assert.equal(env.mainWin.hides, 0)
+
+  // Simulate macOS still animating out of fullscreen when lock-screen fires and unlock happens rapidly
+  env.mainWin.fullScreen = true
+  env.controller.cancelActive({ restore: false, deferRestore: true })
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+  assert.equal(env.controller.restorePending(), true, 'restorePending must arm deferred fullscreen restore when still fullscreen')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false], 'must not call setFullScreen(true) before leave-full-screen arrives')
+
+  // Delayed leave-full-screen completes shortly after unlock -> restores fullscreen
+  env.mainWin.fullScreen = false
+  env.mainWin.emit('leave-full-screen')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true], 'delayed leave-full-screen after rapid unlock must restore fullscreen')
+  assert.equal(env.mainWin.fullScreen, true)
+
+  // 2. Grace window expires -> later manual fullscreen exit is not bounced back
+  const graceEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+  })
+  const gracePromise = graceEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  graceEnv.mainWin.fullScreen = true
+  graceEnv.controller.cancelActive({ restore: false, deferRestore: true })
+  assert.deepEqual(await gracePromise, { ok: false, canceled: true })
+  assert.equal(graceEnv.controller.restorePending(), true)
+  await new Promise(r => setTimeout(r, 45))
+  graceEnv.mainWin.fullScreen = false
+  graceEnv.mainWin.emit('leave-full-screen')
+  assert.deepEqual(graceEnv.mainWin.fullScreenCalls, [false], 'expired deferred fullscreen restore must not bounce window back')
+})
+
+test('shouldRestoreWindow guard prevents finish({ restore: true }), delayed leave-full-screen, and restorePending from showing tray-hidden window', async () => {
+  // 1. User closes/hides mainWin to tray while capture is active -> finish({ restore: true }) must not re-show/focus/re-fullscreen
+  let trayHidden = false
+  const env1 = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: true,
+    shouldRestoreWindow: () => !trayHidden,
+  })
+  const p1 = env1.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env1.mainWin.hides, 1)
+  trayHidden = true
+  env1.controller.cancelActive({ restore: true })
+  assert.deepEqual(await p1, { ok: false, canceled: true })
+  assert.equal(env1.mainWin.shows, 0, 'must not show tray-hidden mainWin on finish({ restore: true })')
+  assert.equal(env1.mainWin.focuses, 0, 'must not focus tray-hidden mainWin on finish({ restore: true })')
+  assert.deepEqual(env1.mainWin.fullScreenCalls, [false], 'must not re-fullscreen tray-hidden mainWin')
+
+  // 2. User hides mainWin to tray after fullscreen-exit timeout before delayed leave-full-screen fires
+  let trayHidden2 = false
+  const env2 = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+    shouldRestoreWindow: () => !trayHidden2,
+  })
+  const res2 = await env2.controller.capture()
+  assert.deepEqual(res2, { ok: false, error: 'fullscreen-exit-failed' })
+  trayHidden2 = true
+  env2.mainWin.emit('leave-full-screen')
+  assert.deepEqual(env2.mainWin.fullScreenCalls, [false], 'delayed leave-full-screen must not re-fullscreen tray-hidden window')
+
+  // 3. restorePending() also respects shouldRestoreWindow
+  let trayHidden3 = false
+  const env3 = makeFakeEnv({
+    platform: 'linux',
+    shouldRestoreWindow: () => !trayHidden3,
+  })
+  const p3 = env3.controller.capture()
+  await new Promise(r => setImmediate(r))
+  env3.controller.cancelActive({ restore: false, deferRestore: true })
+  assert.deepEqual(await p3, { ok: false, canceled: true })
+  trayHidden3 = true
   assert.equal(env3.controller.restorePending(), false)
   assert.equal(env3.mainWin.shows, 0)
 })

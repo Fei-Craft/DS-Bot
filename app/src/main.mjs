@@ -1425,6 +1425,7 @@ function handleIpc() {
     },
     getMainWindow: () => mainWindow,
     isQuitting: () => shell.isQuitting(),
+    shouldRestoreWindow: (win) => !shell.isHidden(win),
     platform: process.platform,
     preload: join(here, 'screen-capture-preload.cjs'),
     log: logs,

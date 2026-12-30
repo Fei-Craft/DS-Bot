@@ -118,6 +118,7 @@ export function createScreenCapture({
   openExternal = async () => {},
   getMainWindow = () => null,
   isQuitting = () => false,
+  shouldRestoreWindow = () => true,
   platform = process.platform,
   env = process.env,
   preload,
@@ -262,12 +263,47 @@ export function createScreenCapture({
   const restoreMainWindow = (mainWin, wasHidden, wasFullScreen) => {
     if (isQuitting?.()) return
     if (!mainWin || mainWin.isDestroyed?.()) return
+    if (!shouldRestoreWindow(mainWin)) return
     if (wasHidden) {
       try { mainWin.show?.() } catch {}
       try { mainWin.focus?.() } catch {}
     }
     if (wasFullScreen) {
       try { mainWin.setFullScreen?.(true) } catch {}
+    }
+  }
+
+  const armDeferredFullScreenRestore = (mainWin) => {
+    if (disposed || isQuitting?.() || !mainWin || mainWin.isDestroyed?.()) return false
+    if (!shouldRestoreWindow(mainWin)) return false
+    if (typeof mainWin.once !== 'function') return false
+    clearDeferredFullScreenRestore()
+    let lateTimer = null
+    const onLateLeave = () => {
+      clearDeferredFullScreenRestore()
+      if (disposed || isQuitting?.() || active !== null || mainWin.isDestroyed?.()) return
+      if (!shouldRestoreWindow(mainWin)) return
+      try { mainWin.setFullScreen?.(true) } catch {}
+    }
+    cancelDeferredFullScreenRestore = () => {
+      if (lateTimer !== null) {
+        clearTimeout(lateTimer)
+        lateTimer = null
+      }
+      try { mainWin.removeListener?.('leave-full-screen', onLateLeave) } catch {}
+    }
+    try {
+      mainWin.once('leave-full-screen', onLateLeave)
+      const graceMs = fullScreenExitTimeoutMs > 0 ? fullScreenExitTimeoutMs : DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS
+      lateTimer = setTimeout(() => {
+        lateTimer = null
+        clearDeferredFullScreenRestore()
+      }, graceMs)
+      lateTimer.unref?.()
+      return true
+    } catch {
+      clearDeferredFullScreenRestore()
+      return false
     }
   }
 
@@ -387,34 +423,8 @@ export function createScreenCapture({
         closeOverlays(closing)
         if (restore) {
           restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
-          if (requestedFullScreenExit && !didExitFullScreen && !isQuitting?.() && mainWin && !mainWin.isDestroyed?.()) {
-            if (typeof mainWin.once === 'function') {
-              clearDeferredFullScreenRestore()
-              let lateTimer = null
-              const onLateLeave = () => {
-                clearDeferredFullScreenRestore()
-                if (isQuitting?.() || active !== null || mainWin.isDestroyed?.()) return
-                try { mainWin.setFullScreen?.(true) } catch {}
-              }
-              cancelDeferredFullScreenRestore = () => {
-                if (lateTimer !== null) {
-                  clearTimeout(lateTimer)
-                  lateTimer = null
-                }
-                try { mainWin.removeListener?.('leave-full-screen', onLateLeave) } catch {}
-              }
-              try {
-                mainWin.once('leave-full-screen', onLateLeave)
-                const graceMs = fullScreenExitTimeoutMs > 0 ? fullScreenExitTimeoutMs : DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS
-                lateTimer = setTimeout(() => {
-                  lateTimer = null
-                  clearDeferredFullScreenRestore()
-                }, graceMs)
-                lateTimer.unref?.()
-              } catch {
-                clearDeferredFullScreenRestore()
-              }
-            }
+          if (requestedFullScreenExit && !didExitFullScreen) {
+            armDeferredFullScreenRestore(mainWin)
           }
         } else if (deferRestore && !disposed && !isQuitting?.() && mainWin && !mainWin.isDestroyed?.()) {
           const needHideRestore = didHideMain
@@ -595,18 +605,17 @@ export function createScreenCapture({
             const imgSize = source.thumbnail.getSize()
             if (imgSize?.width > 0 && imgSize?.height > 0) {
               const pickPreferred = matches => matches.find(d => d.displayId === activeDisplayInfo.displayId) ?? matches[0]
+              const imgAspect = imgSize.width / imgSize.height
+              const aspectMatches = displayInfos.filter(d => Math.abs((d.physicalSize.width / d.physicalSize.height) - imgAspect) < 0.02)
+              const sameAspectUniformRes = aspectMatches.length > 0
+                && aspectMatches.every(d => d.physicalSize.width === aspectMatches[0].physicalSize.width && d.physicalSize.height === aspectMatches[0].physicalSize.height)
               const exactMatches = displayInfos.filter(d => d.physicalSize.width === imgSize.width && d.physicalSize.height === imgSize.height)
-              if (exactMatches.length > 0) {
+              const atRequestCap = imgSize.width === maxPhysW || imgSize.height === maxPhysH
+              const ambiguousCapCollision = atRequestCap && aspectMatches.length > 1 && !sameAspectUniformRes
+              if (exactMatches.length > 0 && !ambiguousCapCollision) {
                 inferredInfo = pickPreferred(exactMatches)
-              } else {
-                const imgAspect = imgSize.width / imgSize.height
-                const aspectMatches = displayInfos.filter(d => Math.abs((d.physicalSize.width / d.physicalSize.height) - imgAspect) < 0.02)
-                if (
-                  aspectMatches.length > 0
-                  && aspectMatches.every(d => d.physicalSize.width === aspectMatches[0].physicalSize.width && d.physicalSize.height === aspectMatches[0].physicalSize.height)
-                ) {
-                  inferredInfo = pickPreferred(aspectMatches)
-                }
+              } else if (sameAspectUniformRes) {
+                inferredInfo = pickPreferred(aspectMatches)
               }
             }
           }
@@ -957,11 +966,19 @@ export function createScreenCapture({
       if (!pending || disposed || isQuitting?.() || active !== null) return false
       const { mainWin, wasHidden, wasFullScreen } = pending
       if (!mainWin || mainWin.isDestroyed?.()) return false
+      if (!shouldRestoreWindow(mainWin)) return false
+      const stillFullScreen = Boolean(wasFullScreen && mainWin.isFullScreen?.())
       const needsShow = Boolean(wasHidden && !mainWin.isVisible?.())
-      const needsFullScreen = Boolean(wasFullScreen && !mainWin.isFullScreen?.())
-      if (!needsShow && !needsFullScreen) return false
-      restoreMainWindow(mainWin, needsShow, needsFullScreen)
-      return true
+      const needsFullScreen = Boolean(wasFullScreen && !stillFullScreen)
+      let restored = false
+      if (needsShow || needsFullScreen) {
+        restoreMainWindow(mainWin, needsShow, needsFullScreen)
+        restored = true
+      }
+      if (stillFullScreen && armDeferredFullScreenRestore(mainWin)) {
+        restored = true
+      }
+      return restored
     },
     clearPendingRestore,
     dispose() {
