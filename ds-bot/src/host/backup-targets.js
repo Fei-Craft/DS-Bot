@@ -601,7 +601,11 @@ export function createS3Target({
     ]
     if (cleanPrefix) params.push(['prefix', cleanPrefix])
     if (continuationToken) params.push(['continuation-token', continuationToken])
-    const qs = params.map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join('&')
+    const qs = params
+      .map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)])
+      .sort((a, b) => compareAscii(a[0], b[0]) || compareAscii(a[1], b[1]))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&')
     return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}?${qs}`
   }
 

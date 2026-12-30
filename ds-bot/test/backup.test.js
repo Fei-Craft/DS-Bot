@@ -4934,7 +4934,7 @@ test('saveConfig rejects unparseable or non-http(s) WebDAV/S3 URLs before origin
   }
 })
 
-test('createS3Target listUrl encodes query parameters with RFC 3986 (%20, not +) matching SigV4 canonical query string', async () => {
+test('createS3Target listUrl encodes query parameters with RFC 3986 (%20, not +) in canonical SigV4 order', async () => {
   const seenRequests = []
   const s3 = createS3Target({
     endpoint: 'https://s3.example.test',
@@ -4945,17 +4945,27 @@ test('createS3Target listUrl encodes query parameters with RFC 3986 (%20, not +)
     secretAccessKey: 'SECRETEXAMPLE',
     fetchImpl: async (url, init) => {
       seenRequests.push({ url: String(url), headers: init?.headers ?? {} })
+      if (seenRequests.length === 1) {
+        return new Response('<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>page 2+token</NextContinuationToken></ListBucketResult>', { status: 200 })
+      }
       return new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>', { status: 200 })
     },
   })
 
   await s3.list()
-  assert.equal(seenRequests.length, 1)
-  const rawQuery = seenRequests[0].url.split('?')[1] ?? ''
-  assert.equal(rawQuery.includes('+'), false, `wire query string must not encode spaces as '+': ${rawQuery}`)
-  assert.ok(
-    rawQuery.includes('prefix=my%20backups%2Fteam%20%281%29%27s%2F'),
-    `expected RFC 3986 encoded prefix in wire URL, got: ${rawQuery}`,
+  assert.equal(seenRequests.length, 2)
+  const firstQuery = seenRequests[0].url.split('?')[1] ?? ''
+  assert.equal(firstQuery.includes('+'), false, `wire query string must not encode spaces as '+': ${firstQuery}`)
+  assert.equal(
+    firstQuery,
+    'delimiter=%2F&list-type=2&prefix=my%20backups%2Fteam%20%281%29%27s%2F',
+    `expected canonical RFC 3986 query string on first page, got: ${firstQuery}`,
+  )
+  const secondQuery = seenRequests[1].url.split('?')[1] ?? ''
+  assert.equal(
+    secondQuery,
+    'continuation-token=page%202%2Btoken&delimiter=%2F&list-type=2&prefix=my%20backups%2Fteam%20%281%29%27s%2F',
+    `expected canonical RFC 3986 query string on paginated request, got: ${secondQuery}`,
   )
 })
 
