@@ -2771,7 +2771,7 @@ export const FR = {
   "Guide": "Guide",
   "Settings guide": "Guide des paramètres",
   "New to Settings?": "Première visite dans les paramètres ?",
-  "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "Découvrez la recherche, les modèles, les bots et l’apparence en 5 étapes à tout moment.",
+  "Take a guided tour of search, models, bots, and appearance anytime.": "Découvrez la recherche, les modèles, les bots et l’apparence avec une visite guidée à tout moment.",
   "Take a quick tour": "Faire la visite rapide",
   "Next": "Suivant",
   "Team": "Équipe",

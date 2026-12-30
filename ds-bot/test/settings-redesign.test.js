@@ -832,7 +832,7 @@ test('SettingsTour stays opt-in on first open, offers a dismissible Overview ban
     tree = draw()
     assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'tour banner stays hidden on subsequent opens after dismissal')
 
-    // Reset seen flag: clicking "Take a quick tour" hides the banner, persists TOUR_SEEN_KEY, and launches the 5-step full tour.
+    // Reset seen flag: clicking "Take a quick tour" hides the banner, persists TOUR_SEEN_KEY, and launches the full tour.
     store.clear()
     roster = baseRoster
     harness.unmount()

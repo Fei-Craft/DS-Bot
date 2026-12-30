@@ -2805,7 +2805,7 @@ export const ES = {
   Guide: 'Guía',
   'Settings guide': 'Guía de ajustes',
   'New to Settings?': '¿Primera vez en Ajustes?',
-  'Take a quick 5-step tour of search, models, bots, and appearance anytime.': 'Recorre en 5 pasos la búsqueda, los modelos, los bots y la apariencia cuando quieras.',
+  'Take a guided tour of search, models, bots, and appearance anytime.': 'Recorre con guía la búsqueda, los modelos, los bots y la apariencia cuando quieras.',
   'Take a quick tour': 'Ver recorrido rápido',
   Next: 'Siguiente',
   Team: 'Equipo',

@@ -2771,7 +2771,7 @@ export const JA = {
   "Guide": "ガイド",
   "Settings guide": "設定ガイド",
   "New to Settings?": "設定は初めてですか？",
-  "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "検索・モデル・Bot・外観を 5 ステップでいつでも確認できます。",
+  "Take a guided tour of search, models, bots, and appearance anytime.": "検索・モデル・Bot・外観をガイド付きでいつでも確認できます。",
   "Take a quick tour": "クイックツアーを見る",
   "Next": "次へ",
   "Team": "チーム",

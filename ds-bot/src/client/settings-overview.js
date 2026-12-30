@@ -229,7 +229,7 @@ function TourBanner({ onStart, onDismiss }) {
     h('span', { className: 'bt-ov-tour-icon', 'aria-hidden': true }, h(CompassIcon)),
     h('span', { className: 'bt-ov-tour-copy' },
       h('span', { className: 'bt-ov-tour-title' }, t('New to Settings?')),
-      h('span', { className: 'bt-ov-tour-desc' }, t('Take a quick 5-step tour of search, models, bots, and appearance anytime.'))),
+      h('span', { className: 'bt-ov-tour-desc' }, t('Take a guided tour of search, models, bots, and appearance anytime.'))),
     h('span', { className: 'bt-ov-tour-actions' },
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: onStart }, t('Take a quick tour')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-ov-tour-dismiss', onClick: onDismiss }, t('Dismiss'))))
