@@ -9,6 +9,8 @@ import { allowedNavigation } from './bot-browser.mjs'
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const PLAYWRIGHT_ARTIFACT_PREFIX = 'playwright-artifacts-'
+const DSB_DOWNLOAD_STAGING_PREFIX = 'dsb-browser-downloads-'
+const isApprovedTempStagingName = name => name.startsWith(PLAYWRIGHT_ARTIFACT_PREFIX) || name.startsWith(DSB_DOWNLOAD_STAGING_PREFIX)
 const MAX_LIVE_VIEWS = 4
 const IDLE_EVICT_MS = 5 * 60_000
 const MAX_TABS_PER_BOT = 12
@@ -247,9 +249,9 @@ export class BotViews {
       partition, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
       contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
       webviewTag: false, plugins: false, navigateOnDragDrop: false,
-      // Keep JS dialogs controllable via CDP Page.javascriptDialogOpening (no OS modal popup
-      // when Page.enable is active) and prevent Chromium from throttling active Bot tabs.
-      disableDialogs: false,
+      // Keep native OS modal JS dialogs disabled on Electron Bot views so untrusted pages
+      // cannot freeze the desktop window with alert() bombs when debugger is detached or before Page.enable.
+      disableDialogs: true,
       backgroundThrottling: false,
       devTools: this.#devTools,
     }
@@ -690,7 +692,7 @@ export class BotViews {
       temporaryRealRoot = realpathSync(temporaryRoot)
     } catch {}
     const isArtifact = temporaryRealRoot !== undefined && [temporaryRoot, temporaryRealRoot].some(root =>
-      isDirectChild(root, target) && basename(target).startsWith(PLAYWRIGHT_ARTIFACT_PREFIX))
+      isDirectChild(root, target) && isApprovedTempStagingName(basename(target)))
     if (!allowedByRoot && !isArtifact) return undefined
     try {
       mkdirSync(target, { recursive: true })
@@ -704,7 +706,7 @@ export class BotViews {
       })
       const inArtifacts = isArtifact && temporaryRealRoot !== undefined
         && isDirectChild(temporaryRealRoot, realTarget)
-        && basename(realTarget).startsWith(PLAYWRIGHT_ARTIFACT_PREFIX)
+        && isApprovedTempStagingName(basename(realTarget))
       return inRoot || inArtifacts ? realTarget : undefined
     } catch {
       return undefined

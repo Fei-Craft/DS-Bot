@@ -2358,3 +2358,49 @@ test('BotViews lock shield tracks setLocked, clears on release(), and avoids rec
   manager.release()
   assert.equal(manager.setLocked('a', false), true)
 })
+
+test('BotViews keeps disableDialogs: true on Bot views and accepts native dsb-browser-downloads-* staging path', async t => {
+  const { manager, views, handlers } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-DL', url: 'https://example.com/' })
+  assert.equal(views[0].options.webPreferences.disableDialogs, true, 'native OS modal dialogs must stay disabled on Bot views')
+
+  const stagingDir = mkdtempSync(join(tmpdir(), 'dsb-browser-downloads-'))
+  t.after(() => rmSync(stagingDir, { recursive: true, force: true }))
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) events.push(msg)
+  })
+  await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const dlBehavior = await request(socket, 2, 'Browser.setDownloadBehavior', {
+    behavior: 'allowAndName',
+    downloadPath: stagingDir,
+    eventsEnabled: true,
+  })
+  assert.equal(dlBehavior.error, undefined)
+
+  // Trigger simulated Electron will-download event and verify it stages into stagingDir without preventDefault().
+  const dlHandler = handlers.get('bot:a')
+  assert.equal(typeof dlHandler, 'function')
+  let prevented = false
+  let savedPath = null
+  const item = Object.assign(new EventEmitter(), {
+    setSavePath(p) { savedPath = p },
+    getURL() { return 'https://example.com/report.pdf' },
+    getFilename() { return 'report.pdf' },
+    getReceivedBytes() { return 42 },
+    getTotalBytes() { return 42 },
+    cancel() {},
+  })
+  dlHandler({ preventDefault() { prevented = true } }, item, entry.view.webContents)
+  assert.equal(prevented, false, 'approved dsb-browser-downloads-* staging path must not cancel download')
+  assert.ok(savedPath && savedPath.startsWith(realpathSync(stagingDir)), `expected save path inside stagingDir, got ${savedPath}`)
+  item.emit('done', {}, 'completed')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(events.some(e => e.method === 'Browser.downloadWillBegin' && e.params?.suggestedFilename === 'report.pdf'))
+  assert.ok(events.some(e => e.method === 'Browser.downloadProgress' && e.params?.state === 'completed'))
+})

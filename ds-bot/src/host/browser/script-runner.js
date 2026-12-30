@@ -176,9 +176,9 @@ export function createScriptSessionPool({
       if (!run) return
       if (message?.type === 'done') {
         if (message.runId !== undefined && message.runId !== run.runId) return
-        if (typeof message.error === 'string') run.fail(new Error(boundScriptError(message.error)))
+        if (typeof message.error === 'string') run.fail(new Error(boundScriptError(message.error)), { fatal: message.fatal === true })
         else if (typeof message.answer === 'string' || message.answer === null) run.succeed(boundScriptAnswer(message.answer))
-        else run.fail(new Error('Script produced an answer that is not text.'))
+        else run.fail(new Error('Script produced an answer that is not text.'), { fatal: message.fatal === true })
         return
       }
       if (message?.type !== 'call' || typeof message.name !== 'string' || typeof message.args !== 'string') return
@@ -219,102 +219,123 @@ export function createScriptSessionPool({
     return entry
   }
 
+  const sessionQueues = new Map() // key -> Promise tail for per-session concurrency serialization
+
+  async function runSerialized(key, fn) {
+    const prev = sessionQueues.get(key) ?? Promise.resolve()
+    let release
+    const next = new Promise(resolve => { release = resolve })
+    const chained = prev.then(() => next)
+    sessionQueues.set(key, chained)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (sessionQueues.get(key) === chained) sessionQueues.delete(key)
+    }
+  }
+
   async function run(sessionKey, body, helpers, { timeout = SCRIPT_TIMEOUT, signal, onTimerControl } = {}) {
-    if (poolDisposed) throw new Error('The script session pool is closed.')
-    const prepared = prepareScriptBody(body)
-    if (prepared.error) throw new Error(prepared.error)
-
-    const abortError = () => {
-      const reason = signal?.reason
-      if (reason instanceof Error) return reason
-      return new Error(typeof reason === 'string' && reason ? reason : 'The browser script was aborted.')
-    }
-    if (signal?.aborted) throw abortError()
-
     const key = String(sessionKey)
-    const wasRebuilt = rebuiltNotice.delete(key)
-    let entry = entries.get(key)
-    if (!entry || entry.disposed || entry.child.exitCode !== null || entry.child.signalCode !== null) {
-      entry = spawnPersistentEntry(key)
-    }
-    if (entry.idleTimer) {
-      clearTimeout(entry.idleTimer)
-      entry.idleTimer = null
-    }
-    entry.lastUsed = Date.now()
+    return runSerialized(key, async () => {
+      if (poolDisposed) throw new Error('The script session pool is closed.')
+      const prepared = prepareScriptBody(body)
+      if (prepared.error) throw new Error(prepared.error)
 
-    await entry.readyPromise
-    if (signal?.aborted) throw abortError()
+      const abortError = () => {
+        const reason = signal?.reason
+        if (reason instanceof Error) return reason
+        return new Error(typeof reason === 'string' && reason ? reason : 'The browser script was aborted.')
+      }
+      if (signal?.aborted) throw abortError()
 
-    const runId = ++nextRunId
-    const result = await new Promise((resolve, reject) => {
-      let settled = false
-      let remaining = timeout
-      let startedAt = performance.now()
-      let pauseDepth = 0
-      let timer = null
+      const wasRebuilt = rebuiltNotice.delete(key)
+      let entry = entries.get(key)
+      if (!entry || entry.disposed || entry.child.exitCode !== null || entry.child.signalCode !== null) {
+        entry = spawnPersistentEntry(key)
+      }
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer)
+        entry.idleTimer = null
+      }
+      entry.lastUsed = Date.now()
 
-      const finish = (fn, value, { killSession = false } = {}) => {
-        if (settled) return
-        settled = true
-        if (timer !== null) { clearTimeout(timer); timer = null }
-        signal?.removeEventListener('abort', onAbort)
-        if (entry.activeRun === runObj) entry.activeRun = null
-        if (killSession) {
-          destroyEntry(entry, { markRebuilt: true })
-        } else if (!entry.disposed) {
-          entry.lastUsed = Date.now()
-          scheduleIdle(entry)
+      await entry.readyPromise
+      if (signal?.aborted) throw abortError()
+
+      const runId = ++nextRunId
+      const result = await new Promise((resolve, reject) => {
+        let settled = false
+        let remaining = timeout
+        let startedAt = performance.now()
+        let pauseDepth = 0
+        let timer = null
+
+        const finish = (fn, value, { killSession = false } = {}) => {
+          if (settled) return
+          settled = true
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          signal?.removeEventListener('abort', onAbort)
+          if (entry.activeRun === runObj) entry.activeRun = null
+          if (killSession) {
+            destroyEntry(entry, { markRebuilt: true })
+          } else if (!entry.disposed) {
+            entry.lastUsed = Date.now()
+            scheduleIdle(entry)
+          }
+          fn(value)
         }
-        fn(value)
-      }
 
-      const startTimer = () => {
-        if (settled || pauseDepth > 0 || timer !== null) return
-        startedAt = performance.now()
-        timer = setTimeout(() => {
-          timer = null
-          finish(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`), { killSession: true })
-        }, Math.max(0, remaining))
-      }
-      const pause = () => {
-        if (settled) return
-        pauseDepth += 1
-        if (pauseDepth === 1 && timer !== null) {
-          clearTimeout(timer)
-          timer = null
-          remaining = Math.max(0, remaining - Math.max(0, performance.now() - startedAt))
+        const startTimer = () => {
+          if (settled || pauseDepth > 0 || timer !== null) return
+          startedAt = performance.now()
+          timer = setTimeout(() => {
+            timer = null
+            finish(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`), { killSession: true })
+          }, Math.max(0, remaining))
         }
-      }
-      const resume = () => {
-        if (settled || pauseDepth === 0) return
-        pauseDepth -= 1
-        if (pauseDepth === 0) startTimer()
-      }
-      onTimerControl?.({ pause, resume })
-      const onAbort = () => finish(reject, abortError(), { killSession: true })
-      signal?.addEventListener('abort', onAbort, { once: true })
+        const pause = () => {
+          if (settled) return
+          pauseDepth += 1
+          if (pauseDepth === 1 && timer !== null) {
+            clearTimeout(timer)
+            timer = null
+            remaining = Math.max(0, remaining - Math.max(0, performance.now() - startedAt))
+          }
+        }
+        const resume = () => {
+          if (settled || pauseDepth === 0) return
+          pauseDepth -= 1
+          if (pauseDepth === 0) startTimer()
+        }
+        onTimerControl?.({ pause, resume })
+        const onAbort = () => finish(reject, abortError(), { killSession: true })
+        signal?.addEventListener('abort', onAbort, { once: true })
 
-      const runObj = {
-        runId,
-        helpers,
-        succeed: val => finish(resolve, val),
-        fail: err => finish(reject, err, { killSession: /out of memory|CPU time limit/i.test(String(err?.message ?? '')) }),
+        const runObj = {
+          runId,
+          helpers,
+          succeed: val => finish(resolve, val),
+          fail: (err, { fatal = false } = {}) => finish(reject, err, {
+            killSession: fatal || /out of memory|CPU time limit/i.test(String(err?.message ?? '')),
+          }),
+        }
+        entry.activeRun = runObj
+        startTimer()
+        try {
+          entry.child.send({ type: 'exec', runId, body: prepared.code, names: Object.keys(helpers), wait: timeout })
+        } catch (err) {
+          finish(reject, new Error(`Failed to send script to session: ${err?.message ?? err}`), { killSession: true })
+        }
+      })
+
+      if (wasRebuilt) {
+        const notice = `[note: browser_exec session "${key}" was rebuilt after a previous reset; prior in-memory state was cleared]`
+        return result === null ? notice : `${notice}\n${result}`
       }
-      entry.activeRun = runObj
-      startTimer()
-      try {
-        entry.child.send({ type: 'exec', runId, body: prepared.code, names: Object.keys(helpers), wait: timeout })
-      } catch (err) {
-        finish(reject, new Error(`Failed to send script to session: ${err?.message ?? err}`), { killSession: true })
-      }
+      return result
     })
-
-    if (wasRebuilt) {
-      const notice = `[note: browser_exec session "${key}" was rebuilt after a previous reset; prior in-memory state was cleared]`
-      return result === null ? notice : `${notice}\n${result}`
-    }
-    return result
   }
 
   function dispose() {

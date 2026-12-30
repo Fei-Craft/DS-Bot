@@ -6,7 +6,7 @@
 // anti-bot/WAF block (403/406/429/503/52x), a JS-rendered empty SPA shell, or a direct
 // transport failure (e.g. an OS system proxy not in env), Tier 2 falls back to an isolated,
 // ephemeral browser fetch: the Electron main-process bridge in the desktop app
-// (`DS_BOT_APP=1`), or a sandboxed local headless Chromium via `playwright-core` elsewhere.
+// (`DS_BOT_APP=1`), or a sandboxed local headless Chromium via native CDP elsewhere.
 // Never touches user or Bot cookies/profiles, and never attempts to solve or bypass CAPTCHAs.
 // Independent of the Bot team code in index.js.
 import { randomUUID } from 'node:crypto'
@@ -18,9 +18,10 @@ import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebError } from '@deepseek-ai/dsh-web'
-import { resolveBrowserLaunch } from './src/host/browser/executable.js'
+import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js'
 import { CdpTransport } from './src/host/browser/cdp/transport.js'
 import { CdpGateway } from './src/host/browser/cdp/gateway.js'
+import { WS_GUARD_INIT_SCRIPT, WS_GUARD_PATH } from './src/host/browser/cdp/launcher.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -1103,16 +1104,18 @@ export function createNativeCdpBrowserFetch({
 } = {}) {
   const semaphore = createSemaphore(maxConcurrent)
 
-  function resolveExecutablePath() {
-    if (typeof findExecutable === 'function') {
-      const found = findExecutable()
-      if (typeof found === 'string' && existsSync(found)) return found
+  function resolveExecutableCandidates() {
+    const out = []
+    const add = (p) => {
+      if (typeof p === 'string' && p && existsSync(p) && !out.includes(p)) out.push(p)
     }
-    const resolved = resolveBrowserLaunch({ headless: true })
-    if (resolved.ok && resolved.executablePath && existsSync(resolved.executablePath)) {
-      return resolved.executablePath
+    if (typeof findExecutable === 'function') add(findExecutable())
+    const resolved = resolveBrowserLaunchCandidates({ headless: true })
+    if (resolved.ok) {
+      for (const candidate of resolved.candidates) add(candidate.executablePath || candidate.resolvedPath)
     }
-    return systemBrowserCandidates().find(existsSync)
+    for (const candidate of systemBrowserCandidates()) add(candidate)
+    return out
   }
 
   async function spawnEphemeralChromium(executablePath, profileDir, signal) {
@@ -1182,8 +1185,8 @@ export function createNativeCdpBrowserFetch({
 
   async function nativeCdpBrowserFetch({ url, timeoutMs, maxBodyChars }, signal) {
     if (signal?.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED')
-    const executablePath = resolveExecutablePath()
-    if (!executablePath) return undefined
+    const executableCandidates = resolveExecutableCandidates()
+    if (executableCandidates.length === 0) return undefined
 
     const parsedInitial = validateFetchUrl(url)
     const policy = createOriginPolicy(parsedInitial)
@@ -1221,19 +1224,22 @@ export function createNativeCdpBrowserFetch({
       if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
 
       profileDir = await mkdtemp(join(tmpdir(), 'dsb-webfetch-'))
-      let spawned
-      try {
-        spawned = await spawnEphemeralChromium(executablePath, profileDir, deadline.signal)
-      } catch (error) {
-        if (deadline.signal.aborted) throw translateTransportError(error, deadline, signal)
-        return undefined
+      let spawned = null
+      for (let idx = 0; idx < executableCandidates.length; idx += 1) {
+        try {
+          spawned = await spawnEphemeralChromium(executableCandidates[idx], join(profileDir, `try-${idx}`), deadline.signal)
+          break
+        } catch (error) {
+          if (deadline.signal.aborted) throw translateTransportError(error, deadline, signal)
+        }
       }
+      if (!spawned) return undefined
       child = spawned.child
       transport = new CdpTransport({ defaultTimeoutMs: Math.max(2_000, timeoutMs) })
       await transport.connect(spawned.wsUrl, { signal: deadline.signal })
       const gateway = new CdpGateway(transport, { allowCookieReads: false, allowExtensionTargets: false })
 
-      const validateRequestUrl = async (reqUrl, isDocument) => {
+      const validateRequestUrl = async (reqUrl, isDocument, { allowWebSocket = false } = {}) => {
         if (reqUrl === 'about:blank') return true
         if (!isDocument && (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:'))) return true
         let parsed
@@ -1242,7 +1248,9 @@ export function createNativeCdpBrowserFetch({
         } catch {
           return false
         }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+        const allowedProto = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+          || (allowWebSocket && (parsed.protocol === 'ws:' || parsed.protocol === 'wss:'))
+        if (!allowedProto) return false
         if (parsed.username.length > 0 || parsed.password.length > 0) return false
         if (!policy.initialPrivateLiteral) {
           if (!policy.isTargetHostAllowed(parsed.hostname)) {
@@ -1263,8 +1271,28 @@ export function createNativeCdpBrowserFetch({
       }
 
       gateway.on('Fetch.requestPaused', async (evt) => {
+        const reqUrl = String(evt.request?.url ?? '')
+        if (reqUrl.includes(`${WS_GUARD_PATH}?u=`)) {
+          let verdict = 'block'
+          try {
+            const parsed = new URL(reqUrl)
+            if (parsed.pathname === WS_GUARD_PATH) {
+              const targetWsUrl = parsed.searchParams.get('u') ?? ''
+              if (await validateRequestUrl(targetWsUrl, false, { allowWebSocket: true })) verdict = 'allow'
+            }
+          } catch {
+            verdict = 'block'
+          }
+          await transport.send('Fetch.fulfillRequest', {
+            requestId: evt.requestId,
+            responseCode: 200,
+            responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }],
+            body: Buffer.from(verdict, 'utf8').toString('base64'),
+          }, { sessionId: evt.sessionId }).catch(() => {})
+          return
+        }
         const isDocument = evt.resourceType === 'Document'
-        const allowed = await validateRequestUrl(String(evt.request?.url ?? ''), isDocument).catch(() => false)
+        const allowed = await validateRequestUrl(reqUrl, isDocument).catch(() => false)
         if (!allowed) {
           await transport.send('Fetch.failRequest', { requestId: evt.requestId, errorReason: 'BlockedByClient' }, { sessionId: evt.sessionId }).catch(() => {})
           return
@@ -1273,7 +1301,10 @@ export function createNativeCdpBrowserFetch({
       })
 
       gateway.setNavigationGuard(async (_rec, sessionId) => {
-        await transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId }).catch(() => {})
+        await Promise.all([
+          transport.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, { sessionId }).catch(() => {}),
+          transport.send('Page.addScriptToEvaluateOnNewDocument', { source: WS_GUARD_INIT_SCRIPT }, { sessionId }).catch(() => {}),
+        ])
       })
 
       await gateway.initialize()
@@ -1315,7 +1346,8 @@ export function createNativeCdpBrowserFetch({
       gateway.on('Network.responseReceived', (evt) => {
         if (evt.sessionId !== mainSessionId) return
         if (evt.type !== 'Document') return
-        if (mainFrameId && evt.frameId && evt.frameId !== mainFrameId) return
+        const currentMainFrameId = gateway.getPageRecord(targetId)?.mainFrameId || mainFrameId
+        if (currentMainFrameId && evt.frameId && evt.frameId !== currentMainFrameId) return
         const res = evt.response ?? {}
         if (!policy.initialPrivateLiteral && res.remoteIPAddress) {
           let reqHost = ''
@@ -1439,7 +1471,7 @@ export function createNativeCdpBrowserFetch({
     }
   }
 
-  nativeCdpBrowserFetch.isAvailable = async () => Boolean(resolveExecutablePath())
+  nativeCdpBrowserFetch.isAvailable = async () => resolveExecutableCandidates().length > 0
   return nativeCdpBrowserFetch
 }
 

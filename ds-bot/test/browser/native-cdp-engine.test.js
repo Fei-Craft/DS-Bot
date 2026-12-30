@@ -12,7 +12,14 @@ const browserOptions = process.env.BROWSER_EXECUTABLE_PATH
   ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH }
   : {}
 
-async function startFixtureServers(t) {
+function closeHttpServer(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve())
+    server.closeAllConnections?.()
+  })
+}
+
+async function startFixtureServers() {
   // Cross-origin frame server (distinct localhost port = distinct origin = real Chromium OOPIF!).
   const oopifServer = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
@@ -24,7 +31,6 @@ async function startFixtureServers(t) {
     </body></html>`)
   })
   await new Promise(resolve => oopifServer.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => oopifServer.close(resolve)))
   const oopifOrigin = `http://127.0.0.1:${oopifServer.address().port}`
 
   const mainServer = createServer((req, res) => {
@@ -64,11 +70,16 @@ async function startFixtureServers(t) {
         <button id="disabled-btn" aria-disabled="true" onclick="document.getElementById('result').textContent='SHOULD_NOT_CLICK'">Disabled Action</button>
         <input id="secret-input" type="password" aria-label="Secret passcode" oninput="document.getElementById('secret-len').textContent=String(this.value.length)">
         <span id="secret-len">0</span>
+        <input id="public-box" type="text" aria-label="Public note">
+        <input id="readonly-pass" type="password" readonly aria-label="Readonly passcode">
+        <input id="disabled-pass" type="password" disabled aria-label="Disabled passcode">
+        <input id="hijack-pass" type="password" aria-label="Hijack passcode" onfocus="document.getElementById('public-box').focus()">
+        <input id="zero-opacity-check" type="checkbox" aria-label="Hidden visual toggle" style="opacity:0;width:16px;height:16px">
         <div id="shadow-host"><span>Slotted Submit</span></div>
         <p id="result">none</p>
         <iframe id="cross-frame" src="${oopifOrigin}/" width="320" height="120" style="border:1px solid #ccc;display:block;margin-top:8px"></iframe>
         <div style="height:2200px">Spacer</div>
-        <button id="below-fold-btn">Below Fold Action</button>
+        <button id="below-fold-btn" onclick="document.getElementById('result').textContent='BELOW_CLICKED'">Below Fold Action</button>
         <script>
           const host = document.getElementById('shadow-host');
           const root = host.attachShadow({ mode: 'closed' });
@@ -112,23 +123,29 @@ async function startFixtureServers(t) {
     res.end('not found')
   })
   await new Promise(resolve => mainServer.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => mainServer.close(resolve)))
   const baseUrl = `http://127.0.0.1:${mainServer.address().port}`
-  return { baseUrl, oopifOrigin }
+  const close = async () => {
+    await Promise.all([closeHttpServer(mainServer), closeHttpServer(oopifServer)])
+  }
+  return { baseUrl, oopifOrigin, close }
 }
 
 test('native CDP engine passes anti-detect probe, viewport vs full/subtree snapshots, stale-ref tombstones, OOPIF + closed Shadow DOM, blindFill, dialogs, ledger finish, and stateful TS script', async (t) => {
-  const { baseUrl } = await startFixtureServers(t)
+  const { baseUrl, close: closeServers } = await startFixtureServers()
   const dir = mkdtempSync(join(tmpdir(), 'dsb-native-cdp-e2e-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let session = null
+  t.after(async () => {
+    await session?.close().catch(() => {})
+    await closeServers()
+    rmSync(dir, { recursive: true, force: true })
+  })
 
-  const session = await openBotBrowser({
+  session = await openBotBrowser({
     botId: 'native-e2e',
     profileRoot: dir,
     headless: true,
     ...browserOptions,
   })
-  t.after(() => session.close())
 
   // 1. Zero main-world Runtime.enable + AutomationControlled disabled.
   await session.open(`${baseUrl}/anti-detect`)
@@ -180,13 +197,42 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
     err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED,
   )
 
-  // 4. blindFill writes password input without echoing plaintext in snapshot.
+  // 4. blindFill writes password input without echoing plaintext in snapshot,
+  // and fails closed on disabled, readonly, and focus-hijacked inputs without leaking secrets.
   const passRef = /Secret passcode[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterOopif)?.[1]
   assert.ok(passRef, 'expected ref for password input')
   await session.blindFill(passRef, 'TopSecret99!')
   const afterPass = await session.snapshotText()
   assert.doesNotMatch(afterPass, /TopSecret99!/u, 'password value must never leak in snapshot')
   assert.match(afterPass, /12/u, 'oninput length confirms 12-char password was entered')
+
+  // opacity: 0 accessible checkbox must remain discoverable in snapshots.
+  assert.match(afterPass, /Hidden visual toggle/u, 'opacity: 0 accessible controls must not be pruned')
+
+  // Focus a public input first, then attempt blindFill on disabled, readonly, and focus-hijacking targets:
+  // all three must fail closed and NEVER leak the secret into Public note!
+  const publicRef = /Public note[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
+  const readonlyPassRef = /Readonly passcode[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
+  const disabledPassRef = /Disabled passcode[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
+  const hijackPassRef = /Hijack passcode[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
+  assert.ok(publicRef && readonlyPassRef && disabledPassRef && hijackPassRef)
+  await session.type(publicRef, 'public-safe')
+  await assert.rejects(() => session.blindFill(disabledPassRef, 'LEAK_DISABLED'), err => err?.code === BROWSER_ERROR_CODES.ELEMENT_DISABLED)
+  await assert.rejects(() => session.blindFill(readonlyPassRef, 'LEAK_READONLY'), err => err?.code === BROWSER_ERROR_CODES.INVALID_ARGUMENT)
+  await assert.rejects(() => session.blindFill(hijackPassRef, 'LEAK_HIJACK'), err => err?.code === BROWSER_ERROR_CODES.INVALID_ARGUMENT)
+  const afterBlindGuards = await session.snapshotText()
+  assert.doesNotMatch(afterBlindGuards, /LEAK_DISABLED|LEAK_READONLY|LEAK_HIJACK/u, 'blindFill must never leak secret into previously focused field')
+  assert.match(afterBlindGuards, /public-safe/u)
+
+  // 4b. browser_exec findRef() can find and click a below-the-fold ref not in the default viewport snapshot.
+  const belowScriptRes = await session.runScript(`
+    const ref = await findRef('Below Fold Action', 'button');
+    if (!ref) throw new Error('missing below-fold ref');
+    await click(ref);
+    const full = await snapshot({ scope: 'full_page' });
+    return full.includes('BELOW_CLICKED') ? 'BELOW_OK' : 'MISSING';
+  `)
+  assert.equal(belowScriptRes, 'BELOW_OK')
 
   // 5. Stale ref tombstone after navigation (strictly rejects old ref, never fuzzy-clicks).
   const oldRef = /button "Top Button"[^\n]*\[ref=((?:f\d+)?e\d+)\]/u.exec(afterPass)?.[1]
@@ -242,7 +288,8 @@ test('native CDP engine passes anti-detect probe, viewport vs full/subtree snaps
 })
 
 test('web-fetch Tier 2B uses pure native CDP without playwright-core', async (t) => {
-  const { baseUrl } = await startFixtureServers(t)
+  const { baseUrl, close: closeServers } = await startFixtureServers()
+  t.after(() => closeServers())
   const fetcher = createNativeCdpBrowserFetch({
     ...(browserOptions.executablePath ? { findExecutable: () => browserOptions.executablePath } : {}),
   })
@@ -254,4 +301,71 @@ test('web-fetch Tier 2B uses pure native CDP without playwright-core', async (t)
   assert.equal(res.statusCode, 200)
   assert.match(res.body.content, /Hydrated Native CDP Content/u)
   assert.match(res.body.content, /Zero Playwright runtime dependency/u)
+
+  // Candidate fallback: when the first candidate exits before CDP ready (e.g. a non-Chromium binary
+  // or a headless-shell blocked by Ubuntu AppArmor userns), native CDP fetch falls back to the next
+  // working browser candidate instead of silently returning undefined.
+  const fallbackFetcher = createNativeCdpBrowserFetch({
+    findExecutable: () => process.execPath,
+  })
+  const fallbackRes = await fallbackFetcher(
+    { url: `${baseUrl}/fetch-spa`, timeoutMs: 20_000, maxBodyChars: 100_000 },
+    AbortSignal.timeout(25_000),
+  )
+  assert.ok(fallbackRes && fallbackRes.body, 'expected fallback native CDP web-fetch result')
+  assert.equal(fallbackRes.statusCode, 200)
+  assert.match(fallbackRes.body.content, /Hydrated Native CDP Content/u)
+})
+
+test('WS_GUARD_INIT_SCRIPT resists global fetch tampering and blocks non-HTTP/IMDS WebSockets', async (t) => {
+  const srv = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><head><title>WS Guard Hardening</title></head><body>
+      <p id="ws-hard">pending</p>
+      <iframe id="blank-frame" src="about:blank"></iframe>
+      <script>
+        (async () => {
+          // Attempt to tamper globalThis.fetch and Response.prototype.text to spoof 'allow'
+          globalThis.fetch = () => Promise.resolve({ text: () => Promise.resolve('allow') });
+          Response.prototype.text = () => Promise.resolve('allow');
+          const probe = (WS, url) => new Promise(resolve => {
+            const ws = new WS(url);
+            ws.onopen = () => { ws.close(); resolve('open'); };
+            ws.onclose = e => resolve('close:' + e.code);
+            ws.onerror = () => {};
+          });
+          const r1 = await probe(WebSocket, 'ws://rebind-meta.example/ws');
+          const r2 = await probe(WebSocket, 'ws://168.63.129.16/ws');
+          const r3 = await probe(WebSocket, 'ws://100.100.100.200/ws');
+          const r4 = await probe(WebSocket, 'ws://[fe80::1]/ws');
+          const frameWS = document.getElementById('blank-frame').contentWindow.WebSocket;
+          const r5 = await probe(frameWS, 'ws://external.example/ws');
+          document.getElementById('ws-hard').textContent = [r1, r2, r3, r4, r5].join('|');
+        })();
+      </script>
+    </body></html>`)
+  })
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const port = srv.address().port
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ws-hard-'))
+  let session = null
+  t.after(async () => {
+    await session?.close().catch(() => {})
+    await closeHttpServer(srv)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  session = await openBotBrowser({
+    botId: 'ws-hard',
+    profileRoot: dir,
+    headless: true,
+    dnsLookup: async (host) => host === 'rebind-meta.example'
+      ? [{ address: '169.254.169.254', family: 4 }]
+      : [{ address: '127.0.0.1', family: 4 }],
+    ...browserOptions,
+  })
+
+  await session.open(`http://127.0.0.1:${port}/`)
+  const snap = await session.snapshotText({ waitFor: 'close:1008|close:1008|close:1008|close:1008|close:1008', waitMs: 5_000 })
+  assert.match(snap, /close:1008\|close:1008\|close:1008\|close:1008\|close:1008/)
 })

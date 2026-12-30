@@ -22,6 +22,7 @@ import { CdpGateway } from '../src/host/browser/cdp/gateway.js'
 import { PageRefRegistry, nodeIdentityOf, parseRefToken } from '../src/host/browser/cdp/ref-registry.js'
 import { PageLedgerStore } from '../src/host/browser/cdp/ledger.js'
 import { compactSemanticTree } from '../src/host/browser/cdp/snapshot.js'
+import { createCdpContext } from '../src/host/browser/cdp/context.js'
 import { createScriptSessionPool, runIsolatedScript } from '../src/host/browser/script-runner.js'
 
 test('cdp/errors defines all 20 error codes, 18 permission keys, transient classification, and redaction', () => {
@@ -379,4 +380,132 @@ test('script-runner strips TypeScript syntax and preserves state across persiste
   const r3 = await runIsolatedScript('return JSON.stringify({ fresh: globalThis.__acc === undefined })', {}, { session: 'work', sessionPool: pool, timeout: 10_000 })
   assert.match(String(r3), /rebuilt/i)
   assert.match(String(r3), /"fresh":true/)
+})
+
+test('persistent QuickJS session preserves CPU/memory guards after non-fatal errors and serializes concurrent runs', async (t) => {
+  const pool = createScriptSessionPool({ maxSessions: 2, idleMs: 60_000 })
+  t.after(() => pool.dispose())
+
+  // Round 1: tamper Array.prototype[Symbol.iterator] and throw a normal JS error.
+  await assert.rejects(
+    () => runIsolatedScript(
+      'Array.prototype[Symbol.iterator] = () => { throw new Error("iter-boom"); }; throw new Error("normal-fail");',
+      {},
+      { session: 'guard-check', sessionPool: pool, timeout: 5_000 },
+    ),
+    /normal-fail/,
+  )
+
+  // Round 2: CPU interrupt handler MUST still be armed (must abort infinite loop cleanly within timeout).
+  let paused = false
+  await assert.rejects(
+    () => runIsolatedScript(
+      'while (true) {}',
+      {},
+      {
+        session: 'guard-check',
+        sessionPool: pool,
+        timeout: 300,
+        onTimerControl: ({ pause }) => {
+          // Pause host wall-clock timer to prove QuickJS's own active-CPU interrupt handler terminates the loop!
+          if (!paused) { paused = true; pause() }
+        },
+      },
+    ),
+    /CPU time limit|longer than/i,
+  )
+
+  // Concurrent calls to the same session key serialize cleanly without abandoning the first call.
+  const order = []
+  const p1 = runIsolatedScript(
+    'await slow("a"); return "first";',
+    { slow: async (tag) => { await new Promise(r => setTimeout(r, 80)); order.push(tag); return tag } },
+    { session: 'serial', sessionPool: pool, timeout: 5_000 },
+  )
+  const p2 = runIsolatedScript(
+    'await slow("b"); return "second";',
+    { slow: async (tag) => { order.push(tag); return tag } },
+    { session: 'serial', sessionPool: pool, timeout: 5_000 },
+  )
+  const [a, b] = await Promise.all([p1, p2])
+  assert.equal(a, 'first')
+  assert.equal(b, 'second')
+  assert.deepEqual(order, ['a', 'b'])
+})
+
+test('CdpContext isolates OOPIF documentUpdated from main-frame refs and preserves manually opened user tabs on finishTask', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ctx-r2-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const fakeTransport = new EventEmitter()
+  fakeTransport.closed = false
+  fakeTransport.isSessionFresh = () => true
+  fakeTransport.forgetSession = () => {}
+  fakeTransport.send = async (method, params) => {
+    if (method === 'Target.createTarget') return { targetId: 't-bot' }
+    if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-main', loaderId: 'l1', url: 'https://a.test/' } } }
+    if (method === 'Target.closeTarget') return { success: true }
+    return {}
+  }
+
+  const gw = new CdpGateway(fakeTransport)
+  await gw.attachPage('t-initial', { url: 'https://a.test/', title: 'Initial' })
+  const rec = gw.getPageRecord('t-initial')
+  rec.childSessions.set('s-oopif', { sessionId: 's-oopif', targetId: 'f-oopif', frameId: 'f-oopif', url: 'https://ad.test/' })
+
+  const ctx = createCdpContext({ gateway: gw, botId: 'ctx-bot', ledgerDir: dir, downloadDir: null })
+  await ctx.initializeLedger()
+
+  // Populate both main-frame and OOPIF refs plus armed delete confirmation on main-frame ref.
+  const refs = ctx.refRegistry.replace('t-initial', [
+    { backendNodeId: 10, frameId: 'f-main', sessionId: rec.sessionId, documentId: 'f-main:l1', frameProvenance: 'main', role: 'button', name: 'Delete' },
+    { backendNodeId: 20, frameId: 'f-oopif', sessionId: 's-oopif', documentId: 'f-oopif:l2', frameProvenance: 'oopif', role: 'button', name: 'Ad Close' },
+  ])
+  ctx.refRegistry.armDeleteConfirmation({
+    targetId: 't-initial',
+    url: 'https://a.test/',
+    nodeIdentity: refs[0].identity,
+    frameId: 'f-main',
+    documentId: 'f-main:l1',
+    label: 'Delete',
+  })
+
+  // Emit DOM.documentUpdated from the OOPIF child session: must ONLY invalidate f-oopif!
+  gw.emit('documentUpdated', { targetId: 't-initial', sessionId: 's-oopif' })
+  assert.equal(ctx.refRegistry.hasActive('t-initial', refs[0].canonical), true, 'main-frame ref must survive OOPIF reload')
+  assert.equal(ctx.refRegistry.hasActive('t-initial', refs[1].canonical), false, 'OOPIF ref should be invalidated')
+  assert.equal(ctx.refRegistry.matchesDeleteConfirmation({
+    targetId: 't-initial',
+    url: 'https://a.test/',
+    nodeIdentity: refs[0].identity,
+    label: 'Delete',
+  }), true, 'armed main-frame delete confirmation must survive OOPIF reload')
+
+  // Manually user-opened tab (attached with no openerId and not via newPage()) must survive finishTask({ keep: false }).
+  await gw.attachPage('t-user', { url: 'https://user.test/', title: 'User Tab' })
+  gw.emit('pageAttached', { info: { targetId: 't-user', url: 'https://user.test/', openerId: null }, record: gw.getPageRecord('t-user') })
+  await ctx.newPage('https://bot.test/')
+
+  await new Promise(r => setTimeout(r, 40))
+  const res = await ctx.finishTask({ keep: false })
+  assert.equal(res.closedLabels.length, 1, 'only the bot-created tab should be closed')
+  assert.ok(ctx.pageByTargetId('t-user'), 'manually opened user tab must remain open')
+  assert.equal(ctx.pageByTargetId('t-bot'), undefined, 'bot-created tab should be closed')
+})
+
+test('PageLedgerStore concurrent update burst never resets seq or loses tabs', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ledger-aba-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new PageLedgerStore({ dir, botId: 'aba-bot', browserInstanceId: 'inst-aba' })
+  await store.syncTargets([{ targetId: 't0', url: 'https://start.test/', openedBy: 'user', createdInTask: false }])
+  await Promise.all(Array.from({ length: 12 }, (_, idx) =>
+    store.syncTargets([
+      { targetId: 't0', url: 'https://start.test/' },
+      { targetId: `t${idx + 1}`, url: `https://page-${idx + 1}.test/`, openedBy: 'agent', createdInTask: true },
+    ])))
+  const reloaded = new PageLedgerStore({ dir, botId: 'aba-bot', browserInstanceId: 'inst-aba' })
+  await reloaded.load()
+  assert.equal(reloaded.labelForTarget('t0'), 'p1')
+  assert.ok(reloaded.state.nextLabel >= 13, `expected monotonic nextLabel >= 13, got ${reloaded.state.nextLabel}`)
 })

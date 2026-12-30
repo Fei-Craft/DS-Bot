@@ -228,7 +228,10 @@ export function resolveBrowserLaunchCandidates({
   }
   const addCachedShell = () => {
     if (explicitShellPath) {
-      addCandidate({ executablePath: explicitShellPath, headless: true, source: 'playwright' })
+      // Preserve Playwright's `executablePath: undefined` contract when callers explicitly
+      // pass `playwrightExecutablePath` (e.g. app/test/helpers/test-browser.mjs), while keeping
+      // the discovered path as optional metadata.
+      addCandidate({ executablePath: undefined, resolvedPath: explicitShellPath, headless: true, source: 'playwright' })
     }
     for (const bin of scanned.shells) {
       addCandidate({ executablePath: bin, headless: true, source: 'playwright' })
@@ -267,7 +270,7 @@ export function resolveBrowserLaunch(options = {}) {
       platform: options.platform ?? process.platform,
       exists: options.exists ?? existsSync,
     })
-    if (explicitShell && first.executablePath === explicitShell) {
+    if (explicitShell && (first.executablePath === undefined || first.executablePath === explicitShell)) {
       return {
         ok: true,
         executablePath: undefined,

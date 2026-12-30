@@ -151,11 +151,12 @@ function extractLayoutGeometry(domSnapshot) {
       const isPassword = (tag === 'input' && typeAttr === 'password') || SENSITIVE_AUTOCOMPLETE_RE.test(autocompleteAttr)
       const lo = layoutByNodeIdx.get(idx)
       let hidden = false
-      if (lo?.styleIndices?.length >= 3) {
+      if (lo?.styleIndices?.length >= 2) {
         const display = str(lo.styleIndices[0])
         const visibility = str(lo.styleIndices[1])
-        const opacity = str(lo.styleIndices[2])
-        if (display === 'none' || visibility === 'hidden' || visibility === 'collapse' || opacity === '0') {
+        // Do NOT treat opacity: 0 alone as hidden so accessible custom checkboxes, switches,
+        // and styled <input type="file"> controls remain discoverable in snapshots.
+        if (display === 'none' || visibility === 'hidden' || visibility === 'collapse') {
           hidden = true
         }
       }

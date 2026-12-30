@@ -33,6 +33,7 @@ export class PageLedgerStore {
   #browserInstanceId
   #prefix
   #state
+  #writeQueue = Promise.resolve()
 
   constructor({
     dir,
@@ -88,27 +89,36 @@ export class PageLedgerStore {
   }
 
   async #readLatestFromDisk() {
-    const files = await this.#listSeqFiles()
-    if (files.length === 0) return { seq: 0, state: this.#emptyState() }
-    for (let i = files.length - 1; i >= 0; i -= 1) {
-      const candidate = files[i]
-      const filePath = join(this.#dir, candidate.name)
-      for (let attempt = 0; attempt <= LOCK_MAX_RETRIES; attempt += 1) {
-        try {
-          const raw = await readFile(filePath, 'utf8')
-          const parsed = JSON.parse(raw)
-          if (parsed && typeof parsed === 'object' && parsed.pages && typeof parsed.pages === 'object') {
-            return { seq: candidate.seq, state: parsed }
+    for (let rescan = 0; rescan < CONFLICT_MAX_RETRIES; rescan += 1) {
+      const files = await this.#listSeqFiles()
+      if (files.length === 0) return { seq: 0, state: this.#emptyState() }
+      let sawDeletedCandidate = false
+      for (let i = files.length - 1; i >= 0; i -= 1) {
+        const candidate = files[i]
+        const filePath = join(this.#dir, candidate.name)
+        for (let attempt = 0; attempt <= LOCK_MAX_RETRIES; attempt += 1) {
+          try {
+            const raw = await readFile(filePath, 'utf8')
+            const parsed = JSON.parse(raw)
+            if (parsed && typeof parsed === 'object' && parsed.pages && typeof parsed.pages === 'object') {
+              return { seq: candidate.seq, state: parsed }
+            }
+            break
+          } catch (error) {
+            if (error?.code === 'ENOENT') {
+              // Concurrent cleanup unlinked an older seq file after we listed it; rescan instead of resetting to seq 0.
+              sawDeletedCandidate = true
+              break
+            }
+            if (TRANSIENT_FS_CODES.has(error?.code) && attempt < LOCK_MAX_RETRIES) {
+              await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** attempt)))
+              continue
+            }
+            break
           }
-          break
-        } catch (error) {
-          if (TRANSIENT_FS_CODES.has(error?.code) && attempt < LOCK_MAX_RETRIES) {
-            await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** attempt)))
-            continue
-          }
-          break
         }
       }
+      if (!sawDeletedCandidate) break
     }
     return { seq: 0, state: this.#emptyState() }
   }
@@ -127,53 +137,61 @@ export class PageLedgerStore {
    * @param {(state: any) => any} mutator
    */
   async update(mutator) {
-    if (!this.#dir) {
-      const res = mutator(this.#state)
-      return res
-    }
-    await mkdir(this.#dir, { recursive: true })
-    for (let conflict = 0; conflict < CONFLICT_MAX_RETRIES; conflict += 1) {
-      const latest = await this.#readLatestFromDisk()
-      const draft = structuredClone(latest.state)
-      const result = mutator(draft)
-      const nextSeq = latest.seq + 1
-      const targetPath = this.#filePath(nextSeq)
-      const payload = JSON.stringify(draft)
+    const run = async () => {
+      if (!this.#dir) {
+        const res = mutator(this.#state)
+        return res
+      }
+      await mkdir(this.#dir, { recursive: true })
+      for (let conflict = 0; conflict < CONFLICT_MAX_RETRIES; conflict += 1) {
+        const latest = await this.#readLatestFromDisk()
+        const draft = structuredClone(latest.state)
+        const result = mutator(draft)
+        const nextSeq = latest.seq + 1
+        const targetPath = this.#filePath(nextSeq)
+        const payload = JSON.stringify(draft)
 
-      let wrote = false
-      let conflicted = false
-      for (let lockAttempt = 0; lockAttempt <= LOCK_MAX_RETRIES; lockAttempt += 1) {
-        try {
-          await writeFileFlushed(targetPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-          wrote = true
-          break
-        } catch (error) {
-          if (error?.code === 'EEXIST') {
-            conflicted = true
+        let wrote = false
+        let conflicted = false
+        for (let lockAttempt = 0; lockAttempt <= LOCK_MAX_RETRIES; lockAttempt += 1) {
+          try {
+            await writeFileFlushed(targetPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+            wrote = true
             break
+          } catch (error) {
+            if (error?.code === 'EEXIST') {
+              conflicted = true
+              break
+            }
+            if (TRANSIENT_FS_CODES.has(error?.code) && lockAttempt < LOCK_MAX_RETRIES) {
+              await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** lockAttempt)))
+              continue
+            }
+            throw error
           }
-          if (TRANSIENT_FS_CODES.has(error?.code) && lockAttempt < LOCK_MAX_RETRIES) {
-            await sleep(Math.min(LOCK_MAX_DELAY_MS, LOCK_BASE_DELAY_MS * (2 ** lockAttempt)))
-            continue
-          }
-          throw error
+        }
+
+        if (conflicted) continue
+        if (wrote) {
+          this.#state = draft
+          void this.#cleanupOldSeqFiles(nextSeq).catch(() => {})
+          return result
         }
       }
-
-      if (conflicted) continue
-      if (wrote) {
-        this.#state = draft
-        void this.#cleanupOldSeqFiles(nextSeq).catch(() => {})
-        return result
-      }
+      throw new Error(`PageLedger optimistic-lock write failed after ${CONFLICT_MAX_RETRIES} conflicts.`)
     }
-    throw new Error(`PageLedger optimistic-lock write failed after ${CONFLICT_MAX_RETRIES} conflicts.`)
+    // Serialize intra-process updates so concurrent tab lifecycle events never race each other.
+    const next = this.#writeQueue.then(run, run)
+    this.#writeQueue = next.catch(() => {})
+    return next
   }
 
   async #cleanupOldSeqFiles(keepSeq) {
     const files = await this.#listSeqFiles()
+    // Retain the previous 2 sequence files so concurrent external readers never hit ABA ENOENT.
+    const minKeepSeq = Math.max(1, keepSeq - 2)
     for (const file of files) {
-      if (file.seq >= keepSeq) continue
+      if (file.seq >= minKeepSeq) continue
       await unlink(join(this.#dir, file.name)).catch(() => {})
     }
   }
@@ -201,6 +219,10 @@ export class PageLedgerStore {
         const existingLabel = targetToLabel.get(target.targetId)
         if (existingLabel) {
           if (target.url !== undefined) state.pages[existingLabel].url = target.url
+          if (target.overrideProvenance) {
+            if (target.openedBy !== undefined) state.pages[existingLabel].openedBy = target.openedBy
+            if (target.createdInTask !== undefined) state.pages[existingLabel].createdInTask = target.createdInTask
+          }
           continue
         }
         const label = `p${state.nextLabel}`

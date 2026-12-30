@@ -2,7 +2,8 @@
 // share this directory, so a new conversation part keeps the login. Another Bot never
 // opens it: profiles are not copied across the team.
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
 import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './url-safety.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
@@ -683,12 +684,28 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
         assertAlive()
         backend = await connectNativeCdp({ wsUrl, getOwnership, allowCookieReads, allowExtensionTargets, signal })
         assertAlive()
+        // Allocate an approved temporary staging directory and register it with Electron BotViews
+        // (or any connected CDP relay) so Browser.downloadWillBegin stages files cleanly for saveAs().
+        const connectDownloadDir = await mkdtemp(join(tmpdir(), 'dsb-browser-downloads-'))
+        assertAlive()
+        await backend.transport.send('Browser.setDownloadBehavior', {
+          behavior: 'allowAndName',
+          downloadPath: connectDownloadDir,
+          eventsEnabled: true,
+        }).catch(() => {})
+        const closeBackendWithStaging = async () => {
+          try {
+            await backend.close()
+          } finally {
+            await rm(connectDownloadDir, { recursive: true, force: true }).catch(() => {})
+          }
+        }
         context = createCdpContext({
           gateway: backend.gateway,
-          closeBackend: backend.close,
+          closeBackend: closeBackendWithStaging,
           botId,
           ledgerDir: join(userDataDir, 'ledger'),
-          downloadDir: null,
+          downloadDir: connectDownloadDir,
         })
         externalBrowser = {
           isNativeExternal: true,
@@ -2720,6 +2737,20 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         [...unknownByOrigin.values()].filter(entry => !entry.observed),
       )
       const scriptState = { writes: [], finished: false, observedUnknowns: new Set() }
+      const recordExposedRefs = (target, refs) => {
+        if (!target || !Array.isArray(refs) || refs.length === 0) return
+        const currentUrl = target.url()
+        let set = snapshotRefs.get(target)
+        if (!set || snapshotRefUrls.get(target) !== currentUrl) {
+          set = new Set()
+          snapshotRefs.set(target, set)
+          snapshotRefUrls.set(target, currentUrl)
+        }
+        for (const r of refs) {
+          if (typeof r === 'string' && r) set.add(r)
+        }
+      }
+
       const helpers = {
         goto: url => this.open(url),
         snapshot: options => this.snapshotText({
@@ -2731,7 +2762,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
-            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false, signal: scriptAbort.signal })).items
+            const data = await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false, signal: scriptAbort.signal })
+            recordExposedRefs(activePage(), data.items.map(item => item.ref))
+            return data.items
           }
           ready()
           await pendingPageReady
@@ -2747,7 +2780,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           }
           if (isNative) {
             const snap = await bounded(target.snapshot({ scope: opts.scope || 'full_page', root: opts.root, includeStableLocator: false }))
-            return parseSnapshotItems(snap.content)
+            const parsed = parseSnapshotItems(snap.content)
+            recordExposedRefs(target, parsed.map(item => item.ref))
+            return parsed
           }
           const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
           return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
@@ -2764,14 +2799,19 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             : compactAriaSnapshot(await bounded(target.ariaSnapshot({ mode: 'ai' })), { truncateUrls: false })
           const list = parseSnapshotItems(yaml)
           const matchRole = item => !wantRole || item.type.toLowerCase() === wantRole || item.role.toLowerCase() === wantRole
+          let found = null
           if (needle) {
             const exact = list.find(item => matchRole(item) && item.name.toLowerCase() === needle)
-            if (exact) return exact.ref
-            const partial = list.find(item => matchRole(item) && item.name.toLowerCase().includes(needle))
-            if (partial) return partial.ref
-            return null
+            if (exact) found = exact.ref
+            else {
+              const partial = list.find(item => matchRole(item) && item.name.toLowerCase().includes(needle))
+              if (partial) found = partial.ref
+            }
+          } else {
+            found = list.find(matchRole)?.ref ?? null
           }
-          return list.find(matchRole)?.ref ?? null
+          if (found) recordExposedRefs(target, [found])
+          return found
         },
         click: (ref, options) => this.clickWithOptions(ref, options),
         hover: ref => this.hover(ref),

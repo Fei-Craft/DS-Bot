@@ -45,6 +45,7 @@ const PRELUDE = `'use strict';
   const SetOf = Set
   const ArrayPush = Array.prototype.push
   const ArrayJoin = Array.prototype.join
+  const FunctionApply = Function.prototype.apply
   const StringSlice = String.prototype.slice
   const SetAdd = SetOf.prototype.add
   const SetDelete = SetOf.prototype.delete
@@ -164,6 +165,7 @@ const PERSISTENT_PRELUDE = `'use strict';
   const SetOf = Set
   const ArrayPush = Array.prototype.push
   const ArrayJoin = Array.prototype.join
+  const FunctionApply = Function.prototype.apply
   const StringSlice = String.prototype.slice
   const SetAdd = SetOf.prototype.add
   const SetDelete = SetOf.prototype.delete
@@ -256,13 +258,26 @@ const PERSISTENT_PRELUDE = `'use strict';
     let run
     try {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-      run = new AsyncFunction(...names, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)
+      const fnArgs = []
+      for (let i = 0; i < names.length; i += 1) ArrayPush.call(fnArgs, names[i])
+      ArrayPush.call(fnArgs, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)
+      run = FunctionApply.call(AsyncFunction, undefined, fnArgs)
+    } catch (error) {
+      finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      return
+    }
+    let promise
+    try {
+      const callArgs = []
+      for (let i = 0; i < helpers.length; i += 1) ArrayPush.call(callArgs, helpers[i])
+      ArrayPush.call(callArgs, done, setTimeout, clearTimeout, console, state)
+      promise = FunctionApply.call(run, undefined, callArgs)
     } catch (error) {
       finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
       return
     }
     PromiseThen.call(
-      run(...helpers, done, setTimeout, clearTimeout, console, state),
+      promise,
       value => settle(answer ?? value),
       error => finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
     )
@@ -369,10 +384,41 @@ function sendDone(answer, error, { fatal = false } = {}) {
   if (persistentMode && !fatal) clearPendingCalls()
   const valid = (typeof answer === 'string' || answer === null) && (typeof error === 'string' || error === null)
   const payload = valid
-    ? { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), answer: boundAnswer(answer), error: boundError(error) }
-    : { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), answer: null, error: 'Script produced an answer that is not text.' }
+    ? { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: boundAnswer(answer), error: boundError(error) }
+    : { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: null, error: 'Script produced an answer that is not text.' }
   activeRunId = null
   send(payload)
+}
+
+let nextMemCheckAt = 0
+
+function armRuntimeGuards() {
+  if (disposed || !qjsRuntime) return
+  qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
+  qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
+  nextMemCheckAt = 0
+  // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
+  // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
+  // Active guest CPU time is also capped dynamically against current `waitLimit` so a script
+  // firing an unawaited approval-gated write cannot spin indefinitely while paused.
+  qjsRuntime.setInterruptHandler(() => {
+    if (ended) return true
+    const cpuLimitMs = Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000
+    const now = performance.now()
+    const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? Math.max(0, now - activeSliceStart) : 0)
+    if (elapsedCpuMs >= cpuLimitMs) {
+      cpuLimitTriggered = true
+      return true
+    }
+    if (now >= nextMemCheckAt) {
+      nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
+      if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
+        oomTriggered = true
+        return true
+      }
+    }
+    return false
+  })
 }
 
 function readStringOrNull(handle) {
@@ -405,6 +451,10 @@ function readGuestError(errHandle) {
     return dumped != null ? String(dumped) : 'Script failed.'
   } catch {
     return 'Script failed.'
+  } finally {
+    if (persistentMode && !disposed && !oomTriggered && !cpuLimitTriggered && qjsRuntime) {
+      try { armRuntimeGuards() } catch {}
+    }
   }
 }
 
@@ -418,9 +468,10 @@ function pumpJobs() {
     const errH = jobRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
-    const isFatal = oomTriggered || cpuLimitTriggered
-    sendDone(null, msg, { fatal: isFatal })
-    if (!persistentMode || isFatal) disposeRuntime()
+    // Any unhandled exception escaping the prelude/job queue in persistent mode
+    // is treated as fatal so the session is torn down and cleanly rebuilt next round.
+    sendDone(null, msg, { fatal: true })
+    disposeRuntime()
     return
   }
   if (cpuLimitTriggered && !ended) {
@@ -478,33 +529,8 @@ const start = async ({ body, names, wait }) => {
     const quickjs = await quickjsPromise
     qjsRuntime = quickjs.newRuntime()
     readMemoryAfterGrowth(qjsRuntime)
-    qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
-    qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
     ctx = qjsRuntime.newContext()
-
-    const cpuLimitMs = Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000
-    let nextMemCheckAt = 0
-    // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
-    // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
-    // Active guest CPU time is also capped independently of the host wall-clock timer so a
-    // script firing an unawaited approval-gated write cannot spin indefinitely while paused.
-    qjsRuntime.setInterruptHandler(() => {
-      if (ended) return true
-      const now = performance.now()
-      const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? Math.max(0, now - activeSliceStart) : 0)
-      if (elapsedCpuMs >= cpuLimitMs) {
-        cpuLimitTriggered = true
-        return true
-      }
-      if (now >= nextMemCheckAt) {
-        nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
-        if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
-          oomTriggered = true
-          return true
-        }
-      }
-      return false
-    })
+    armRuntimeGuards()
 
     const bridgeObj = ctx.newObject()
 
@@ -681,7 +707,7 @@ const start = async ({ body, names, wait }) => {
 
 function runPersistentRound({ runId, body, names, wait }) {
   if (disposed || !ctx || !persistentExecFn?.alive) {
-    send({ type: 'done', runId, answer: null, error: 'Script session runtime is closed.' })
+    send({ type: 'done', runId, fatal: true, answer: null, error: 'Script session runtime is closed.' })
     return
   }
   activeRunId = runId
@@ -691,6 +717,7 @@ function runPersistentRound({ runId, body, names, wait }) {
   ended = false
   clearAllTimers()
   clearPendingCalls()
+  armRuntimeGuards()
   const namesH = ctx.newString(JSON.stringify(names))
   const bodyH = ctx.newString(body)
   let callRes
@@ -704,9 +731,9 @@ function runPersistentRound({ runId, body, names, wait }) {
     const errH = callRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
-    const isFatal = oomTriggered || cpuLimitTriggered
-    sendDone(null, msg, { fatal: isFatal })
-    if (isFatal) disposeRuntime()
+    // Any exception escaping PERSISTENT_PRELUDE is fatal: dispose and force session rebuild.
+    sendDone(null, msg, { fatal: true })
+    disposeRuntime()
     return
   }
   if (callRes.value?.alive) callRes.value.dispose()

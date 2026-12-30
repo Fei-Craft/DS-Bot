@@ -282,23 +282,19 @@ export function install(rt) {
     ? (paneIpc === process ? appBrowserEndpoint : (botId, roots) => appBrowserEndpoint(botId, roots, paneIpc))
     : undefined
 
-  // Listen for structured 18-key permission handoff requests from Electron `bot-browser.mjs`.
-  // When an active Bot hits a browser permission prompt (camera, mic, geolocation, etc.),
-  // transition ownership to `agentDelegatedToUser` with the exact normalized reason key.
+  // Observe fail-closed Electron browser permission denials as non-blocking diagnostics.
+  // Electron partitions hard-deny permissions (setPermissionCheckHandler/setDevicePermissionHandler
+  // return false), so passive page-load prompts like Notification.requestPermission() must NOT stall
+  // Bot automation behind an ungrantable agentDelegatedToUser hold; explicit browser_handoff calls
+  // still support all 18 structured PERMISSION_REASON_KEYS when user intervention is genuinely actionable.
   const onPermissionHandoffIpc = (message) => {
     if (message?.type !== 'ds-bot:browser-permission-handoff') return
     const botId = typeof message.botId === 'string' ? message.botId : ''
-    if (!botId || !rt.browserChannel) return
-    const isControlling = Boolean(rt.browserChannel.controllingSnapshot?.()?.[botId])
-    if (!isControlling || rt.browserChannel.holdOf(botId)) return
+    if (!botId) return
     const reason = normalizePermissionReason(message.reasonKey || message.permission)
-    const originText = typeof message.origin === 'string' && message.origin ? ` on ${message.origin}` : ''
+    const originText = typeof message.origin === 'string' && message.origin ? message.origin : ''
     const permLabel = String(message.permission || reason.replace(/^permission:/, '')).slice(0, 60)
-    rt.browserChannel.setHold(botId, {
-      by: 'bot',
-      reason,
-      note: `Browser permission "${permLabel}" was requested${originText}. Review and grant or deny it, then return control.`,
-    })
+    rt.warn?.('ds-bot: denied unattended Electron permission request (%s, %s, %s, %s)', botId, permLabel, reason, originText || 'unknown')
   }
   if (controlsAppPane && typeof paneIpc?.on === 'function') {
     paneIpc.on('message', onPermissionHandoffIpc)

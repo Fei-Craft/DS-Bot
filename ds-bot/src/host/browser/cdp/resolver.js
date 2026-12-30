@@ -4,6 +4,7 @@
 // - Checks Shadow DOM + <slot> composed-tree disabled & aria-disabled state.
 // - Computes largest viewport-intersection click center via getClientRects / DOM.getContentQuads
 //   with Shadow-DOM-piercing hit-test occlusion verification and OOPIF coordinate translation.
+import { randomUUID } from 'node:crypto'
 import { BROWSER_ERROR_CODES, BrowserEngineError } from './errors.js'
 import { parseRefToken } from './ref-registry.js'
 
@@ -109,9 +110,10 @@ const COMPOSED_INTERACTION_CHECK_FN = `function(checkClickability) {
   return { ok: true, x: best.x, y: best.y, inViewport: best.inViewport };
 }`
 
-const RESOLVE_LOCATOR_EXPR = (kind, value) => `(() => {
+const RESOLVE_LOCATOR_EXPR = (kind, value, slotKey) => `(() => {
   const kind = ${JSON.stringify(kind)};
   const value = ${JSON.stringify(value)};
+  const slotKey = ${JSON.stringify(slotKey)};
   const attrEscape = (s) => String(s).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"');
   let matches = [];
   try {
@@ -148,7 +150,7 @@ const RESOLVE_LOCATOR_EXPR = (kind, value) => `(() => {
   }
   if (matches.length === 0) return { error: 'not-found' };
   if (matches.length > 1) return { error: 'ambiguous', count: matches.length };
-  window.__dsb_tmp_target = matches[0];
+  window[slotKey] = matches[0];
   return { ok: true };
 })()`
 
@@ -223,8 +225,9 @@ export class ElementResolver {
         sessionId: frame.sessionId,
         frameId: frame.frameId,
       })
+      const slotKey = `__dsb_tmp_${randomUUID().replace(/-/g, '')}`
       const probe = await this.#gateway.send('Runtime.evaluate', {
-        expression: RESOLVE_LOCATOR_EXPR(spec.kind, spec.value),
+        expression: RESOLVE_LOCATOR_EXPR(spec.kind, spec.value, slotKey),
         contextId: world.executionContextId,
         returnByValue: true,
       }, { targetId, sessionId: world.sessionId })
@@ -244,9 +247,9 @@ export class ElementResolver {
         )
       }
       if (val?.ok) {
-        // Fetch RemoteObject for window.__dsb_tmp_target (isolated world only) and convert to backendNodeId.
+        // Fetch RemoteObject from per-call isolated-world slot so concurrent waitFor/resolve calls never race.
         const remote = await this.#gateway.send('Runtime.evaluate', {
-          expression: '(() => { const el = window.__dsb_tmp_target; delete window.__dsb_tmp_target; return el; })()',
+          expression: `(() => { const k = ${JSON.stringify(slotKey)}; const el = window[k]; delete window[k]; return el; })()`,
           contextId: world.executionContextId,
           returnByValue: false,
         }, { targetId, sessionId: world.sessionId })

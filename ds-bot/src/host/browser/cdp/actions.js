@@ -29,22 +29,79 @@ const CLEAR_AND_FOCUS_FN = `function() {
   const isTextInput = tag === 'textarea' || (tag === 'input' && !['checkbox','radio','file','submit','button','reset','image','range','color'].includes((el.type || 'text').toLowerCase()));
   const isEditable = isTextInput || Boolean(el.isContentEditable);
   if (!isEditable) return { ok: false, reason: 'not-editable', tag };
-  el.focus();
-  if (isTextInput) {
-    const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) setter.call(el, '');
-    else el.value = '';
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  } else if (el.isContentEditable) {
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      sel.removeAllRanges();
-      sel.addRange(range);
+
+  const composedParent = (node) => {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode ? node.getRootNode() : null;
+    return (root && root.host) ? root.host : null;
+  };
+  const NATIVE_DISABLEABLE = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
+  let cur = el;
+  while (cur) {
+    if (cur.nodeType === 1) {
+      if (NATIVE_DISABLEABLE.has(cur.tagName) && cur.matches && cur.matches(':disabled')) {
+        return { ok: false, reason: 'disabled', detail: cur.tagName.toLowerCase() + ':disabled' };
+      }
+      if (cur.getAttribute && cur.getAttribute('aria-disabled') === 'true') {
+        return { ok: false, reason: 'disabled', detail: 'aria-disabled="true"' };
+      }
+      if (cur.inert === true || (cur.hasAttribute && cur.hasAttribute('inert'))) {
+        return { ok: false, reason: 'disabled', detail: 'inert' };
+      }
     }
-    try { document.execCommand('delete', false); } catch { el.textContent = ''; }
+    cur = composedParent(cur);
+  }
+  if ((isTextInput && el.readOnly === true) || (el.getAttribute && el.getAttribute('aria-readonly') === 'true')) {
+    return { ok: false, reason: 'readonly', detail: 'readonly' };
+  }
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+    return { ok: false, reason: 'hidden', detail: style.display === 'none' ? 'display:none' : 'visibility:' + style.visibility };
+  }
+  const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  if (!rect || rect.width <= 0 || rect.height <= 0) {
+    return { ok: false, reason: 'hidden', detail: 'zero-rect' };
+  }
+
+  const isFocused = () => {
+    const root = el.getRootNode ? el.getRootNode() : document;
+    if (root && root.activeElement === el) return true;
+    return document.activeElement === el;
+  };
+
+  el.focus();
+  if (!isFocused()) {
+    return { ok: false, reason: 'focus-rejected', detail: 'target did not retain focus' };
+  }
+  if (isTextInput) {
+    if (el.value !== '') {
+      const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, '');
+      else el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!isFocused()) {
+        el.focus();
+        if (!isFocused()) return { ok: false, reason: 'focus-rejected', detail: 'focus lost while clearing input' };
+      }
+    }
+  } else if (el.isContentEditable) {
+    if ((el.textContent || '') !== '') {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      try { document.execCommand('delete', false); } catch { el.textContent = ''; }
+      if (!isFocused()) {
+        el.focus();
+        if (!isFocused()) return { ok: false, reason: 'focus-rejected', detail: 'focus lost while clearing contenteditable' };
+      }
+    }
   }
   return { ok: true, isTextInput, tag };
 }`
@@ -219,15 +276,23 @@ export class ActionDispatcher {
   }
 
   /**
-   * Blind fill for Account Vault secrets: identical CDP insertion path without returning or logging text.
+   * Blind fill for Account Vault secrets: fail-closed on disabled/readonly/hidden/focus-hijacked
+   * targets so secrets can never be typed into an unrelated previously-focused element.
    */
   async blindFill(targetId, resolved, secretText) {
     const res = await this.fill(targetId, resolved, secretText)
     if (!res?.ok) {
+      if (res?.reason === 'disabled') {
+        throw new BrowserEngineError(
+          BROWSER_ERROR_CODES.ELEMENT_DISABLED,
+          `Target ${resolved.ref ?? ''} is disabled (${res.detail ?? 'disabled'}).`,
+          { retryability: 'permanent', details: res },
+        )
+      }
       throw new BrowserEngineError(
         BROWSER_ERROR_CODES.INVALID_ARGUMENT,
-        `Target ${resolved.ref ?? ''} is not an editable input field.`,
-        { retryability: 'permanent' },
+        `Target ${resolved.ref ?? ''} cannot receive credentials (${res?.reason ?? 'not-editable'}).`,
+        { retryability: 'permanent', details: res },
       )
     }
     return { ok: true }

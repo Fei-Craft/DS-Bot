@@ -161,25 +161,112 @@ function spawnCandidate({ executablePath, userDataDir, headless, proxyUrl, proxy
   })
 }
 
-const WS_GUARD_PATH = '/__dsb_internal_ws_guard__'
-const WS_GUARD_INIT_SCRIPT = `(() => {
+export const WS_GUARD_PATH = '/__dsb_internal_ws_guard__'
+export const WS_GUARD_INIT_SCRIPT = `(() => {
   const NativeWS = globalThis.WebSocket;
   if (typeof NativeWS !== 'function') return;
+  const NativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
+  const NativeURL = globalThis.URL;
+  const NativeEventTarget = globalThis.EventTarget;
+  const NativeCloseEvent = globalThis.CloseEvent;
+  const NativeEvent = globalThis.Event;
+  const NativeMessageEvent = globalThis.MessageEvent;
+  const NativePromiseThen = Promise.prototype.then;
+  const NativeResponseText = typeof Response === 'function' ? Response.prototype.text : null;
+  const nativeEncodeURI = globalThis.encodeURIComponent;
+  const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+  const FunctionCall = Function.prototype.call;
+
+  const isMetaV4 = (a, b, c, d) =>
+    (a === 169 && b === 254)
+    || (a === 168 && b === 63 && c === 129 && d === 16)
+    || (a === 100 && b === 100 && c === 100 && d === 200);
+
+  const parseIpv6Bytes = (bare) => {
+    if (!bare || bare.indexOf(':') === -1) return null;
+    const pieces = bare.split('::');
+    if (pieces.length > 2) return null;
+    const expand = (part) => {
+      if (!part) return [];
+      const tokens = part.split(':');
+      const words = [];
+      for (let i = 0; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        if (!tok) return null;
+        if (tok.indexOf('.') !== -1) {
+          const octs = tok.split('.');
+          if (octs.length !== 4) return null;
+          const nums = [];
+          for (let j = 0; j < 4; j += 1) {
+            const n = Number(octs[j]);
+            if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+            nums.push(n);
+          }
+          words.push((nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
+        } else {
+          const w = parseInt(tok, 16);
+          if (!Number.isInteger(w) || w < 0 || w > 0xffff) return null;
+          words.push(w);
+        }
+      }
+      return words;
+    };
+    const left = expand(pieces[0]);
+    const right = pieces.length === 2 ? expand(pieces[1]) : [];
+    if (!left || !right) return null;
+    const missing = 8 - left.length - right.length;
+    if (missing < 0 || (pieces.length === 1 && missing !== 0)) return null;
+    const words = left.concat(new Array(missing).fill(0), right);
+    const bytes = new Uint8Array(16);
+    for (let i = 0; i < 8; i += 1) {
+      bytes[i * 2] = (words[i] >> 8) & 0xff;
+      bytes[i * 2 + 1] = words[i] & 0xff;
+    }
+    return bytes;
+  };
+
+  // Mirrors ds-bot/src/host/browser/url-safety.js isMetadataBrowserHost() completely.
   const isMeta = (h) => {
-    const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');
-    return s === '169.254.169.254' || s === '::ffff:169.254.169.254' || s === '::ffff:a9fe:a9fe'
-      || s === 'fd00:ec2::254' || s === 'metadata.google.internal' || s === 'metadata' || s.endsWith('.metadata.google.internal');
+    const s = String(h || '').trim().toLowerCase().replace(/^\\[|\\]$/g, '').replace(/%.*$/, '').replace(/\\.$/, '');
+    if (!s) return true;
+    if (s === 'metadata.google.internal' || s === 'metadata' || s.endsWith('.metadata.google.internal')) return true;
+    const v4 = /^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/.exec(s);
+    if (v4) return isMetaV4(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
+    const b = parseIpv6Bytes(s);
+    if (!b) return false;
+    if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true;
+    if (b[0] === 0xfd && b[1] === 0x00 && b[2] === 0x0e && b[3] === 0xc2
+      && b[4] === 0 && b[5] === 0 && b[6] === 0 && b[7] === 0
+      && b[8] === 0 && b[9] === 0 && b[10] === 0 && b[11] === 0
+      && b[12] === 0 && b[13] === 0 && b[14] === 0x02 && b[15] === 0x54) return true;
+    if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && b[4] === 0x00 && b[5] === 0x00
+      && b[6] === 0 && b[7] === 0 && b[8] === 0 && b[9] === 0 && b[10] === 0 && b[11] === 0) {
+      return isMetaV4(b[12], b[13], b[14], b[15]);
+    }
+    if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && b[4] === 0x00 && b[5] === 0x01) {
+      if (b[8] === 0) {
+        if (isMetaV4(b[6], b[7], b[9], b[10]) || isMetaV4(b[7], b[9], b[10], b[11]) || isMetaV4(b[9], b[10], b[11], b[12])) return true;
+      }
+      return isMetaV4(b[12], b[13], b[14], b[15]);
+    }
+    let first8Zero = true;
+    for (let i = 0; i < 8; i += 1) { if (b[i] !== 0) { first8Zero = false; break; } }
+    if (!first8Zero) return false;
+    const isMapped = b[8] === 0 && b[9] === 0 && b[10] === 0xff && b[11] === 0xff;
+    const isCompat = b[8] === 0 && b[9] === 0 && b[10] === 0 && b[11] === 0;
+    const isSiit = b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0;
+    return (isMapped || isCompat || isSiit) ? isMetaV4(b[12], b[13], b[14], b[15]) : false;
   };
   const isLoopback = (h) => {
-    const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+    const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '').replace(/\\.$/, '');
     return s === '127.0.0.1' || s === 'localhost' || s === '::1' || s.endsWith('.localhost');
   };
   function GuardedWebSocket(url, protocols) {
     let parsed;
-    try { parsed = new URL(String(url), globalThis.location && globalThis.location.href); } catch { return new NativeWS(url, protocols); }
+    try { parsed = new NativeURL(String(url), globalThis.location && globalThis.location.href); } catch { return new NativeWS(url, protocols); }
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return new NativeWS(url, protocols);
     if (isLoopback(parsed.hostname)) return new NativeWS(url, protocols);
-    const target = new EventTarget();
+    const target = new NativeEventTarget();
     let state = 0;
     let real = null;
     let closedEarly = false;
@@ -200,8 +287,8 @@ const WS_GUARD_INIT_SCRIPT = `(() => {
     };
     const block = () => {
       state = 3;
-      setTimeout(() => {
-        const ev = new CloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
+      nativeSetTimeout(() => {
+        const ev = new NativeCloseEvent('close', { code: 1008, reason: 'Blocked', wasClean: true });
         try { if (typeof proxy.onclose === 'function') proxy.onclose(ev); } catch {}
         target.dispatchEvent(ev);
       }, 0);
@@ -210,19 +297,25 @@ const WS_GUARD_INIT_SCRIPT = `(() => {
     const base = (globalThis.location && (globalThis.location.protocol === 'http:' || globalThis.location.protocol === 'https:'))
       ? globalThis.location.origin
       : null;
-    if (!base) return new NativeWS(url, protocols);
-    fetch(base + '${WS_GUARD_PATH}?u=' + encodeURIComponent(parsed.href))
-      .then(r => r.text())
-      .then(verdict => {
+    // Fail-closed for non-http(s) origins (about:blank, about:srcdoc, data:, blob:) so
+    // untrusted frames cannot bypass backend DNS metadata verification.
+    if (!base || !NativeFetch || !NativeResponseText) { block(); return proxy; }
+    const guardReq = NativeFetch(base + '${WS_GUARD_PATH}?u=' + nativeEncodeURI(parsed.href));
+    const textPromise = FunctionCall.call(NativePromiseThen, guardReq, (r) => FunctionCall.call(NativeResponseText, r));
+    FunctionCall.call(
+      NativePromiseThen,
+      textPromise,
+      (verdict) => {
         if (closedEarly) return;
         if (verdict !== 'allow') { block(); return; }
         real = protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
-        real.onopen = e => { if (typeof proxy.onopen === 'function') proxy.onopen(e); target.dispatchEvent(new Event('open')); };
-        real.onmessage = e => { if (typeof proxy.onmessage === 'function') proxy.onmessage(e); target.dispatchEvent(new MessageEvent('message', { data: e.data, origin: e.origin })); };
-        real.onerror = e => { if (typeof proxy.onerror === 'function') proxy.onerror(e); target.dispatchEvent(new Event('error')); };
-        real.onclose = e => { if (typeof proxy.onclose === 'function') proxy.onclose(e); target.dispatchEvent(new CloseEvent('close', { code: e.code, reason: e.reason, wasClean: e.wasClean })); };
-      })
-      .catch(() => { if (!closedEarly) block(); });
+        real.onopen = e => { if (typeof proxy.onopen === 'function') proxy.onopen(e); target.dispatchEvent(new NativeEvent('open')); };
+        real.onmessage = e => { if (typeof proxy.onmessage === 'function') proxy.onmessage(e); target.dispatchEvent(new NativeMessageEvent('message', { data: e.data, origin: e.origin })); };
+        real.onerror = e => { if (typeof proxy.onerror === 'function') proxy.onerror(e); target.dispatchEvent(new NativeEvent('error')); };
+        real.onclose = e => { if (typeof proxy.onclose === 'function') proxy.onclose(e); target.dispatchEvent(new NativeCloseEvent('close', { code: e.code, reason: e.reason, wasClean: e.wasClean })); };
+      },
+      () => { if (!closedEarly) block(); },
+    );
     return proxy;
   }
   GuardedWebSocket.CONNECTING = 0; GuardedWebSocket.OPEN = 1; GuardedWebSocket.CLOSING = 2; GuardedWebSocket.CLOSED = 3;

@@ -152,6 +152,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async goto(url, options = {}) {
+    this.#context._markAgentAction(this.#targetId)
     this.#lastNavServerAddr = null
     await this.#context.actions.navigate(this.#targetId, url, {
       timeoutMs: options.timeout ?? 30_000,
@@ -263,34 +264,42 @@ export class CdpPage extends EventEmitter {
   }
 
   async clickTarget(resolved) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.click(this.#targetId, resolved)
   }
 
   async hoverTarget(resolved) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.hover(this.#targetId, resolved)
   }
 
   async fillTarget(resolved, text) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.fill(this.#targetId, resolved, text)
   }
 
   async blindFillTarget(resolved, secretText) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.blindFill(this.#targetId, resolved, secretText)
   }
 
   async selectTarget(resolved, values) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.select(this.#targetId, resolved, values)
   }
 
   async uploadTarget(resolved, files) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.upload(this.#targetId, resolved, files)
   }
 
   async pressKey(keyName, opts) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.pressKey(this.#targetId, keyName, opts)
   }
 
   async pressKeyOnNode(resolved, keyName) {
+    this.#context._markAgentAction(this.#targetId)
     return this.#context.actions.pressKeyOnNode(this.#targetId, resolved, keyName)
   }
 
@@ -489,6 +498,8 @@ export class CdpContext extends EventEmitter {
   #downloadDir
   #pages = new Map() // targetId -> CdpPage (committed / surfaced tabs)
   #pendingPopups = new Map() // targetId -> { page, openerId, info, commitPromise, resolveCommit }
+  #agentCreatedTargets = new Set() // targetIds explicitly created by newPage()
+  #agentDrivingTargets = new Map() // targetId -> expiresAt timestamp (ms)
   #downloads = new Map() // guid -> { guid, url, suggestedFilename, savePath, donePromise, resolveDone, rejectDone, state, targetId }
   #closed = false
   #closingPromise = null
@@ -556,10 +567,21 @@ export class CdpContext extends EventEmitter {
     return this.#ledger.labelForTarget(targetId)
   }
 
+  _markAgentAction(targetId, windowMs = 5_000) {
+    if (targetId) this.#agentDrivingTargets.set(targetId, Date.now() + windowMs)
+  }
+
+  #isAgentDriving(targetId) {
+    if (!targetId) return false
+    const until = this.#agentDrivingTargets.get(targetId)
+    return typeof until === 'number' && Date.now() <= until
+  }
+
   async newPage(url = 'about:blank', { openedBy = 'agent', createdInTask = true } = {}) {
     const record = await this.#gateway.createTarget(url)
+    if (createdInTask) this.#agentCreatedTargets.add(record.targetId)
     const page = this.#ensurePage(record.targetId)
-    await this.#syncLedgerSingle(record.targetId, { url, openedBy, createdInTask }).catch(() => {})
+    await this.#syncLedgerSingle(record.targetId, { url, openedBy, createdInTask, overrideProvenance: true }).catch(() => {})
     return page
   }
 
@@ -637,7 +659,13 @@ export class CdpContext extends EventEmitter {
 
   async #syncLedgerSingle(targetId, meta) {
     const live = this.pages().map(p => (p.targetId === targetId
-      ? { targetId: p.targetId, url: meta.url ?? p.url(), openedBy: meta.openedBy, createdInTask: meta.createdInTask }
+      ? {
+        targetId: p.targetId,
+        url: meta.url ?? p.url(),
+        openedBy: meta.openedBy,
+        createdInTask: meta.createdInTask,
+        ...(meta.overrideProvenance ? { overrideProvenance: true } : {}),
+      }
       : { targetId: p.targetId, url: p.url() }))
     await this.#ledger.syncTargets(live)
   }
@@ -657,9 +685,15 @@ export class CdpContext extends EventEmitter {
       if (pending) this.#pendingPopups.delete(info.targetId)
       const page = existingPage ?? pending?.page ?? this.#ensurePage(info.targetId)
       this.#pages.set(info.targetId, page)
-      void this.#syncLedgerSingle(info.targetId, { url: info.url || page.url(), openedBy: 'agent', createdInTask: true }).catch(() => {})
+      const openerId = info.openerId ?? pending?.openerId ?? null
+      const attributedToAgent = this.#agentCreatedTargets.has(info.targetId)
+        || (Boolean(openerId) && this.#isAgentDriving(openerId))
+      void this.#syncLedgerSingle(info.targetId, {
+        url: info.url || page.url(),
+        openedBy: attributedToAgent ? 'agent' : 'unknown',
+        createdInTask: attributedToAgent,
+      }).catch(() => {})
       this.emit('page', page)
-      const openerId = info.openerId ?? pending?.openerId
       if (openerId) {
         const opener = this.#pages.get(openerId)
         if (opener) opener.emit('popup', page)
@@ -745,7 +779,13 @@ export class CdpContext extends EventEmitter {
       }
     })
 
-    gw.on('documentUpdated', ({ targetId }) => {
+    gw.on('documentUpdated', ({ targetId, sessionId }) => {
+      const rec = gw.getPageRecord(targetId)
+      if (rec && sessionId && sessionId !== rec.sessionId) {
+        const child = rec.childSessions.get(sessionId)
+        if (child?.frameId) this.#refRegistry.invalidateFrame(targetId, child.frameId)
+        return
+      }
       this.#refRegistry.invalidateChangedDocuments(targetId, new Set())
     })
 
