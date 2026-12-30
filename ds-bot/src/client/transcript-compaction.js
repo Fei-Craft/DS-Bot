@@ -55,6 +55,16 @@ const findBot = (roster, ref) => (ref && roster
   ? (roster.byId?.[ref] ?? roster.bots?.find(b => typeof b?.name === 'string' && b.name.toLowerCase() === String(ref).toLowerCase()))
   : undefined)
 
+export const parseDeleteBotResult = (r) => {
+  if (typeof r !== 'string' || !r) return null
+  if (r.startsWith('Deleted ')) {
+    if (r.includes(' Failed:') || r.includes(' Skipped:')) return ['p', r]
+    const m = /^Deleted (?:Bot "(.+)"\.|(\d+) Bots:)/.exec(r)
+    return m ? (m[1] ? ['1', m[1]] : ['n', +m[2]]) : null
+  }
+  return /^(?:Deletion was declined|The confirmation was cancelled)/.test(r) ? ['c'] : null
+}
+
 function isEventOnlyTool(block, roster, sid, turn) {
   if (!block || typeof block !== 'object' || (roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn))) return false
   let vis = 0
@@ -66,7 +76,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const { text: arg } = toolArgs(c)
     const res = contentText(c.content)
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
-    else if (n === 'delete_bot') { if (!res.startsWith('Deleted ')) return false; vis += 1 }
+    else if (n === 'delete_bot') { const p = parseDeleteBotResult(res); if (!p || (p[0] !== '1' && p[0] !== 'n')) return false; vis += 1 }
     else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }
     else if (n.endsWith('_group') || n === 'post_to_group') { if (!GRP_OK.test(res)) return false; vis += 1 }

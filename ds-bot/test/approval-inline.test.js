@@ -163,7 +163,7 @@ function loadToolCellHarness() {
     if (Array.isArray(node)) return node.map(textOf).join(' ')
     return textOf(node.props?.children)
   }
-  return { ToolCell: sandbox.module.exports.ToolCell, mount, all, textOf }
+  return { ToolCell: sandbox.module.exports.ToolCell, mount, all, textOf, doc: sandbox.document }
 }
 
 test('approvalViewOf normalizes host `tool` and DSH `toolName` payloads into one canonical shape', () => {
@@ -337,7 +337,7 @@ test('matchCallApprovals requires exact sessionId and scopes by callId, ownershi
 })
 
 test('ToolCell renders inline approval for non-DRAWN running call, toggles approvalNoteKeys on mount/unmount, respects readOnly, and skips settled/hidden turns', () => {
-  const { ToolCell, mount, all, textOf } = loadToolCellHarness()
+  const { ToolCell, mount, all, textOf, doc } = loadToolCellHarness()
   const cards = {}
   const roster = {
     byId: { b1: { id: 'b1', name: 'Chief', color: 'blue' } },
@@ -468,8 +468,71 @@ test('ToolCell renders inline approval for non-DRAWN running call, toggles appro
   assert.match(textOf(delBtns[0]), /Cancel/)
   assert.match(textOf(delBtns[1]), /Delete 3 Bots/)
   assert.match(String(delBtns[1].props?.className ?? ''), /bt-card-btn-danger/)
-  // Explicit click on danger Delete 3 Bots answers 'allow'.
-  delBtns[1].props.onClick()
-  assert.deepEqual(answered, [['ap-del-1', 'allow']])
+  // Focused delete_bot card MUST ignore bare Enter (no accidental batch delete) and allow Escape to reject.
+  const fakeCardEl = { contains: node => node === fakeCardEl, tagName: 'DIV' }
+  doc.activeElement = fakeCardEl
+  let prevented = 0
+  let stopped = 0
+  card.props.onKeyDown({
+    key: 'Enter',
+    target: fakeCardEl,
+    currentTarget: fakeCardEl,
+    preventDefault: () => { prevented += 1 },
+    stopPropagation: () => { stopped += 1 },
+  })
+  assert.deepEqual(answered, [], 'bare Enter on delete_bot confirmation card must not approve deletion')
+  assert.equal(prevented, 0)
+  assert.equal(stopped, 0)
+  card.props.onKeyDown({
+    key: 'Escape',
+    target: fakeCardEl,
+    currentTarget: fakeCardEl,
+    preventDefault: () => { prevented += 1 },
+    stopPropagation: () => { stopped += 1 },
+  })
+  assert.deepEqual(answered, [['ap-del-1', 'reject']], 'Escape on delete_bot card cancels')
+  assert.equal(prevented, 1)
+  assert.equal(stopped, 1)
+  doc.activeElement = null
   delInst.unmount()
+
+  // Explicit click on danger Delete 3 Bots answers 'allow' (including payloads carrying only toolName).
+  const clicked = []
+  const clickInst = mount(ToolCell, {
+    ...baseProps,
+    actions: {
+      ...baseProps.actions,
+      answerApproval: (id, choice) => { clicked.push([id, choice]); return Promise.resolve() },
+    },
+    useWork: sel => sel({ approvals: [{ ...deleteApproval, tool: undefined, toolName: 'delete_bot' }] }),
+    node: { key: 'k-del-2', data: { root: { callId: 'call-del-1', name: 'delete_bot', kind: 'tool-call', phase: 'start', turn: 5 } }, location: { turn: { turn: 5 } } },
+  })
+  const clickBtns = all(clickInst.render(), n => n.type === 'button')
+  assert.match(String(clickBtns[1].props?.className ?? ''), /bt-card-btn-danger/)
+  clickBtns[1].props.onClick()
+  assert.deepEqual(clicked, [['ap-del-1', 'allow']])
+  clickInst.unmount()
+
+  // Quoted Bot name and partial batch failures stay accurate (no truncation, no misleading pure-success text).
+  const quotedInst = mount(ToolCell, {
+    ...baseProps,
+    node: {
+      key: 'k-del-quoted',
+      data: { root: { callId: 'call-del-q', name: 'delete_bot', kind: 'tool-result', phase: 'result', content: [{ type: 'text', text: 'Deleted Bot "Foo "Bar"". Its chat history is archived.' }] } },
+      location: { turn: { turn: 6 } },
+    },
+  })
+  assert.match(textOf(quotedInst.render()), /Deleted Foo "Bar"/)
+  quotedInst.unmount()
+
+  const partialInst = mount(ToolCell, {
+    ...baseProps,
+    node: {
+      key: 'k-del-partial',
+      data: { root: { callId: 'call-del-p', name: 'delete_bot', kind: 'tool-result', phase: 'result', content: [{ type: 'text', text: 'Deleted Bot "Alpha". Failed: Beta (disk full).' }] } },
+      location: { turn: { turn: 7 } },
+    },
+  })
+  assert.match(textOf(partialInst.render()), /Failed: Beta \(disk full\)/)
+  partialInst.unmount()
 })

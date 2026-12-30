@@ -57410,26 +57410,9 @@ var import_react31 = require("react");
 init_i18n();
 var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "vault_shell", "shell"]);
 var FILE_EDIT_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "apply_patch"]);
-function isEditableElement(node) {
-  if (!node || typeof node !== "object") return false;
-  if (node.isContentEditable === true) return true;
-  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (typeof node.closest === "function") {
-    return Boolean(node.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
-  }
-  return false;
-}
-function isInteractiveElement(node) {
-  if (!node || typeof node !== "object") return false;
-  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
-  if (tag === "BUTTON" || tag === "SUMMARY") return true;
-  if (tag === "A" && typeof node.getAttribute === "function" && node.getAttribute("href") !== null) return true;
-  if (typeof node.closest === "function") {
-    return Boolean(node.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]'));
-  }
-  return false;
-}
+var tagOf = (n) => typeof n?.tagName === "string" ? n.tagName.toUpperCase() : "";
+var isEditableElement = (n) => Boolean(n && typeof n === "object" && (n.isContentEditable === true || /^(?:INPUT|TEXTAREA|SELECT)$/.test(tagOf(n)) || n.closest?.('input,textarea,select,[contenteditable="true"],[contenteditable=""]')));
+var isInteractiveElement = (n) => Boolean(n && typeof n === "object" && (/^(?:BUTTON|SUMMARY)$/.test(tagOf(n)) || tagOf(n) === "A" && n.getAttribute?.("href") != null || n.closest?.('button,a[href],summary,[role="button"],[role="menuitem"],[role="option"]')));
 function hasOpenModalInDom(doc) {
   if (!doc || typeof doc.querySelector !== "function") return false;
   return Boolean(doc.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
@@ -57457,15 +57440,14 @@ function matchApprovalShortcut(event, {
   return null;
 }
 var textOf = (value) => typeof value === "string" && value.trim() !== "" ? value : "";
-var deleteBotsOf = (approval) => (textOf(approval?.tool) || textOf(approval?.toolName)) === "delete_bot" && Array.isArray(approval?.detail?.bots) ? approval.detail.bots.filter((b2) => b2 && typeof b2.name === "string" && b2.name.trim() !== "") : [];
+var toolOf = (a) => textOf(a?.tool) || textOf(a?.toolName);
+var deleteBotsOf = (a) => toolOf(a) === "delete_bot" && Array.isArray(a?.detail?.bots) ? a.detail.bots.filter((b2) => textOf(b2?.name)) : [];
 function approvalQuestionTitle(approval, botName = "") {
-  const tool = textOf(approval?.tool) || textOf(approval?.toolName);
+  const tool = toolOf(approval);
   const name = textOf(botName);
   if (tool === "delete_bot") {
     const bots = deleteBotsOf(approval);
-    if (bots.length === 1) return t("Delete {name}?", { name: bots[0].name });
-    if (bots.length > 1) return t("Delete {count} Bots?", { count: bots.length });
-    return t("Delete Bots?");
+    return bots.length === 1 ? t("Delete {name}?", { name: bots[0].name }) : bots.length > 1 ? t("Delete {count} Bots?", { count: bots.length }) : t("Delete Bots?");
   }
   if (SHELL_TOOLS.has(tool)) {
     return name ? t("Allow {name} to run this command?", { name }) : t("Allow running this command?");
@@ -57506,9 +57488,8 @@ function ToolApprovalCard({
     return actions?.answerApproval?.(approval.id, choice);
   }, [onAnswer, actions, approval.id, canAlways]);
   const { busy, error, run: answer } = useCardAction(send, { readOnly, keepBusyOnSuccess: true });
-  const isBotDelete = approval.tool === "delete_bot";
-  const deleteBots = deleteBotsOf(approval);
-  const deleteNote = isBotDelete ? textOf(approval.detail?.note) : "";
+  const isBotDelete = toolOf(approval) === "delete_bot";
+  const deleteBots = isBotDelete ? deleteBotsOf(approval) : [];
   const onKeyDown = (0, import_react31.useCallback)((event) => {
     if (!allowShortcuts || busy) return;
     const choice = matchApprovalShortcut(event, {
@@ -57523,7 +57504,7 @@ function ToolApprovalCard({
   }, [allowShortcuts, busy, answer, isBotDelete]);
   const code = textOf(approval.detail?.code);
   const detailText = textOf(approval.detail?.text);
-  const reason = deleteBots.length > 0 ? "" : cleanApprovalReason(approval, detailText);
+  const reason = deleteBots.length > 0 ? textOf(approval.detail?.note) : cleanApprovalReason(approval, detailText);
   const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : deleteBots.length > 0 ? t("Chat history will be archived. This cannot be undone.") : "";
   const reviewNote = approval.review ? approval.review.status === "reviewing" ? t("Reviewing this action…") : approval.review.reason || "" : "";
   const shownTitle = title ?? approvalQuestionTitle(approval, icon4 || headMeta ? "" : botName);
@@ -57566,32 +57547,31 @@ function ToolApprovalCard({
         composingRef.current = false;
         compositionEndedRef.current = true;
       },
-      buttons: answerable ? isBotDelete ? [
-        { key: "reject", label: t("Cancel"), variant: "secondary", kbd: allowShortcuts ? "Esc" : void 0, disabled: off, onClick: () => {
+      buttons: answerable ? [
+        { key: "reject", label: t(isBotDelete ? "Cancel" : "Reject"), variant: "secondary", kbd: allowShortcuts ? "Esc" : void 0, disabled: off, onClick: () => {
           void answer("reject");
         } },
-        { key: "allow", label: deleteBots.length > 1 ? t("Delete {count} Bots", { count: deleteBots.length }) : t("Delete Bot"), variant: "danger", disabled: off, onClick: () => {
-          void answer("allow");
-        } }
-      ] : [
-        { key: "reject", label: t("Reject"), variant: "secondary", kbd: allowShortcuts ? "Esc" : void 0, disabled: off, onClick: () => {
-          void answer("reject");
-        } },
-        { key: "allow", label: t("Allow once"), variant: "primary", kbd: allowShortcuts ? "↵" : void 0, disabled: off, onClick: () => {
-          void answer("allow");
-        } },
-        canAlways ? { key: "always", label: t("Always allow"), variant: "secondary", disabled: off, onClick: () => {
+        {
+          key: "allow",
+          label: isBotDelete ? deleteBots.length > 1 ? t("Delete {count} Bots", { count: deleteBots.length }) : t("Delete Bot") : t("Allow once"),
+          variant: isBotDelete ? "danger" : "primary",
+          kbd: allowShortcuts && !isBotDelete ? "↵" : void 0,
+          disabled: off,
+          onClick: () => {
+            void answer("allow");
+          }
+        },
+        !isBotDelete && canAlways ? { key: "always", label: t("Always allow"), variant: "secondary", disabled: off, onClick: () => {
           void answer("always");
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
-    deleteBots.length > 0 ? (0, import_react31.createElement)("ul", { className: "bt-approval-list" }, deleteBots.map((bot, idx) => (0, import_react31.createElement)(
+    deleteBots.length > 0 ? (0, import_react31.createElement)("ul", { className: "bt-approval-list" }, deleteBots.map((b2, i) => (0, import_react31.createElement)(
       "li",
-      { key: bot.id ?? `${bot.name}:${idx}`, className: "bt-approval-item" },
-      (0, import_react31.createElement)("span", { className: "bt-approval-item-name" }, bot.name),
-      bot.role ? (0, import_react31.createElement)("span", { className: "bt-approval-item-role" }, bot.role) : null
+      { key: b2.id ?? i },
+      (0, import_react31.createElement)("span", null, b2.name),
+      b2.role ? (0, import_react31.createElement)("small", null, b2.role) : null
     ))) : null,
-    deleteNote ? (0, import_react31.createElement)("p", { className: "bt-approval-reason" }, deleteNote) : null,
     code ? (0, import_react31.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
     reason ? (0, import_react31.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react31.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
@@ -57674,9 +57654,10 @@ var APPROVAL_CARD_CSS = `
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-list{list-style:none;margin:0;padding:4px 0;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--bt-line);border-bottom:1px solid var(--bt-line)}
-.bt-approval-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;font-size:13px;line-height:18px}
-.bt-approval-item-name{color:var(--bt-ink);font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-approval-item-role{color:var(--bt-ink-3);font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.bt-approval-list li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;font-size:13px;line-height:18px}
+.bt-approval-list li>span,.bt-approval-list li>small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-approval-list li>span{color:var(--bt-ink);font-weight:500}
+.bt-approval-list li>small{color:var(--bt-ink-3);font-size:12px;text-align:right}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval .bt-card-kbd{display:none}
@@ -85518,6 +85499,15 @@ function walkCalls(root) {
   return out;
 }
 var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
+var parseDeleteBotResult = (r) => {
+  if (typeof r !== "string" || !r) return null;
+  if (r.startsWith("Deleted ")) {
+    if (r.includes(" Failed:") || r.includes(" Skipped:")) return ["p", r];
+    const m = /^Deleted (?:Bot "(.+)"\.|(\d+) Bots:)/.exec(r);
+    return m ? m[1] ? ["1", m[1]] : ["n", +m[2]] : null;
+  }
+  return /^(?:Deletion was declined|The confirmation was cancelled)/.test(r) ? ["c"] : null;
+};
 function isEventOnlyTool(block, roster, sid, turn) {
   if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
   let vis = 0;
@@ -85534,7 +85524,8 @@ function isEventOnlyTool(block, roster, sid, turn) {
     if (n === "create_bot") {
       if (findBot(roster, arg("name"))) vis += 1;
     } else if (n === "delete_bot") {
-      if (!res.startsWith("Deleted ")) return false;
+      const p = parseDeleteBotResult(res);
+      if (!p || p[0] !== "1" && p[0] !== "n") return false;
       vis += 1;
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
@@ -86802,10 +86793,9 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
           }
           case "delete_bot": {
             homogeneous = false;
-            const one = /^Deleted Bot "([^"]+)"/.exec(res);
-            const many = /^Deleted (\d+) Bots:/.exec(res);
-            if (one) preview = t("Deleted {name}", { name: one[1] });
-            else if (many) preview = t("Deleted {count} Bots", { count: Number(many[1]) });
+            const p = parseDeleteBotResult(res);
+            if (p?.[0] === "1") preview = t("Deleted {name}", { name: p[1] });
+            else if (p?.[0] === "n") preview = t("Deleted {count} Bots", { count: p[1] });
             itemCalls += 1;
             break;
           }
@@ -90307,7 +90297,7 @@ var TOOL_PHRASES = [
   [/write|edit|patch|apply|replace/i, "Writing changes"],
   [/image|photo|draw/i, "Working on an image"]
 ];
-var GROUP_PHRASES = { create_group: "Creating a group", update_group: "Updating the group", delete_group: "Deleting the group", post_to_group: "Posting in the group" };
+var GROUP_PHRASES = { delete_bot: "Deleting Bots", create_group: "Creating a group", update_group: "Updating the group", delete_group: "Deleting the group", post_to_group: "Posting in the group" };
 function toolActivity(name, arg, findBot2, self) {
   switch (name) {
     case "ask_user":
@@ -90346,8 +90336,6 @@ function toolActivity(name, arg, findBot2, self) {
     }
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
-    case "delete_bot":
-      return { label: t("Deleting Bots"), state: "sending" };
     case "update_bot": {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
@@ -90503,16 +90491,12 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     case "delete_bot": {
       if (!done) return (0, import_react75.createElement)(CellEmpty);
       const result = contentText(call2.content);
-      if (!call2.isError) {
-        const one = /^Deleted Bot "([^"]+)"/.exec(result);
-        if (one) return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Deleted {name}", { name: one[1] }));
-        const many = /^Deleted (\d+) Bots:/.exec(result);
-        if (many) return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Deleted {count} Bots", { count: Number(many[1]) }));
-        if (/^(?:Deletion was declined|The confirmation was cancelled)/.test(result)) {
-          return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Cancelled deleting Bots"));
-        }
-      }
-      return (0, import_react75.createElement)("div", { className: "bt-event", title: result }, t("Couldn't delete Bots"));
+      const p = !call2.isError ? parseDeleteBotResult(result) : null;
+      return (0, import_react75.createElement)(
+        "div",
+        { className: "bt-event", title: result },
+        p?.[0] === "p" ? p[1] : p?.[0] === "1" ? t("Deleted {name}", { name: p[1] }) : p?.[0] === "n" ? t("Deleted {count} Bots", { count: p[1] }) : t(p ? "Cancelled deleting Bots" : "Couldn't delete Bots")
+      );
     }
     case "group_relay":
       return (0, import_react75.createElement)(GroupReplies, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS });

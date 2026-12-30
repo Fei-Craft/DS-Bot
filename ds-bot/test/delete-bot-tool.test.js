@@ -315,6 +315,59 @@ test('delete_bot formats large batches cleanly within 500-char reason limit whil
   await pending
 })
 
+test('delete_bot aborts remaining batch immediately on ELOCKLOST / read-only transition or mid-batch demotion', async (t) => {
+  // 1) ELOCKLOST mid-batch stops immediately without calling deleteBot on remaining Bots.
+  {
+    const { rt, tool, chiefAgent } = await setupDeleteHost(t)
+    const attempted = []
+    let readOnlyMessage
+    const origDelete = rt.deleteBot
+    rt.readOnly = () => readOnlyMessage
+    rt.deleteBot = async (id) => {
+      attempted.push(id)
+      if (id === 'alpha') {
+        readOnlyMessage = 'Another host took the team lock.'
+        throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+      }
+      return origDelete(id)
+    }
+    const pending = tool.execute({ bots: ['Alpha', 'Beta', 'Gamma'] }, { agent: chiefAgent, callId: 'locklost-1' })
+    const card = await waitForApproval(rt)
+    rt.answerApproval(card.id, 'allow')
+    const result = await pending
+    assert.deepEqual(attempted, ['alpha'], 'remaining Bots must never be touched after ELOCKLOST')
+    assert.match(result, /Failed: Alpha \(lock lost\)/)
+    assert.match(result, /Beta \(stopped after losing write lock\)/)
+    assert.match(result, /Gamma \(stopped after losing write lock\)/)
+    assert.ok(rt.botOf('beta') && rt.botOf('gamma'))
+    // Defense-in-depth: direct roster.deleteBot also refuses while read-only.
+    await assert.rejects(() => origDelete('beta'), err => err?.code === 'bot/read-only')
+  }
+
+  // 2) Mid-batch caller demotion stops before deleting remaining Bots.
+  {
+    const { rt, tool, chiefAgent } = await setupDeleteHost(t)
+    const attempted = []
+    const origDelete = rt.deleteBot
+    rt.deleteBot = async (id) => {
+      attempted.push(id)
+      await origDelete(id)
+      if (id === 'alpha') {
+        rt.state.mainBotIds = ['beta']
+        rt.state.mainBotId = 'beta'
+      }
+    }
+    const pending = tool.execute({ bots: ['Alpha', 'Gamma'] }, { agent: chiefAgent, callId: 'mid-demote-1' })
+    const card = await waitForApproval(rt)
+    rt.answerApproval(card.id, 'allow')
+    const result = await pending
+    assert.deepEqual(attempted, ['alpha'])
+    assert.match(result, /Deleted Bot "Alpha"\./)
+    assert.match(result, /Gamma \(caller lost Main Bot rights\)/)
+    assert.ok(rt.botOf('gamma'), 'Gamma must remain intact after mid-batch caller demotion')
+  }
+})
+
 test('privacy execute guard blocks delete_bot targeting a Private Bot before tool execution', async (t) => {
   const { ctx, chiefAgent } = await setupDeleteHost(t, {
     extraBots: {

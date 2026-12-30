@@ -1922,7 +1922,21 @@ export function install(rt) {
       const deleted = []
       const skipped = []
       const failed = []
-      for (const target of targets) {
+      const skipRemaining = (fromIndex, reason) => {
+        for (let j = fromIndex; j < targets.length; j += 1) {
+          skipped.push(`${targets[j].name} (${reason})`)
+        }
+      }
+      for (let i = 0; i < targets.length; i += 1) {
+        if (!rt.isMain(self)) {
+          skipRemaining(i, 'caller lost Main Bot rights')
+          break
+        }
+        if (rt.readOnly?.() !== undefined) {
+          skipRemaining(i, 'host became read-only')
+          break
+        }
+        const target = targets[i]
         const live = rt.botOf(target.id)
         if (live === undefined) {
           skipped.push(`${target.name} (already deleted)`)
@@ -1949,6 +1963,10 @@ export function install(rt) {
           deleted.push(live.name)
         } catch (error) {
           failed.push(`${live.name} (${error.message})`)
+          if (error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only' || rt.readOnly?.() !== undefined) {
+            skipRemaining(i + 1, 'stopped after losing write lock')
+            break
+          }
         }
       }
 
