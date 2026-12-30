@@ -451,7 +451,7 @@ test('Issue #3846: non-local openai-chatgpt session clears stale incompatible re
       select: (next) => { selections.set(id, { ...next }) },
     },
   })
-  const agents = new Map([['s1', makeAgent('s1')], ['s2', makeAgent('s2')]])
+  const agents = new Map([['s1', makeAgent('s1')], ['s2', makeAgent('s2')], ['group', makeAgent('group')]])
   ctx.provide('agents', { get: id => agents.get(id) })
   ctx.provide('sessions', { get: id => agents.get(id)?.session, flush: async () => {} })
   ctx.provide('sessionController', {
@@ -485,7 +485,7 @@ test('Issue #3846: non-local openai-chatgpt session clears stale incompatible re
     load: async () => {},
     save: async () => {},
     readOnly: () => undefined,
-    groupSessionsOf: () => [],
+    groupSessionsOf: id => id === 'b1' ? ['group'] : [],
     phoneServe() {},
     warn() {},
   }
@@ -504,6 +504,14 @@ test('Issue #3846: non-local openai-chatgpt session clears stale incompatible re
   await rt.applyModel(b2)
   assert.deepEqual(selections.get('s2'), { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' })
   assert.equal(selections.get('s2')?.reasoningEffort, undefined)
+
+  // After the initial sync, a composer selection belongs to its own route.
+  const direct = { provider: 'openai-chatgpt', model: 'gpt-5.4', reasoningEffort: 'off' }
+  const group = { provider: 'other', model: 'gpt-6.3-astra', reasoningEffort: 'off' }
+  selections.set('s1', direct)
+  selections.set('group', group)
+  await rt.applyModel(b1)
+  assert.deepEqual([selections.get('s1'), selections.get('group')], [direct, group])
 })
 
 test('PR #3861 R1: multi-step tool turn self-heals locally with zero /v1/models call, clears session off despite pre-populated syncedKey, and survives late-IPC frozen step 2', async (t) => {

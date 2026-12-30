@@ -327,8 +327,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         if (unsupported) {
           signIn.recordUnsupportedEffort?.(parsed.model, 'none', { epoch: requestEpoch })
           if (controller.signal.aborted) return
-        }
-        if (unsupported && currentAccount()) {
+          requireCurrentAccount()
           const reasoningModel = signIn.isReasoningModel?.(parsed.model)
           const retryBody = JSON.stringify(previewRequest(parsed, {
             reasoningModel,
@@ -336,7 +335,6 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
           }))
           upstream = await sendWithAuthRetry(retryBody)
         } else {
-          if (unsupported && signIn.status?.().state === 'signed-out') return localError(res, 401, 'chatgpt_needs-sign-in')
           res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
           res.end(errorBuffer)
           return

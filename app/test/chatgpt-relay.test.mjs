@@ -691,9 +691,8 @@ test('relay passes non-matching and oversized 400 responses through unchanged wi
   assert.equal(recorded, 0)
 })
 
-test('PR #3861 R5: late 400 keeps its original epoch and never retries under a new login', async t => {
+for (const state of ['needs-sign-in', 'signing-in', 'signed-out', 'connected']) test(`PR #3861: late 400 after account change returns 401 without replay (${state})`, async t => {
   let currentEpoch = 1
-  let signedOut = false
   let releaseUpstream
   const upstreamArrived = new Promise(resolve => { releaseUpstream = resolve })
   let finishUpstream
@@ -712,7 +711,7 @@ test('PR #3861 R5: late 400 keeps its original epoch and never retries under a n
     authEpoch: () => currentEpoch,
     recordUnsupportedEffort: (id, effort, opts) => {
       recordedCalls.push({ id, effort, opts })
-      if (signedOut || opts?.epoch !== currentEpoch) return false
+      if (opts?.epoch !== currentEpoch) return false
       return true
     },
     handle: async (_req, res, attempt) => {
@@ -730,14 +729,12 @@ test('PR #3861 R5: late 400 keeps its original epoch and never retries under a n
 
   const pendingReq = f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
   await upstreamArrived
-  // Simulate concurrent signOut + re-login advancing authEpoch while request 1 is still in flight.
-  signedOut = true
-  currentEpoch = 3
-  signedOut = false
+  currentEpoch++
+  f.signIn.status = () => ({ state })
   finishUpstream()
   const response = await pendingReq
-  assert.equal(response.status, 400)
-  assert.equal(await response.text(), unsupportedPayload)
+  assert.equal(response.status, 401)
+  assert.match(await response.text(), /chatgpt_needs-sign-in/)
   assert.equal(f.requests.length, 1)
   assert.equal(recordedCalls.length, 1)
   assert.equal(recordedCalls[0].opts?.epoch, 1, 'relay must pass the authEpoch captured when the request obtained its token')
