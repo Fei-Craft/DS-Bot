@@ -1792,13 +1792,13 @@ export function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopov
   const toggle = () => setOpen(value => !value)
   const isRollback = phase !== 'idle' && update?.action === 'rollback'
   const botTargetVersion = phase === 'idle' ? update?.latest : (update?.installed ?? update?.targetVersion ?? update?.latest)
-  const message = error || (phase === 'failed' ? update.error : '')
+  const message = error || (phase === 'failed' ? update?.error : '')
   const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
   const label = phase === 'installing' ? (isRollback ? t('Rolling back DS Bot…') : t('Updating DS Bot…'))
     : dshPhase === 'installing' ? engineUpdatingLabel()
       : phase === 'installed' ? botUpdateInstalledLabel(botTargetVersion)
         : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-          : dshPhase === 'installed' ? engineInstalledRestartText(dsh.installed ?? dsh.verified)
+          : dshPhase === 'installed' ? engineInstalledRestartText(dsh?.installed ?? dsh?.verified)
             : phase === 'failed' ? (isRollback
                 ? (botTargetVersion ? t('Could not roll back to {version}.', { version: botTargetVersion }) : t('Could not roll back.'))
                 : (message ? t('The update did not finish: {reason}', { reason: hostText(message) }) : t('DS Bot update')))

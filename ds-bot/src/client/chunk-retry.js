@@ -22,6 +22,9 @@ function toChunkRegExp(chunkPattern) {
     const escaped = chunkPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     return new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, 'i')
   }
+  if (chunkPattern instanceof RegExp && (chunkPattern.global || chunkPattern.sticky)) {
+    return new RegExp(chunkPattern.source, chunkPattern.flags.replace(/[gy]/g, ''))
+  }
   return chunkPattern
 }
 

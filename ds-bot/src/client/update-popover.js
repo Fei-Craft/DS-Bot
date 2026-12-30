@@ -52,19 +52,19 @@ export function UpdatePopover({
 
   const start = () => {
     setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
+    void actions.installUpdate().catch(failure => setError(failure?.message ?? String(failure)))
   }
   const startRollback = () => {
     if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
     setError('')
-    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(hostText(failure?.message ?? String(failure))))
+    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(failure?.message ?? String(failure)))
   }
   const startDsh = () => {
     setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
+    void actions.installDshUpdate().catch(failure => setDshError(failure?.message ?? String(failure)))
   }
   const dshText = dshPhase === 'installed'
-    ? engineInstalledRestartText(dsh.installed ?? dsh.verified)
+    ? engineInstalledRestartText(dsh?.installed ?? dsh?.verified)
     : dsh?.available === false && dsh?.blockedBy
       ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
       : t('You have {version}.', { version: dsh?.current })
@@ -83,14 +83,14 @@ export function UpdatePopover({
       h('div', { className: 'bt-update-text' }, phase === 'installed'
         ? botUpdateRestartText(botTargetVersion)
         : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-          : t('You have {version}.', { version: update.current })),
+          : t('You have {version}.', { version: update?.current })),
       message ? h('div', { className: 'bt-update-error', role: 'alert' }, isRollback ? t('The rollback did not finish: {reason}', { reason: hostText(message) }) : t('The update did not finish: {reason}', { reason: hostText(message) })) : null,
       h('div', { className: 'bt-update-actions' },
-        update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
+        update?.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
         phase === 'installed' || phase === 'updated'
           ? null
           : isRollback && phase === 'failed'
-            ? (update.targetVersion && typeof actions.rollbackUpdate === 'function'
+            ? (update?.targetVersion && typeof actions.rollbackUpdate === 'function'
                 ? h('button', { type: 'button', className: 'bt-update-go', onClick: startRollback }, t('Try again'))
                 : null)
             : h('button', {
@@ -101,7 +101,7 @@ export function UpdatePopover({
       h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
       h('div', { className: 'bt-update-actions' },
         h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
-    dshRow ? h('div', { className: 'bt-update-dsh' },
+    dshRow && dsh ? h('div', { className: 'bt-update-dsh' },
       h('div', { className: 'bt-update-title' }, engineVersionHeading(dsh.verified)),
       h('div', { className: 'bt-update-text' }, dshText),
       dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: hostText(dshMessage) })) : null,

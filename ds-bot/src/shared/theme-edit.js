@@ -55,7 +55,8 @@ export function followBasics(mode, change) {
   if (bubbleFollows(mode)) {
     const onDark = luminance(next.text) > 0.4
     next.user = bubbleTint(next.accent, onDark)
-    next.userText = [next.text, onDark ? '#ffffff' : '#141414'].find(color => contrast(color, next.user) >= READABLE)
+    const fallback = contrast('#000000', next.user) >= contrast('#ffffff', next.user) ? '#000000' : '#ffffff'
+    next.userText = [next.text, onDark ? '#ffffff' : '#141414'].find(color => contrast(color, next.user) >= READABLE) ?? fallback
     return next
   }
   // One of the pair keeps its own color (Moonlight's blue bubble): the other one follows

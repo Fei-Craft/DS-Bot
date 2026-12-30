@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { createChunkLoader } from '../src/client/chunk-retry.js'
+import { createChunkLoader, findChunkUrl } from '../src/client/chunk-retry.js'
+import { followBasics } from '../src/shared/theme-edit.js'
+import { BUILT_IN_THEMES } from '../src/shared/theme-palette.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -1319,4 +1321,149 @@ test('createChunkLoader preserves default/rest/bound custom loaders and honors e
   assert.equal(optTrueCount, 1)
   assert.deepEqual(bustedCalls, [`${errUrl}?retry=1`])
 })
+
+test('findChunkUrl strips stateful g/y flags from RegExp chunkPattern without advancing lastIndex', () => {
+  const prevLocation = globalThis.location
+  try {
+    globalThis.location = { href: 'http://127.0.0.1:4123/index.html' }
+    const globalPattern = /\/custom-chunk(?:-[^/?#]+)?\.js/gi
+    globalPattern.lastIndex = 99
+    // First URL is untrusted origin (matches regex, fails origin check), second URL is trusted.
+    // With a stateful /g regex, the first .test() would advance lastIndex and miss the second URL.
+    const err = new Error(
+      'Failed: https://evil.example/assets/custom-chunk-1.js then http://127.0.0.1:4123/assets/custom-chunk-2.js',
+    )
+    assert.equal(
+      findChunkUrl(err, globalPattern),
+      'http://127.0.0.1:4123/assets/custom-chunk-2.js',
+    )
+    assert.equal(globalPattern.lastIndex, 99, 'caller RegExp lastIndex must remain untouched')
+
+    const stickyPattern = /\/custom-chunk(?:-[^/?#]+)?\.js/iy
+    assert.equal(
+      findChunkUrl(err, stickyPattern),
+      'http://127.0.0.1:4123/assets/custom-chunk-2.js',
+    )
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location
+    else globalThis.location = prevLocation
+  }
+})
+
+test('followBasics always produces a defined userText hex color when bubbleFollows is true', () => {
+  const mode = BUILT_IN_THEMES.deepseek.light
+  for (const text of ['#141414', '#777777', '#808080', '#999999', '#f2f2f2']) {
+    const next = followBasics(mode, { text })
+    assert.equal(typeof next.userText, 'string')
+    assert.match(next.userText, /^#[0-9a-f]{6}$/i)
+  }
+})
+
+test('UpdatePopover guards nullable update/dsh props and passes raw error messages to setError/setDshError', async () => {
+  const { outputFiles: popFiles } = await build({
+    stdin: {
+      contents: `export { UpdatePopover } from './update-popover.js'`,
+      resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    external: ['react', 'react-dom'],
+  })
+  const states = []
+  let hookIdx = 0
+  const effects = []
+  const reactObj = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: {
+          ...props,
+          children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children,
+        },
+      }
+    },
+    forwardRef: fn => fn,
+    memo: fn => fn,
+    useId: () => ':u:',
+    useState(init) {
+      const idx = hookIdx++
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init
+      const setState = (next) => {
+        states[idx] = typeof next === 'function' ? next(states[idx]) : next
+      }
+      return [states[idx], setState]
+    },
+    useEffect(fn) { effects.push(fn) },
+    useLayoutEffect(fn) { effects.push(fn) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useRef: val => ({ current: val }),
+  }
+  const popMod = { exports: {} }
+  runInNewContext(popFiles[0].text, {
+    module: popMod,
+    exports: popMod.exports,
+    require: name => (name === 'react' ? reactObj : name === 'react-dom' ? { createPortal: tree => tree } : {}),
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    Element: class {},
+    window: {
+      innerWidth: 1200,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    document: {
+      body: {},
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  })
+  const { UpdatePopover } = popMod.exports
+  const errors = []
+  const dshErrors = []
+  const button = { current: { getBoundingClientRect: () => ({ left: 20, bottom: 40 }), focus() {} } }
+  const props = {
+    open: true,
+    setOpen() {},
+    button,
+    update: null,
+    actions: {
+      installUpdate: () => Promise.reject(new Error('session observation was aborted')),
+      installDshUpdate: () => Promise.reject(new Error('session observation was aborted')),
+    },
+    phase: 'failed',
+    dsh: null,
+    dshPhase: 'installed',
+    dshRow: true,
+    isRollback: false,
+    botTargetVersion: '1.2.3',
+    message: 'session observation was aborted',
+    dshMessage: '',
+    setError: value => errors.push(value),
+    setDshError: value => dshErrors.push(value),
+  }
+  const render = () => {
+    hookIdx = 0
+    effects.length = 0
+    const tree = UpdatePopover(props)
+    for (const fn of effects) fn?.()
+    return tree
+  }
+  // First render computes box via useLayoutEffect, second render returns the Dialog tree.
+  render()
+  const tree = render()
+  const buttons = allNodes(tree, n => n.type === 'button')
+  assert.ok(buttons.length >= 1, 'should render UpdatePopover action button even when update/dsh are null')
+  buttons[0].props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(errors, ['', 'session observation was aborted'], 'setError should receive raw error message without pre-applying hostText')
+})
+
 

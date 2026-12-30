@@ -34858,18 +34858,18 @@ function UpdatePopover({
   if (!shown || !box) return null;
   const start = () => {
     setError("");
-    void actions.installUpdate().catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+    void actions.installUpdate().catch((failure) => setError(failure?.message ?? String(failure)));
   };
   const startRollback = () => {
     if (!update?.targetVersion || typeof actions.rollbackUpdate !== "function") return;
     setError("");
-    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(failure?.message ?? String(failure)));
   };
   const startDsh = () => {
     setDshError("");
-    void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
+    void actions.installDshUpdate().catch((failure) => setDshError(failure?.message ?? String(failure)));
   };
-  const dshText = dshPhase === "installed" ? engineInstalledRestartText(dsh.installed ?? dsh.verified) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
+  const dshText = dshPhase === "installed" ? engineInstalledRestartText(dsh?.installed ?? dsh?.verified) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react22.createElement)(
     Dialog,
     {
@@ -34885,13 +34885,13 @@ function UpdatePopover({
       import_react22.Fragment,
       null,
       (0, import_react22.createElement)("div", { className: "bt-update-title" }, (phase === "installed" || phase === "updated") && !isRollback ? t("Update installed") : t("DS Bot {version}", { version: botTargetVersion })),
-      (0, import_react22.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? botUpdateRestartText(botTargetVersion) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : t("You have {version}.", { version: update.current })),
+      (0, import_react22.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? botUpdateRestartText(botTargetVersion) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : t("You have {version}.", { version: update?.current })),
       message ? (0, import_react22.createElement)("div", { className: "bt-update-error", role: "alert" }, isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(message) }) : t("The update did not finish: {reason}", { reason: hostText(message) })) : null,
       (0, import_react22.createElement)(
         "div",
         { className: "bt-update-actions" },
-        update.notesUrl ? (0, import_react22.createElement)("a", { className: "bt-update-notes", href: update.notesUrl, target: "_blank", rel: "noopener noreferrer" }, t("What's new")) : null,
-        phase === "installed" || phase === "updated" ? null : isRollback && phase === "failed" ? update.targetVersion && typeof actions.rollbackUpdate === "function" ? (0, import_react22.createElement)("button", { type: "button", className: "bt-update-go", onClick: startRollback }, t("Try again")) : null : (0, import_react22.createElement)("button", {
+        update?.notesUrl ? (0, import_react22.createElement)("a", { className: "bt-update-notes", href: update.notesUrl, target: "_blank", rel: "noopener noreferrer" }, t("What's new")) : null,
+        phase === "installed" || phase === "updated" ? null : isRollback && phase === "failed" ? update?.targetVersion && typeof actions.rollbackUpdate === "function" ? (0, import_react22.createElement)("button", { type: "button", className: "bt-update-go", onClick: startRollback }, t("Try again")) : null : (0, import_react22.createElement)("button", {
           type: "button",
           className: "bt-update-go",
           disabled: phase === "installing",
@@ -34910,7 +34910,7 @@ function UpdatePopover({
         (0, import_react22.createElement)("button", { type: "button", className: "bt-update-go", onClick: start }, t("Update"))
       )
     ) : null,
-    dshRow ? (0, import_react22.createElement)(
+    dshRow && dsh ? (0, import_react22.createElement)(
       "div",
       { className: "bt-update-dsh" },
       (0, import_react22.createElement)("div", { className: "bt-update-title" }, engineVersionHeading(dsh.verified)),
@@ -44036,6 +44036,9 @@ function toChunkRegExp(chunkPattern) {
     const escaped = chunkPattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, "i");
   }
+  if (chunkPattern instanceof RegExp && (chunkPattern.global || chunkPattern.sticky)) {
+    return new RegExp(chunkPattern.source, chunkPattern.flags.replace(/[gy]/g, ""));
+  }
   return chunkPattern;
 }
 var ALLOWED_CHUNK_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "dsh-app:", "file:"]);
@@ -48569,7 +48572,8 @@ function followBasics(mode, change) {
   if (bubbleFollows(mode)) {
     const onDark = luminance(next.text) > 0.4;
     next.user = bubbleTint(next.accent, onDark);
-    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
+    const fallback = contrast("#000000", next.user) >= contrast("#ffffff", next.user) ? "#000000" : "#ffffff";
+    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE) ?? fallback;
     return next;
   }
   const basics = [next.bg, next.text];
@@ -96154,9 +96158,9 @@ function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopover }) {
   const toggle = () => setOpen((value) => !value);
   const isRollback = phase !== "idle" && update?.action === "rollback";
   const botTargetVersion = phase === "idle" ? update?.latest : update?.installed ?? update?.targetVersion ?? update?.latest;
-  const message = error || (phase === "failed" ? update.error : "");
+  const message = error || (phase === "failed" ? update?.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
-  const label = phase === "installing" ? isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…") : dshPhase === "installing" ? engineUpdatingLabel() : phase === "installed" ? botUpdateInstalledLabel(botTargetVersion) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : dshPhase === "installed" ? engineInstalledRestartText(dsh.installed ?? dsh.verified) : phase === "failed" ? isRollback ? botTargetVersion ? t("Could not roll back to {version}.", { version: botTargetVersion }) : t("Could not roll back.") : message ? t("The update did not finish: {reason}", { reason: hostText(message) }) : t("DS Bot update") : dshPhase === "failed" ? dshMessage ? t("The update did not finish: {reason}", { reason: hostText(dshMessage) }) : engineUpdateDialogLabel() : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : dsh?.verified ? engineAvailableLabel(dsh.verified) : t("DS Bot update");
+  const label = phase === "installing" ? isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…") : dshPhase === "installing" ? engineUpdatingLabel() : phase === "installed" ? botUpdateInstalledLabel(botTargetVersion) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : dshPhase === "installed" ? engineInstalledRestartText(dsh?.installed ?? dsh?.verified) : phase === "failed" ? isRollback ? botTargetVersion ? t("Could not roll back to {version}.", { version: botTargetVersion }) : t("Could not roll back.") : message ? t("The update did not finish: {reason}", { reason: hostText(message) }) : t("DS Bot update") : dshPhase === "failed" ? dshMessage ? t("The update did not finish: {reason}", { reason: hostText(dshMessage) }) : engineUpdateDialogLabel() : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : dsh?.verified ? engineAvailableLabel(dsh.verified) : t("DS Bot update");
   return (0, import_react81.createElement)(
     import_react81.Fragment,
     null,
