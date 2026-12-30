@@ -1,3 +1,7 @@
+export * from './dsh-api.ts'
+export * from './dsh-client-transport.ts'
+export * from './dsh-frames.ts'
+export * from './dsh-host.ts'
 export * from './errors.ts'
 export * from './frames.ts'
 export * from './host.ts'

@@ -278,6 +278,7 @@ const EAGER_CSS_SPECS = [
   ['group-model.js', ['GROUP_MODEL_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['worker-view.js', ['WORKER_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'

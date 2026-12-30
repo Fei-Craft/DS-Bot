@@ -32,6 +32,12 @@ export function botRoutes(rt, ch) {
         return body.withRevision === true ? { ...bot, revision: rt.state.revision } : bot
       },
     },
+    'set-all-work-mode': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.setAllWorkMode(body.workMode, { changeWorkMode: body.changeWorkMode === true })
+      },
+    },
     'duplicate-bot': {
       handler: async ({ body }) => {
         await rt.load()
