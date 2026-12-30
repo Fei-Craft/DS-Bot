@@ -33543,39 +33543,6 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${def.size} ${def.size}"><defs>${gradient3}<mask id="m" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs>${wrapped}</svg>`;
 }
 
-// src/shared/failure-recovery.js
-var TURN_PAUSED_PART_SWITCH = "TURN_PAUSED_PART_SWITCH";
-var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
-  "MISSING_CREDENTIAL",
-  "INVALID_CREDENTIAL",
-  "AUTH",
-  "HTTP_401",
-  "HTTP_403",
-  "ACCOUNT_SIGN_IN_REQUIRED",
-  "ACCOUNT_SIGNED_OUT",
-  "ACCOUNT_TOKEN_INVALID",
-  "QUOTA",
-  "ACCOUNT_QUOTA",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_MISSING",
-  "NO_ADAPTER",
-  "UNKNOWN_MODEL",
-  "MODEL_UNSUPPORTED",
-  "INVALID_CONFIG",
-  "CLIENT_UPGRADE_REQUIRED",
-  "TURN_PAUSED_LOOP",
-  "TURN_PAUSED_SWITCH_LIMIT",
-  TURN_PAUSED_PART_SWITCH
-]);
-function isConsecutiveRecoverableCode(code, status) {
-  if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
-  const numeric2 = status === void 0 || status === null ? NaN : Number(status);
-  if (numeric2 === 401 || numeric2 === 402) return false;
-  if (numeric2 === 403 && code !== "CONTENT_POLICY" && code !== "CONTENT_REFUSED") return false;
-  return true;
-}
-
 // src/client/sources.js
 var batchDepth = 0;
 var batchedListeners = /* @__PURE__ */ new Map();
@@ -33866,7 +33833,7 @@ function partSwitchPauses(roster, sessionId) {
   });
   return entries3.flatMap(([owner, partId]) => {
     const failure = owner.failures?.[partId];
-    return failure?.code === TURN_PAUSED_PART_SWITCH ? [{ owner, partId, failure }] : [];
+    return failure?.code === "TURN_PAUSED_PART_SWITCH" ? [{ owner, partId, failure }] : [];
   });
 }
 function seenKeyOf(roster, id) {
@@ -87502,6 +87469,39 @@ function goalEventText(reply) {
     default:
       return reply?.title ?? "";
   }
+}
+
+// src/shared/failure-recovery.js
+var TURN_PAUSED_PART_SWITCH = "TURN_PAUSED_PART_SWITCH";
+var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
+  "MISSING_CREDENTIAL",
+  "INVALID_CREDENTIAL",
+  "AUTH",
+  "HTTP_401",
+  "HTTP_403",
+  "ACCOUNT_SIGN_IN_REQUIRED",
+  "ACCOUNT_SIGNED_OUT",
+  "ACCOUNT_TOKEN_INVALID",
+  "QUOTA",
+  "ACCOUNT_QUOTA",
+  "LOCAL_AGENT_QUOTA",
+  "LOCAL_AGENT_SIGNIN",
+  "LOCAL_AGENT_MISSING",
+  "NO_ADAPTER",
+  "UNKNOWN_MODEL",
+  "MODEL_UNSUPPORTED",
+  "INVALID_CONFIG",
+  "CLIENT_UPGRADE_REQUIRED",
+  "TURN_PAUSED_LOOP",
+  "TURN_PAUSED_SWITCH_LIMIT",
+  TURN_PAUSED_PART_SWITCH
+]);
+function isConsecutiveRecoverableCode(code, status) {
+  if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
+  const numeric2 = status === void 0 || status === null ? NaN : Number(status);
+  if (numeric2 === 401 || numeric2 === 402) return false;
+  if (numeric2 === 403 && code !== "CONTENT_POLICY" && code !== "CONTENT_REFUSED") return false;
+  return true;
 }
 
 // src/client/turn-error.js

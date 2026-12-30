@@ -1,7 +1,5 @@
 // Roster indexing & lookup helpers for team-core, building on the dependency-free
 // source primitives in `../sources.js`.
-import { TURN_PAUSED_PART_SWITCH } from '../../shared/failure-recovery.js'
-
 export {
   batchSources,
   createSource,
@@ -43,7 +41,7 @@ export function partSwitchPauses(roster, sessionId) {
       })
   return entries.flatMap(([owner, partId]) => {
     const failure = owner.failures?.[partId]
-    return failure?.code === TURN_PAUSED_PART_SWITCH ? [{ owner, partId, failure }] : []
+    return failure?.code === 'TURN_PAUSED_PART_SWITCH' ? [{ owner, partId, failure }] : []
   })
 }
 
