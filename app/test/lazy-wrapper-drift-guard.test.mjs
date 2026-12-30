@@ -1061,6 +1061,58 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(concurrentSubmitRes.ok, true)
     assert.equal(concurrentSubmitRes.item?.version, 1)
     resolveSuspend()
+
+    // 11. Synchronous render-time reset: switching sessionId or flipping enabled=false must
+    // return EMPTY_STATE on the commit render itself (before passive useEffect flushes).
+    const renderSnapshots = []
+    const s11Loader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async sid => ({
+        available: sid === 's11-a',
+        items: sid === 's11-a'
+          ? new Map([['m-s11', { messageId: 'm-s11', rating: 'up', version: 1 }]])
+          : new Map(),
+      }),
+      submitSessionFeedbackRpc: async () => ({ ok: true, item: { messageId: 'm', rating: 'up', version: 1 } }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    function SyncResetHarness({ sessionId, enabled }) {
+      const api = useSessionFeedbackState(sessionId, enabled, s11Loader)
+      renderSnapshots.push({ sessionId, enabled, available: api.available, size: api.items.size })
+      return null
+    }
+    await React.act(async () => {
+      root.render(React.createElement(SyncResetHarness, { sessionId: 's11-a', enabled: true }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(renderSnapshots.at(-1).available, true)
+    assert.equal(renderSnapshots.at(-1).size, 1)
+
+    const beforeSwitchCount = renderSnapshots.length
+    await React.act(async () => {
+      root.render(React.createElement(SyncResetHarness, { sessionId: 's11-b', enabled: true }))
+    })
+    const firstSwitchRender = renderSnapshots[beforeSwitchCount]
+    assert.equal(firstSwitchRender.sessionId, 's11-b')
+    assert.equal(firstSwitchRender.available, false)
+    assert.equal(firstSwitchRender.size, 0)
+
+    // 12. Synchronous dispose before initial microtask must not invoke listSessionFeedbackRpc.
+    let disposedListCalls = 0
+    let disposedUpdates = 0
+    const ctrlDisposed = createSessionFeedbackController('s12', () => {
+      disposedUpdates += 1
+    }, {
+      listSessionFeedbackRpc: async () => {
+        disposedListCalls += 1
+        return { available: true, items: new Map() }
+      },
+      submitSessionFeedbackRpc: async () => ({ ok: true, item: { messageId: 'm', rating: 'up', version: 1 } }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    })
+    ctrlDisposed.dispose()
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(disposedListCalls, 0)
+    assert.equal(disposedUpdates, 0)
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

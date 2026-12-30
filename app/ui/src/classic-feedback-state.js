@@ -180,9 +180,9 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
     return run
   }
   void Promise.resolve()
-    .then(() => rpc.listSessionFeedbackRpc(sessionId))
+    .then(() => (disposed ? undefined : rpc.listSessionFeedbackRpc(sessionId)))
     .then((res) => {
-      if (disposed) return
+      if (disposed || !res) return
       const next = new Map(res.items)
       for (const id of mutatedIds) {
         if (items.has(id)) next.set(id, items.get(id))
