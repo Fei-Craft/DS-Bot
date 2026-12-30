@@ -3369,15 +3369,72 @@ export function install(rt) {
           memoryRestored = true
         }
         try {
+          // If deleteBot crashed before finishing post-commit cleanup, flush all async
+          // pending cleanup (coordWorks, retired workers, secrets, room reports/names,
+          // and pending archiveSessions) BEFORE the final deferred privacy check so no
+          // `await` ever sits between `verifyPrivacy()` and committing `state.bots[targetId]`.
+          if (!isPendingCleanupEmpty(restoredPendingCleanup)) {
+            const pendingArchiveSet = new Set(
+              Array.isArray(restoredPendingCleanup.archiveSessions) ? restoredPendingCleanup.archiveSessions : [],
+            )
+            if (restoredPendingCleanup.coordWorks === true) {
+              await stopCoordWorks({
+                botId: targetId,
+                reason: `${stillThere.name || restoredName} was deleted from the team before it could finish.`,
+                by: 'roster:restoreBot:pendingCleanup',
+                deletingBotId: targetId,
+                deletingBotName: stillThere.name || restoredName,
+              }).catch(err => rt.warn('ds-bot: flushing pending coord work cleanup before restoring %s failed: %s', restoredName, err))
+              const extraWorkers = await Promise.resolve(rt.retireWorkers?.(targetId))
+                .catch((err) => {
+                  rt.warn('ds-bot: flushing pending worker retirement before restoring %s failed: %s', restoredName, err)
+                  return []
+                }) ?? []
+              for (const sid of extraWorkers) {
+                if (typeof sid === 'string' && sid !== '') pendingArchiveSet.add(sid)
+              }
+            }
+            if (restoredPendingCleanup.secrets === true) {
+              await rt.forgetBotSecrets(targetId)
+                .catch(err => rt.warn('ds-bot: flushing pending secret cleanup before restoring %s failed: %s', restoredName, err))
+            }
+            if (Array.isArray(restoredPendingCleanup.rooms) && restoredPendingCleanup.rooms.length > 0) {
+              const pendingRooms = restoredPendingCleanup.rooms
+                .map(item => rt.roomOf?.(item.roomId))
+                .filter(Boolean)
+              if (pendingRooms.length > 0) {
+                await rt.forgetBotRoomReports?.(targetId, pendingRooms)
+                  .catch(err => rt.warn('ds-bot: flushing pending room-report cleanup before restoring %s failed: %s', restoredName, err))
+                await followMemberNames(pendingRooms)
+                  .catch(err => rt.warn('ds-bot: flushing pending group-name update before restoring %s failed: %s', restoredName, err))
+              }
+            }
+            if (pendingArchiveSet.size > 0 && typeof ctx.workspaceRegistry?.archiveSession === 'function') {
+              const canUnarchivePrimary = typeof ctx.workspaceRegistry?.unarchiveSession === 'function'
+              const restoredPrimarySid = bot.sessionId ?? targetId
+              for (const sid of pendingArchiveSet) {
+                if (typeof sid !== 'string' || sid === '') continue
+                if (sid === restoredPrimarySid && !canUnarchivePrimary) continue
+                // Re-compute active ownership before each await so a concurrently created
+                // Bot or room session is never archived.
+                if (collectActiveOwnedSessionIds(targetId).has(sid)) continue
+                await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
+                  .then(() => {
+                    try {
+                      rt.releaseSession?.(sid, { reason: 'bot-deleted' })
+                    } catch (err) {
+                      rt.warn('ds-bot: releasing pending session %s before restoring %s failed: %s', sid, restoredName, err)
+                    }
+                  })
+                  .catch(err => rt.warn('ds-bot: flushing pending session archive %s before restoring %s failed: %s', sid, restoredName, err))
+              }
+            }
+          }
+          // Final privacy verification must be the last `await` before committing
+          // `state.bots[targetId]` synchronously below.
           if (typeof rt.checkPrivacyChange === 'function') {
             const verifyPrivacy = await rt.checkPrivacyChange(bot, { ...privacySpec, defer: true })
             verifyPrivacy?.()
-          }
-          // If deleteBot crashed before finishing post-commit cleanup, flush the secrets
-          // contract before restoring the Bot so secrets never survive a crash+restore.
-          if (restoredPendingCleanup?.secrets === true) {
-            await rt.forgetBotSecrets(targetId)
-              .catch(err => rt.warn('ds-bot: flushing pending secret cleanup before restoring %s failed: %s', restoredName, err))
           }
           assertWriteLease(lease, 'roster/restore-bot')
           if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')

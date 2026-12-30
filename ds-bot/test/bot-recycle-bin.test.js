@@ -5539,6 +5539,140 @@ test('deleteBot surfaces cleanupWarnings for stopCoordWorks, retireWorkers, rele
   assert.equal(deleted.pendingCleanup.secrets, undefined, 'succeeded secrets cleanup must be cleared from pendingCleanup')
 })
 
+test('restoreBot rejects folder-overlap privacy conflict introduced concurrently during pendingCleanup.secrets await', async (t) => {
+  const sharedDir = mkdtempSync(join(tmpdir(), 'ds-bot-restore-secrets-race-'))
+  t.after(() => rmSync(sharedDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      pub: { id: 'pub', name: 'Pub', role: '', instructions: '', workDir: sharedDir, capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Seed archived memory so we also verify rollback on privacy rejection.
+  const botMemDir = join(host.home, 'memory', 'bots', 'pub')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# pub memory\n')
+
+  await host.rt.deleteBot('pub')
+  const pubDeleted = host.rt.state.deletedBots.find(entry => entry.id === 'pub')
+  assert.ok(pubDeleted?.archivePath, 'deleted public Bot must have archived memory')
+  // Simulate crash before secrets cleanup cleared pendingCleanup.secrets.
+  pubDeleted.pendingCleanup = { secrets: true }
+
+  // While restoreBot awaits forgetBotSecrets('pub'), a concurrent updateBot makes Vault private on sharedDir.
+  const origForget = host.rt.forgetBotSecrets
+  let concurrentUpdateDone = false
+  host.rt.forgetBotSecrets = async (botId) => {
+    if (botId === 'pub' && !concurrentUpdateDone) {
+      concurrentUpdateDone = true
+      await host.rt.updateBot('vault', { workDir: sharedDir, private: true })
+    }
+    return origForget(botId)
+  }
+
+  await assert.rejects(
+    () => host.rt.restoreBot('pub'),
+    /private Bot/i,
+    'restoreBot must re-verify privacy after pendingCleanup awaits and reject overlapping folder',
+  )
+  assert.equal(concurrentUpdateDone, true, 'concurrent updateBot must have completed during forgetBotSecrets await')
+  assert.equal(host.rt.botOf('pub'), undefined, 'conflicting public Bot must not be committed to state.bots')
+  assert.ok(
+    host.rt.state.deletedBots.some(entry => entry.id === 'pub'),
+    'conflicting public Bot must remain in Recently deleted',
+  )
+  assert.equal(existsSync(pubDeleted.archivePath), true, 'restored memory must roll back to archivePath on privacy rejection')
+})
+
+test('restoreBot flushes pendingCleanup.coordWorks, retired workers, and archiveSessions before commit', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      live: { id: 'live', name: 'Live', role: '', instructions: '', sessionId: 'live-sess', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now() - 10_000,
+        sessionId: 'alpha-part-2',
+        sessionIds: ['alpha-part-1', 'alpha-part-2', 'alpha-task-1', 'alpha-group-1'],
+        segments: [{ sessionId: 'alpha-part-1', from: 1, to: 2 }],
+      },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const alphaEntry = host.rt.state.deletedBots.find(item => item.id === 'alpha')
+  alphaEntry.pendingCleanup = {
+    secrets: true,
+    coordWorks: true,
+    archiveSessions: ['alpha-part-2', 'alpha-part-1', 'alpha-task-1', 'alpha-group-1', 'live-sess'],
+  }
+
+  const stoppedWorks = []
+  host.rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    readonly: false,
+    transaction: fn => fn(),
+    listWorks: ({ botId } = {}) => (botId === 'alpha' ? [{ workId: 'w-alpha-1', botId: 'alpha', status: 'running' }] : []),
+    listCalls: () => [],
+    listWaits: () => [],
+    getWork: workId => (workId === 'w-alpha-1' ? { workId: 'w-alpha-1', botId: 'alpha', status: 'running', workRef: 'W1' } : undefined),
+    stopWork: (workId, opts) => {
+      stoppedWorks.push({ workId, by: opts.by })
+      return { settled: true, wokenWorkIds: [], executionSnapshots: [] }
+    },
+    workers: { list: () => [] },
+  })
+  const retiredBots = []
+  host.rt.retireWorkers = async (botId) => {
+    retiredBots.push(botId)
+    return ['alpha-worker-1']
+  }
+  const archived = []
+  const unarchived = []
+  host.ctx.workspaceRegistry.archiveSession = async (sid, opts) => {
+    archived.push({ sid, opts })
+  }
+  host.ctx.workspaceRegistry.unarchiveSession = async (sid) => {
+    unarchived.push(sid)
+  }
+
+  const restored = await host.rt.restoreBot('alpha')
+  assert.equal(restored.bot.pendingCleanup, undefined, 'restored Bot must not keep pendingCleanup')
+  assert.deepEqual(
+    stoppedWorks,
+    [{ workId: 'w-alpha-1', by: 'roster:restoreBot:pendingCleanup' }],
+    'restoreBot must flush pendingCleanup.coordWorks before commit',
+  )
+  assert.deepEqual(retiredBots, ['alpha'], 'restoreBot must retire pending workers before commit')
+  for (const sid of ['alpha-part-2', 'alpha-part-1', 'alpha-task-1', 'alpha-group-1', 'alpha-worker-1']) {
+    assert.ok(
+      archived.some(item => item.sid === sid && item.opts?.stopActivity === true),
+      `restoreBot must archive pending session ${sid} with stopActivity: true`,
+    )
+  }
+  assert.equal(
+    archived.some(item => item.sid === 'live-sess'),
+    false,
+    'restoreBot must never archive a session owned by another active Bot',
+  )
+  assert.deepEqual(unarchived, ['alpha-part-2'], 'restoreBot must only unarchive the primary session after commit')
+})
+
+
 
 
 
