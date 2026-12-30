@@ -17,7 +17,17 @@ export interface QueueAttachmentItem {
 
 export function filterUserQueueRows(rows: readonly QueuedMessage[] | undefined): QueuedMessage[] {
   if (!Array.isArray(rows) || rows.length === 0) return []
-  return rows.filter(row => row != null && typeof row.id === 'string' && OWN_QUEUE_KINDS.has(row.source?.kind ?? ''))
+  return rows.filter(row => (
+    row != null
+    && typeof row.id === 'string'
+    && row.moving !== true
+    && OWN_QUEUE_KINDS.has(row.source?.kind ?? '')
+  ))
+}
+
+export function hasMovingQueueRows(rows: readonly QueuedMessage[] | undefined): boolean {
+  if (!Array.isArray(rows) || rows.length === 0) return false
+  return rows.some(row => row != null && row.moving === true && OWN_QUEUE_KINDS.has(row.source?.kind ?? ''))
 }
 
 export function queueRowText(content: readonly QueuedContentBlock[] | undefined): string {

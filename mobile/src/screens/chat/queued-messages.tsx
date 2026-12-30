@@ -72,7 +72,7 @@ export function QueuedMessagesBody({
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
-    if (editing !== null && (!mutable || !queue.some(row => row.id === editing.id))) {
+    if (editing !== null && (!mutable || !queue.some(row => row.id === editing.id && row.moving !== true))) {
       setEditing(null)
     }
   }, [collapsed, editing, mutable, queue, rowCount])
@@ -153,7 +153,7 @@ export function QueuedMessagesBody({
             const preview = formatQueuePreview(plain)
             const withdrawable = canWithdrawRow(row)
             const isEditing = editing?.id === row.id
-            const disabled = busyId !== null
+            const disabled = busyId !== null || row.moving === true
             const canSteerOrSend = running || canSendIdle
 
             return (

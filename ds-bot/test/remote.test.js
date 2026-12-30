@@ -977,3 +977,73 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })
+
+test('dsBot Remote RPC state and live deltas pass isQueueSession guard to strip non-foreground sessionQueues even without bots/rooms', async (t) => {
+  const root = new Context()
+  await startGatewayHost(root)
+  t.after(async () => { await root.fiber.dispose() })
+
+  const feedListeners = new Set()
+  const rawQueues = {
+    'bot-head': [{ id: 'q-bot', content: [{ type: 'text', text: 'foreground bot' }], source: { kind: 'user', rpcId: 'r-bot' } }],
+    'room-head': [{ id: 'q-room', content: [{ type: 'text', text: 'foreground room' }], source: { kind: 'user', rpcId: 'r-room' } }],
+    'classic-1': [{ id: 'q-classic', content: [{ type: 'text', text: 'classic agent' }], source: { kind: 'user', rpcId: 'r-classic' } }],
+    'member-1': [{ id: 'q-member', content: [{ type: 'text', text: 'group member' }], source: { kind: 'user' } }],
+    'task-1': [{ id: 'q-task', content: [{ type: 'text', text: 'background task' }], source: { kind: 'user' } }],
+    'past-1': [{ id: 'q-past', content: [{ type: 'text', text: 'retired part' }], source: { kind: 'user' } }],
+    'unadopted-1': [{ id: 'q-unadopted', content: [{ type: 'text', text: 'standalone' }], source: { kind: 'user' } }],
+  }
+  const rt = {
+    botOf: (id) => (id === 'bot-1' ? { id: 'bot-1' } : undefined),
+    roomOf: (id) => (id === 'room-1' ? { id: 'room-1', sessionId: 'room-head' } : undefined),
+    chatOf: (botId) => (botId === 'bot-1' ? 'bot-head' : undefined),
+    sessionOfRoom: (room) => room?.sessionId ?? room?.id,
+    chatOwners: new Map([['bot-head', 'bot-1']]),
+    roomOwners: new Map([['room-head', 'room-1']]),
+    groupOwners: new Map([['member-1', 'room-1']]),
+    taskOwners: new Map([['task-1', 'bot-1']]),
+    pastOwners: new Map([['past-1', 'bot-1']]),
+    agentOf: (id) => (id === 'classic-1' ? { id: 'agent-1', sessions: ['classic-1'] } : undefined),
+    async channelCall(endpoint) {
+      if (endpoint === 'state') {
+        return { ok: true, value: { revision: 3, sessionQueues: structuredClone(rawQueues) } }
+      }
+      return { ok: true, value: true }
+    },
+    subscribeFeed(listener) {
+      feedListeners.add(listener)
+      listener('hello', { revision: 3 })
+      return () => feedListeners.delete(listener)
+    },
+  }
+  await root.plugin((sub) => { installRemote({ ...rt, ctx: sub }) })
+  await tick()
+
+  const gateway = root.typertGateway
+
+  // 1. State RPC without bots/rooms still strips non-foreground sessionQueues via isQueueSession.
+  const stateReply = await gateway.dispatchRpc(
+    `${RPC_NAMESPACE}/call`,
+    { args: { endpoint: 'state', payload: {} } },
+    new AbortController().signal,
+    ownerPeer(),
+  )
+  assert.equal(stateReply.ok, true)
+  assert.equal(stateReply.value.ok, true)
+  assert.deepEqual(Object.keys(stateReply.value.value.sessionQueues).sort(), ['bot-head', 'classic-1', 'room-head'])
+
+  // 2. Live delta without bots/rooms strips non-foreground sessionQueues via isQueueSession.
+  const ctrl = new AbortController()
+  const stream = await gateway.openWireStream(`${RPC_NAMESPACE}/feed`, { args: {} }, undefined, ownerPeer(), ctrl.signal, ctrl, undefined)
+  const iter = stream[Symbol.asyncIterator]()
+  assert.equal((await iter.next()).value.event, 'hello')
+  for (const listener of feedListeners) {
+    listener('live', { revision: 4, sessionQueues: structuredClone(rawQueues) })
+  }
+  const liveEvent = await iter.next()
+  assert.equal(liveEvent.value.event, 'live')
+  assert.deepEqual(Object.keys(liveEvent.value.data.sessionQueues).sort(), ['bot-head', 'classic-1', 'room-head'])
+
+  ctrl.abort()
+  await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
+})

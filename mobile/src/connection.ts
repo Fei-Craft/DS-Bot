@@ -190,6 +190,7 @@ export interface QueuedMessage {
   id: string
   content: QueuedContentBlock[]
   source?: { kind?: string; rpcId?: string; callId?: string }
+  moving?: boolean
 }
 
 export interface TeamState {

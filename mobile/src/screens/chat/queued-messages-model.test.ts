@@ -10,6 +10,7 @@ import {
   filterUserQueueRows,
   formatQueuePreview,
   hasDroppedRoomPendingInbox,
+  hasMovingQueueRows,
   isQueueListVisible,
   isQueueSessionRunning,
   isSilentQueueError,
@@ -25,15 +26,20 @@ import {
   retireDroppedQueuedOutbox,
 } from './queued-messages-model.ts'
 
-test('filterUserQueueRows keeps only OWN_QUEUE_KINDS and excludes internal bot relay rows', () => {
+test('filterUserQueueRows keeps only OWN_QUEUE_KINDS and excludes internal bot relay and moving handover rows', () => {
   const rows: QueuedMessage[] = [
     { id: '1', content: [{ type: 'text', text: 'user msg' }], source: { kind: 'user', rpcId: 'r1' } },
     { id: '2', content: [{ type: 'text', text: 'relay' }], source: { kind: 'bot' } },
     { id: '3', content: [{ type: 'text', text: 'scheduled' }], source: { kind: 'schedule' } },
     { id: '4', content: [{ type: 'text', text: 'answer' }], source: { kind: 'user-question-reply' } },
     { id: '5', content: [{ type: 'text', text: 'unknown' }], source: { kind: 'unknown' } },
+    { id: '6', content: [{ type: 'text', text: 'handing over to new part' }], source: { kind: 'user', rpcId: 'r6' }, moving: true },
   ]
   assert.deepEqual(filterUserQueueRows(rows).map(r => r.id), ['1', '3', '4'])
+  assert.equal(hasMovingQueueRows(rows), true)
+  assert.equal(hasMovingQueueRows(rows.slice(0, 5)), false)
+  assert.equal(hasMovingQueueRows([{ id: 'm-bot', content: [{ type: 'text', text: 'relay' }], source: { kind: 'bot' }, moving: true }]), false)
+  assert.equal(hasMovingQueueRows(undefined), false)
   assert.deepEqual(filterUserQueueRows(undefined), [])
 })
 

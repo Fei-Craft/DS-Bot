@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasMovingQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -869,10 +869,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     roomSessionId: room?.sessionId,
     pageTipSessionId: page?.tip?.sessionId,
   })
+  const sessionQueueRows = queueSessionId !== undefined ? team?.sessionQueues?.[queueSessionId] : undefined
   const rawQueueRows = useMemo(
-    () => filterUserQueueRows(queueSessionId !== undefined ? team?.sessionQueues?.[queueSessionId] : undefined),
-    [team?.sessionQueues, queueSessionId],
+    () => filterUserQueueRows(sessionQueueRows),
+    [sessionQueueRows],
   )
+  const queueMoving = hasMovingQueueRows(sessionQueueRows)
   const queueRows = useMemo(
     () => dedupeClaimedQueueRows(rawQueueRows, items),
     [rawQueueRows, items],
@@ -969,12 +971,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
     const marked = markObservedQueuedOutbox(afterEcho, rawQueueRows)
     if (page === null || team?.sessionQueues === undefined) return marked
-    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running, {
+    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running || queueMoving, {
       pageRead: page.read,
       currentRead: lastRead,
       pageAligned: queuePageAligned,
     })
-  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running, queuePageAligned])
+  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running, queueMoving, queuePageAligned])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
