@@ -1594,7 +1594,7 @@ test('a concurrent save that persists the deletion before saveForDelete still ru
   }
 })
 
-test('an id registered while the after-delete flush runs is drained by the same flush without a further save', async (t) => {
+test('an id registered while the after-delete flush runs is drained by the same flush once its own save lands', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const team = {
     ...TEAM,
@@ -1618,9 +1618,14 @@ test('an id registered while the after-delete flush runs is drained by the same 
   }
 
   const origSave = rt.save
-  rt.save = options => (options?.required === true
-    ? Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
-    : origSave(options))
+  let failFirstDelete = true
+  rt.save = options => {
+    if (options?.required === true && failFirstDelete) {
+      failFirstDelete = false
+      return Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    }
+    return origSave(options)
+  }
   const gate1 = Promise.withResolvers()
   const reached1 = Promise.withResolvers()
   const done2 = Promise.withResolvers()
@@ -1635,8 +1640,10 @@ test('an id registered while the after-delete flush runs is drained by the same 
     await assert.rejects(rt.deleteBot('w1'), /EIO: disk write error/)
     await rt.save()
     await reached1.promise
-    await assert.rejects(rt.deleteBot('w2'), /EIO: disk write error/)
+    const deleting2 = rt.deleteBot('w2')
+    while (rt.botOf('w2') !== undefined) await new Promise(resolve => setTimeout(resolve, 5))
     gate1.resolve()
+    await deleting2
     const secondDrained = await Promise.race([
       done2.promise.then(() => true),
       new Promise(resolve => setTimeout(() => resolve(false), 2000)),
@@ -1647,6 +1654,83 @@ test('an id registered while the after-delete flush runs is drained by the same 
   } finally {
     offGate()
     rt.save = origSave
+  }
+})
+
+test('an in-flight save that serialized a Bot before its delete cannot run the after-delete hooks early', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+
+  const origSave = rt.save
+  rt.save = options => (options?.required === true
+    ? Promise.reject(Object.assign(new Error('ds-bot lost the state lock to another dsh'), { code: 'ELOCKLOST' }))
+    : origSave.call(rt, options))
+  const origWriteFile = fsp.writeFile
+  let stalledOnce = false
+  const stallReached = Promise.withResolvers()
+  const stallGate = Promise.withResolvers()
+  fsp.writeFile = async (path, ...rest) => {
+    if (!stalledOnce && String(path).includes('state.json.')) {
+      stalledOnce = true
+      stallReached.resolve()
+      await stallGate.promise
+    }
+    return origWriteFile(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  const deleteWindow = Promise.withResolvers()
+  let oldSave
+  const origForgetReports = rt.forgetBotRoomReports
+  rt.forgetBotRoomReports = async (id, touched) => {
+    deleteWindow.resolve()
+    await oldSave
+    // Give a flush triggered by that older save time to run before the delete continues.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    return origForgetReports?.(id, touched)
+  }
+  let hookRuns = 0
+  const hooked = Promise.withResolvers()
+  const offHook = rt.onBotDelete(() => {
+    hookRuns += 1
+    hooked.resolve()
+  }, { after: true })
+  try {
+    oldSave = origSave.call(rt)
+    await stallReached.promise
+    const deleting = rt.deleteBot('w1').then(() => null, error => error)
+    await deleteWindow.promise
+    assert.equal(rt.botOf('w1'), undefined, 'the deletion is staged in memory')
+    stallGate.resolve()
+    const deleteError = await deleting
+    assert.equal(deleteError?.code, 'ELOCKLOST')
+    assert.equal(hookRuns, 0, 'the older save does not carry the deletion and must not run the hooks')
+    const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'the failed delete must keep the schedules until a save persists the deletion')
+
+    rt.save = origSave
+    await rt.save()
+    const hookRan = await Promise.race([
+      hooked.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 2000)),
+    ])
+    assert.equal(hookRan, true, 'the save that actually persists the deletion runs the hooks')
+    const after = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(after.tasks.filter(task => task.target?.botId === 'w1').length, 0)
+  } finally {
+    offHook()
+    rt.save = origSave
+    rt.forgetBotRoomReports = origForgetReports
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
   }
 })
 

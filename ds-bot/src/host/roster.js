@@ -585,10 +585,19 @@ export function install(rt) {
   const pendingAfterDelete = new Set()
   let flushingAfterDelete = false
   let flushTask = null
+  let rerunAfterDelete = false
+  // The Bot ids present in the snapshot of the latest successful save. A pending id is
+  // only retired when a published snapshot no longer carries it: an older in-flight
+  // save that serialized the Bot before the deletion must not let the hooks run ahead
+  // of the save that actually removes the Bot from disk.
+  let lastSavedBotIds
   // The flush starts once the triggering save has settled, not inside its write job,
   // so the hooks' lease capture reads the post-save state the same way deleteBot's
   // awaited call does and a lease lost with the save is not renewed mid-job.
-  const offSavedAfterDelete = rt.onSaved?.(() => { setImmediate(() => { void flushPendingAfterDelete() }) })
+  const offSavedAfterDelete = rt.onSaved?.((event) => {
+    lastSavedBotIds = event?.botIds ?? lastSavedBotIds
+    setImmediate(() => { void flushPendingAfterDelete() })
+  })
   ctx.effect?.(() => () => {
     offSavedAfterDelete?.()
     pendingAfterDelete.clear()
@@ -2591,27 +2600,38 @@ export function install(rt) {
   // and ids registered while the drain runs are picked up by a further round, so a
   // flush that overlaps a new registration never drops it.
   function flushPendingAfterDelete() {
-    if (flushingAfterDelete) return flushTask
+    if (flushingAfterDelete) {
+      rerunAfterDelete = true
+      return flushTask
+    }
+    if (pendingAfterDelete.size === 0 || lastSavedBotIds === undefined) return Promise.resolve()
     flushingAfterDelete = true
     const task = (async () => {
       const failedIds = []
       try {
-        while (pendingAfterDelete.size > 0) {
-          for (const id of [...pendingAfterDelete]) {
-            pendingAfterDelete.delete(id)
-            if (rt.botOf(id) !== undefined) continue
-            let failed = false
-            for (const entry of [...botAfterDeleteHooks]) {
-              try {
-                await entry.hook(id)
-              } catch (error) {
-                failed = true
-                rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+        do {
+          rerunAfterDelete = false
+          while (pendingAfterDelete.size > 0) {
+            let consumed = false
+            for (const id of [...pendingAfterDelete]) {
+              if (lastSavedBotIds.has(id)) continue
+              pendingAfterDelete.delete(id)
+              consumed = true
+              if (rt.botOf(id) !== undefined) continue
+              let failed = false
+              for (const entry of [...botAfterDeleteHooks]) {
+                try {
+                  await entry.hook(id)
+                } catch (error) {
+                  failed = true
+                  rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+                }
               }
+              if (failed) failedIds.push(id)
             }
-            if (failed) failedIds.push(id)
+            if (!consumed) break
           }
-        }
+        } while (rerunAfterDelete && pendingAfterDelete.size > 0)
       } finally {
         flushingAfterDelete = false
         flushTask = null
