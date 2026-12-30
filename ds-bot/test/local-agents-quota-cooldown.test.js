@@ -4,16 +4,16 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { test } from 'node:test'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
-import { engineOf, profileRoute } from '../src/host/local-agents/engines.js'
+import { ENGINES, engineOf, profileRoute } from '../src/host/local-agents/engines.js'
 import {
   DEFAULT_COOLDOWN_MS,
   MAX_COOLDOWN_MS,
   MIN_COOLDOWN_MS,
-  QuotaFailoverPool,
+  QuotaCooldownTracker,
   baseRouteOf,
   formatCooldownRemaining,
   parseQuotaCooldownMs,
-} from '../src/host/local-agents/failover.js'
+} from '../src/host/local-agents/cooldown.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { install as installModels } from '../src/host/models.js'
 
@@ -123,32 +123,21 @@ test('parseQuotaCooldownMs parses real Antigravity reset durations, ISO timestam
   assert.equal(formatCooldownRemaining(2 * 3_600_000 + 15 * 60_000), '2h 15m')
 })
 
-test('QuotaFailoverPool enforces strict same-engine boundaries, sign-in/gate guards, ranking, and cooldown recovery', () => {
+test('QuotaCooldownTracker tracks strict per-route cooldowns, passive quota recovery, and expiry without cross-account pooling', () => {
   let clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
 
   assert.equal(baseRouteOf('local-antigravity'), 'local-antigravity')
   assert.equal(baseRouteOf('local-antigravity@agy2'), 'local-antigravity')
   assert.equal(baseRouteOf('local-acp-custom'), null)
 
-  // Never crosses engine boundary even when passed foreign routes.
+  // Exhausting one route puts ONLY that route into cooldown; sibling accounts and
+  // other engines remain completely unaffected.
   pool.markExhausted('local-antigravity', { error: { message: 'Resets in 10m' } })
-  const noCross = pool.selectRoute('local-antigravity', {
-    candidates: ['local-antigravity', 'local-codex-cli', 'local-devin-cli'],
-    signInState: () => true,
-  })
-  assert.equal(noCross.route, null)
-  assert.equal(noCross.allExhausted, true)
-  assert.equal(noCross.poolSize, 1)
-
-  // Respects signInState === false and hasRouteGate === true; prefers confirmed signed-in.
-  const picked = pool.selectRoute('local-antigravity', {
-    candidates: ['local-antigravity', 'local-antigravity@out', 'local-antigravity@gated', 'local-antigravity@unknown', 'local-antigravity@ready'],
-    hasRouteGate: route => route === 'local-antigravity@gated',
-    signInState: route => (route === 'local-antigravity@out' ? false : route === 'local-antigravity@ready' ? true : null),
-  })
-  assert.equal(picked.route, 'local-antigravity@ready')
-  assert.equal(picked.switched, true)
+  assert.equal(pool.statusOf('local-antigravity')?.coolingDown, true)
+  assert.equal(pool.statusOf('local-antigravity@ready'), null)
+  assert.equal(pool.statusOf('local-codex-cli'), null)
+  assert.equal(pool.statusOf('local-devin-cli'), null)
 
   // Multi-group passive quota view does not falsely block when one group still has quota.
   const partialView = {
@@ -169,17 +158,14 @@ test('QuotaFailoverPool enforces strict same-engine boundaries, sign-in/gate gua
   }
   assert.equal(pool.isCoolingDown('local-antigravity@ready', { quotaView: emptyView }), true)
 
-  // Advancing clock past cooldown expires it and restores primary on a cold turn.
+  // Advancing clock past cooldown expires it and restores the account.
   clock += 11 * 60_000
-  const recovered = pool.selectRoute('local-antigravity', {
-    candidates: ['local-antigravity', 'local-antigravity@ready'],
-    signInState: () => true,
-  })
-  assert.equal(recovered.route, 'local-antigravity')
-  assert.equal(recovered.switched, false)
+  const recovered = pool.statusOf('local-antigravity')
+  assert.equal(recovered, null)
 
-  // Live healthy quota probe clears an earlier runtime exhaustion.
+  // Live healthy quota probe clears an earlier runtime exhaustion for that exact route only.
   pool.markExhausted('local-antigravity', { error: { message: 'Resets in 60m' } })
+  pool.markExhausted('local-antigravity@ready', { error: { message: 'Resets in 60m' } })
   assert.equal(pool.isCoolingDown('local-antigravity'), true)
   const cleared = pool.observeQuota('local-antigravity', {
     status: 'ok',
@@ -188,20 +174,18 @@ test('QuotaFailoverPool enforces strict same-engine boundaries, sign-in/gate gua
   })
   assert.equal(cleared, true)
   assert.equal(pool.isCoolingDown('local-antigravity'), false)
+  assert.equal(pool.isCoolingDown('local-antigravity@ready'), true, 'observing healthy quota on one account never clears another account')
 })
 
-test('LocalAgentAdapter automatically fails over across Antigravity accounts on LOCAL_AGENT_QUOTA without cross-account session bleed, and recovers after cooldown', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-failover-'))
+test('LocalAgentAdapter never auto-fails over across Antigravity accounts on LOCAL_AGENT_QUOTA, isolates cooldown per account, and recovers after cooldown', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-cooldown-no-failover-'))
   let clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = [
     { id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' },
     { id: 'agy3', baseRoute: 'local-antigravity', name: 'AGY 3' },
   ]
-  const routes = ['local-antigravity', 'local-antigravity@agy2', 'local-antigravity@agy3']
   const records = new Map()
-  const failovers = []
-  const statusEvents = []
   const quotaState = {
     'local-antigravity': 'quota',
     'local-antigravity@agy2': 'ok',
@@ -213,7 +197,7 @@ test('LocalAgentAdapter automatically fails over across Antigravity accounts on 
     home,
     rt: {
       warn() {},
-      noteLocalAgentEvent(sessionId, event) { statusEvents.push({ sessionId, event }) },
+      noteLocalAgentEvent() {},
     },
     profiles: () => profiles,
     customAgents: () => [],
@@ -230,33 +214,14 @@ test('LocalAgentAdapter automatically fails over across Antigravity accounts on 
       engines.set(route, eng)
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
-    onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
-    onQuotaHealthy: route => pool.markHealthy(route),
-    onQuotaFailover: (info) => {
-      failovers.push(info)
-      pool.recordSessionFailover(info.sessionId, {
-        requestedRoute: info.requestedRoute,
-        activeRoute: info.toRoute,
-        fromRoute: info.fromRoute,
-        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
-      })
-      statusEvents.push({ sessionId: info.sessionId, event: { type: 'status', text: `${info.fromRoute}->${info.toRoute}` } })
-    },
-    formatQuotaExhausted: (requestedRoute, { triedRoutes, error } = {}) => {
-      let earliestResetAt = null
-      for (const route of routes) {
-        const active = pool.cooldownOf(route)
-        if (active && (earliestResetAt === null || active.cooldownUntil < earliestResetAt)) earliestResetAt = active.cooldownUntil
-      }
-      return pool.formatAllExhaustedMessage({
-        engineName: 'Antigravity',
-        triedNames: [...triedRoutes],
-        earliestResetAt,
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    formatQuotaExhausted: (requestedRoute, { model, error } = {}) => {
+      const active = pool.cooldownOf(requestedRoute, { model })
+      return pool.formatExhaustedMessage({
+        accountName: requestedRoute === 'local-antigravity' ? 'Antigravity' : requestedRoute,
+        resetAt: active?.cooldownUntil ?? null,
         lastMessage: error?.message ?? '',
       })
     },
@@ -269,110 +234,106 @@ test('LocalAgentAdapter automatically fails over across Antigravity accounts on 
   })
 
   try {
-    // Seed an existing record belonging to primary so we prove failover does NOT pass primary's cliSessionId to agy2.
+    // Seed an existing record belonging to primary.
     records.set('sess-1', { route: 'local-antigravity', cliSessionId: 'local-antigravity-cli-old', cwd: home, handedId: 'm0' })
 
-    const chunks1 = await collectStream(adapter.stream({
-      sessionId: 'sess-1',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [
-        { id: 'm0', role: 'user', content: [{ type: 'text', text: 'earlier' }] },
-        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
-      ],
-    }))
-    const text1 = chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-    assert.equal(text1, 'reply-from-local-antigravity@agy2')
-    assert.equal(failovers.length, 1)
-    assert.equal(failovers[0].fromRoute, 'local-antigravity')
-    assert.equal(failovers[0].toRoute, 'local-antigravity@agy2')
-    assert.equal(pool.isCoolingDown('local-antigravity'), true)
-    assert.equal(engines.get('local-antigravity@agy2').opens[0].opts.resumeId, undefined)
-    assert.equal(records.get('sess-1').route, 'local-antigravity@agy2')
-
-    // Turn 2 while primary is still cooling down routes directly to agy2 with zero wasted primary prompts.
-    const primaryPromptsBefore = engines.get('local-antigravity').prompts.length
-    const chunks2 = await collectStream(adapter.stream({
-      sessionId: 'sess-1',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [
-        { id: 'm0', role: 'user', content: [{ type: 'text', text: 'earlier' }] },
-        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
-        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'follow up' }] },
-      ],
-    }))
-    assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
-    assert.equal(engines.get('local-antigravity').prompts.length, primaryPromptsBefore)
-
-    // Now agy2 hits quota too -> automatically hops to agy3!
-    quotaState['local-antigravity@agy2'] = 'quota'
-    const chunks3 = await collectStream(adapter.stream({
-      sessionId: 'sess-1',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [
-        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
-        { id: 'm3', role: 'user', content: [{ type: 'text', text: 'third turn' }] },
-      ],
-    }))
-    assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy3')
-    assert.equal(pool.isCoolingDown('local-antigravity@agy2'), true)
-
-    // Now agy3 ALSO hits quota on a fresh session -> all 3 exhausted -> clear LOCAL_AGENT_QUOTA error with reset window.
-    quotaState['local-antigravity@agy3'] = 'quota'
+    // Turn 1: primary hits quota -> MUST reject with LOCAL_AGENT_QUOTA and NEVER auto-route to healthy @agy2/@agy3.
     await assert.rejects(
       () => collectStream(adapter.stream({
-        sessionId: 'sess-2',
+        sessionId: 'sess-1',
         provider: 'local-antigravity',
         model: 'gemini-4-neon',
-        messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'all out' }] }],
+        messages: [
+          { id: 'm0', role: 'user', content: [{ type: 'text', text: 'earlier' }] },
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        ],
       })),
       (error) => {
         assert.equal(error.code, 'LOCAL_AGENT_QUOTA')
-        assert.match(error.message, /quota/i)
         return true
       },
     )
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
+    assert.equal(pool.isCoolingDown('local-antigravity@agy2', { model: 'gemini-4-neon' }), false)
+    assert.equal(engines.has('local-antigravity@agy2'), false, 'must NEVER spawn sibling @agy2 on primary quota exhaustion')
+    assert.equal(engines.has('local-antigravity@agy3'), false, 'must NEVER spawn sibling @agy3 on primary quota exhaustion')
 
-    // Advance clock past 20m cooldown & restore primary quota -> new cold turn recovers to primary automatically!
+    // Turn 2 while primary is still cooling down fails fast with zero extra primary prompts and zero sibling spawns.
+    const primaryPromptsBefore = engines.get('local-antigravity').prompts.length
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'sess-1',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm0', role: 'user', content: [{ type: 'text', text: 'earlier' }] },
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+        ],
+      })),
+      (error) => {
+        assert.equal(error.code, 'LOCAL_AGENT_QUOTA')
+        assert.match(error.message, /out of quota/i)
+        assert.match(error.message, /cooldown ends in/i)
+        return true
+      },
+    )
+    assert.equal(engines.get('local-antigravity').prompts.length, primaryPromptsBefore)
+    assert.equal(engines.has('local-antigravity@agy2'), false)
+
+    // Explicit user switch to local-antigravity@agy2 works immediately without leaking primary's cliSessionId.
+    const chunksExplicit = await collectStream(adapter.stream({
+      sessionId: 'sess-1',
+      provider: 'local-antigravity@agy2',
+      model: 'gemini-4-neon',
+      messages: [
+        { id: 'm0', role: 'user', content: [{ type: 'text', text: 'earlier' }] },
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'manual switch' }] },
+      ],
+    }))
+    assert.equal(chunksExplicit.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
+    assert.equal(engines.get('local-antigravity@agy2').opens[0].opts.resumeId, undefined)
+    assert.equal(records.get('sess-1').route, 'local-antigravity@agy2')
+
+    // Advance clock past 20m cooldown & restore primary quota -> primary recovers cleanly.
     clock += 25 * 60_000
     quotaState['local-antigravity'] = 'ok'
     await adapter.closeSession('sess-1', 'idle')
-    const chunks4 = await collectStream(adapter.stream({
+    const chunksRecovered = await collectStream(adapter.stream({
       sessionId: 'sess-1',
       provider: 'local-antigravity',
       model: 'gemini-4-neon',
       messages: [{ id: 'm4', role: 'user', content: [{ type: 'text', text: 'recovered' }] }],
     }))
-    assert.equal(chunks4.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity')
+    assert.equal(chunksRecovered.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity')
     assert.equal(records.get('sess-1').route, 'local-antigravity')
 
-    // One-shot ask() also fails over cleanly when primary hits quota.
+    // One-shot ask() on primary hitting quota also rejects and NEVER auto-routes to healthy @agy2.
     quotaState['local-antigravity'] = 'quota'
-    quotaState['local-antigravity@agy2'] = 'ok'
-    pool.clear('local-antigravity@agy2')
-    const askReply = await adapter.ask('sess-ask', {
-      route: 'local-antigravity',
-      model: 'gemini-4-neon',
-      system: 'sys',
-      prompt: 'decide',
-    })
-    assert.equal(askReply, 'reply-from-local-antigravity@agy2')
+    const agy2PromptsBeforeAsk = engines.get('local-antigravity@agy2').prompts.length
+    await assert.rejects(
+      () => adapter.ask('sess-ask', {
+        route: 'local-antigravity',
+        model: 'gemini-4-neon',
+        system: 'sys',
+        prompt: 'decide',
+      }),
+      error => error.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(engines.get('local-antigravity@agy2').prompts.length, agy2PromptsBeforeAsk, 'ask() must never auto-fail over to @agy2')
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('LocalAgentAdapter does NOT replay mid-stream after partial output on LOCAL_AGENT_QUOTA, and arms failover for next turn', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-failover-partial-'))
+test('LocalAgentAdapter does NOT replay mid-stream or switch accounts on subsequent turns after partial output on LOCAL_AGENT_QUOTA', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-cooldown-partial-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
   const records = new Map()
-  const armedEvents = []
   let backupPrompts = 0
 
   const adapter = new LocalAgentAdapter({
@@ -392,14 +353,9 @@ test('LocalAgentAdapter does NOT replay mid-stream after partial output on LOCAL
       session.push({ type: 'text', text: 'backup reply' })
       session.push({ type: 'done' })
     }),
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
-    onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
-    onQuotaHealthy: route => pool.markHealthy(route),
-    onQuotaFailover: info => armedEvents.push(info),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -425,13 +381,27 @@ test('LocalAgentAdapter does NOT replay mid-stream after partial output on LOCAL
     )
     assert.equal(partialChunks.some(c => c.type === 'text-delta' && c.text === 'partial answer '), true)
     assert.equal(backupPrompts, 0, 'must not silently re-run prompt on backup after partial output')
-    assert.equal(pool.isCoolingDown('local-antigravity'), true)
-    assert.equal(armedEvents.some(e => e.armedForNextTurn === true && e.toRoute === 'local-antigravity@agy2'), true)
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
 
-    // Next explicit turn now seamlessly uses backup.
+    // Next turn on primary while still cooling fails fast and NEVER switches to @agy2.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'sess-partial',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'p1', role: 'user', content: [{ type: 'text', text: 'run' }] },
+          { id: 'p2', role: 'user', content: [{ type: 'text', text: 'continue' }] },
+        ],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(backupPrompts, 0, 'must never automatically switch to @agy2 on subsequent turns')
+
+    // Explicit switch to @agy2 works when requested by the user.
     const nextChunks = await collectStream(adapter.stream({
       sessionId: 'sess-partial',
-      provider: 'local-antigravity',
+      provider: 'local-antigravity@agy2',
       model: 'gemini-4-neon',
       messages: [
         { id: 'p1', role: 'user', content: [{ type: 'text', text: 'run' }] },
@@ -517,9 +487,9 @@ test('Antigravity and Devin named profile isolation contracts + profile fork cap
       assert.equal(canForkProfile, true)
       assert.equal(rt.localAgentSupportsFork('local-codex-cli@work'), true)
 
-      // Adding a new healthy same-engine profile lifts bots blocked on LOCAL_AGENT_QUOTA.
+      // Adding a new healthy same-engine profile must NOT unblock bots blocked on another account's LOCAL_AGENT_QUOTA.
       await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
-      assert.equal(rt.state.bots.b1.blocked, undefined)
+      assert.deepEqual(rt.state.bots.b1.blocked, { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' })
     } finally {
       for (const dispose of effects) await dispose?.()
     }
@@ -571,8 +541,7 @@ test('models agent/request-error short-circuits LOCAL_AGENT_QUOTA without spinni
 // turn would pick the rate-limited account again.
 function raceHarness(home, { handler }) {
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const adapter = new LocalAgentAdapter({
     home,
     rt: { warn() {}, noteLocalAgentEvent() {} },
@@ -580,15 +549,10 @@ function raceHarness(home, { handler }) {
     customAgents: () => [],
     findExecutable: () => '/usr/bin/agy',
     spawnEngine: (_kind, route) => fakeEngine(route, handler),
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: route => pool.generationOf(route),
     onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
     onQuotaHealthy: (route, { generation } = {}) => pool.markHealthy(route, { generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -640,26 +604,24 @@ test('a late healthy stream completion does not erase a fresher cooldown written
     }))
     // Let A start and hold inside the gate.
     await sleep(30)
-    // B hits quota on the same account; its failover retry runs on the backup account.
-    const turnB = collectStream(adapter.stream({
-      sessionId: 'sess-b',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [{ id: 'b1', role: 'user', content: [{ type: 'text', text: 'fast turn' }] }],
-    }))
-    await turnB
+    // B hits quota on the same account and rejects without failing over to @agy2.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'sess-b',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'b1', role: 'user', content: [{ type: 'text', text: 'fast turn' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
     assert.equal(pool.isCoolingDown('local-antigravity'), true, 'B wrote the cooldown')
     // A finishes successfully only now — its health report is stale evidence.
     releaseA()
     const chunksA = await turnA
     assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'half reply rest of reply')
     assert.equal(pool.isCoolingDown('local-antigravity'), true, 'the fresher cooldown survives the late success')
-    // And the pool keeps routing away from the rate-limited account.
-    const picked = pool.selectRoute('local-antigravity', {
-      candidates: ['local-antigravity', 'local-antigravity@agy2'],
-      signInState: () => true,
-    })
-    assert.equal(picked.route, 'local-antigravity@agy2')
+    assert.equal(pool.statusOf('local-antigravity')?.coolingDown, true)
+    assert.equal(pool.statusOf('local-antigravity@agy2'), null)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -675,10 +637,7 @@ test('a late healthy auxiliary ask does not erase a fresher cooldown written by 
   const { adapter, pool } = raceHarness(home, {
     handler: async (session) => {
       if (session.acpSessionId.startsWith('local-antigravity@agy2')) {
-        // The backup account always serves.
-        session.push({ type: 'text', text: 'backup-decision' })
-        session.push({ type: 'done' })
-        return
+        throw new Error('ask must never auto-fail over to local-antigravity@agy2')
       }
       primaryStarted += 1
       if (primaryStarted === 1) {
@@ -701,9 +660,8 @@ test('a late healthy auxiliary ask does not erase a fresher cooldown written by 
     const askB = adapter.ask('sess-side-b', {
       route: 'local-antigravity', model: 'gemini-4-neon', system: 'sys', prompt: 'decide fast',
     })
-    // B hit quota on the primary and failed over to the backup account.
-    const replyB = await askB
-    assert.equal(replyB, 'backup-decision', 'B failed over to the backup account')
+    // B hit quota on the primary and rejects without failing over to @agy2.
+    await assert.rejects(() => askB, err => err.code === 'LOCAL_AGENT_QUOTA')
     assert.equal(pool.isCoolingDown('local-antigravity'), true, 'B wrote the cooldown')
     releaseA()
     const replyA = await askA
@@ -715,14 +673,12 @@ test('a late healthy auxiliary ask does not erase a fresher cooldown written by 
   }
 })
 
-// Regression: when every signed-in account of the same-engine pool sits in cooldown,
-// the adapter must fail fast BEFORE spawning a CLI or sending a prompt — re-hitting
-// the rate-limited accounts only burns them further and delays the error the user
-// needs. The error names the earliest known recovery moment.
+// Regression: when a requested account sits in cooldown, the adapter must fail fast
+// BEFORE spawning a CLI or sending a prompt (and without falling over to any sibling
+// account). The error names the known recovery moment.
 function allCoolingHarness(home) {
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const engines = new Map()
   const adapter = new LocalAgentAdapter({
     home,
@@ -738,26 +694,16 @@ function allCoolingHarness(home) {
       engines.set(route, eng)
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: route => pool.generationOf(route),
     onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
     onQuotaHealthy: (route, { generation } = {}) => pool.markHealthy(route, { generation }),
-    onQuotaFailover: () => {},
-    formatQuotaExhausted: (requestedRoute, { triedRoutes } = {}) => {
-      let earliestResetAt = null
-      for (const route of routes) {
-        const active = pool.cooldownOf(route)
-        if (active && (earliestResetAt === null || active.cooldownUntil < earliestResetAt)) earliestResetAt = active.cooldownUntil
-      }
-      return pool.formatAllExhaustedMessage({
-        engineName: 'Antigravity',
-        triedNames: [...(triedRoutes ?? [])],
-        earliestResetAt,
-        lastMessage: '',
+    formatQuotaExhausted: (requestedRoute, { model, error } = {}) => {
+      const active = pool.cooldownOf(requestedRoute, { model })
+      return pool.formatExhaustedMessage({
+        accountName: 'Antigravity',
+        resetAt: active?.cooldownUntil ?? null,
+        lastMessage: error?.message ?? '',
       })
     },
     record: sid => records.get(sid),
@@ -774,15 +720,14 @@ function allCoolingHarness(home) {
   return { adapter, pool, engines, spawnCounts }
 }
 
-test('a fully cooling pool fails a stream fast without spawning any CLI, naming the recovery window', async () => {
+test('a cooling account fails a stream fast without spawning any CLI or sibling account, naming the recovery window', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-failfast-stream-'))
   const { adapter, pool, engines, spawnCounts } = allCoolingHarness(home)
   try {
-    // Both pool members have just proven rate-limited.
+    // Primary is rate-limited; sibling @agy2 stays healthy and must NOT be spawned.
     pool.markExhausted('local-antigravity', { error: { message: 'Resets in 20m' } })
-    pool.markExhausted('local-antigravity@agy2', { error: { message: 'Resets in 35m' } })
     assert.equal(pool.isCoolingDown('local-antigravity'), true)
-    assert.equal(pool.isCoolingDown('local-antigravity@agy2'), true)
+    assert.equal(pool.isCoolingDown('local-antigravity@agy2'), false)
 
     await assert.rejects(
       () => collectStream(adapter.stream({
@@ -794,26 +739,25 @@ test('a fully cooling pool fails a stream fast without spawning any CLI, naming 
       (error) => {
         assert.equal(error.code, 'LOCAL_AGENT_QUOTA')
         assert.match(error.message, /out of quota/i)
-        assert.match(error.message, /earliest cooldown ends in/i)
+        assert.match(error.message, /cooldown ends in/i)
         return true
       },
     )
     const counts = spawnCounts()
-    assert.equal(counts.opens, 0, `no CLI may start while the whole pool cools, got ${counts.opens} opens`)
-    assert.equal(counts.prompts, 0, `no prompt may go out while the whole pool cools, got ${counts.prompts} prompts`)
-    void engines
+    assert.equal(counts.opens, 0, `no CLI may start while the requested account cools, got ${counts.opens} opens`)
+    assert.equal(counts.prompts, 0, `no prompt may go out while the requested account cools, got ${counts.prompts} prompts`)
+    assert.equal(engines.has('local-antigravity@agy2'), false)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('a fully cooling pool fails an auxiliary ask fast without spawning any CLI, naming the recovery window', async () => {
+test('a cooling account fails an auxiliary ask fast without spawning any CLI or sibling account, naming the recovery window', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-failfast-ask-'))
-  const { adapter, pool, spawnCounts } = allCoolingHarness(home)
+  const { adapter, pool, engines, spawnCounts } = allCoolingHarness(home)
   try {
     pool.markExhausted('local-antigravity', { error: { message: 'Resets in 20m' } })
-    pool.markExhausted('local-antigravity@agy2', { error: { message: 'Resets in 35m' } })
 
     await assert.rejects(
       () => adapter.ask('sess-side-fast', {
@@ -822,13 +766,14 @@ test('a fully cooling pool fails an auxiliary ask fast without spawning any CLI,
       (error) => {
         assert.equal(error.code, 'LOCAL_AGENT_QUOTA')
         assert.match(error.message, /out of quota/i)
-        assert.match(error.message, /earliest cooldown ends in/i)
+        assert.match(error.message, /cooldown ends in/i)
         return true
       },
     )
     const counts = spawnCounts()
-    assert.equal(counts.opens, 0, `no CLI may start while the whole pool cools, got ${counts.opens} opens`)
-    assert.equal(counts.prompts, 0, `no prompt may go out while the whole pool cools, got ${counts.prompts} prompts`)
+    assert.equal(counts.opens, 0, `no CLI may start while the requested account cools, got ${counts.opens} opens`)
+    assert.equal(counts.prompts, 0, `no prompt may go out while the requested account cools, got ${counts.prompts} prompts`)
+    assert.equal(engines.has('local-antigravity@agy2'), false)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -838,8 +783,7 @@ test('a fully cooling pool fails an auxiliary ask fast without spawning any CLI,
 test('a lone signed-in account in cooldown fails fast consistently, while a healthy one is never blocked', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-failfast-single-'))
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const engines = new Map()
   const adapter = new LocalAgentAdapter({
     home,
@@ -855,26 +799,16 @@ test('a lone signed-in account in cooldown fails fast consistently, while a heal
       engines.set(route, eng)
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: route => pool.generationOf(route),
     onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
     onQuotaHealthy: (route, { generation } = {}) => pool.markHealthy(route, { generation }),
-    onQuotaFailover: () => {},
-    formatQuotaExhausted: (requestedRoute, { triedRoutes } = {}) => {
-      let earliestResetAt = null
-      for (const route of routes) {
-        const active = pool.cooldownOf(route)
-        if (active && (earliestResetAt === null || active.cooldownUntil < earliestResetAt)) earliestResetAt = active.cooldownUntil
-      }
-      return pool.formatAllExhaustedMessage({
-        engineName: 'Antigravity',
-        triedNames: [...(triedRoutes ?? [])],
-        earliestResetAt,
-        lastMessage: '',
+    formatQuotaExhausted: (requestedRoute, { model, error } = {}) => {
+      const active = pool.cooldownOf(requestedRoute, { model })
+      return pool.formatExhaustedMessage({
+        accountName: 'Antigravity',
+        resetAt: active?.cooldownUntil ?? null,
+        lastMessage: error?.message ?? '',
       })
     },
     record: sid => records.get(sid),
@@ -928,8 +862,7 @@ test('switching to another model on the same local-agent route works immediately
   const home = mkdtempSync(join(tmpdir(), 'dsb-model-switch-quota-'))
   const records = new Map()
   let clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
-  const routes = ['local-antigravity']
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const seenModels = []
   const adapter = new LocalAgentAdapter({
     home,
@@ -946,26 +879,16 @@ test('switching to another model on the same local-agent route works immediately
         session.push({ type: 'done' })
       }
     }),
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
-    formatQuotaExhausted: (requestedRoute, { model, triedRoutes } = {}) => {
-      let earliestResetAt = null
-      for (const route of routes) {
-        const active = pool.cooldownOf(route, { model })
-        if (active && (earliestResetAt === null || active.cooldownUntil < earliestResetAt)) earliestResetAt = active.cooldownUntil
-      }
-      return pool.formatAllExhaustedMessage({
-        engineName: 'Antigravity',
-        triedNames: [...(triedRoutes ?? [])],
-        earliestResetAt,
-        lastMessage: '',
+    formatQuotaExhausted: (requestedRoute, { model, error } = {}) => {
+      const active = pool.cooldownOf(requestedRoute, { model })
+      return pool.formatExhaustedMessage({
+        accountName: 'Antigravity',
+        resetAt: active?.cooldownUntil ?? null,
+        lastMessage: error?.message ?? '',
       })
     },
     record: sid => records.get(sid),
@@ -1034,8 +957,7 @@ test('switching to another model on the same local-agent route works immediately
 test('switching a local-agent session back from an explicit model to default starts a clean CLI session instead of resuming the exhausted model', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-switch-back-default-'))
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const openHistory = []
   const adapter = new LocalAgentAdapter({
     home,
@@ -1060,15 +982,10 @@ test('switching a local-agent session back from an explicit model to default sta
       }
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1106,11 +1023,10 @@ test('switching a local-agent session back from an explicit model to default sta
   }
 })
 
-test('multi-account sticky failover returns to preferred account when the Bot switches to another healthy model', async () => {
+test('switching to another healthy model on the same account works even when sibling accounts exist, without cross-account failover', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-multi-model-switch-'))
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const calls = []
   const adapter = new LocalAgentAdapter({
     home,
@@ -1135,23 +1051,10 @@ test('multi-account sticky failover returns to preferred account when the Bot sw
       }
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: (info) => {
-      pool.recordSessionFailover(info.sessionId, {
-        requestedRoute: info.requestedRoute,
-        activeRoute: info.toRoute,
-        fromRoute: info.fromRoute,
-        model: info.model,
-        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
-      })
-    },
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1160,17 +1063,19 @@ test('multi-account sticky failover returns to preferred account when the Bot sw
     toolsFor: () => [],
   })
   try {
-    // Primary hits quota on model A -> fails over to @agy2 (warm live session on @agy2).
-    const r1 = await collectStream(adapter.stream({
-      sessionId: 'group-multi-1',
-      provider: 'local-antigravity',
-      model: 'claude-opus-4-6-thinking',
-      messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
-    }))
-    assert.equal(r1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity@agy2/claude-opus-4-6-thinking')
+    // Primary hits quota on model A -> rejects without auto-failing over to @agy2.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'group-multi-1',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(calls.some(c => c.route === 'local-antigravity@agy2'), false)
 
-    // User switches the Bot to model B: primary is healthy for model B, so it must NOT stay
-    // pinned on @agy2's warm failover session from model A.
+    // User switches the Bot to model B on the same primary account: succeeds immediately.
     const r2 = await collectStream(adapter.stream({
       sessionId: 'group-multi-1',
       provider: 'local-antigravity',
@@ -1181,6 +1086,7 @@ test('multi-account sticky failover returns to preferred account when the Bot sw
       ],
     }))
     assert.equal(r2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity/gemini-3-pro')
+    assert.equal(calls.some(c => c.route === 'local-antigravity@agy2'), false)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -1190,8 +1096,7 @@ test('multi-account sticky failover returns to preferred account when the Bot sw
 test('aside quota exhaustion on one model scopes cooldown to that model and never blocks another healthy model', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-aside-model-quota-'))
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
-  const routes = ['local-antigravity']
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   let lastOpenedModel
   const adapter = new LocalAgentAdapter({
     home,
@@ -1215,15 +1120,10 @@ test('aside quota exhaustion on one model scopes cooldown to that model and neve
       }
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1262,7 +1162,7 @@ test('aside quota exhaustion on one model scopes cooldown to that model and neve
 test('switching back to CLI default resets context window and compaction metadata instead of inheriting the old model limits', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-default-context-reset-'))
   const records = new Map()
-  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
+  const pool = new QuotaCooldownTracker({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   let lastOpenedModel
   const adapter = new LocalAgentAdapter({
     home,
@@ -1290,15 +1190,10 @@ test('switching back to CLI default resets context window and compaction metadat
       }
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-antigravity'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1336,9 +1231,9 @@ test('switching back to CLI default resets context window and compaction metadat
   }
 })
 
-test('QuotaFailoverPool generation guard protects model-scoped cooldowns from un-modeled markHealthy while letting modeled success clear stale route-level cooldowns', () => {
+test('QuotaCooldownTracker generation guard protects model-scoped cooldowns from un-modeled markHealthy while letting modeled success clear stale route-level cooldowns', () => {
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
 
   // 1. Un-modeled request starts before model M1 exhausts quota -> generation must change and block clear.
   const genBefore = pool.generationOf('local-antigravity')
@@ -1370,7 +1265,7 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-abort-model-quota-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
     const records = new Map()
     const openedModels = []
@@ -1404,15 +1299,10 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -1479,7 +1369,7 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-tool-model-quota-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
     const records = new Map()
     const receivedPrompts = []
@@ -1509,15 +1399,10 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -1575,14 +1460,13 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
   }
 })
 
-test('switching models while a cross-account failover sibling is still busy preserves the in-flight failover turn and returns to primary once idle', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-failover-switch-'))
+test('switching account and model while an explicit sibling account turn is still suspended preserves the in-flight turn and switches once idle', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-explicit-switch-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = [
     { id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' },
   ]
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
   const records = new Map()
   const engines = new Map()
   const closedSessions = []
@@ -1597,10 +1481,6 @@ test('switching models while a cross-account failover sibling is still busy pres
     spawnEngine: (_kind, route) => {
       const eng = fakeEngine(route, async (session) => {
         const model = eng.opens.at(-1)?.opts?.model
-        if (route === 'local-antigravity' && model === 'gemini-4-neon') {
-          session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
-          return
-        }
         if (route === 'local-antigravity@agy2') {
           activeAgy2Session = session
         }
@@ -1615,23 +1495,10 @@ test('switching models while a cross-account failover sibling is still busy pres
       engines.set(route, eng)
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: (info) => {
-      pool.recordSessionFailover(info.sessionId, {
-        requestedRoute: info.requestedRoute,
-        activeRoute: info.toRoute,
-        fromRoute: info.fromRoute,
-        model: info.model,
-        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
-      })
-    },
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1641,18 +1508,18 @@ test('switching models while a cross-account failover sibling is still busy pres
   })
 
   try {
-    // Turn 1: primary exhausts gemini-4-neon and fails over to local-antigravity@agy2.
+    // Turn 1: explicitly started on local-antigravity@agy2 with gemini-4-neon.
     const t1 = await collectStream(adapter.stream({
-      sessionId: 'failover-busy-sess',
-      provider: 'local-antigravity',
+      sessionId: 'explicit-busy-sess',
+      provider: 'local-antigravity@agy2',
       model: 'gemini-4-neon',
       messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
     }))
     assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity@agy2:gemini-4-neon')
 
-    // Simulate the failover sibling live still being busy (suspended on a tool call) when the
-    // user switches to claude-opus-4-6-thinking and clears session failover stickiness.
-    const agy2Live = adapter.live.get('failover-busy-sess')
+    // Simulate the @agy2 live still being busy (suspended on a tool call) when the
+    // user explicitly switches the Bot to primary + claude-opus-4-6-thinking.
+    const agy2Live = adapter.live.get('explicit-busy-sess')
     assert.equal(agy2Live?.route, 'local-antigravity@agy2')
     agy2Live.state = 'suspended'
     agy2Live.turnConfirmed = true
@@ -1663,13 +1530,12 @@ test('switching models while a cross-account failover sibling is still busy pres
         activeAgy2Session.push({ type: 'done' })
       },
     })
-    pool.clearSessionFailover('failover-busy-sess')
     const closedBeforeBusyResume = closedSessions.length
 
-    // Turn 2 arrives with the new model while @agy2 is still suspended/busy: must NOT kill
+    // Turn 2 arrives with the new account+model while @agy2 is still suspended/busy: must NOT kill
     // @agy2 mid-turn; let the suspended turn finish cleanly first.
     const t2 = await collectStream(adapter.stream({
-      sessionId: 'failover-busy-sess',
+      sessionId: 'explicit-busy-sess',
       provider: 'local-antigravity',
       model: 'claude-opus-4-6-thinking',
       messages: [
@@ -1678,12 +1544,12 @@ test('switching models while a cross-account failover sibling is still busy pres
       ],
     }))
     assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'finished-inflight-on-agy2')
-    assert.equal(closedSessions.length, closedBeforeBusyResume, 'busy cross-account failover live must not be killed mid-turn')
-    assert.equal(adapter.live.get('failover-busy-sess')?.state, 'idle')
+    assert.equal(closedSessions.length, closedBeforeBusyResume, 'busy same-engine live must not be killed mid-turn')
+    assert.equal(adapter.live.get('explicit-busy-sess')?.state, 'idle')
 
-    // Turn 3 now that @agy2 is idle: immediately returns to the healthy primary account on claude-opus-4-6-thinking.
+    // Turn 3 now that @agy2 is idle: immediately switches to the healthy primary account on claude-opus-4-6-thinking.
     const t3 = await collectStream(adapter.stream({
-      sessionId: 'failover-busy-sess',
+      sessionId: 'explicit-busy-sess',
       provider: 'local-antigravity',
       model: 'claude-opus-4-6-thinking',
       messages: [
@@ -1693,7 +1559,7 @@ test('switching models while a cross-account failover sibling is still busy pres
       ],
     }))
     assert.equal(t3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity:claude-opus-4-6-thinking')
-    assert.equal(adapter.live.get('failover-busy-sess')?.route, 'local-antigravity')
+    assert.equal(adapter.live.get('explicit-busy-sess')?.route, 'local-antigravity')
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -1703,9 +1569,8 @@ test('switching models while a cross-account failover sibling is still busy pres
 test('explicitly switching to another healthy same-engine account profile with the same model takes effect immediately instead of being hijacked by warmRoute', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-profile-switch-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
   const records = new Map()
 
   const adapter = new LocalAgentAdapter({
@@ -1718,15 +1583,10 @@ test('explicitly switching to another healthy same-engine account profile with t
       session.push({ type: 'text', text: `answered-by-${route}` })
       session.push({ type: 'done' })
     }),
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1747,7 +1607,6 @@ test('explicitly switching to another healthy same-engine account profile with t
     assert.equal(adapter.live.get('profile-switch-sess')?.route, 'local-antigravity')
 
     // User switches Bot to local-antigravity@agy2 keeping the same model ('default').
-    pool.clearSessionFailover('profile-switch-sess')
     const t2 = await collectStream(adapter.stream({
       sessionId: 'profile-switch-sess',
       provider: 'local-antigravity@agy2',
@@ -1768,7 +1627,7 @@ test('explicitly switching to another healthy same-engine account profile with t
 test('busy steerable non-ACP live queues post-switch prompt instead of steering onto old model, and recycles onto the new model when the old turn finishes or hits quota', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-busy-steer-queue-switch-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = []
   const records = new Map()
   const promptsByModel = []
@@ -1803,15 +1662,10 @@ test('busy steerable non-ACP live queues post-switch prompt instead of steering 
       }
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-codex-cli'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1856,12 +1710,11 @@ test('busy steerable non-ACP live queues post-switch prompt instead of steering 
   }
 })
 
-test('warm failover session returns to preferred account after cooldown expiry while side-chat ask never mutates failover binding', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-side-ask-failover-'))
+test('cooling account recovers after cooldown expiry while healthy sibling account and side-chat ask remain strictly isolated', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-side-ask-cooldown-'))
   let clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
-  const routes = ['local-antigravity', 'local-antigravity@agy2']
   const records = new Map()
   let primaryQuotaExhausted = true
 
@@ -1879,23 +1732,10 @@ test('warm failover session returns to preferred account after cooldown expiry w
       session.push({ type: 'text', text: `reply-from-${route}` })
       session.push({ type: 'done' })
     }),
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: routes,
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: (info) => {
-      pool.recordSessionFailover(info.sessionId, {
-        requestedRoute: info.requestedRoute,
-        activeRoute: info.toRoute,
-        fromRoute: info.fromRoute,
-        model: info.model,
-        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
-      })
-    },
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -1905,19 +1745,29 @@ test('warm failover session returns to preferred account after cooldown expiry w
   })
 
   try {
-    // Turn 1: primary hits quota and fails over to agy2.
-    const t1 = await collectStream(adapter.stream({
-      sessionId: 'side-preserve-sess',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
-    }))
-    assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
-    assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity@agy2')
-    assert.equal(pool.sessionFailoverOf('side-preserve-sess')?.activeRoute, 'local-antigravity@agy2')
+    // Turn 1: primary hits quota and rejects without touching @agy2.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'side-preserve-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
+    assert.equal(pool.isCoolingDown('local-antigravity@agy2', { model: 'gemini-4-neon' }), false)
 
-    // Primary cooldown expires while agy2 stays warm; a side-chat ask() runs with
-    // preserveSessionBinding: true and must NOT mutate sessionRoutes on its own.
+    // Explicit side-chat ask on @agy2 works while primary stays in cooldown.
+    const asideWork = await adapter.ask('side-preserve-sess', {
+      route: 'local-antigravity@agy2',
+      model: 'gemini-4-neon',
+      prompt: 'quick side question on agy2',
+    })
+    assert.equal(asideWork, 'reply-from-local-antigravity@agy2')
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'healthy @agy2 ask must not clear primary cooldown')
+
+    // Primary cooldown expires -> both side-chat ask and main-chat stream on primary succeed again.
     primaryQuotaExhausted = false
     clock += 25 * 60_000
     const aside = await adapter.ask('side-preserve-sess', {
@@ -1926,23 +1776,7 @@ test('warm failover session returns to preferred account after cooldown expiry w
       prompt: 'quick side question',
     })
     assert.equal(aside, 'reply-from-local-antigravity')
-    assert.equal(pool.sessionFailoverOf('side-preserve-sess')?.activeRoute, 'local-antigravity@agy2', 'side-chat ask must never delete the main chat failover record')
 
-    // While agy2 is actively busy (warmBusy: true), selectRoute keeps it on agy2 so
-    // an in-flight turn is never interrupted by primary recovery.
-    const busyPick = pool.selectRoute('local-antigravity', {
-      sessionId: 'side-preserve-sess',
-      model: 'gemini-4-neon',
-      candidates: routes,
-      signInState: () => true,
-      warmRoute: 'local-antigravity@agy2',
-      warmBusy: true,
-    })
-    assert.equal(busyPick.route, 'local-antigravity@agy2')
-
-    // Once idle between turns after primary's cooldown expired, the next same-model
-    // main-chat turn must recover back to the preferred primary account (not stay
-    // pinned on agy2 indefinitely) and clear the stale failover binding.
     const t2 = await collectStream(adapter.stream({
       sessionId: 'side-preserve-sess',
       provider: 'local-antigravity',
@@ -1954,7 +1788,6 @@ test('warm failover session returns to preferred account after cooldown expiry w
     }))
     assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity')
     assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity')
-    assert.equal(pool.sessionFailoverOf('side-preserve-sess'), null)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -1964,7 +1797,7 @@ test('warm failover session returns to preferred account after cooldown expiry w
 test('non-steerable old model rejecting settled continuation turn/start with quota still retries on the newly requested model', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-codex-start-reject-quota-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
   const promptsByModel = []
 
@@ -1990,15 +1823,10 @@ test('non-steerable old model rejecting settled continuation turn/start with quo
       eng.canSteer = () => false
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-codex-cli'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -2042,7 +1870,7 @@ test('non-steerable old model rejecting settled continuation turn/start with quo
 test('queued post-switch input recycles the now-idle CLI onto the new model when the busy old-model turn completes normally', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-queued-switch-normal-done-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
   const promptsByModel = []
   let activeOldSession
@@ -2071,15 +1899,10 @@ test('queued post-switch input recycles the now-idle CLI onto the new model when
       })
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-antigravity'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: sid => records.get(sid),
     saveRecord: (sid, rec) => records.set(sid, rec),
     presetFor: () => 'workspace-write',
@@ -2135,7 +1958,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-queued-default-replay-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let activeOldSession
@@ -2164,15 +1987,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2225,7 +2043,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-queued-target-exhausted-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let activeOldSession
 
@@ -2240,15 +2058,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         session.push({ type: 'text', text: 'turn-1-ok' })
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2300,9 +2113,8 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-queued-same-model-profile-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
-    const routes = ['local-antigravity', 'local-antigravity@agy2']
     const records = new Map()
     let activePrimarySession
 
@@ -2317,15 +2129,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         session.push({ type: 'text', text: `ran-on-${route}` })
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: routes,
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2346,7 +2153,6 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       activePrimarySession.push({ type: 'text', text: 'primary-finished' })
       activePrimarySession.push({ type: 'done' })
 
-      pool.clearSessionFailover('queued-profile-sess')
       const t2 = await collectStream(adapter.stream({
         sessionId: 'queued-profile-sess',
         provider: 'local-antigravity@agy2',
@@ -2370,7 +2176,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-attach-preserve-cooldown-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let activeOldSession
 
@@ -2389,15 +2195,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2453,7 +2254,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-partial-quota-handoff-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let activeOldSession
@@ -2482,15 +2283,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2540,7 +2336,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-becomes-idle-before-dispatch-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
 
@@ -2562,15 +2358,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-codex-cli'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2635,9 +2426,8 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-acp-interrupt-model-switch-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
-    const routes = ['local-antigravity', 'local-antigravity@backup']
     const promptsByRoute = []
     let cancelledRoutes = []
 
@@ -2660,15 +2450,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         eng.cancel = () => { cancelledRoutes.push(route) }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: routes,
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2678,11 +2463,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
     })
 
     try {
-      // Primary is exhausted for gemini, so session starts on backup account.
-      pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 2h' } })
+      // Session explicitly starts on backup account with gemini-4-neon.
       await collectStream(adapter.stream({
         sessionId: 'acp-interrupt-sess',
-        provider: 'local-antigravity',
+        provider: 'local-antigravity@backup',
         model: 'gemini-4-neon',
         messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'initial request' }] }],
       }))
@@ -2770,7 +2554,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-overlapping-drain-switch-race-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let firstTurnSession
@@ -2800,15 +2584,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2877,10 +2656,9 @@ test('queued explicit-to-default switch replays full history on fresh default CL
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-cross-engine-and-toctou-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opens = []
-    const routes = ['local-antigravity', 'local-antigravity@backup']
 
     const adapter = new LocalAgentAdapter({
       home,
@@ -2901,16 +2679,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => {
-        if (baseRouteOf(requestedRoute) === 'local-antigravity') {
-          return pool.selectRoute(requestedRoute, { ...opts, candidates: routes, signInState: () => true })
-        }
-        return pool.selectRoute(requestedRoute, { ...opts, candidates: [requestedRoute], signInState: () => true })
-      },
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -2948,12 +2720,11 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       )
 
       // Part B: Same-engine warmBusy TOCTOU where backup/gemini turns idle right as
-      // liveFor() runs while switching to claude (healthy on primary). Must NOT open
-      // claude on backup; must re-resolve to primary before openLiveSession().
-      pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 2h' } })
+      // liveFor() runs while switching to primary/claude. Must NOT open claude on backup;
+      // must recycle onto primary before openLiveSession().
       await collectStream(adapter.stream({
         sessionId: 'toctou-sess',
-        provider: 'local-antigravity',
+        provider: 'local-antigravity@backup',
         model: 'gemini-4-neon',
         messages: [{ id: 't1', role: 'user', content: [{ type: 'text', text: 'on backup' }] }],
       }))
@@ -3050,11 +2821,10 @@ test('queued explicit-to-default switch replays full history on fresh default CL
           eng.canSteer = () => false
           return eng
         },
-        resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, { ...opts, candidates: ['local-codex-cli'], signInState: () => true }),
+        checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
         quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
         onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
         onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-        onQuotaFailover: () => {},
         record: sid => nonSteerRecords.get(sid),
         saveRecord: (sid, rec) => nonSteerRecords.set(sid, rec),
         presetFor: () => 'workspace-write',
@@ -3113,7 +2883,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-done-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let turn1Session
@@ -3143,15 +2913,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3226,9 +2991,9 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-quota-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
-    const failovers = []
+    const spawnedRoutes = []
     let turn1Session
     const turn1Started = Promise.withResolvers()
 
@@ -3239,6 +3004,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
       customAgents: () => [],
       findExecutable: () => '/usr/bin/agy',
       spawnEngine: (_kind, route) => {
+        spawnedRoutes.push(route)
         const eng = fakeEngine(route, async (session) => {
           const model = eng.opens.at(-1)?.opts?.model
           if (model === 'gemini-4-neon') {
@@ -3252,15 +3018,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity', 'local-antigravity@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: (info) => { failovers.push(info) },
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3309,7 +3070,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
       assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn2-clean-local-antigravity:claude-opus-4-6-thinking')
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'M1 must be cooled down')
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'M2 must NOT be cooled down')
-      assert.equal(failovers.length, 0, 'handed-off old-model quota error must not trigger or arm M1 failover')
+      assert.equal(spawnedRoutes.includes('local-antigravity@backup'), false, 'old-model quota error must never spawn @backup')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -3321,7 +3082,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-non-quota-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let turn1Session
     const turn1Started = Promise.withResolvers()
@@ -3348,15 +3109,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3413,7 +3169,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   for (const m1Outcome of ['done', 'quota']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-consecutive-switch-${m1Outcome}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let m0Session
@@ -3453,15 +3209,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3550,7 +3301,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-abort-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const openedModels = []
     let turn1Session
@@ -3577,15 +3328,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3641,7 +3387,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-fifo-bc-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const executionOrder = []
     const sessionsByModel = new Map()
@@ -3667,15 +3413,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3746,7 +3487,7 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-codex-switch-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let steered = 0
     let turn1Session
@@ -3774,15 +3515,10 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
         eng.steer = async () => { steered += 1 }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-codex-cli'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: sid => records.get(sid),
       saveRecord: (sid, rec) => records.set(sid, rec),
       presetFor: () => 'workspace-write',
@@ -3840,11 +3576,11 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
   for (const m2ResumeOutcome of ['done', 'quota']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-suspended-handoff-${m2ResumeOutcome}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const executionOrder = []
     const promptsByModel = []
-    const failovers = []
+    const spawnedRoutes = []
     const sessionsByModel = new Map()
     const startedByModel = {
       'gemini-4-flash': Promise.withResolvers(),
@@ -3864,6 +3600,7 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
       customAgents: () => [],
       findExecutable: () => '/usr/bin/agy',
       spawnEngine: (_kind, route) => {
+        spawnedRoutes.push(route)
         const eng = fakeEngine(route, async (session, blocks) => {
           const model = eng.opens.at(-1)?.opts?.model
           const text = Array.isArray(blocks)
@@ -3877,15 +3614,10 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity', 'local-antigravity@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: (info) => { failovers.push(info) },
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4007,7 +3739,7 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
         assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'M2 quota must be cooled down')
         assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'M3 must NOT inherit M2 cooldown')
         assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-sonnet-4-6' }), false, 'M4 must NOT inherit M2 cooldown')
-        assert.equal(failovers.length, 0, 'handed-off M2 quota error must not fail over M2 while M3 is queued')
+        assert.equal(spawnedRoutes.includes('local-antigravity@backup'), false, 'M2 quota error must never spawn @backup')
       }
       assert.equal(toolAnswerReceived, 'go ahead')
 
@@ -4049,7 +3781,7 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-suspended-handoff-close-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sessionsByModel = new Map()
     const startedByModel = {
@@ -4077,15 +3809,10 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4162,7 +3889,7 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
   for (const live2Scenario of ['idle-before-dispatch', 'quota-error']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-per-live-retry-${live2Scenario}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let turn1Session
@@ -4194,15 +3921,10 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4281,7 +4003,7 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-mismatch-cycle-guard-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sidSame = 'same-live-guard-sess'
     const sidHop = 'hop-cap-guard-sess'
@@ -4296,15 +4018,10 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
         session.push({ type: 'text', text: 'bounded-ok' })
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4393,7 +4110,7 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
   for (const live2Model of ['claude-opus-4-6', 'claude-sonnet-4-6']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-pinned-race-${live2Model}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     const sessionsByTurn = new Map()
@@ -4456,15 +4173,10 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
         eng.steer = async () => { steered += 1 }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4589,7 +4301,7 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
   for (const live2Model of ['claude-opus-4-6-thinking', 'claude-sonnet-4-6']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-pinned-xroute-${live2Model}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByRouteModel = []
     const sessionsByTurn = new Map()
@@ -4597,9 +4309,6 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
     const turnAStarted = Promise.withResolvers()
     const turnCStarted = Promise.withResolvers()
     const sid = `pinned-xroute-${live2Model}`
-
-    // Cool down primary for model-a only so live1 opens on @backup while primary stays healthy for model-b/model-c.
-    pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 20m' } })
 
     const adapter = new LocalAgentAdapter({
       home,
@@ -4634,15 +4343,10 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
         eng.cancel = () => { cancelCount += 1 }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity', 'local-antigravity@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4654,7 +4358,7 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
     try {
       const streamAPromise = collectStream(adapter.stream({
         sessionId: sid,
-        provider: 'local-antigravity',
+        provider: 'local-antigravity@backup',
         model: 'gemini-4-neon',
         messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'turn A on backup' }] }],
       }))
@@ -4733,11 +4437,11 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
   // (c) Genuine idle unowned TOCTOU when pinned primary route is cooled down for model-b:
   //     live1 (model-a on primary) finishes and closes while Stream B (model-b on primary)
   //     is suspended in liveFor(). With no Stream C owning the session, the unstarted idle
-  //     live on primary must recycle and proactively fail over to healthy @backup.
+  //     live on primary must recycle and fail fast without opening cooled-down primary or @backup.
   {
-    const home = mkdtempSync(join(tmpdir(), 'dsb-pinned-idle-cooldown-failover-'))
+    const home = mkdtempSync(join(tmpdir(), 'dsb-pinned-idle-cooldown-failfast-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opens = []
     const turnAStarted = Promise.withResolvers()
@@ -4771,15 +4475,10 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity', 'local-antigravity@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4816,15 +4515,16 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
       await adapter.closeLive(live1, { idle: true })
       releasePrimaryGate()
 
-      const chunksB = await streamBPromise
-      assert.equal(
-        chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
-        'failover-ok:local-antigravity@backup:claude-opus-4-6-thinking',
-      )
+      await assert.rejects(() => streamBPromise, err => err?.code === 'LOCAL_AGENT_QUOTA')
       assert.equal(
         opens.some(o => o.route === 'local-antigravity' && o.model === 'claude-opus-4-6-thinking'),
         false,
-        'idle unowned pinned live must recycle and proactively fail over instead of opening cooled-down primary',
+        'idle unowned pinned live must recycle and fail fast instead of opening cooled-down primary',
+      )
+      assert.equal(
+        opens.some(o => o.route === 'local-antigravity@backup'),
+        false,
+        'idle unowned pinned live must NEVER auto-fail over onto @backup',
       )
     } finally {
       await adapter.dispose()
@@ -4840,7 +4540,7 @@ test('recursive stream() early throws (allExhausted and disposed) wake queued HA
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-followup-all-exhausted-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sessionsByModel = new Map()
     const modelAStarted = Promise.withResolvers()
@@ -4871,15 +4571,10 @@ test('recursive stream() early throws (allExhausted and disposed) wake queued HA
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -4951,7 +4646,7 @@ test('recursive stream() early throws (allExhausted and disposed) wake queued HA
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-followup-disposed-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let modelASession
     const modelAStarted = Promise.withResolvers()
@@ -4979,15 +4674,10 @@ test('recursive stream() early throws (allExhausted and disposed) wake queued HA
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5075,7 +4765,7 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
   for (const m1Outcome of ['done', 'quota']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-double-suspend-switch-${m1Outcome}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByModel = []
     let steered = 0
@@ -5116,15 +4806,10 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5229,15 +4914,15 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
 
   // (b) If Bot switches M1 -> M2 (Stream 2 suspends on call_2) and then switches BACK to M1
   //     before Stream 3 hits LOCAL_AGENT_QUOTA on M1, removing Stream 2's entry ensures
-  //     SWITCH_HANDED_OFF is NOT falsely set and quota failover to @backup succeeds!
+  //     Stream 3 surfaces LOCAL_AGENT_QUOTA cleanly without zombie handoff interference or @backup failover.
   {
-    const home = mkdtempSync(join(tmpdir(), 'dsb-double-suspend-failover-'))
+    const home = mkdtempSync(join(tmpdir(), 'dsb-double-suspend-cooldown-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
-    const failovers = []
+    const spawnedRoutes = []
     let m1Session
-    const sid = 'double-suspend-failover-sess'
+    const sid = 'double-suspend-cooldown-sess'
 
     const adapter = new LocalAgentAdapter({
       home,
@@ -5249,6 +4934,7 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
       customAgents: () => [],
       findExecutable: () => '/usr/bin/claude',
       spawnEngine: (_kind, route) => {
+        spawnedRoutes.push(route)
         const eng = fakeEngine(route, async (session) => {
           const model = eng.opens.at(-1)?.opts?.model
           if (route === 'local-claude-code' && model === 'claude-haiku-4-5') {
@@ -5263,15 +4949,10 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@backup'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: (info) => { failovers.push(info) },
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5316,22 +4997,22 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
       assert.equal(chunks2.at(-1)?.reason?.kind, 'tool-calls')
       assert.equal(live1.queue.length, 0)
 
-      // Bot switches back to M1 before Stream 3 resolves f_call_2; M1 hits quota and must fail over to @backup!
+      // Bot switches back to M1 before Stream 3 resolves f_call_2; M1 hits quota and rejects cleanly
+      // without being swallowed by a zombie handoff entry and without failing over to @backup.
       const a2 = { id: 'fa2', role: 'assistant', content: [{ type: 'tool-call', id: 'f_call_2', name: 'ask_user', arguments: '{}' }] }
       const t2 = { id: 'ft2', role: 'tool', toolCallId: 'f_call_2', content: [{ type: 'text', text: 'r2' }] }
-      const chunks3 = await collectStream(adapter.stream({
-        sessionId: sid,
-        provider: 'local-claude-code',
-        model: 'claude-haiku-4-5',
-        messages: [m1, t1, msg, a2, t2],
-      }))
-      assert.equal(
-        chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
-        'failover-ok:local-claude-code@backup:claude-haiku-4-5',
-        'quota failover to @backup must NOT be suppressed by a zombie handoff entry',
+      await assert.rejects(
+        () => collectStream(adapter.stream({
+          sessionId: sid,
+          provider: 'local-claude-code',
+          model: 'claude-haiku-4-5',
+          messages: [m1, t1, msg, a2, t2],
+        })),
+        err => err?.code === 'LOCAL_AGENT_QUOTA',
       )
-      assert.equal(failovers.length, 1)
-      assert.equal(failovers[0].toRoute, 'local-claude-code@backup')
+      assert.equal(pool.isCoolingDown('local-claude-code', { model: 'claude-haiku-4-5' }), true)
+      assert.equal(pool.isCoolingDown('local-claude-code@backup', { model: 'claude-haiku-4-5' }), false)
+      assert.equal(spawnedRoutes.includes('local-claude-code@backup'), false, 'must never spawn @backup on M1 quota')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -5344,7 +5025,7 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-suspended-pending-handoff-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = 'suspended-pending-handoff-sess'
@@ -5373,15 +5054,10 @@ test('own-stream needsSwitch queue entry leaves no zombie handoff across consecu
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5459,7 +5135,7 @@ test('same-model cross-account route switch while busy pins pinnedBusyLive witho
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-xacct-busy-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sessionsByRoute = new Map()
     const primaryStarted = Promise.withResolvers()
@@ -5489,15 +5165,10 @@ test('same-model cross-account route switch while busy pins pinnedBusyLive witho
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5553,7 +5224,7 @@ test('same-model cross-account route switch while busy pins pinnedBusyLive witho
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-xacct-toctou-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opens = []
     let primarySession
@@ -5598,15 +5269,10 @@ test('same-model cross-account route switch while busy pins pinnedBusyLive witho
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5665,7 +5331,7 @@ test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleH
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-handoff-active-streams-order-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const timeline = []
     let turn1Session
@@ -5694,18 +5360,13 @@ test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleH
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => {
         timeline.push({ event: 'onQuotaHealthy', route, model })
         return pool.markHealthy(route, { model, generation })
       },
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5766,7 +5427,7 @@ test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleH
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-handoff-active-streams-guard-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const closeObservations = []
     let turn1Session
@@ -5795,15 +5456,10 @@ test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleH
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -5868,10 +5524,10 @@ test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleH
   }
 })
 
-test('needsRouteSwitch returns false when resolveQuotaRoute returns undefined or null', async () => {
+test('needsRouteSwitch and isRouteCoolingDown compare explicit targets and tolerate nullish checkQuotaCooldown results', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-needs-route-switch-nullish-'))
   const records = new Map()
-  let resolverResult = undefined
+  let cooldownResult = undefined
   const opens = []
 
   const adapter = new LocalAgentAdapter({
@@ -5893,7 +5549,7 @@ test('needsRouteSwitch returns false when resolveQuotaRoute returns undefined or
       }
       return eng
     },
-    resolveQuotaRoute: () => resolverResult,
+    checkQuotaCooldown: () => cooldownResult,
     record: id => records.get(id),
     saveRecord: (id, rec) => records.set(id, rec),
     presetFor: () => 'workspace-write',
@@ -5905,30 +5561,28 @@ test('needsRouteSwitch returns false when resolveQuotaRoute returns undefined or
   try {
     const fakeLive = { sessionId: 'nrs-1', route: 'local-claude-code', model: 'claude-sonnet-4-6' }
 
-    resolverResult = undefined
-    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
-
-    resolverResult = null
-    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
-
-    resolverResult = { route: null, allExhausted: false }
-    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
-
-    resolverResult = { route: 'local-claude-code', allExhausted: false }
-    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
-
-    resolverResult = { route: 'local-claude-code@work', allExhausted: false }
+    // Same route and model -> no switch.
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code'), false)
+    // Explicit account profile change -> switch.
     assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), true)
-
-    resolverResult = { route: null, allExhausted: true }
-    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), true)
-
-    // Model difference still returns true even when resolver returns undefined.
-    resolverResult = undefined
+    // Explicit model change -> switch.
     assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-opus-4-6', 'local-claude-code'), true)
 
-    // End-to-end check: a custom resolver returning undefined does not spin recycle hops.
-    resolverResult = undefined
+    // isRouteCoolingDown tolerates undefined / null / false and honors coolingDown: true.
+    cooldownResult = undefined
+    assert.equal(adapter.isRouteCoolingDown(fakeLive, 'claude-sonnet-4-6', 'local-claude-code'), false)
+
+    cooldownResult = null
+    assert.equal(adapter.isRouteCoolingDown(fakeLive, 'claude-sonnet-4-6', 'local-claude-code'), false)
+
+    cooldownResult = { coolingDown: false }
+    assert.equal(adapter.isRouteCoolingDown(fakeLive, 'claude-sonnet-4-6', 'local-claude-code'), false)
+
+    cooldownResult = { coolingDown: true }
+    assert.equal(adapter.isRouteCoolingDown(fakeLive, 'claude-sonnet-4-6', 'local-claude-code'), true)
+
+    // End-to-end check: a custom checkQuotaCooldown returning undefined does not spin recycle hops.
+    cooldownResult = undefined
     const chunks = await collectStream(adapter.stream({
       sessionId: 'nrs-e2e',
       provider: 'local-claude-code',
@@ -5948,7 +5602,7 @@ test('aborting or cancelling a stream parked in waitingForOtherDrain cancels its
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p1-1-abort-race-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let turn1Session
     const turn1Started = Promise.withResolvers()
@@ -5979,15 +5633,10 @@ test('aborting or cancelling a stream parked in waitingForOtherDrain cancels its
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6063,7 +5712,7 @@ test('aborting or cancelling a stream parked in waitingForOtherDrain cancels its
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p1-1-gen-return-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let turn1Session
     const turn1Started = Promise.withResolvers()
@@ -6091,15 +5740,10 @@ test('aborting or cancelling a stream parked in waitingForOtherDrain cancels its
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6160,7 +5804,7 @@ test('overlapping drain finish during sendInput microtask cancels abandoned hand
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p1-2-sendinput-race-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let turn1Session
     let promptCount = 0
@@ -6189,15 +5833,10 @@ test('overlapping drain finish during sendInput microtask cancels abandoned hand
         session.push({ type: 'text', text: `reply:${text}` })
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6320,7 +5959,7 @@ test('overlapping drain finish during sendInput microtask cancels abandoned hand
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p1-2-finally-abandon-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let turn1Session
     const turn1Started = Promise.withResolvers()
@@ -6350,15 +5989,10 @@ test('overlapping drain finish during sendInput microtask cancels abandoned hand
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6454,7 +6088,7 @@ test('settledText branches respect queueForHandoff and never dispatch startTurn 
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p1-3-idle-open-settled-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const startTurnCalls = []
     const sid = 'p1-3-idle-open-settled-sess'
@@ -6477,15 +6111,10 @@ test('settledText branches respect queueForHandoff and never dispatch startTurn 
         eng.canSteer = () => false
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6569,7 +6198,7 @@ test('settledText branches respect queueForHandoff and never dispatch startTurn 
   for (const canSteer of [true, false]) {
     const home = mkdtempSync(join(tmpdir(), `dsb-p1-3-susp-settled-${canSteer}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const startTurnCalls = []
     let m1Session
@@ -6607,15 +6236,10 @@ test('settledText branches respect queueForHandoff and never dispatch startTurn 
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6701,7 +6325,7 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-single-suspended-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = 'p2-1-single-sess'
@@ -6724,15 +6348,10 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6803,7 +6422,7 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-multi-suspended-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let primarySession
     const sid = 'p2-1-multi-sess'
@@ -6831,15 +6450,10 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -6884,18 +6498,21 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
       assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'multi-suspended-intact')
       assert.equal(live1.dead, false, 'suspended live1 must NOT be killed mid-turn')
 
-      // Next idle turn proactively fails over to @work!
-      const chunks3 = await collectStream(adapter.stream({
-        sessionId: sid,
-        provider: 'local-claude-code',
-        model: 'claude-sonnet-4-6',
-        messages: [
-          m1,
-          { id: 'mt1', role: 'tool', toolCallId: 'multi_appr_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] },
-          { id: 'ms2', role: 'user', content: [{ type: 'text', text: 'next turn' }] },
-        ],
-      }))
-      assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'failover-turn:local-claude-code@work')
+      // Next idle turn fails fast with LOCAL_AGENT_QUOTA and NEVER fails over to @work!
+      await assert.rejects(
+        () => collectStream(adapter.stream({
+          sessionId: sid,
+          provider: 'local-claude-code',
+          model: 'claude-sonnet-4-6',
+          messages: [
+            m1,
+            { id: 'mt1', role: 'tool', toolCallId: 'multi_appr_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] },
+            { id: 'ms2', role: 'user', content: [{ type: 'text', text: 'next turn' }] },
+          ],
+        })),
+        err => err?.code === 'LOCAL_AGENT_QUOTA',
+      )
+      assert.equal(adapter.engines.has('local-claude-code@work'), false, 'must never fail over to @work')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -6903,11 +6520,11 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
   }
 
   // (c) TOCTOU idle-before-liveFor on same-route/same-model:
-  //     healthy warm live is REUSED without needless closeLive; cooling-down warm live fails over to @work.
+  //     healthy warm live is REUSED without needless closeLive; cooling-down warm live fails fast without spawning @work.
   for (const cooling of [false, true]) {
     const home = mkdtempSync(join(tmpdir(), `dsb-p2-1-toctou-idle-${cooling}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opens = []
     let primarySession
@@ -6953,15 +6570,10 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7001,11 +6613,13 @@ test('warmBusy pin protects same-route same-model suspended turns from sibling c
       assert.equal(live1.state, 'idle')
 
       releaseS2.resolve()
-      const chunks2 = await s2Promise
       if (cooling) {
-        assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 't2:local-claude-code@work')
-        assert.equal(live1.dead, true, 'cooling-down idle pinned live must be recycled to @work')
+        await assert.rejects(() => s2Promise, err => err?.code === 'LOCAL_AGENT_QUOTA')
+        assert.equal(live1.dead, true, 'cooling-down idle pinned live must be recycled before fast-fail')
+        assert.equal(opens.some(o => o.route === 'local-claude-code@work'), false, 'must never spawn @work')
+        assert.equal(opens.length, 1, 'must not reopen cooling-down primary')
       } else {
+        const chunks2 = await s2Promise
         assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 't2:local-claude-code')
         assert.equal(live1.dead, false, 'healthy warm same-route/same-model live must be reused without closing')
         assert.equal(opens.length, 1, 'healthy warm live must not be needlessly re-opened')
@@ -7023,7 +6637,7 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-idle-switch-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sid = 'concurrent-idle-switch-sess'
 
@@ -7043,15 +6657,10 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
         })
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7114,7 +6723,7 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
   for (const timing of ['after-park-done', 'after-park-quota', 'before-arrive-done']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-susp-ended-${timing}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = `susp-ended-${timing}-sess`
@@ -7143,15 +6752,10 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7211,12 +6815,12 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
     }
   }
 
-  // (c) Downstream retry (secretsStaleRetry) on a pinnedBusyLive cross-account switch must NOT lock
-  //     [FAILOVER_ROUTE] to the old pinned account instead of returning to requestedRoute (@work).
+  // (c) Downstream retry (secretsStaleRetry) on a pinnedBusyLive cross-account switch must NOT stay
+  //     pinned to the old account instead of returning to requestedRoute (@work).
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-pinned-retry-route-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let primarySession
     const sid = 'pinned-retry-route-sess'
@@ -7246,15 +6850,10 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7363,7 +6962,7 @@ test('drain case error prioritizes same-stream post-switch self-retry ahead of f
   for (const mode of ['quota-account-switch', 'non-quota-partial-model-switch']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-p1-1-error-fifo-${mode}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const executionOrder = []
     let oldSession
@@ -7400,15 +6999,10 @@ test('drain case error prioritizes same-stream post-switch self-retry ahead of f
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7500,7 +7094,7 @@ test('isReplacingAcpTurn does not close suspended ACP live while a concurrent si
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-acp-steer-sibling-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = 'p2-1-acp-steer-sibling-sess'
@@ -7530,15 +7124,10 @@ test('isReplacingAcpTurn does not close suspended ACP live while a concurrent si
         eng.cancel = () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7622,7 +7211,7 @@ test('isReplacingAcpTurn does not close suspended ACP live while a concurrent si
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-acp-steer-both-park-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = 'p2-1-acp-steer-both-park-sess'
@@ -7652,15 +7241,10 @@ test('isReplacingAcpTurn does not close suspended ACP live while a concurrent si
         eng.cancel = () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-antigravity'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -7732,7 +7316,7 @@ test('isReplacingAcpTurn does not close suspended ACP live while a concurrent si
 test('ACP suspended tool-result plus human steer with concurrent claim queues for switch and sendInput never startsTurn on old model when needsSwitch is true', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r6-p1-1-acp-tool-steer-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
   const promptsByModel = []
   let m1Session
@@ -7764,15 +7348,10 @@ test('ACP suspended tool-result plus human steer with concurrent claim queues fo
       eng.cancel = () => {}
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-antigravity'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
     record: id => records.get(id),
     saveRecord: (id, rec) => records.set(id, rec),
     presetFor: () => 'workspace-write',
@@ -7868,7 +7447,7 @@ test('concurrent post-switch stream paused in openLiveSession recovers cleanly w
   for (const recyclePath of ['continuation-recycle', 'quota-mismatch-recycle']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-r6-p1-2-${recyclePath}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     let m1Session
     const sid = `r6-p1-2-${recyclePath}-sess`
@@ -7903,15 +7482,10 @@ test('concurrent post-switch stream paused in openLiveSession recovers cleanly w
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8004,7 +7578,7 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-r6-p1-3-stale-done-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opensByRoute = []
     let primarySession
@@ -8041,15 +7615,10 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8085,16 +7654,22 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
 
       const t1 = { id: 'sdt1', role: 'tool', toolCallId: 'sd_call_1', content: [{ type: 'text', text: 'ans' }] }
       const m2 = { id: 'sd2', role: 'user', content: [{ type: 'text', text: 'queued-followup' }] }
-      const chunks = await collectStream(adapter.stream({
-        sessionId: sid,
-        provider: 'local-claude-code',
-        model: 'claude-sonnet-4-6',
-        messages: [m1, t1, m2],
-      }))
-      const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-      assert.equal(text, 't1-partial-work-ok:followup')
+      const emitted = []
+      await assert.rejects(
+        async () => {
+          for await (const chunk of adapter.stream({
+            sessionId: sid,
+            provider: 'local-claude-code',
+            model: 'claude-sonnet-4-6',
+            messages: [m1, t1, m2],
+          })) emitted.push(chunk)
+        },
+        err => err?.code === 'LOCAL_AGENT_QUOTA',
+      )
+      const text = emitted.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      assert.equal(text, 't1-partial-')
       assert.equal(opensByRoute.filter(r => r === 'local-claude-code').length, 1, 'must NOT reopen exhausted local-claude-code')
-      assert.equal(opensByRoute.filter(r => r === 'local-claude-code@work').length, 1, 'must switch onto healthy @work')
+      assert.equal(opensByRoute.filter(r => r === 'local-claude-code@work').length, 0, 'must NOT fail over onto @work')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -8106,7 +7681,7 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-r6-p1-3-stale-err-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const opensByRoute = []
     let primarySession
@@ -8144,15 +7719,10 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8192,16 +7762,22 @@ test('drain secretsStale and secretsStaleRetry reopen branches honor needsRouteS
 
       const t1 = { id: 'sert1', role: 'tool', toolCallId: 'se_call_1', content: [{ type: 'text', text: 'ans' }] }
       const m2 = { id: 'ser2', role: 'user', content: [{ type: 'text', text: 'err-queued' }] }
-      const chunks = await collectStream(adapter.stream({
-        sessionId: sid,
-        provider: 'local-claude-code',
-        model: 'claude-sonnet-4-6',
-        messages: [m1, t1, m2],
-      }))
-      const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-      assert.equal(text, 't1-done-err-work-ok:queued')
+      const emitted = []
+      await assert.rejects(
+        async () => {
+          for await (const chunk of adapter.stream({
+            sessionId: sid,
+            provider: 'local-claude-code',
+            model: 'claude-sonnet-4-6',
+            messages: [m1, t1, m2],
+          })) emitted.push(chunk)
+        },
+        err => err?.code === 'LOCAL_AGENT_QUOTA',
+      )
+      const text = emitted.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      assert.equal(text, 't1-done-')
       assert.equal(opensByRoute.filter(r => r === 'local-claude-code').length, 1, 'must NOT reopen exhausted local-claude-code in case error secretsStaleRetry')
-      assert.equal(opensByRoute.filter(r => r === 'local-claude-code@work').length, 1, 'must switch onto healthy @work')
+      assert.equal(opensByRoute.filter(r => r === 'local-claude-code@work').length, 0, 'must NOT fail over onto @work')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -8411,7 +7987,7 @@ test('forkFallbackContext stays preserved across pre-dispatch abort and handoff 
 test('drain() non-secretsStale done path checks needsQuotaReResolve so same-route queued followups fail over off a cooling-down account', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r7-p1-1-qrr-done-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
   const promptsByRoute = []
   let primarySession
@@ -8448,15 +8024,10 @@ test('drain() non-secretsStale done path checks needsQuotaReResolve so same-rout
       eng.steer = async () => {}
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-codex-cli', 'local-codex-cli@work'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-    onQuotaFailover: () => {},
     record: id => records.get(id),
     saveRecord: (id, rec) => records.set(id, rec),
     presetFor: () => 'workspace-write',
@@ -8488,31 +8059,38 @@ test('drain() non-secretsStale done path checks needsQuotaReResolve so same-rout
     await s0Promise
 
     // Non-secretsStale resume with queued same-route/same-model followup m2:
-    // drain() case 'done' must detect needsQuotaReResolve and switch m2 onto healthy local-codex-cli@work!
+    // drain() case 'done' must detect isRouteCoolingDown and fail fast instead of
+    // dispatching m2 onto cooling-down local-codex-cli or failing over onto @work!
     const t1 = { id: 'qrrt1', role: 'tool', toolCallId: 'qrr_call_1', content: [{ type: 'text', text: 'ans' }] }
     const m2 = { id: 'qrr2', role: 'user', content: [{ type: 'text', text: 'queued-m2' }] }
-    const chunks = await collectStream(adapter.stream({
-      sessionId: sid,
-      provider: 'local-codex-cli',
-      model: 'gpt-5.4',
-      messages: [m1, t1, m2],
-    }))
-    const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-    assert.equal(text, 't1-partial-work-ok:m2', 'done path must fail over queued same-route prompt onto @work')
+    const emitted = []
+    await assert.rejects(
+      async () => {
+        for await (const chunk of adapter.stream({
+          sessionId: sid,
+          provider: 'local-codex-cli',
+          model: 'gpt-5.4',
+          messages: [m1, t1, m2],
+        })) emitted.push(chunk)
+      },
+      err => err?.code === 'LOCAL_AGENT_QUOTA',
+    )
+    const text = emitted.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(text, 't1-partial-', 'done path must yield completed Turn 1 text before failing fast on cooling followup')
     assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli').length, 1, 'done path must NOT dispatch m2 to cooling-down local-codex-cli')
-    assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 1, 'done path must dispatch m2 to healthy @work')
+    assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 0, 'done path must NOT auto-fail over m2 to @work')
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('same-model queued foreign stream does not suppress active turn LOCAL_AGENT_QUOTA failover via SWITCH_HANDED_OFF', async () => {
+test('same-model queued foreign stream wakes and fails fast cleanly without deadlock or cross-account failover when active turn hits LOCAL_AGENT_QUOTA', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r8-p1-1-same-model-handoff-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
-  const failoverEvents = []
+  const promptsByRoute = []
   let primarySession
   const sid = 'r8-p1-1-same-model-handoff-sess'
 
@@ -8528,6 +8106,7 @@ test('same-model queued foreign stream does not suppress active turn LOCAL_AGENT
     spawnEngine: (_kind, route) => {
       const eng = fakeEngine(route, async (session, blocks) => {
         const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        promptsByRoute.push({ route, text })
         if (route === 'local-claude-code') {
           primarySession = session
           // Stay in-flight with zero yielded chunks until Stream 2 parks behind Turn 1.
@@ -8540,15 +8119,10 @@ test('same-model queued foreign stream does not suppress active turn LOCAL_AGENT
       eng.steer = async () => {}
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-claude-code', 'local-claude-code@work'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
-    onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-    onQuotaFailover: info => { failoverEvents.push(info) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
     record: id => records.get(id),
     saveRecord: (id, rec) => records.set(id, rec),
     presetFor: () => 'workspace-write',
@@ -8578,16 +8152,22 @@ test('same-model queued foreign stream does not suppress active turn LOCAL_AGENT
     }))
     await waitUntil(() => live1.queue.length === 1 && live1.queue[0].handoff !== undefined, 'Stream 2 queued behind Turn 1')
 
-    // Turn 1 hits LOCAL_AGENT_QUOTA before yielding anything -> must transparently fail over to @work
-    // (NOT fail hard due to false SWITCH_HANDED_OFF!), and Stream 2 must complete after it on @work.
+    // Turn 1 hits LOCAL_AGENT_QUOTA -> both Turn 1 and woken Stream 2 reject with LOCAL_AGENT_QUOTA
+    // without deadlocking and without failing over to @work!
     primarySession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
-    const [chunks1, chunks2] = await Promise.race([
-      Promise.all([s1Promise, s2Promise]),
-      sleep(2_000).then(() => { throw new Error('Turn 1 failover or Stream 2 follow-up hung') }),
+    const [res1, res2] = await Promise.race([
+      Promise.all([
+        s1Promise.then(() => ({ ok: true }), error => ({ ok: false, error })),
+        s2Promise.then(() => ({ ok: true }), error => ({ ok: false, error })),
+      ]),
+      sleep(2_000).then(() => { throw new Error('Turn 1 quota or Stream 2 follow-up hung') }),
     ])
-    assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work:t1')
-    assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work:t2')
-    assert.ok(failoverEvents.some(e => e.fromRoute === 'local-claude-code' && e.toRoute === 'local-claude-code@work'))
+    assert.equal(res1.ok, false)
+    assert.equal(res1.error?.code, 'LOCAL_AGENT_QUOTA')
+    assert.equal(res2.ok, false)
+    assert.equal(res2.error?.code, 'LOCAL_AGENT_QUOTA')
+    assert.equal(promptsByRoute.filter(p => p.route === 'local-claude-code@work').length, 0, 'must never fail over to @work')
+    assert.equal(promptsByRoute.filter(p => p.route === 'local-claude-code').length, 1, 'Stream 2 must fail fast without re-prompting primary')
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -8598,10 +8178,9 @@ test('drain() case error never swallows mid-stream quota or non-quota errors for
   for (const scenario of ['midstream-quota', 'cooldown-non-quota']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-r8-p1-2-${scenario}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByRoute = []
-    const failoverEvents = []
     let primarySession
     const sid = `r8-p1-2-${scenario}-sess`
 
@@ -8631,15 +8210,10 @@ test('drain() case error never swallows mid-stream quota or non-quota errors for
         eng.steer = async () => {}
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-codex-cli', 'local-codex-cli@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
-      onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-      onQuotaFailover: info => { failoverEvents.push(info) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8691,7 +8265,7 @@ test('drain() case error never swallows mid-stream quota or non-quota errors for
         await assert.rejects(runStream, err => err?.code === 'LOCAL_AGENT_QUOTA')
         assert.equal(emitted.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'partial-before-quota-')
         assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 0, 'must NOT replay mid-stream onto @work')
-        assert.ok(failoverEvents.some(e => e.armedForNextTurn === true), 'should arm failover for next turn after partial output')
+        assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), true)
       } else {
         await assert.rejects(runStream, err => err?.code !== 'LOCAL_AGENT_QUOTA' && /upstream process crashed/i.test(err?.message ?? ''))
         assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 0, 'must NOT swallow non-quota error to retry on @work')
@@ -8865,7 +8439,7 @@ test('drain() signals foreign non-handoff waiter via buffered done event in FIFO
   for (const mode of ['done', 'error']) {
     const home = mkdtempSync(join(tmpdir(), `dsb-r7-p2-1-foreign-waiter-${mode}-`))
     let clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const sid = `r7-p2-1-foreign-waiter-${mode}-sess`
 
@@ -8880,11 +8454,7 @@ test('drain() signals foreign non-handoff waiter via buffered done event in FIFO
       spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-codex-cli', 'local-codex-cli@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8962,12 +8532,11 @@ test('drain() signals foreign non-handoff waiter via buffered done event in FIFO
   }
 })
 
-test('pinned same-engine account switch hitting quota before dispatch recycles onto requestedRoute without spurious self-failover', async () => {
+test('pinned same-engine account switch hitting quota before dispatch recycles cleanly onto requestedRoute', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r7-p2-2-pinned-route-quota-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
+  const pool = new QuotaCooldownTracker({ now: () => clock })
   const records = new Map()
-  const failoverEvents = []
   let acctASession
   const sid = 'r7-p2-2-pinned-route-quota-sess'
 
@@ -8994,15 +8563,10 @@ test('pinned same-engine account switch hitting quota before dispatch recycles o
       eng.steer = async () => {}
       return eng
     },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-codex-cli', 'local-codex-cli@work'],
-      signInState: () => true,
-    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
     quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
     onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
     onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-    onQuotaFailover: info => { failoverEvents.push(info) },
     record: id => records.get(id),
     saveRecord: (id, rec) => records.set(id, rec),
     presetFor: () => 'workspace-write',
@@ -9033,7 +8597,7 @@ test('pinned same-engine account switch hitting quota before dispatch recycles o
     // User switched Bot to local-codex-cli@work on the SAME model gpt-5.4.
     // Stream pins to warmBusy live1 on local-codex-cli, does NOT dispatch a fresh prompt on acctA,
     // and receives LOCAL_AGENT_QUOTA before yielding -> must recycle cleanly onto local-codex-cli@work
-    // WITHOUT firing a degenerate self-failover onQuotaFailover event!
+    // while cooling down only the old account.
     const t1 = { id: 'prqt1', role: 'tool', toolCallId: 'prq_call_1', content: [{ type: 'text', text: 'ans' }] }
     const chunks = await collectStream(adapter.stream({
       sessionId: sid,
@@ -9044,7 +8608,8 @@ test('pinned same-engine account switch hitting quota before dispatch recycles o
     assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'switched-to-work-cleanly')
     assert.equal(live1.dead, true)
     assert.equal(live1.recycledForSwitch, true)
-    assert.deepEqual(failoverEvents, [], 'pinned route switch must NOT emit a spurious self-failover event')
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), true)
+    assert.equal(pool.isCoolingDown('local-codex-cli@work', { model: 'gpt-5.4' }), false)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -9535,11 +9100,11 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
     }
   }
 
-  // (c) P2-4: LOCAL_AGENT_QUOTA failover recycle preserves forkFallbackContext onto sibling account.
+  // (c) P2-4: Explicit cross-account switch after LOCAL_AGENT_QUOTA preserves forkFallbackContext without auto-failover.
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-r9-p2-4-quota-fork-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const seenWorkPrompts = []
     const sid = 'r9-p2-4-quota-fork-sess'
@@ -9547,7 +9112,7 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
       route: 'local-claude-code',
       cliSessionId: 'parent-cli-id',
       forkFrom: true,
-      forkFallbackContext: 'Fork context must survive cross-account quota failover.',
+      forkFallbackContext: 'Fork context must survive explicit cross-account switch.',
       model: 'claude-sonnet-4-6',
       cwd: home,
     })
@@ -9572,15 +9137,10 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
         session.push({ type: 'text', text: 'work-with-fork-ok' })
         session.push({ type: 'done' })
       }),
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -9591,10 +9151,10 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
 
     try {
       // Pre-populate live1 with in-memory applyForkFallback=true and overwrite record so ONLY
-      // live1's in-memory forkFallbackContext (via stashCarriedState) can carry it across failover!
+      // live1's in-memory forkFallbackContext (via stashCarriedState) can carry it across an explicit switch!
       const live1 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-sonnet-4-6' })
       live1.applyForkFallback = true
-      live1.forkFallbackContext = 'In-memory fork context must survive quota failover.'
+      live1.forkFallbackContext = 'In-memory fork context must survive explicit switch after quota.'
       records.set(sid, { route: 'local-claude-code', model: 'claude-sonnet-4-6', cwd: home })
       // Keep applyForkFallback true on primary by making primary throw quota inside openLiveSession
       // (before prompt dispatch consumes forkFallback).
@@ -9606,15 +9166,27 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
         return origOpen(targetLive, ...rest)
       }
 
+      await assert.rejects(
+        () => collectStream(adapter.stream({
+          sessionId: sid,
+          provider: 'local-claude-code',
+          model: 'claude-sonnet-4-6',
+          messages: [{ id: 'qf1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+        })),
+        err => err?.code === 'LOCAL_AGENT_QUOTA',
+      )
+      assert.equal(seenWorkPrompts.length, 0, 'must NOT auto-fail over onto @work')
+
+      // Explicit user switch to @work carries in-memory forkFallbackContext cleanly.
       const chunks = await collectStream(adapter.stream({
         sessionId: sid,
-        provider: 'local-claude-code',
+        provider: 'local-claude-code@work',
         model: 'claude-sonnet-4-6',
         messages: [{ id: 'qf1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
       }))
       assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work-with-fork-ok')
       assert.equal(seenWorkPrompts.length, 1)
-      assert.match(seenWorkPrompts[0], /In-memory fork context must survive quota failover\./)
+      assert.match(seenWorkPrompts[0], /In-memory fork context must survive explicit switch after quota\./)
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -9622,22 +9194,19 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
   }
 })
 
-test('concurrent switched stream during mid-openLiveSession on failover sibling pins and queues without killing Stream 1', async () => {
-  // (a) Stream 1 opens on failover sibling local-claude-code@work (model-A) and pauses inside
+test('concurrent switched stream during mid-openLiveSession on same-engine sibling pins and queues without killing Stream 1', async () => {
+  // (a) Stream 1 opens explicitly on local-claude-code@work (model-A) and pauses inside
   //     engine.open(); Stream 2 arrives for local-claude-code (model-B) -> must pin live1 and
   //     park in handoff instead of closing live1 with LOCAL_AGENT_EXIT, then switch cleanly.
   for (const stream1FailsOpen of [false, true]) {
     const home = mkdtempSync(join(tmpdir(), `dsb-mid-open-pin-${stream1FailsOpen ? 'fail' : 'ok'}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const promptsByRouteModel = []
     const openEntered = Promise.withResolvers()
     const releaseOpen = Promise.withResolvers()
     const sid = `mid-open-pin-${stream1FailsOpen ? 'fail' : 'ok'}-sess`
-
-    // Cool down primary for model-A only so Stream 1 opens on @work while model-B is healthy on primary.
-    pool.markExhausted('local-claude-code', { model: 'claude-haiku-4-5', error: { message: 'Resets in 20m' } })
 
     const adapter = new LocalAgentAdapter({
       home,
@@ -9668,15 +9237,10 @@ test('concurrent switched stream during mid-openLiveSession on failover sibling 
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code', 'local-claude-code@work'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -9689,7 +9253,7 @@ test('concurrent switched stream during mid-openLiveSession on failover sibling 
       const m1 = { id: 'mo1', role: 'user', content: [{ type: 'text', text: 'turn1-on-work' }] }
       const s1Promise = collectStream(adapter.stream({
         sessionId: sid,
-        provider: 'local-claude-code',
+        provider: 'local-claude-code@work',
         model: 'claude-haiku-4-5',
         messages: [m1],
       }))
@@ -10352,7 +9916,7 @@ test('parkBeforeOpen never falls into drain() when an unopened pinned live dies 
   for (const withCloseFailure of [false, true]) {
     const home = mkdtempSync(join(tmpdir(), `dsb-r13-p1-dead-park-${withCloseFailure ? 'fail' : 'clean'}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
-    const pool = new QuotaFailoverPool({ now: () => clock })
+    const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
     const healthyCalls = []
     let drainCallsOnDeadLive = 0
@@ -10388,18 +9952,13 @@ test('parkBeforeOpen never falls into drain() when an unopened pinned live dies 
         }
         return eng
       },
-      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-        ...opts,
-        candidates: ['local-claude-code'],
-        signInState: () => true,
-      }),
+      checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => {
         healthyCalls.push({ route, model })
         pool.markHealthy(route, { model, generation })
       },
-      onQuotaFailover: () => {},
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -10479,5 +10038,464 @@ test('parkBeforeOpen never falls into drain() when an unopened pinned live dies 
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
     }
+  }
+})
+
+test('installLocalAgents enforces strict per-account quota isolation: no cross-account failover and exact-route bot unblocking only', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-host-no-failover-'))
+  let clock = Date.parse('2026-12-10T06:00:00.000Z')
+  let registeredAdapter
+  const effects = []
+  const quotaResponses = {
+    'local-antigravity': {
+      status: 'ok',
+      groups: [{ label: 'All', windows: [{ window: '5h', remainingFraction: 0, resetAt: clock + 20 * 60_000, disabled: false }] }],
+    },
+    'local-antigravity@work': {
+      status: 'ok',
+      groups: [{ label: 'All', windows: [{ window: '5h', remainingFraction: 0.9, resetAt: clock + 3_600_000, disabled: false }] }],
+    },
+  }
+  const origAgyQuotaProbe = ENGINES['local-antigravity'].quota.probe
+  ENGINES['local-antigravity'].quota.probe = async (_path, opts) => {
+    const route = typeof opts?.profileDir === 'string' && opts.profileDir !== '' ? 'local-antigravity@work' : 'local-antigravity'
+    return { ...quotaResponses[route], fetchedAt: clock }
+  }
+  const rt = {
+    home,
+    ctx: {
+      get: (name) => (name === 'llm'
+        ? {
+            listProviders: () => [],
+            registerAdapter: (_routes, adapter) => {
+              registeredAdapter = adapter
+              return Object.assign(() => {}, { replace: () => {} })
+            },
+          }
+        : undefined),
+      effect: fn => effects.push(fn()),
+    },
+    state: {
+      bots: {
+        bPrimary: {
+          id: 'bPrimary',
+          name: 'PrimaryBot',
+          model: 'local-antigravity/gemini-4-neon',
+          blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity' },
+        },
+        bWork: {
+          id: 'bWork',
+          name: 'WorkBot',
+          model: 'local-antigravity@work/gemini-4-neon',
+          blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity@work' },
+        },
+      },
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work' }],
+        retiredProfiles: [],
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    selfOf: () => undefined,
+    botOf: () => undefined,
+    save: async () => {},
+    load: async () => {},
+    warn() {},
+    releaseKickoff: async () => {},
+  }
+  const spawnedRoutes = []
+  let workQuotaExhausted = false
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'agy' ? '/usr/local/bin/agy' : undefined),
+    probeVersion: async () => ({ ok: true, version: 'agy 1.6.0' }),
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+    now: () => clock,
+  })
+  try {
+    assert.ok(registeredAdapter, 'installLocalAgents must register LocalAgentAdapter')
+    registeredAdapter.deps.spawnEngine = (_kind, route) => {
+      spawnedRoutes.push(route)
+      return fakeEngine(route, async (session) => {
+        if (route === 'local-antigravity' || (route === 'local-antigravity@work' && workQuotaExhausted)) {
+          session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+          return
+        }
+        session.push({ type: 'text', text: `reply-from-${route}` })
+        session.push({ type: 'done' })
+      })
+    }
+    registeredAdapter.deps.presetFor = () => 'workspace-write'
+    registeredAdapter.deps.cwdFor = async () => home
+    registeredAdapter.deps.probeCwd = () => mkdtempSync(join(tmpdir(), 'dsb-probe-'))
+    registeredAdapter.deps.toolsFor = () => []
+
+    // 1. Adding another healthy same-engine profile must NOT unblock either blocked bot.
+    await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-antigravity', name: 'Third' })
+    assert.equal(rt.state.bots.bPrimary.blocked?.provider, 'local-antigravity')
+    assert.equal(rt.state.bots.bWork.blocked?.provider, 'local-antigravity@work')
+
+    // 2. Primary hitting LOCAL_AGENT_QUOTA in stream() and ask() must NEVER route to healthy @work.
+    await assert.rejects(
+      () => collectStream(registeredAdapter.stream({
+        sessionId: 'host-s1',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      err => err?.code === 'LOCAL_AGENT_QUOTA',
+    )
+    await assert.rejects(
+      () => registeredAdapter.ask('host-ask1', {
+        route: 'local-antigravity',
+        model: 'gemini-4-neon',
+        system: 'sys',
+        prompt: 'decide',
+      }),
+      err => err?.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(spawnedRoutes.includes('local-antigravity@work'), false, 'host wiring must never auto-route to @work')
+
+    // 3. Exhaust @work independently, advance clock, then refresh healthy quota on @work ->
+    //    must unblock ONLY bWork and NEVER bPrimary.
+    workQuotaExhausted = true
+    await assert.rejects(
+      () => collectStream(registeredAdapter.stream({
+        sessionId: 'host-work-1',
+        provider: 'local-antigravity@work',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'w1', role: 'user', content: [{ type: 'text', text: 'hi work' }] }],
+      })),
+      err => err?.code === 'LOCAL_AGENT_QUOTA',
+    )
+    workQuotaExhausted = false
+    clock += 60_000
+    const workView = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-antigravity@work', refresh: true })
+    assert.equal(workView.status, 'ok')
+    assert.equal(rt.state.bots.bWork.blocked, undefined, 'healthy @work quota must unblock bWork')
+    assert.equal(rt.state.bots.bPrimary.blocked?.provider, 'local-antigravity', 'healthy @work quota must NOT unblock bPrimary')
+
+    // 4. Re-block bWork, then recover primary quota -> unblocks ONLY bPrimary, leaving bWork blocked.
+    rt.state.bots.bWork.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity@work' }
+    clock += 60_000
+    quotaResponses['local-antigravity'] = {
+      status: 'ok',
+      groups: [{ label: 'All', windows: [{ window: '5h', remainingFraction: 0.85, resetAt: clock + 3_600_000, disabled: false }] }],
+    }
+    const primaryView = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-antigravity', refresh: true })
+    assert.equal(primaryView.status, 'ok')
+    assert.equal(rt.state.bots.bPrimary.blocked, undefined, 'healthy primary quota must unblock bPrimary')
+    assert.equal(rt.state.bots.bWork.blocked?.provider, 'local-antigravity@work', 'healthy primary quota must NOT unblock bWork')
+  } finally {
+    ENGINES['local-antigravity'].quota.probe = origAgyQuotaProbe
+    for (const dispose of effects) await dispose?.()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('explicit switch to a cooled or 429 target profile when the pinned previous profile goes idle before liveFor never poisons the previous profile or loops retries', async () => {
+  for (const mode of ['preflight-cooldown', 'runtime-quota']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-switch-nested-quota-${mode}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaCooldownTracker({ now: () => clock })
+    const records = new Map()
+    const exhaustedCalls = []
+    const workCooldownChecks = []
+    let workPrompts = 0
+    let personalSession
+    const personalStarted = Promise.withResolvers()
+    const s2PausedInLiveFor = Promise.withResolvers()
+    const releaseS2 = Promise.withResolvers()
+    let secretPrepCalls = 0
+    const sid = `switch-nested-quota-${mode}-sess`
+
+    if (mode === 'preflight-cooldown') {
+      pool.markExhausted('local-antigravity@work', { model: 'gemini-4-neon', error: { message: 'Resets in 20m' } })
+    }
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      prepareSecretEnvForSession: async () => {
+        secretPrepCalls += 1
+        if (secretPrepCalls === 2) {
+          s2PausedInLiveFor.resolve()
+          await releaseS2.promise
+        }
+      },
+      secretEnvForSession: () => ({}),
+      spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+        if (route === 'local-antigravity') {
+          if (personalSession === undefined) {
+            personalSession = session
+            session.push({ type: 'text', text: 'personal-turn-1' })
+            personalStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: 'other-personal-chat-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        workPrompts += 1
+        session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+      }),
+      checkQuotaCooldown: (requestedRoute, opts) => {
+        if (requestedRoute === 'local-antigravity@work') workCooldownChecks.push({ requestedRoute, opts })
+        return pool.statusOf(requestedRoute, opts)
+      },
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => {
+        exhaustedCalls.push({ route, model })
+        pool.markExhausted(route, { model, error })
+      },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'p1', role: 'user', content: [{ type: 'text', text: 'turn 1 on personal' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [m1],
+      }))
+      await personalStarted.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining Personal')
+
+      // Switch chat to Work while Personal is still busy; Stream 2 pins Personal and pauses inside liveFor().
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity@work',
+        model: 'gemini-4-neon',
+        messages: [m1, { id: 'p2', role: 'user', content: [{ type: 'text', text: 'switch to work' }] }],
+      }))
+      await s2PausedInLiveFor.promise
+
+      // Personal finishes cleanly before liveFor() returns -> Stream 2 hits pinned-live idle recycle
+      // and calls nested stream() for Work.
+      personalSession.push({ type: 'done' })
+      await s1Promise
+      assert.equal(live1.state, 'idle')
+
+      releaseS2.resolve()
+      await assert.rejects(() => s2Promise, err => err?.code === 'LOCAL_AGENT_QUOTA')
+
+      // Personal MUST stay completely healthy (never poisoned by Work's cooldown/quota rejection!).
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), false, `Personal must stay healthy (${mode})`)
+      assert.equal(pool.isCoolingDown('local-antigravity@work', { model: 'gemini-4-neon' }), true, `Work must be in cooldown (${mode})`)
+      assert.equal(
+        exhaustedCalls.some(call => call.route === 'local-antigravity'),
+        false,
+        `onQuotaExhausted must never be attributed to Personal (${mode})`,
+      )
+      if (mode === 'preflight-cooldown') {
+        assert.equal(workPrompts, 0, 'pre-flight cooldown must not spawn Work CLI')
+        assert.equal(workCooldownChecks.length, 1, 'outer catch must not loop nested pre-flight rejection')
+        assert.equal(exhaustedCalls.length, 0, 'pre-flight cooldown must not record fresh exhaustion')
+      } else {
+        assert.equal(workPrompts, 1, 'outer catch must not re-run Work after runtime quota failure')
+        assert.deepEqual(exhaustedCalls, [{ route: 'local-antigravity@work', model: 'gemini-4-neon' }])
+      }
+
+      // Another independent chat on Personal must succeed immediately without hitting quota!
+      const otherChat = await collectStream(adapter.stream({
+        sessionId: `${sid}-other`,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'o1', role: 'user', content: [{ type: 'text', text: 'still healthy' }] }],
+      }))
+      assert.equal(otherChat.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'other-personal-chat-ok')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('ask() awaits routeGates before checking quota cooldown so in-place account replacement clears stale cooldown first', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-ask-gate-before-cooldown-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaCooldownTracker({ now: () => clock })
+  const records = new Map()
+  let seenPromptRoute
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      session.push({ type: 'text', text: 'fresh-account-reply' })
+      session.push({ type: 'done' })
+    }),
+    checkQuotaCooldown: (requestedRoute, opts) => pool.statusOf(requestedRoute, opts),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Prior account exhausted local-antigravity; in-place re-login gates the route while closing & clearing cooldown.
+    pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 20m' } })
+    const releaseGate = adapter.gateRoute('local-antigravity')
+
+    const askPromise = adapter.ask('ask-gated-relogin', {
+      route: 'local-antigravity',
+      model: 'gemini-4-neon',
+      system: 'sys',
+      promptForRoute: (actualRoute) => {
+        seenPromptRoute = actualRoute
+        return 'cross-account-safe-prompt'
+      },
+    })
+
+    // Give microtasks time to verify ask() is waiting behind the route gate instead of failing fast on stale cooldown.
+    await sleep(15)
+    pool.clear('local-antigravity')
+    releaseGate()
+
+    const reply = await askPromise
+    assert.equal(reply, 'fresh-account-reply')
+    assert.equal(seenPromptRoute, undefined, 'in-place identity change must still pass undefined to promptForRoute')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('ask() detects Codex in-place re-login completing during uncached ensureCodexVersionForCwd before resolving promptForRoute', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-ask-codex-relogin-version-'))
+  const records = new Map()
+  let seenPromptRoute = 'NOT_CALLED'
+  const sentPrompts = []
+  let releaseVersionProbe
+  const versionProbeStarted = Promise.withResolvers()
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    versionForBase: () => undefined,
+    needsCodexVersionForCwd: () => true,
+    ensureVersionForBase: async () => {
+      versionProbeStarted.resolve()
+      await new Promise(resolve => { releaseVersionProbe = resolve })
+    },
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session, blocks) => {
+      sentPrompts.push(Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? ''))
+      session.push({ type: 'text', text: 'redacted-reply' })
+      session.push({ type: 'done' })
+    }),
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const askPromise = adapter.ask('ask-codex-relogin', {
+      route: 'local-codex-cli',
+      model: 'gpt-5.4',
+      system: 'sys',
+      promptForRoute: (actualRoute) => {
+        seenPromptRoute = actualRoute
+        return actualRoute === undefined ? 'REDACTED_CROSS_ACCOUNT_PROMPT' : 'SECRET_OLD_ACCOUNT_PROMPT'
+      },
+    })
+
+    await versionProbeStarted.promise
+    // Re-login completes while ensureVersionForBase is in flight, bumping routeIdentityEpochs.
+    const releaseReloginGate = adapter.gateRoute('local-codex-cli')
+    releaseReloginGate()
+    releaseVersionProbe()
+
+    const reply = await askPromise
+    assert.equal(reply, 'redacted-reply')
+    assert.equal(seenPromptRoute, undefined, 're-login during ensureCodexVersionForCwd must mark identityChanged')
+    assert.equal(sentPrompts.some(p => p.includes('SECRET_OLD_ACCOUNT_PROMPT')), false, 'replacement account must NEVER receive unredacted prompt')
+    assert.equal(sentPrompts.some(p => p.includes('REDACTED_CROSS_ACCOUNT_PROMPT')), true)
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('ask() fails with NO_ADAPTER without spawning Codex when dispose() runs while final route barrier resolves', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-ask-dispose-race-'))
+  const records = new Map()
+  let spawned = 0
+  let releaseVersionProbe
+  const versionProbeStarted = Promise.withResolvers()
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    versionForBase: () => undefined,
+    needsCodexVersionForCwd: () => true,
+    ensureVersionForBase: async () => {
+      versionProbeStarted.resolve()
+      await new Promise(resolve => { releaseVersionProbe = resolve })
+    },
+    spawnEngine: (_kind, route) => {
+      spawned += 1
+      return fakeEngine(route, async (session) => {
+        session.push({ type: 'text', text: 'must-not-spawn' })
+        session.push({ type: 'done' })
+      })
+    },
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const askPromise = adapter.ask('ask-dispose-race', {
+      route: 'local-codex-cli',
+      model: 'gpt-5.4',
+      system: 'sys',
+      prompt: 'check',
+    })
+    await versionProbeStarted.promise
+    // Schedule dispose() right after version probe resolves, racing with the microtask yield of waitRouteBarriers().
+    releaseVersionProbe()
+    queueMicrotask(() => { void adapter.dispose() })
+
+    await assert.rejects(() => askPromise, err => err?.code === 'NO_ADAPTER')
+    assert.equal(spawned, 0, 'disposed adapter must never spawn a Codex CLI after final route barrier')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
   }
 })

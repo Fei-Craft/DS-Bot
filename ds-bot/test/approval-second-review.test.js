@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { copyFor, parseSecondReview, reviewSecondApproval, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS, isWorkTool } from '../src/host/constants.js'
 import { classifyToolTier } from '../src/host/code-mode/catalog-lock.js'
-import { classifyToolNamespace, TOP_LEVEL_ONLY_TOOLS } from '../src/host/code-mode/sdk-gen.js'
+import { classifyToolNamespace, CONTROL_PLANE_TOOLS, isDirectTool, isProgramTool } from '../src/host/code-mode/sdk-gen.js'
 import { install as installPermissions } from '../src/host/permissions.js'
 import { install as installStore } from '../src/host/store.js'
 import { inspect, review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
@@ -1579,7 +1579,9 @@ test('tool classification: authorize_pending_escalation is team control-plane an
   assert.equal(isWorkTool('authorize_pending_escalation'), false)
   assert.equal(classifyToolNamespace('authorize_pending_escalation'), 'team')
   assert.equal(classifyToolTier('authorize_pending_escalation'), 'control')
-  assert.equal(TOP_LEVEL_ONLY_TOOLS.has('authorize_pending_escalation'), true)
+  assert.equal(CONTROL_PLANE_TOOLS.has('authorize_pending_escalation'), true)
+  assert.equal(isDirectTool('authorize_pending_escalation'), true)
+  assert.equal(isProgramTool('authorize_pending_escalation'), false)
 })
 
 test('deleted room fails closed without TypeError during discovery, grant, settlement, and store.isAdminOf', async t => {

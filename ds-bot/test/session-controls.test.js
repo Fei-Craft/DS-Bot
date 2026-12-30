@@ -1386,6 +1386,31 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(controlsRes.body.value.contextBreakdown.systemTokens, 4000)
   assert.equal(controlsRes.body.value.contextBreakdown.toolsTokens, 12000)
 
+  // 2b. A failed zero-usage attempt that zeroes contextPressure.pressureTokens recovers from tokenMeter.
+  const prevMeasure = h.rt.contextRuntime.measure
+  h.rt.contextRuntime.measure = () => ({ kind: 'model', isLocal: false, workingTokens: 152_000, logTokens: 152_000, stale: false })
+  projectionsSvc.snapshot = (session) => {
+    const base = origSnapshot(session)
+    return {
+      ...base,
+      values: {
+        ...base.values,
+        contextPressure: { pressureTokens: 0, projectedTokens: 0, contextWindow: 400_000 },
+      },
+    }
+  }
+  try {
+    const recoveredRes = await h.call('session-controls', { sessionId: 'classic-1' })
+    assert.equal(recoveredRes.body.ok, true)
+    assert.deepEqual(recoveredRes.body.value.contextPressure, {
+      pressureTokens: 152_000,
+      projectedTokens: 152_000,
+      contextWindow: 400_000,
+    })
+  } finally {
+    h.rt.contextRuntime.measure = prevMeasure
+  }
+
   // 3. session-feedback records feedback through sessionFeedback service (falling back to /feedback).
   const feedbackRecords = []
   const origGet = h.ctx.get.bind(h.ctx)

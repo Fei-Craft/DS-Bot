@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { serviceOf } from './services.js'
+import { recoverZeroContextPressure } from './run-stats.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
 
@@ -929,6 +930,8 @@ export function install(rt) {
           ?? contextPressure?.contextWindow
         contextPressure = size !== undefined ? { pressureTokens: used, projectedTokens: used, contextWindow: size } : null
       }
+    } else if (contextPressure !== null) {
+      contextPressure = recoverZeroContextPressure(contextPressure, measured?.workingTokens)
     }
     const contextBreakdown = normalizeContextBreakdown(projValues?.contextBreakdown)
 

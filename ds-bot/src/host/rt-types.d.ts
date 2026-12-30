@@ -398,8 +398,6 @@ export interface HostRuntime {
   clearRunawayGuard: any
   /** @owner src/host/roster.js */
   clearSentKickoff: any
-  /** @owner src/host/local-agents/index.js */
-  clearSessionQuotaFailover: any
   /** @owner src/host/parts.js */
   clearToolHistoryRecovery: any
   /** @owner src/host/parts.js */
@@ -422,6 +420,8 @@ export interface HostRuntime {
   cloudAuthToken: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeDefault: any
   /** @owner src/host/bot-code-mode.js */
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
@@ -510,6 +510,8 @@ export interface HostRuntime {
   deleteEmptySection: any
   /** @owner src/host/resolved-views.js */
   deleteResolvedViews: any
+  /** @owner src/host/store.js */
+  deleteRestNote: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -1074,6 +1076,10 @@ export interface HostRuntime {
   isUsable: any
   /** @owner src/host/bot-tasks.js */
   isUserMessageDurable: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkDispatching: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkStopping: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/handoffs.js */
@@ -1272,10 +1278,14 @@ export interface HostRuntime {
   noteSessionModelRetry: any
   /** @owner src/host/parts.js */
   noteText: any
+  /** @owner src/host/parts.js */
+  noteTextAsync: any
   /** @owner src/host/models.js */
   noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
   noteWorkCompleted: any
+  /** @owner src/host/worker-sessions.js */
+  noteWorkerActivity: any
   /** @owner src/host/mobile.js */
   noticeCursor: any
   /** @owner src/host/feed.js */
@@ -1489,6 +1499,8 @@ export interface HostRuntime {
   /** @owner src/host/requests.js */
   pruneOrphanRequests: any
   /** @owner src/host/worker-sessions.js */
+  publicWorkerOf: any
+  /** @owner src/host/worker-sessions.js */
   publicWorkersOf: any
   /** @owner src/host/connectors/index.js */
   publishDsBotIssue: any
@@ -1508,6 +1520,8 @@ export interface HostRuntime {
   questionImWithheld: any
   /** @owner src/host/store.js */
   readOnly: any
+  /** @owner src/host/store.js */
+  readRestNote: any
   /** @owner src/host/handoffs.js */
   readResultFile: any
   /** @owner src/host/store.js */
@@ -1573,6 +1587,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   recoverPendingRoomLedgerDispatches: any
   /** @owner src/host/dsh-adapter.js */
+  recoverStrandedForegroundWork: any
+  /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWorkAsync: any
@@ -1588,6 +1604,8 @@ export interface HostRuntime {
   redactGroupVaultScope: any
   /** @owner src/host/secrets.js */
   redactSecrets: any
+  /** @owner src/host/worker-sessions.js */
+  redactWorkerText: any
   /** @owner src/host/parts.js */
   redriveInbox: any
   /** @owner src/host/store.js */
@@ -1890,6 +1908,8 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
+  /** @owner src/host/roster.js */
+  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
@@ -1964,6 +1984,8 @@ export interface HostRuntime {
   startupDispatchHoldReason: any
   /** @owner src/host/bot-tasks.js */
   startupLegacyTaskWorkMatcher: any
+  /** @owner src/host/worker-sessions.js */
+  startUserWorker: any
   /** @owner src/host/store.js */
   state: any
   /** @owner index.js */
@@ -2214,6 +2236,8 @@ export interface HostRuntime {
   workerOwners: any
   /** @owner src/host/worker-sessions.js */
   workerToolAllowed: any
+  /** @owner src/host/worker-sessions.js */
+  workerWorkView: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */
@@ -2238,6 +2262,8 @@ export interface HostRuntime {
   workStateOf: any
   /** @owner src/host/turns.js */
   workView: any
+  /** @owner src/host/store.js */
+  writeRestNote: any
   /** @owner src/host/store.js */
   writeSegmentNote: any
   /** @owner src/host/xai-plan.js */
