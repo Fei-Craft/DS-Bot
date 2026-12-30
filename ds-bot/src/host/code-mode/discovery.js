@@ -3,6 +3,7 @@ import {
   classifyToolNamespace,
   renderDeltaBindings,
 } from './sdk-gen.js'
+import { resolveRef } from './schema-helpers.js'
 
 export { classifyToolNamespace }
 
@@ -46,6 +47,8 @@ function truncateShort(raw, maxChars = MAX_SHORT_DESC_CHARS) {
 
 function tokenize(text) {
   const matches = String(text ?? '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase()
     .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
   return matches ? matches.filter(Boolean) : []
@@ -65,7 +68,72 @@ function isCatalogArray(items) {
   )
 }
 
-export function buildToolCatalog(tools, { mode = 'script', bindings } = {}) {
+const MAX_SEARCH_TEXT_CHARS = 4096
+
+function collectSchemaText(schema, root, parts, seen, budget) {
+  if (!schema || typeof schema !== 'object' || seen.has(schema) || budget.chars >= MAX_SEARCH_TEXT_CHARS) return
+  seen.add(schema)
+  const pushPart = (text) => {
+    if (budget.chars >= MAX_SEARCH_TEXT_CHARS) return
+    const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim()
+    if (!cleaned) return
+    const remaining = MAX_SEARCH_TEXT_CHARS - budget.chars
+    const slice = cleaned.length > remaining ? cleaned.slice(0, remaining) : cleaned
+    parts.push(slice)
+    budget.chars += slice.length + 1
+  }
+  if (typeof schema.$ref === 'string') {
+    const target = resolveRef(schema.$ref, root)
+    if (target && typeof target === 'object') collectSchemaText(target, root, parts, seen, budget)
+  }
+  if (typeof schema.description === 'string') pushPart(schema.description)
+  if (typeof schema.const === 'string') pushPart(schema.const)
+  if (Array.isArray(schema.enum)) {
+    for (const val of schema.enum) {
+      if (budget.chars >= MAX_SEARCH_TEXT_CHARS) break
+      if (typeof val === 'string') pushPart(val)
+    }
+  }
+  if (schema.properties && typeof schema.properties === 'object') {
+    for (const [k, v] of Object.entries(schema.properties)) {
+      if (budget.chars >= MAX_SEARCH_TEXT_CHARS) break
+      pushPart(k)
+      collectSchemaText(v, root, parts, seen, budget)
+    }
+  }
+  if (schema.items && typeof schema.items === 'object') {
+    for (const item of Array.isArray(schema.items) ? schema.items : [schema.items]) {
+      if (budget.chars >= MAX_SEARCH_TEXT_CHARS) break
+      collectSchemaText(item, root, parts, seen, budget)
+    }
+  }
+  for (const key of ['anyOf', 'oneOf', 'allOf']) {
+    if (Array.isArray(schema[key])) {
+      for (const branch of schema[key]) {
+        if (budget.chars >= MAX_SEARCH_TEXT_CHARS) break
+        collectSchemaText(branch, root, parts, seen, budget)
+      }
+    }
+  }
+}
+
+function extractToolSearchText(rawDesc, schema) {
+  const parts = []
+  const budget = { chars: 0 }
+  const maxDescBudget = Math.floor(MAX_SEARCH_TEXT_CHARS / 2)
+  if (typeof rawDesc === 'string') {
+    const cleaned = rawDesc.replace(/\s+/g, ' ').trim()
+    if (cleaned) {
+      const slice = cleaned.length > maxDescBudget ? cleaned.slice(0, maxDescBudget) : cleaned
+      parts.push(slice)
+      budget.chars += slice.length + 1
+    }
+  }
+  if (schema && typeof schema === 'object') collectSchemaText(schema, schema, parts, new Set(), budget)
+  return parts.join(' ')
+}
+
+export function buildToolCatalog(tools, { bindings } = {}) {
   const list = Array.isArray(tools) ? tools : []
   const toolMap = new Map()
   for (const tool of list) {
@@ -75,7 +143,7 @@ export function buildToolCatalog(tools, { mode = 'script', bindings } = {}) {
 
   const resolvedBindings = Array.isArray(bindings)
     ? bindings.slice().sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
-    : buildBindings(list, mode)
+    : buildBindings(list)
 
   const catalog = []
   for (const binding of resolvedBindings) {
@@ -95,7 +163,9 @@ export function buildToolCatalog(tools, { mode = 'script', bindings } = {}) {
     CATALOG_TOOL_META.set(entry, {
       description: rawDesc,
       parameters: schema,
+      outputSchema: rawTool?.outputSchema ?? rawTool?.output?.schema ?? null,
       path: binding.path,
+      searchText: extractToolSearchText(rawDesc, schema),
     })
     catalog.push(entry)
   }
@@ -116,24 +186,39 @@ export function buildAllToolsList(catalog) {
     .sort((a, b) => cmpCodeUnit(a.path, b.path))
 }
 
+export function buildToolSearchTexts(catalog) {
+  const texts = Object.create(null)
+  for (const entry of Array.isArray(catalog) ? catalog : []) {
+    const meta = CATALOG_TOOL_META.get(entry)
+    const text = meta?.searchText ?? entry.summary ?? ''
+    if (text) texts[entry.name] = text
+  }
+  return texts
+}
+
 function matchesNamespaceFilter(entryNamespace, filter) {
   if (!filter) return true
-  const ns = String(filter).trim()
+  const ns = String(filter).trim().toLowerCase()
   if (!ns) return true
-  return entryNamespace === ns || entryNamespace.startsWith(`${ns}.`)
+  const entryLower = String(entryNamespace ?? '').toLowerCase()
+  if (entryLower === ns || entryLower.startsWith(`${ns}.`)) return true
+  if (!ns.includes('.') && entryLower === `mcp.${ns}`) return true
+  return false
 }
 
 function scoreCatalogEntry(entry, rawQuery, queryTokens) {
+  const meta = CATALOG_TOOL_META.get(entry)
   const nameLower = entry.name.toLowerCase()
   const pathLower = entry.dotPath.toLowerCase()
   const leafLower = leafOfDotPath(pathLower)
   const nsLower = entry.namespace.toLowerCase()
-  const summaryLower = String(entry.summary ?? '').toLowerCase()
+  const fullText = meta?.searchText ?? entry.summary ?? ''
+  const summaryLower = String(fullText).toLowerCase()
 
   let score = 0
   if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
   else if (leafLower === rawQuery) score += 600
-  else if (nsLower === rawQuery) score += 400
+  else if (nsLower === rawQuery || (!rawQuery.includes('.') && nsLower === `mcp.${rawQuery}`)) score += 400
   else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
   else if (nsLower.startsWith(rawQuery)) score += 200
   else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
@@ -142,7 +227,7 @@ function scoreCatalogEntry(entry, rawQuery, queryTokens) {
   if (queryTokens.length > 0) {
     const idTokens = new Set([...tokenize(entry.name), ...tokenize(entry.dotPath)])
     const nsTokens = new Set(tokenize(entry.namespace))
-    const summaryTokens = new Set(tokenize(entry.summary))
+    const summaryTokens = new Set(tokenize(fullText))
     const idTokenList = [...idTokens]
     const summaryTokenList = [...summaryTokens]
 
@@ -181,7 +266,8 @@ export function searchToolCatalog(catalog, query, { limit = DEFAULT_SEARCH_LIMIT
     ? Math.max(0, Math.floor(limit))
     : DEFAULT_SEARCH_LIMIT
 
-  const rawQuery = String(query ?? '').trim().toLowerCase()
+  const trimmedQuery = String(query ?? '').trim()
+  const rawQuery = trimmedQuery.toLowerCase()
   if (!rawQuery) {
     const sorted = filtered.slice().sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
     return {
@@ -195,7 +281,7 @@ export function searchToolCatalog(catalog, query, { limit = DEFAULT_SEARCH_LIMIT
     }
   }
 
-  const queryTokens = tokenize(rawQuery)
+  const queryTokens = tokenize(trimmedQuery)
   const scored = []
   for (const entry of filtered) {
     const score = scoreCatalogEntry(entry, rawQuery, queryTokens)
@@ -214,7 +300,7 @@ export function searchToolCatalog(catalog, query, { limit = DEFAULT_SEARCH_LIMIT
   }
 }
 
-export function describeToolCatalog(catalog, namesOrPaths) {
+export function describeToolCatalog(catalog, namesOrPaths, options = {}) {
   const list = Array.isArray(catalog) ? catalog : []
   const selectors = (Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths])
     .map(item => String(item ?? '').trim())
@@ -226,25 +312,38 @@ export function describeToolCatalog(catalog, namesOrPaths) {
   const missing = []
 
   for (const selector of selectors) {
-    // Prefer exact tool name / dotPath matches before falling back to namespace expansion
-    // so a custom tool sharing a namespace identifier (e.g. "browser") is not conflated
-    // with the entire namespace.
+    const lower = selector.toLowerCase()
     let found = false
     for (const entry of list) {
-      if (entry.name === selector || entry.dotPath === selector) {
+      if (
+        entry.name === selector
+        || entry.dotPath === selector
+        || entry.name.toLowerCase() === lower
+        || entry.dotPath.toLowerCase() === lower
+        || (!lower.startsWith('mcp.') && entry.dotPath.toLowerCase() === `mcp.${lower}`)
+      ) {
         matched.set(entry.dotPath, entry)
         found = true
       }
     }
     if (!found) {
       for (const entry of list) {
+        const nsLower = entry.namespace.toLowerCase()
         if (
-          entry.namespace === selector ||
-          (selector === 'mcp' && entry.namespace.startsWith('mcp.'))
+          nsLower === lower
+          || (!lower.includes('.') && nsLower === `mcp.${lower}`)
+          || (lower === 'mcp' && nsLower.startsWith('mcp.'))
         ) {
           matched.set(entry.dotPath, entry)
           found = true
         }
+      }
+    }
+    if (!found) {
+      const leafHits = list.filter(entry => leafOfDotPath(entry.dotPath).toLowerCase() === lower)
+      if (leafHits.length === 1) {
+        matched.set(leafHits[0].dotPath, leafHits[0])
+        found = true
       }
     }
     if (!found) missing.push(selector)
@@ -261,10 +360,11 @@ export function describeToolCatalog(catalog, namesOrPaths) {
       name: entry.name,
       description: meta ? meta.description : entry.summary,
       parameters: entry.schema ?? meta?.parameters ?? undefined,
+      ...(meta?.outputSchema ? { outputSchema: meta.outputSchema } : {}),
     }
   })
 
-  // Render via sdk-gen in 'code-only' mode using the exact pre-computed catalog paths
+  // Render via sdk-gen using the exact pre-computed catalog paths
   // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
   const explicitBindings = entries.map(entry => {
     const meta = CATALOG_TOOL_META.get(entry)
@@ -274,13 +374,18 @@ export function describeToolCatalog(catalog, namesOrPaths) {
       dotPath: entry.dotPath,
     }
   })
-  const rendered = renderDeltaBindings(tools, 'code-only', explicitBindings)
+  const rendered = renderDeltaBindings(tools, explicitBindings, {
+    includeFingerprint: options.includeFingerprint !== false,
+    compact: Boolean(options.compact),
+    maxDescChars: options.maxDescChars,
+    maxParamDescChars: options.maxParamDescChars,
+  })
   if (missing.length === 0) return rendered
   return `${rendered}\nNot found: ${missing.join(', ')}`
 }
 
-export function renderNamespaceIndex(tools, { maxSamplesPerNamespace = DEFAULT_SAMPLES_PER_NS, mode = 'script' } = {}) {
-  const catalog = isCatalogArray(tools) ? tools : buildToolCatalog(tools, { mode })
+export function renderNamespaceIndex(tools, { maxSamplesPerNamespace = DEFAULT_SAMPLES_PER_NS } = {}) {
+  const catalog = isCatalogArray(tools) ? tools : buildToolCatalog(tools)
   if (catalog.length === 0) return ''
 
   const sampleCap = typeof maxSamplesPerNamespace === 'number' && Number.isFinite(maxSamplesPerNamespace)
