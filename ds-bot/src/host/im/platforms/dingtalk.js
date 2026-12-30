@@ -10,7 +10,7 @@ import { chunkMarkdown, toPlain } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchTrustedMedia,
   fetchWithDeadline, fileExtension, FILE_LIMIT, IMAGE_LIMIT, isTrustedUrl, mediaSignal,
-  readCappedBytes, readJson,
+  readCappedBytes, readJson, sanitizeFilename,
 } from './media.js'
 import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { boundPeerClose, closeOrTerminate, socketClass } from './socket.js'
@@ -55,8 +55,8 @@ const computeCrc32 = (bytes) => {
 }
 
 const sanitizeZipEntryName = (rawName) => {
-  const leaf = String(rawName ?? '').split(/[\\/]/).pop()?.trim() ?? ''
-  const cleaned = leaf.replace(/[\0:*?"<>|]/g, '_').replace(/^\.+/, '')
+  const safe = sanitizeFilename(rawName, '')
+  const cleaned = safe.replace(/[:*?"<>|]/g, '_').replace(/^\.+/, '').trim()
   return cleaned !== '' ? cleaned : 'file'
 }
 
@@ -183,6 +183,7 @@ export default {
 
   connect(fields, env, handlers) {
     const clientId = String(fields.clientId ?? '').trim()
+    const clientSecret = String(fields.clientSecret ?? '').trim()
     let stopped = false
     const stopping = new AbortController()
     let socket
@@ -454,7 +455,7 @@ export default {
         ack(headers, { ok: true })
         return
       }
-      if (data === null || typeof data !== 'object') {
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) {
         ack(headers, { ok: true })
         return
       }
@@ -496,12 +497,13 @@ export default {
         const pictureCodes = []
         const fileEntries = []
         const msgId = String(data.msgId ?? '').trim()
+        const safeMsgId = sanitizeFilename(msgId, '')
         if (data.msgtype === 'picture') {
           const code = content?.downloadCode ?? content?.pictureDownloadCode
           if (code) pictureCodes.push(String(code))
         } else if (data.msgtype === 'file') {
           const code = content?.downloadCode
-          if (code) fileEntries.push({ code: String(code), name: String(content?.fileName ?? 'file') })
+          if (code) fileEntries.push({ code: String(code), name: sanitizeFilename(content?.fileName, 'file') })
         } else if (data.msgtype === 'audio') {
           const recognition = typeof content?.recognition === 'string' ? content.recognition.trim() : ''
           if (recognition !== '') {
@@ -509,14 +511,14 @@ export default {
           } else if (content?.downloadCode) {
             fileEntries.push({
               code: String(content.downloadCode),
-              name: String(content?.fileName || (msgId ? `audio-${msgId}.amr` : 'audio.amr')),
+              name: sanitizeFilename(content?.fileName, '') || (safeMsgId ? `audio-${safeMsgId}.amr` : 'audio.amr'),
             })
           }
         } else if (data.msgtype === 'video') {
           if (content?.downloadCode) {
             fileEntries.push({
               code: String(content.downloadCode),
-              name: String(content?.fileName || (msgId ? `video-${msgId}.mp4` : 'video.mp4')),
+              name: sanitizeFilename(content?.fileName, '') || (safeMsgId ? `video-${safeMsgId}.mp4` : 'video.mp4'),
             })
           }
         } else if (data.msgtype === 'richText' && Array.isArray(content?.richText)) {
@@ -525,7 +527,7 @@ export default {
             if (typeof part.text === 'string' && part.text.trim() !== '') texts.push(part.text.trim())
             const code = part.downloadCode ?? part.pictureDownloadCode
             if (code && (part.type === 'picture' || part.pictureDownloadCode !== undefined)) pictureCodes.push(String(code))
-            else if (code && part.type === 'file') fileEntries.push({ code: String(code), name: String(part.fileName ?? 'file') })
+            else if (code && part.type === 'file') fileEntries.push({ code: String(code), name: sanitizeFilename(part.fileName, 'file') })
           }
         }
         const images = []
@@ -550,7 +552,7 @@ export default {
             try {
               const got = await downloadCodeBytes(item.code, FILE_LIMIT, robotCode)
               if (stopped) return
-              if (got !== undefined) files.push({ name: item.name, data: got.bytes })
+              if (got !== undefined) files.push({ name: sanitizeFilename(item.name, 'file'), data: got.bytes })
             } catch (error) {
               if (!stopped) env.log?.warn?.('ds-bot im: dingtalk file download failed: %s', error?.message ?? error)
             }
@@ -579,7 +581,7 @@ export default {
       const previous = socket
       socket = undefined
       closeOrTerminate(previous, 4001, 'reconnect')
-      handlers.onStatus({ state: 'retrying', error })
+      handlers.onStatus({ state: 'retrying', error: redactDingTalkText(error, [clientSecret, token]) })
       clearTimeout(reconnectTimer)
       reconnectTimer = setTimeout(() => { if (!stopped) void open() }, retryDelay(openFailures))
       reconnectTimer.unref?.()
@@ -589,12 +591,13 @@ export default {
       if (stopped) return
       const gen = ++generation
       let url
+      let ticket = ''
       try {
-        url = await fetchWithDeadline(env.fetch, `${gatewayBase(env)}/v1.0/gateway/connections/open`, {
+        const opened = await fetchWithDeadline(env.fetch, `${gatewayBase(env)}/v1.0/gateway/connections/open`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            clientId, clientSecret: String(fields.clientSecret ?? '').trim(),
+            clientId, clientSecret,
             ua: 'ds-bot',
             subscriptions: [{ type: 'CALLBACK', topic: '/v1.0/im/bot/messages/get' }],
           }),
@@ -615,17 +618,21 @@ export default {
             error.permanent = response.ok
             throw error
           }
-          return `${body.endpoint}?ticket=${body.ticket}`
+          const rawTicket = String(body.ticket ?? '')
+          return { url: `${body.endpoint}?ticket=${rawTicket}`, ticket: rawTicket }
         }, fetchTimeoutOf(env))
+        url = opened.url
+        ticket = opened.ticket
       } catch (error) {
         if (stopped || generation !== gen) return
+        const safeMessage = redactDingTalkText(error?.message ?? error, [clientSecret])
         if (error?.permanent === true) {
-          handlers.onStatus({ state: 'error', error: error.message })
+          handlers.onStatus({ state: 'error', error: safeMessage })
           return
         }
         // The handshake is retried, also when this is the first one: a connection
         // started before the network is up is not over (#1119).
-        retry(gen, error.message)
+        retry(gen, safeMessage)
         return
       }
       if (stopped || generation !== gen) return
@@ -639,7 +646,7 @@ export default {
         socket = next
         boundPeerClose(next)
       } catch (error) {
-        retry(gen, `DingTalk could not open a socket: ${error?.message ?? error}`)
+        retry(gen, `DingTalk could not open a socket: ${redactDingTalkText(error?.message ?? error, [clientSecret, ticket])}`)
         return
       }
       const current = () => !stopped && generation === gen && socket === next
@@ -653,7 +660,10 @@ export default {
         touch()
         let packet
         try { packet = JSON.parse(String(event.data)) } catch { return }
-        const headers = packet.headers ?? {}
+        if (packet === null || typeof packet !== 'object' || Array.isArray(packet)) return
+        const headers = packet.headers !== null && typeof packet.headers === 'object' && !Array.isArray(packet.headers)
+          ? packet.headers
+          : {}
         if (packet.type === 'SYSTEM') {
           const disconnect = headers.topic === 'disconnect'
           if (disconnect || String(packet.data ?? '').includes('ping') || headers.eventType === 'ping' || headers.topic === 'ping') {
@@ -692,11 +702,12 @@ export default {
           break
         } catch (error) {
           if (stopped) return
+          const safeMessage = redactDingTalkText(error?.message ?? error, [clientSecret])
           if (error?.permanent === true) {
-            handlers.onStatus({ state: 'error', error: error.message })
+            handlers.onStatus({ state: 'error', error: safeMessage })
             return
           }
-          handlers.onStatus({ state: 'retrying', error: error.message })
+          handlers.onStatus({ state: 'retrying', error: safeMessage })
           await retryWait(retryDelay(attempt))
           attempt += 1
         }
@@ -706,39 +717,64 @@ export default {
 
     const uploadDingTalkMedia = async (type, bytes, name, mediaType, label) => {
       const uploadTimeoutMs = fetchTimeoutOf(env, 30_000)
+      const safeName = sanitizeFilename(name, type === 'image' ? 'image.png' : 'file')
       const attempt = async (accessToken) => {
+        const secrets = [accessToken]
         const form = new FormData()
-        form.append('media', new Blob([bytes], { type: mediaType }), name)
-        const { response: upResp, parsed } = await fetchWithDeadline(
-          env.fetch,
-          `${oapiBase(env)}/media/upload?access_token=${encodeURIComponent(accessToken)}&type=${encodeURIComponent(type)}`,
-          {
-            method: 'POST',
-            body: form,
-            signal: stopping.signal,
-          },
-          async (response, signal) => {
-            let parsedBody
-            try {
-              parsedBody = await readJson(response, { allowInvalid: true, signal })
-            } catch (error) {
-              if (!response.ok) {
-                const failure = new Error(`DingTalk ${label} upload answered ${response.status}`)
-                failure.status = response.status
-                failure.permanent = response.status >= 400 && response.status < 500 && response.status !== 429 && response.status !== 401
-                if (!failure.permanent) {
-                  const retryAfter = parseRetryAfter(response.headers)
-                  if (retryAfter !== undefined) failure.retryAfter = retryAfter
-                }
-                failure.cause = error
-                throw failure
+        form.append('media', new Blob([bytes], { type: mediaType }), safeName)
+        let headersReceived = false
+        let upResp
+        let parsed
+        try {
+          ({ response: upResp, parsed } = await fetchWithDeadline(
+            env.fetch,
+            `${oapiBase(env)}/media/upload?access_token=${encodeURIComponent(accessToken)}&type=${encodeURIComponent(type)}`,
+            {
+              method: 'POST',
+              body: form,
+              redirect: 'error',
+              signal: stopping.signal,
+            },
+            async (response, signal) => {
+              headersReceived = true
+              if (response.status >= 300 && response.status < 400) {
+                await discardBody(response)
+                throw Object.assign(
+                  new Error(`DingTalk ${label} upload returned an unexpected redirect (${response.status})`),
+                  { status: response.status, permanent: true },
+                )
               }
-              throw error
-            }
-            return { response, parsed: parsedBody }
-          },
-          uploadTimeoutMs,
-        )
+              let parsedBody
+              try {
+                parsedBody = await readJson(response, { allowInvalid: true, signal })
+              } catch (error) {
+                if (!response.ok) {
+                  const failure = new Error(`DingTalk ${label} upload answered ${response.status}`)
+                  failure.status = response.status
+                  failure.permanent = response.status >= 400 && response.status < 500 && response.status !== 429 && response.status !== 401
+                  if (!failure.permanent) {
+                    const retryAfter = parseRetryAfter(response.headers)
+                    if (retryAfter !== undefined) failure.retryAfter = retryAfter
+                  }
+                  failure.cause = error
+                  throw failure
+                }
+                throw error
+              }
+              return { response, parsed: parsedBody }
+            },
+            uploadTimeoutMs,
+          ))
+        } catch (error) {
+          const sanitized = sanitizeDingTalkError(error, secrets)
+          if (!headersReceived && /redirect/i.test(String(sanitized?.cause?.message ?? sanitized?.message ?? ''))) {
+            throw Object.assign(
+              new Error(`DingTalk ${label} upload returned an unexpected redirect`),
+              { permanent: true, cause: sanitized },
+            )
+          }
+          throw sanitized
+        }
         if (upResp.ok && !parsed.ok) {
           throw new Error(`DingTalk returned an invalid JSON upload response (HTTP ${upResp.status})`)
         }
@@ -746,7 +782,7 @@ export default {
         const errcode = upJson.errcode !== undefined ? Number(upJson.errcode) : 0
         const mediaId = String(upJson?.media_id ?? '')
         if (!upResp.ok || errcode !== 0 || mediaId === '') {
-          const error = new Error(String(upJson.errmsg ?? `DingTalk ${label} upload answered ${upResp.status}`))
+          const error = new Error(redactDingTalkText(upJson.errmsg ?? `DingTalk ${label} upload answered ${upResp.status}`, secrets))
           error.status = upResp.status
           if (upJson.errcode !== undefined) error.code = errcode
           if (!upResp.ok) {
@@ -798,7 +834,7 @@ export default {
         // DingTalk POST /media/upload?type=image supports up to 20 MB per official docs.
         if (bytes.byteLength > IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for DingTalk'), { permanent: true })
         try {
-          const mediaId = await uploadDingTalkMedia('image', bytes, image.name || 'image.png', image.mediaType || 'image/png', 'image')
+          const mediaId = await uploadDingTalkMedia('image', bytes, sanitizeFilename(image?.name, 'image.png'), image.mediaType || 'image/png', 'image')
           return await sendRobotMessage(chat, 'sampleImageMsg', JSON.stringify({ photoURL: mediaId }))
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
@@ -811,7 +847,7 @@ export default {
         if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
         if (bytes.byteLength > FILE_MAX_BYTES) throw Object.assign(new Error('File too large for DingTalk'), { permanent: true })
         try {
-          const rawName = file.name || 'file'
+          const rawName = sanitizeFilename(file?.name, 'file')
           const ext = fileExtension(rawName).toLowerCase()
           let uploadBytes = bytes
           let fileName = rawName
@@ -823,7 +859,7 @@ export default {
               throw Object.assign(new Error('File too large for DingTalk'), { permanent: true })
             }
             uploadBytes = wrapped.bytes
-            fileName = `${wrapped.entryName}.zip`
+            fileName = sanitizeFilename(`${wrapped.entryName}.zip`, 'file.zip')
             fileType = 'zip'
             mediaType = 'application/zip'
           }
@@ -849,32 +885,122 @@ export default {
   },
 }
 
+const SENSITIVE_QUERY_RE = /([?&](?:appsecret|access_token|ticket)=)(?!\[REDACTED\])([^&#\s'"`)\]}<>]+)/gi
+const SENSITIVE_KV_RE = /(^|[\s"'({[,;])((?:appsecret|access_token|ticket)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])([^&\s'"`)\]},;<>]+)/gi
+
+function redactDingTalkText(raw, secrets = []) {
+  let text = String(raw ?? '')
+  text = text.replace(SENSITIVE_QUERY_RE, '$1[REDACTED]')
+  text = text.replace(SENSITIVE_KV_RE, '$1$2[REDACTED]')
+  for (const secret of secrets) {
+    if (typeof secret !== 'string') continue
+    const trimmed = secret.trim()
+    if (trimmed.length < 4) continue
+    text = text.replaceAll(trimmed, '[REDACTED]')
+    const encoded = encodeURIComponent(trimmed)
+    if (encoded !== trimmed && encoded.length >= 4) text = text.replaceAll(encoded, '[REDACTED]')
+  }
+  return text
+}
+
+function sanitizeDingTalkError(error, secrets = [], depth = 0, seen = new WeakSet()) {
+  if (error === null || error === undefined) return error
+  if (typeof error === 'string') return redactDingTalkText(error, secrets)
+  if (typeof error !== 'object') return error
+  if (depth > 5 || seen.has(error)) {
+    return new Error(redactDingTalkText(error?.message ?? error, secrets))
+  }
+  seen.add(error)
+  try {
+    const origMessage = typeof error.message === 'string' ? error.message : undefined
+    const safeMessage = origMessage !== undefined ? redactDingTalkText(origMessage, secrets) : undefined
+    const hasCause = 'cause' in error && error.cause !== undefined
+    const safeCause = hasCause ? sanitizeDingTalkError(error.cause, secrets, depth + 1, seen) : undefined
+    const hasErrors = Array.isArray(error.errors)
+    const safeErrors = hasErrors ? error.errors.map(item => sanitizeDingTalkError(item, secrets, depth + 1, seen)) : undefined
+    const hasUrl = typeof error.url === 'string'
+    const safeUrl = hasUrl ? redactDingTalkText(error.url, secrets) : undefined
+    const hasInput = typeof error.input === 'string'
+    const safeInput = hasInput ? redactDingTalkText(error.input, secrets) : undefined
+    const origStack = typeof error.stack === 'string' ? error.stack : undefined
+    const safeStack = origStack !== undefined ? redactDingTalkText(origStack, secrets) : undefined
+    const unchanged = safeMessage === origMessage
+      && safeCause === error.cause
+      && (!hasErrors || safeErrors.every((item, idx) => item === error.errors[idx]))
+      && safeUrl === error.url
+      && safeInput === error.input
+      && safeStack === origStack
+    if (unchanged) return error
+    const sanitized = hasErrors
+      ? new AggregateError(safeErrors, safeMessage ?? '')
+      : new Error(safeMessage ?? '', hasCause ? { cause: safeCause } : undefined)
+    if (hasErrors && hasCause) sanitized.cause = safeCause
+    if (typeof error.name === 'string' && error.name !== '' && error.name !== 'Error') {
+      sanitized.name = error.name
+    }
+    for (const key of ['code', 'status', 'permanent', 'unknown', 'retryAfter', 'errcode', 'overLimit', 'stopped']) {
+      if (error[key] !== undefined) sanitized[key] = error[key]
+    }
+    if (hasUrl) sanitized.url = safeUrl
+    if (hasInput) sanitized.input = safeInput
+    if (safeStack !== undefined) sanitized.stack = safeStack
+    return sanitized
+  } finally {
+    seen.delete(error)
+  }
+}
+
 // The app-level access token for OpenAPI sends (oapi gettoken, cached until
 // it expires).
 async function appToken(fields, env, signal) {
-  const url = `${oapiBase(env)}/gettoken?appkey=${encodeURIComponent(String(fields.clientId ?? '').trim())}&appsecret=${encodeURIComponent(String(fields.clientSecret ?? '').trim())}`
-  return await fetchWithDeadline(env.fetch, url, signal !== undefined ? { signal } : {}, async (response, deadlineSignal) => {
-    const parsed = await readJson(response, { allowInvalid: true, signal: deadlineSignal })
-    if (response.ok && !parsed.ok) {
-      throw new Error(`DingTalk returned an invalid JSON token response (HTTP ${response.status})`)
-    }
-    const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-    if (body.errcode !== 0 || body.access_token === undefined) {
-      const error = new Error(String(body.errmsg ?? 'DingTalk refused these credentials'))
-      const errcode = Number(body.errcode)
-      // A 5xx, 429, or gateway busy/rate-limit errcode (-1 / 429) is transient, not bad credentials.
-      const transient = response.status >= 500 || response.status === 429 || errcode === -1 || errcode === 429
-      error.permanent = !transient
-      if (transient) {
-        const retryAfter = parseRetryAfter(response.headers)
-        if (retryAfter !== undefined) error.retryAfter = retryAfter
+  const clientSecret = String(fields.clientSecret ?? '').trim()
+  const secrets = [clientSecret]
+  const url = `${oapiBase(env)}/gettoken?appkey=${encodeURIComponent(String(fields.clientId ?? '').trim())}&appsecret=${encodeURIComponent(clientSecret)}`
+  let headersReceived = false
+  try {
+    return await fetchWithDeadline(env.fetch, url, {
+      redirect: 'error',
+      ...(signal !== undefined ? { signal } : {}),
+    }, async (response, deadlineSignal) => {
+      headersReceived = true
+      if (response.status >= 300 && response.status < 400) {
+        await discardBody(response)
+        throw Object.assign(
+          new Error(`DingTalk token endpoint returned an unexpected redirect (${response.status})`),
+          { status: response.status, permanent: true },
+        )
       }
-      throw error
+      const parsed = await readJson(response, { allowInvalid: true, signal: deadlineSignal })
+      if (response.ok && !parsed.ok) {
+        throw new Error(`DingTalk returned an invalid JSON token response (HTTP ${response.status})`)
+      }
+      const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+      if (body.errcode !== 0 || body.access_token === undefined) {
+        const error = new Error(redactDingTalkText(body.errmsg ?? 'DingTalk refused these credentials', secrets))
+        const errcode = Number(body.errcode)
+        // A 5xx, 429, or gateway busy/rate-limit errcode (-1 / 429) is transient, not bad credentials.
+        const transient = response.status >= 500 || response.status === 429 || errcode === -1 || errcode === 429
+        error.permanent = !transient
+        if (transient) {
+          const retryAfter = parseRetryAfter(response.headers)
+          if (retryAfter !== undefined) error.retryAfter = retryAfter
+        }
+        throw error
+      }
+      const rawTtl = Number(body.expires_in ?? 7200)
+      const ttl = Number.isFinite(rawTtl) ? rawTtl : 7200
+      return { accessToken: body.access_token, expiresAt: Date.now() + Math.max(60, ttl - 300) * 1000 }
+    }, fetchTimeoutOf(env))
+  } catch (error) {
+    const sanitized = sanitizeDingTalkError(error, secrets)
+    if (!headersReceived && /redirect/i.test(String(sanitized?.cause?.message ?? sanitized?.message ?? ''))) {
+      throw Object.assign(
+        new Error('DingTalk token endpoint returned an unexpected redirect'),
+        { permanent: true, cause: sanitized },
+      )
     }
-    const rawTtl = Number(body.expires_in ?? 7200)
-    const ttl = Number.isFinite(rawTtl) ? rawTtl : 7200
-    return { accessToken: body.access_token, expiresAt: Date.now() + Math.max(60, ttl - 300) * 1000 }
-  }, fetchTimeoutOf(env))
+    throw sanitized
+  }
 }
 
 const PRE_CONNECT_ERROR_CODES = new Set([
