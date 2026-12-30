@@ -114,7 +114,6 @@ export const MOBILE_ZH: Record<string, string> = {
   'Records': '记录',
   'Edit memory': '编辑记忆',
   'Add to memory': '添加记忆',
-  'DS Bot account': 'DS Bot 账号',
   'Effort': '强度',
   'Tap again to delete this Bot': '再点一次删除这个 Bot',
   'Tap again to delete this group': '再点一次删除这个群聊',
