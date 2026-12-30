@@ -12,12 +12,13 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHost } from '../src/host/api/auth.js'
 import { OFFLINE_REPAIR_DOCS_URL, buildOfflineRepairCommand } from '../src/shared/session-corruption.js'
 
-const HERE = import.meta.dirname
-const DOCTOR_BIN = join(HERE, 'ds-bot-doctor.mjs')
+const DOCTOR_BIN = import.meta.dirname
+  ? join(import.meta.dirname, 'ds-bot-doctor.mjs')
+  : fileURLToPath(new URL('./ds-bot-doctor.mjs', import.meta.url))
 const MAX_ATTACH_BYTES = 32 * 1024 * 1024
 const MAX_ATTACH_COUNT = 20
 const MULTI_FLAGS = new Set(['attach'])

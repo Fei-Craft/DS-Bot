@@ -401,6 +401,7 @@ const LEGACY_META_SCOPE_TYPES = new Set([
   ...SCOPE_NODE_TYPES,
   'CatchClause',
   'SwitchStatement',
+  'StaticBlock',
 ])
 
 const VAR_SCOPE_NODE_TYPES = new Set([
@@ -408,6 +409,7 @@ const VAR_SCOPE_NODE_TYPES = new Set([
   'FunctionDeclaration',
   'FunctionExpression',
   'ArrowFunctionExpression',
+  'StaticBlock',
 ])
 
 function collectVarHoistedNames(node, out) {
@@ -575,6 +577,12 @@ export function findLegacyImportMetaUrl(file, source) {
       }
     } else if (node.type === 'BlockStatement') {
       collectDirectLexicalNames(node.body, scopes[scopes.length - 1])
+    } else if (node.type === 'StaticBlock') {
+      const currentScope = scopes[scopes.length - 1]
+      const varNames = []
+      for (const stmt of node.body) collectVarHoistedNames(stmt, varNames)
+      for (const name of varNames) currentScope.set(name, 'other')
+      collectDirectLexicalNames(node.body, currentScope)
     } else if (node.type === 'SwitchStatement') {
       const caseStmts = node.cases.flatMap((c) => c.consequent)
       collectDirectLexicalNames(caseStmts, scopes[scopes.length - 1])
@@ -660,6 +668,8 @@ function walkEsmFiles(dir, prefix, out) {
   }
 }
 
+const IMPORT_META_PREFILTER_RE = /\bimport\s*\.\s*meta\b/
+
 test('Node ESM files use import.meta.dirname / import.meta.filename instead of fileURLToPath(import.meta.url)', () => {
   const roots = [
     { prefix: 'ds-bot', dir: PLUGIN },
@@ -676,10 +686,14 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   const violations = []
   for (const f of files) {
     const text = readFileSync(f.abs, 'utf8')
-    if (!text.includes('import.meta')) continue
+    if (!IMPORT_META_PREFILTER_RE.test(text)) continue
     violations.push(...findLegacyImportMetaUrl(f.rel, text))
   }
   assert.deepEqual(violations, [])
+
+  // Prefilter must not skip whitespace/newline variants of import.meta.
+  assert.equal(IMPORT_META_PREFILTER_RE.test('const f = fileURLToPath(import . meta.url)'), true)
+  assert.equal(IMPORT_META_PREFILTER_RE.test('const f = fileURLToPath(import\n.\nmeta.url)'), true)
 
   // Negative & positive self-checks.
   assert.equal(findLegacyImportMetaUrl('bad1.mjs', 'const f = fileURLToPath(import.meta.url)').length, 1)
@@ -700,6 +714,10 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('bad16.mjs', "import { fileURLToPath } from 'node:url'\nfunction f(c) { if (c) { var toPath = fileURLToPath } return toPath(import.meta.url) }").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad17.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import.meta.url, {})").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad18.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import.meta.url, { windows: true })").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad19.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import . meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad20.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import\n.\nmeta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad21.mjs', "import { fileURLToPath } from 'node:url'\nclass C { static { const fileURLToPath = () => '' } }\nconst f = fileURLToPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad22.mjs', "import { fileURLToPath } from 'node:url'\nclass C { static { var fileURLToPath = () => '' } }\nconst f = fileURLToPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
@@ -714,4 +732,6 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('ok12.mjs', "import { fileURLToPath } from 'node:url'\nfunction f() { const x = fileURLToPath(import.meta.url); var fileURLToPath = (u) => u; return x }").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok13.mjs', "import { fileURLToPath } from 'node:url'\nfunction f() { const x = fileURLToPath(import.meta.url); function fileURLToPath(u) { return u } return x }").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok14.mjs', "import { fileURLToPath } from 'node:url'\n{ const run = () => fileURLToPath(import.meta.url); const fileURLToPath = (u) => u; run() }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok15.mjs', "import { fileURLToPath } from 'node:url'\nclass C { static { const fileURLToPath = () => ''; fileURLToPath(import.meta.url) } }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok16.mjs', "import { fileURLToPath } from 'node:url'\nclass C { static { const x = fileURLToPath(import.meta.url); var fileURLToPath = (u) => u; void x } }").length, 0)
 })
