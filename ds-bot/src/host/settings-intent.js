@@ -53,6 +53,7 @@ const BUILT_IN_CHOICE_OPTIONS = {
   'interface-motion': new Set(['off', 'reduced', 'full']),
   'bot-animation': new Set(['quiet', 'normal', 'lively']),
   'enter-while-running': new Set(['queue', 'steer']),
+  'default-work-mode': new Set(['direct', 'router']),
   network: new Set(['system', 'custom', 'direct']),
   'update-channel': new Set(['stable', 'alpha']),
 }
