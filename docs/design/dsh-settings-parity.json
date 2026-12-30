@@ -1141,8 +1141,12 @@
           "pattern": "export function registerBuiltinPresetLocales"
         },
         {
+          "file": "app/ui/src/preset-locales-loader.js",
+          "pattern": "mod.registerBuiltinPresetLocales(locale)"
+        },
+        {
           "file": "app/ui/src/main.js",
-          "pattern": "registerBuiltinPresetLocales(appLocale)"
+          "pattern": "ensureBuiltinPresetLocales(appLocale)"
         }
       ]
     }
