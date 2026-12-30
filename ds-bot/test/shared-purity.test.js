@@ -163,6 +163,68 @@ function isBound(name, scopes) {
   return findBinding(name, scopes) !== null
 }
 
+function propagateGlobalObjectPattern(pattern, scopes) {
+  let changed = false
+  for (const prop of pattern.properties) {
+    if (prop.type !== 'Property') continue
+    const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : staticSpecifier(prop.key, scopes)
+    const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value
+    if (key !== null && GLOBAL_RECEIVERS.has(key) && target?.type === 'Identifier') {
+      const binding = findBinding(target.name, scopes)
+      if (binding && !binding.global) {
+        binding.global = true
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
+function propagateBindingFromInit(lhs, rhs, scopes, allowConstString = false) {
+  if (!lhs || !rhs) return false
+  if (lhs.type === 'Identifier') {
+    const binding = findBinding(lhs.name, scopes)
+    if (!binding) return false
+    let changed = false
+    if (!binding.global && isGlobalReceiver(rhs, scopes)) {
+      binding.global = true
+      changed = true
+    }
+    if (allowConstString && binding.isConst && binding.stringValue === null) {
+      const str = staticSpecifier(rhs, scopes)
+      if (str !== null) {
+        binding.stringValue = str
+        changed = true
+      }
+    }
+    return changed
+  }
+  if (lhs.type === 'ObjectPattern' && isGlobalReceiver(rhs, scopes)) {
+    return propagateGlobalObjectPattern(lhs, scopes)
+  }
+  return false
+}
+
+function preResolveScopeBindings(stmts, scopes) {
+  if (!Array.isArray(stmts) || stmts.length === 0) return
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const stmt of stmts) {
+      if (!stmt) continue
+      const target = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+      if (!target) continue
+      if (target.type === 'VariableDeclaration') {
+        for (const decl of target.declarations) {
+          if (propagateBindingFromInit(decl.id, decl.init, scopes, true)) changed = true
+        }
+      } else if (target.type === 'ExpressionStatement' && target.expression?.type === 'AssignmentExpression' && target.expression.operator === '=') {
+        if (propagateBindingFromInit(target.expression.left, target.expression.right, scopes, false)) changed = true
+      }
+    }
+  }
+}
+
 function assertPlatformPure(source, file) {
   const ast = parseModule(source, file)
   function visit(node, parent, parentKey, scopes) {
@@ -174,14 +236,21 @@ function assertPlatformPure(source, file) {
       collectBlockBindings(node.body, scope)
       collectVarBindings(node, scope)
       nextScopes = [...scopes, scope]
+      preResolveScopeBindings(node.body, nextScopes)
     } else if (node.type === 'BlockStatement') {
       const scope = new Map()
       collectBlockBindings(node.body, scope)
       nextScopes = [...scopes, scope]
+      preResolveScopeBindings(node.body, nextScopes)
     } else if (node.type === 'SwitchStatement') {
       const scope = new Map()
-      for (const item of node.cases) collectBlockBindings(item.consequent, scope)
+      const stmts = []
+      for (const item of node.cases) {
+        collectBlockBindings(item.consequent, scope)
+        stmts.push(...item.consequent)
+      }
       nextScopes = [...scopes, scope]
+      preResolveScopeBindings(stmts, nextScopes)
     } else if (node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
       const decl = node.type === 'ForStatement' ? node.init : node.left
       if (decl?.type === 'VariableDeclaration') {
@@ -222,21 +291,12 @@ function assertPlatformPure(source, file) {
       assert.fail(`${file}: pure ESM (found require())`)
     }
     if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
-      const binding = findBinding(node.id.name, nextScopes)
-      if (binding) {
-        if (isGlobalReceiver(node.init, nextScopes)) binding.global = true
-        if (binding.isConst) {
-          const str = staticSpecifier(node.init, nextScopes)
-          if (str !== null) binding.stringValue = str
-        }
-      }
+      propagateBindingFromInit(node.id, node.init, nextScopes, true)
     }
     if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'Identifier') {
+      propagateBindingFromInit(node.left, node.right, nextScopes, false)
       const binding = findBinding(node.left.name, nextScopes)
-      if (binding) {
-        if (isGlobalReceiver(node.right, nextScopes)) binding.global = true
-        binding.stringValue = null
-      }
+      if (binding) binding.stringValue = null
     }
     if (
       (node.type === 'VariableDeclarator' && isGlobalReceiver(node.init, nextScopes) && node.id?.type === 'ObjectPattern')
@@ -252,12 +312,9 @@ function assertPlatformPure(source, file) {
           if (prop.computed && key === null) {
             assert.fail(`${file}: no dynamic global lookup`)
           }
-          if (key !== null && GLOBAL_RECEIVERS.has(key) && prop.value?.type === 'Identifier') {
-            const binding = findBinding(prop.value.name, nextScopes)
-            if (binding) binding.global = true
-          }
         }
       }
+      propagateGlobalObjectPattern(pattern, nextScopes)
     }
     if (
       node.type === 'Identifier'
@@ -423,6 +480,34 @@ test('assertPlatformPure ignores strings, comments, non-global keys and local bi
   assert.throws(
     () => assertPlatformPure(`const g = globalThis; const { window } = g; export { window }`, 'destructure-alias-window.js'),
     /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read() { return g.window }\nconst g = globalThis`, 'forward-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read() { return h['document'] }\nconst h = g\nconst g = globalThis`, 'forward-chained-alias-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read() { return s.window }\nconst { self: s = null } = globalThis`, 'forward-destructured-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read() { return g.window }\nlet g\ng = globalThis`, 'forward-assigned-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function outer() { const read = () => g.window; const g = globalThis; return read() }`, 'forward-block-alias-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read() { return globalThis[k] }\nconst k = prefix + 'ument'\nconst prefix = 'doc'`, 'forward-const-computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export function read(k) { return g[k] }\nconst g = globalThis`, 'forward-dynamic-alias-lookup.js'),
+    /no dynamic global lookup/,
   )
   assert.throws(
     () => assertPlatformPure(`export const d = globalThis['doc' + 'ument']`, 'concat-computed-document.js'),
