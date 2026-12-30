@@ -996,6 +996,10 @@ export default {
     // drops the stream at once; the answer falls back to the ordinary loop.
     const openEventStream = (chatKey, reqId) => {
       if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
+      // A turn is already streaming text into this chat: a card submission
+      // must not tear its bubble down for a placeholder.
+      const active = typing.get(chatKey)
+      if (active !== undefined && active.closed === false && active.state !== 'OPEN') return
       // W39 Bug①: a stale typing held from the previous turn (card submissions
       // do not trigger the turn-boundary reset in onCallback — that only fires
       // on message callbacks) is bookkeeping residue: clear it so the event
@@ -1042,8 +1046,12 @@ export default {
         held.timer = undefined
         held.lastLen = 0
         held.lastAt = 0
+        // A new attempt: a frame still in flight belongs to the previous one
+        // and must not write its length/time back over this attempt's ledger.
+        held.gen = (held.gen ?? 0) + 1
       }
       held.text = nextText
+      if (nextText !== '') held.state = 'TYPING'
       const flush = async () => {
         if (held.timer !== undefined) clearTimeout(held.timer)
         held.timer = undefined
@@ -1067,6 +1075,7 @@ export default {
           return
         }
         held.inFlight = true
+        const genAtSend = held.gen ?? 0
         let sent = false
         try {
           // The typing frame joins the same per-req_id serialization as the
@@ -1088,10 +1097,14 @@ export default {
             if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then((result) => {
               sent = true
-              held.lastAt = Date.now()
-              // Bookkeeping reflect what actually went on the wire, not text
-              // that arrived while the frame was unacknowledged.
-              held.lastLen = content.length
+              // Only the attempt that sent this frame may record its progress:
+              // after an attempt reset the new attempt starts from its own zero.
+              if ((held.gen ?? 0) === genAtSend) {
+                held.lastAt = Date.now()
+                // Bookkeeping reflect what actually went on the wire, not text
+                // that arrived while the frame was unacknowledged.
+                held.lastLen = content.length
+              }
               return result
             })
           })
@@ -1109,6 +1122,12 @@ export default {
         }
         held.inFlight = false
         if (!sent || held.closed || typing.get(chatKey) !== held) return
+        if ((held.gen ?? 0) !== genAtSend) {
+          // A new attempt began while this frame was in flight: the old ack's
+          // bookkeeping must not stall it — send the new attempt's first frame now.
+          if (held.text !== '') void flush()
+          return
+        }
         // Text that arrived while the frame was in flight still needs a frame:
         // wait out the rest of the throttle window, then send the latest text.
         if (held.text.length > held.lastLen && held.timer === undefined) {
@@ -1181,6 +1200,7 @@ export default {
       const shellSensitive = isApproval && /[#*>|`]/.test(chunk)
       let cardDesc = ''
       let descTruncated = false
+      let pathShortened = false
       const headAt = plain.search(/[:：]/)
       if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
       if (isApproval) {
@@ -1200,17 +1220,21 @@ export default {
         // repeated arguments like `cp data1 data1`, and the escalation
         // strip above already removes the phrase it was guarding.
         const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
-        // The short path is already shown on the card: drop the raw command
-        // body that carries the same path/command from the rest of the desc
-        // (the untouched full text stays in the detail message when needed).
+        // Only an exact token equal to the short path is dropped from the rest
+        // of the desc — never a longer path/URL that happens to share its tail.
+        // When the original path was shortened, the untouched full text must
+        // still go out as the detail message so the approver sees the real
+        // parent path before approving.
         let descBody = packed
         if (shortPath !== '') {
           const escaped = shortPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          descBody = packed.replace(new RegExp(`\\S*${escaped}\\S*`, 'g'), ' ').replace(/\s+/g, ' ').trim()
+          pathShortened = chunk.split(/[\s，。；;,|｜()（）]+/).some(token => token.length > shortPath.length && token.endsWith(shortPath))
+          descBody = packed.replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'g'), '$1').replace(/\s+/g, ' ').trim()
         }
         cardDesc = [shortPath, ...descBody.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
-        if (cardDesc.length > CARD_DESC_MAX) {
-          cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+        const descPoints = Array.from(cardDesc)
+        if (descPoints.length > CARD_DESC_MAX) {
+          cardDesc = descPoints.slice(0, CARD_DESC_MAX - 1).join('') + '…'
           descTruncated = true
         }
       } else {
@@ -1219,8 +1243,9 @@ export default {
         const qAt = qLine.search(/[:：]/)
         if (qAt > 0) {
           cardDesc = qLine.slice(qAt + 1).trim()
-          if (cardDesc.length > CARD_DESC_MAX) {
-            cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+          const descPoints = Array.from(cardDesc)
+          if (descPoints.length > CARD_DESC_MAX) {
+            cardDesc = descPoints.slice(0, CARD_DESC_MAX - 1).join('') + '…'
             descTruncated = true
           }
         }
@@ -1252,7 +1277,7 @@ export default {
           || descTruncated
           || detailLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS)
           || detailLines.some(l => /^\d+\.\s.*\s—\s.+/.test(l.trim())))
-        : (descTruncated || plain.length > 120 || shellSensitive))
+        : (descTruncated || plain.length > 120 || shellSensitive || pathShortened))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
       }
@@ -1328,8 +1353,10 @@ export default {
     }
 
     return {
-      onReplyStream,
-      onReplyStreamEnd,
+      // Expose the streaming hooks only when typing is enabled: the core's feed
+      // tap is mounted while a runner has onReplyStream, and feed.listening()
+      // must stay false for deployments that turned streaming off.
+      ...(typingConfig.enabled ? { onReplyStream, onReplyStreamEnd } : {}),
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
@@ -1347,8 +1374,10 @@ export default {
         const replySession = typeof message === 'object' && message !== null && typeof message.replyOfSession === 'string'
           ? message.replyOfSession
           : ''
+        // Only the session that owns the bubble (matching replyOfSession) may
+        // close it: cards, notices and other sessions' replies leave it alone.
         const foreignStream = typingHeld !== undefined && typingHeld.closed === false
-          && replySession !== '' && typingHeld.owner !== undefined && typingHeld.owner !== replySession
+          && typingHeld.owner !== undefined && (replySession === '' || typingHeld.owner !== replySession)
         if (!foreignStream) typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the

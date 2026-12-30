@@ -26,6 +26,11 @@ test('a JSON body contributes its file_path under the same rules', () => {
   assert.equal(approvalDetailPath({ detail: { code: '{"content":"no path here"}' } }), '')
 })
 
+test('a JSON body uses the top-level file_path, not a nested edit path', () => {
+  assert.equal(approvalDetailPath({ detail: { code: '{"edits":[{"file_path":"/tmp/other.txt"}],"file_path":"/prod/config.yaml"}' } }), 'prod/config.yaml')
+  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/a/b\\"c/e.txt"}' } }), 'b"c/e.txt')
+})
+
 // Absent or unusable input stays quiet.
 test('absent input returns an empty string', () => {
   assert.equal(approvalDetailPath(undefined), '')

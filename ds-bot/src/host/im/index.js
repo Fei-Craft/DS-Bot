@@ -6317,7 +6317,7 @@ export function install(rt) {
                 phase3Committed = true
                 applyPhase3Fields()
                 for (const key of seenInboundIds) if (key.startsWith(`${conn.id}:`)) seenInboundIds.delete(key)
-                for (const key of seenActionIds) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
+                for (const key of seenActionIds.keys()) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
               },
               syncRename: true,
               requireDurable: true,

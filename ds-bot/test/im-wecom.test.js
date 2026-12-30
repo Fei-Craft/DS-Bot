@@ -3045,10 +3045,76 @@ test('an approval with shell operators sends the raw detail; a short path is not
   assert.ok(detail.body.markdown.content.includes(command), 'the raw command with shell operators is in the detail message')
   const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
   assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail precedes the card')
-  // With a short path, the desc opens with it and does not repeat the full path.
+  // With a shortened path, the untouched full path still goes out in the
+  // detail message so the approver can see the real parent directory; the
+  // desc opens with the short path and never drops a longer path that merely
+  // shares its tail.
+  const detailsBefore = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown').length
+  const cardsBefore = fake.packets.filter(packet => packet.body?.template_card !== undefined).length
   await handle.send({ key: 'u1', kind: 'direct' }, { text: '审批请求：写入文件 — 修改配置\n/srv/a/b/c.txt', buttons: Object.assign([{ data: 'a:a2:allow', label: '允许' }, { data: 'a:a2:reject', label: '拒绝' }], { approvalPath: 'b/c.txt' }) })
-  const second = await until(() => fake.packets.filter(packet => packet.body?.template_card !== undefined).at(-1))
+  const detail2 = await until(() => { const list = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'); return list.length > detailsBefore ? list.at(-1) : undefined })
+  assert.ok(detail2 && detail2.body.markdown.content.includes('/srv/a/b/c.txt'), 'the shortened path forces a detail with the untouched full path')
+  const second = await until(() => { const list = fake.packets.filter(packet => packet.body?.template_card !== undefined); return list.length > cardsBefore ? list.at(-1) : undefined })
   const desc = second.body.template_card.main_title.desc
   assert.ok(desc.startsWith('b/c.txt'), 'the desc opens with the short path')
-  assert.equal(desc.includes('/srv/a/b/c.txt'), false, 'the full path is not repeated in the desc')
+  assert.ok(desc.includes('/srv/a/b/c.txt'), 'the full path is kept in the desc rather than silently dropped')
 })
+
+// Review round on cdd95fc: two different paths sharing a tail must both stay
+// visible; a shortened path forces the raw detail message before the card.
+test('an approval with two paths sharing a tail keeps both and sends the raw detail', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const text = 'Bot: bash — cp /tmp/safe/run.sh /root/safe/run.sh — deploy'
+  await handle.send({ key: 'u1', kind: 'direct' }, { text, buttons: Object.assign([{ data: 'a:a3:allow', label: '允许' }, { data: 'a:a3:reject', label: '拒绝' }], { approvalPath: 'safe/run.sh' }) })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail && detail.body.markdown.content.includes('/tmp/safe/run.sh') && detail.body.markdown.content.includes('/root/safe/run.sh'), 'both full paths are readable in the detail')
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const desc = card.body.template_card.main_title.desc
+  assert.ok(desc.includes('/tmp/safe/run.sh'), 'a longer path sharing the tail is not silently dropped from the desc')
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail precedes the card')
+})
+
+// Review round on cdd95fc: an in-flight frame from the previous attempt must
+// not write its length/time over the reset ledger of a new attempt.
+test('an in-flight ack from a previous attempt does not stall the new attempt', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 180 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-gen' }, body: { msgid: 'm-gen', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'A'.repeat(200), 'chunk', 'sess-gen')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'A'.repeat(200)))
+  // Tool call resets the attempt while the old frame is still unacknowledged.
+  const next = 'B'.repeat(60)
+  handle.onReplyStream('u1', next, 'chunk', 'sess-gen')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.content === next)), 'the new attempt streams without waiting for the old length')
+})
+
+// Review round on cdd95fc: a card send without replyOfSession (another Bot's
+// question card, a background approval) must not close the owned typing bubble.
+test('a card without replyOfSession leaves an owned typing stream open', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-card-foreign' }, body: { msgid: 'm-card-foreign', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '@bot hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('g1', 'first bot answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'first bot answer'))
+  await handle.send({ key: 'g1', kind: 'group' }, { text: 'another session asks', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  await new Promise(done => setTimeout(done, 100))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), false, 'the card did not close the owned bubble')
+  assert.ok(fake.packets.some(packet => packet.body?.template_card !== undefined), 'the card still went out')
+  handle.onReplyStreamEnd('g1', 'first bot answer', 'sess-a')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true)), 'the owner still closes its bubble')
+})
+

@@ -27,9 +27,10 @@ byte-identical when typing is off or fails.
 
 ## Adapter rules
 
-- Throttle: one frame per chat no sooner than `streamThrottleMs` (default
-  2000) and only after ≥30 new characters; every frame carries the
-  accumulated text (the client replaces the message content, verified).
+- Throttle: the first frame of a stream goes out immediately whatever its
+  size; later frames need no sooner than `streamThrottleMs` (default 2000)
+  since the previous frame and at least 30 new characters. Every frame carries
+  the accumulated text (the client replaces the message content, verified).
 - Serialization: typing frames join the same per-req_id queue as every other
   passive send, so a queued typing frame can never overtake a finish frame.
 - Finish: `send()` closes the stream with one `finish:true` frame holding the

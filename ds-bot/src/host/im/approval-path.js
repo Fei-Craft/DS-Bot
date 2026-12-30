@@ -11,9 +11,17 @@ export const approvalDetailPath = (entry) => {
   try {
     const code = entry?.detail?.code
     if (typeof code !== 'string' || code.length === 0) return ''
-    const value = code.trim().startsWith('{')
-      ? ((code.match(/"file_path"\s*:\s*"([^"]+)"/) ?? [])[1] ?? '')
-      : code.trim()
+    let value
+    if (code.trim().startsWith('{')) {
+      // Parse the legacy JSON body so the top-level file_path wins over nested
+      // fields (edits[].file_path) and escaped quotes unescape correctly.
+      try {
+        const parsed = JSON.parse(code)
+        value = typeof parsed?.file_path === 'string' ? parsed.file_path : ''
+      } catch { value = '' }
+    } else {
+      value = code.trim()
+    }
     if (value === '') return ''
     if (/\s/.test(value)) return value
     return /^(\/|~|[A-Za-z]:\\)/.test(value)
