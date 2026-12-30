@@ -1541,3 +1541,206 @@ test('a lease lost while the post-delete cleanup is queued never writes the sche
   const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
   assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'the queued cleanup must refuse once the lease is gone; the due driver pauses the orphan')
 })
+
+test('a concurrent save that persists the deletion before saveForDelete still runs the after-delete hooks when the delete save then fails', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+
+  const origSave = rt.save
+  let failOnce = true
+  rt.save = options => {
+    if (options?.required === true && failOnce) {
+      failOnce = false
+      return Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    }
+    return origSave(options)
+  }
+  // A concurrent ordinary save lands between the in-memory delete and saveForDelete,
+  // the window where a late registration used to miss the flush its emit drives.
+  const origForgetReports = rt.forgetBotRoomReports
+  let concurrentSave
+  rt.forgetBotRoomReports = async (id, touched) => {
+    concurrentSave = origSave.call(rt)
+    await concurrentSave
+    return origForgetReports?.(id, touched)
+  }
+  const hooked = Promise.withResolvers()
+  const offHook = rt.onBotDelete(() => { hooked.resolve() }, { after: true })
+  try {
+    await assert.rejects(rt.deleteBot('w1'), /EIO: disk write error/)
+    await concurrentSave
+    const onDisk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(onDisk.bots.w1, undefined, 'the concurrent save persisted the deletion')
+    const hookRan = await Promise.race([
+      hooked.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 2000)),
+    ])
+    assert.equal(hookRan, true, 'the after-delete hooks must run off the concurrent save alone, with no further save')
+    const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the schedule cleanup must not be lost to the registration window')
+  } finally {
+    offHook()
+    rt.forgetBotRoomReports = origForgetReports
+    rt.save = origSave
+  }
+})
+
+test('an id registered while the after-delete flush runs is drained by the same flush without a further save', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = {
+    ...TEAM,
+    rooms: {},
+    bots: {
+      ...TEAM.bots,
+      w2: { id: 'w2', sessionId: 'w2', name: 'Editor', role: 'Editor', instructions: '', createdAt: 3 },
+    },
+  }
+  const { home, rt, call, sentMessages, agentsMap } = setupHost(t, { ptcRuntime, team })
+  agentsMap.set('w2', makeFakeAgent('w2', sentMessages))
+  for (const target of ['w1', 'w2']) {
+    const created = await call('schedule-create', {
+      mode: 'script',
+      target,
+      title: `Watch the ${target} depot`,
+      script: 'return { wake: false, summary: "green" };',
+      when: { kind: 'every', minutes: 5 },
+    })
+    assert.equal(created.ok, true)
+  }
+
+  const origSave = rt.save
+  rt.save = options => (options?.required === true
+    ? Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    : origSave(options))
+  const gate1 = Promise.withResolvers()
+  const reached1 = Promise.withResolvers()
+  const done2 = Promise.withResolvers()
+  const offGate = rt.onBotDelete(async (id) => {
+    if (id === 'w1') {
+      reached1.resolve()
+      await gate1.promise
+    }
+    if (id === 'w2') done2.resolve()
+  }, { after: true })
+  try {
+    await assert.rejects(rt.deleteBot('w1'), /EIO: disk write error/)
+    await rt.save()
+    await reached1.promise
+    await assert.rejects(rt.deleteBot('w2'), /EIO: disk write error/)
+    gate1.resolve()
+    const secondDrained = await Promise.race([
+      done2.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 2000)),
+    ])
+    assert.equal(secondDrained, true, 'the running flush must drain the id registered while it was working')
+    const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w2').length, 0, 'the second Bot\'s cleanup must not wait for a save that never comes')
+  } finally {
+    offGate()
+    rt.save = origSave
+  }
+})
+
+test('a transient schedules cleanup failure is retried by the next save instead of being dropped', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  const validStore = readFileSync(storePath, 'utf8')
+  // Runs after the schedules cleanup hook for the same id, so the second run proves
+  // the parked id was retried and the retry's store write has landed.
+  const retried = Promise.withResolvers()
+  let cleanupRuns = 0
+  const offHook = rt.onBotDelete((id) => {
+    if (id !== 'w1') return
+    cleanupRuns += 1
+    if (cleanupRuns >= 2) retried.resolve()
+  }, { after: true })
+
+  // An unreadable store makes the cleanup's mutateStore fail transiently; the error
+  // must reach the after-delete flush so the next save retries the cleanup.
+  try {
+    writeFileSync(storePath, 'not json')
+    await rt.deleteBot('w1')
+    assert.equal(rt.botOf('w1'), undefined, 'the delete itself commits and reports success')
+    writeFileSync(storePath, validStore)
+
+    await rt.save()
+    const retriedRan = await Promise.race([
+      retried.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 2000)),
+    ])
+    assert.equal(retriedRan, true, 'the failed cleanup must be retried by the next save\'s flush')
+    const store = JSON.parse(readFileSync(storePath, 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the retry after the next save must remove the deleted Bot\'s tasks')
+  } finally {
+    offHook()
+  }
+})
+
+test('the deleted Bot\'s schedule cleanup runs inside the write chain behind a queued createTask', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+
+  const origWriteFile = fsp.writeFile
+  let stalledOnce = false
+  let releaseStall
+  const stallGate = new Promise(resolve => { releaseStall = resolve })
+  const stallReached = Promise.withResolvers()
+  const hookReached = Promise.withResolvers()
+  const offHook = rt.onBotDelete(() => { hookReached.resolve() }, { after: true })
+  fsp.writeFile = async (path, ...rest) => {
+    if (!stalledOnce && String(path).includes(`.${SCRIPT_SCHEDULES_FILE}.`)) {
+      stalledOnce = true
+      stallReached.resolve()
+      await stallGate
+    }
+    return origWriteFile(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  try {
+    const createdPromise = call('schedule-create', {
+      mode: 'script',
+      target: 'w1',
+      title: 'Watch the depot',
+      script: 'return { wake: false, summary: "green" };',
+      when: { kind: 'every', minutes: 5 },
+    })
+    await stallReached.promise
+    const deleting = rt.deleteBot('w1')
+    // A fast precheck outside the write chain would run ahead of the queued
+    // createTask and skip the cleanup; wait it out before unstalling the create.
+    await Promise.race([
+      hookReached.promise,
+      new Promise(resolve => setTimeout(resolve, 500)),
+    ])
+    releaseStall()
+    const created = await createdPromise
+    assert.equal(created.ok, true)
+    await deleting
+    const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the cleanup must remove the task the queued createTask wrote for the deleted Bot')
+  } finally {
+    offHook()
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+})

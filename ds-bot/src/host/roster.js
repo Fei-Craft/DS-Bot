@@ -584,7 +584,11 @@ export function install(rt) {
   const botAfterDeleteHooks = []
   const pendingAfterDelete = new Set()
   let flushingAfterDelete = false
-  const offSavedAfterDelete = rt.onSaved?.(() => { void flushPendingAfterDelete() })
+  let flushTask = null
+  // The flush starts once the triggering save has settled, not inside its write job,
+  // so the hooks' lease capture reads the post-save state the same way deleteBot's
+  // awaited call does and a lease lost with the save is not renewed mid-job.
+  const offSavedAfterDelete = rt.onSaved?.(() => { setImmediate(() => { void flushPendingAfterDelete() }) })
   ctx.effect?.(() => () => {
     offSavedAfterDelete?.()
     pendingAfterDelete.clear()
@@ -2489,6 +2493,12 @@ export function install(rt) {
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         delete state.bots[id]
+        // Any save from here on — this delete's own or a concurrent one — can be the
+        // one that persists the deletion, so the id joins the after-hook set before
+        // the first await. Registering only after saveForDelete left a window where a
+        // concurrent save persisted the deletion unobserved and a shutdown dropped the
+        // never-run hooks with the profile and check scripts still on disk.
+        pendingAfterDelete.add(id)
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteRestNote?.([...parts]), rt.deleteResolvedViews?.([...parts])]
@@ -2560,11 +2570,9 @@ export function install(rt) {
           delete closedArchive.archiving
         }
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
+        // A transient failure here leaves the deletion in memory for a later save to
+        // persist, and the id waits in pendingAfterDelete until that save's flush.
         const failed = await saveForDelete(writeLease)
-        // A transient save failure leaves the deletion in memory for a later save to persist.
-        // Register the id for its after-hooks before any further await: a concurrent save can
-        // finish while the Session archives below run, and its onSaved flush must include it.
-        if (failed !== undefined) pendingAfterDelete.add(id)
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,
@@ -2575,7 +2583,10 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
-        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
+        // The save above emitted onSaved, so the flush owns this id's hooks; joining
+        // it keeps the cleanup inside deleteBot's await and drains ids that queued
+        // while it ran.
+        await flushPendingAfterDelete()
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2584,29 +2595,41 @@ export function install(rt) {
     }
   }
 
-  async function flushPendingAfterDelete() {
-    if (flushingAfterDelete || pendingAfterDelete.size === 0) return
+  // Each id is claimed out of the set before its hooks run, so the onSaved trigger
+  // and deleteBot's awaited call share one drain instead of running hooks twice. A
+  // failed hook parks the id for the next save rather than retrying inside the drain,
+  // and ids registered while the drain runs are picked up by a further round, so a
+  // flush that overlaps a new registration never drops it.
+  function flushPendingAfterDelete() {
+    if (flushingAfterDelete) return flushTask
     flushingAfterDelete = true
-    try {
-      for (const id of [...pendingAfterDelete]) {
-        if (rt.botOf(id) !== undefined) {
-          pendingAfterDelete.delete(id)
-          continue
-        }
-        let failed = false
-        for (const entry of [...botAfterDeleteHooks]) {
-          try {
-            await entry.hook(id)
-          } catch (error) {
-            failed = true
-            rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+    const task = (async () => {
+      const failedIds = []
+      try {
+        while (pendingAfterDelete.size > 0) {
+          for (const id of [...pendingAfterDelete]) {
+            pendingAfterDelete.delete(id)
+            if (rt.botOf(id) !== undefined) continue
+            let failed = false
+            for (const entry of [...botAfterDeleteHooks]) {
+              try {
+                await entry.hook(id)
+              } catch (error) {
+                failed = true
+                rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+              }
+            }
+            if (failed) failedIds.push(id)
           }
         }
-        if (!failed) pendingAfterDelete.delete(id)
+      } finally {
+        flushingAfterDelete = false
+        flushTask = null
+        for (const id of failedIds) pendingAfterDelete.add(id)
       }
-    } finally {
-      flushingAfterDelete = false
-    }
+    })()
+    flushTask = task
+    return task
   }
 
   // A deletion whose save fails stays in memory, and the next save writes it, so its

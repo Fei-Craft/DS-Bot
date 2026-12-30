@@ -1872,16 +1872,18 @@ export function createScriptSchedules(rt) {
   // paused with 'Target no longer exists', so a crash between save and cleanup stays
   // harmless. A Bot with no check scripts leaves the store untouched.
   const stopBotSchedules = rt.onBotDelete?.(async (botId) => {
-    if (disposed) return
+    if (disposed || filePath === undefined) return
     // The delete has already committed by the time after-hooks run: no cleanup error
-    // may fail it or skip the remaining hooks. A lost lease means another dsh owns the
-    // team and its schedules copy (writing would be unfenced); any other error (disk
-    // I/O, lock contention) leaves orphaned tasks that the due driver pauses as
-    // 'Target no longer exists' without waking anything.
+    // may fail it or skip the remaining hooks. A lost lease or a read-only host means
+    // another dsh owns the team and its schedules copy (writing would be unfenced), so
+    // the orphaned tasks stay and the due driver pauses them as 'Target no longer
+    // exists' without waking anything. Any other error is rethrown so the roster's
+    // after-delete flush retries the cleanup after the next save. The task check runs
+    // inside the serial write chain: a precheck read outside it could miss a
+    // createTask still queued ahead of the cleanup and leave that task orphaned.
     try {
       const lease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
       if (typeof rt.assertTeamWriteLease === 'function') rt.assertTeamWriteLease(lease, 'script-schedules')
-      if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
       await mutateStore((draft) => {
         const before = draft.tasks.length
         draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
@@ -1889,7 +1891,11 @@ export function createScriptSchedules(rt) {
       }, { lease })
       armTimer()
     } catch (error) {
-      rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
+      if (error?.code === 'ELOCKLOST' || rt.readOnly?.() !== undefined) {
+        rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
+        return
+      }
+      throw error
     }
   }, { after: true })
   if (typeof ctx.effect === 'function') {
