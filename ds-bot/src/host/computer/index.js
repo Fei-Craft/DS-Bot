@@ -16,6 +16,7 @@ import { callMark } from '../call-mark.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { executionRoomId } from '../threads.js'
 import { createTrackedMap, createTrackedObject } from '../live-versions.js'
+import { isProviderGateRewritten } from '../provider-gate.js'
 import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
@@ -3379,7 +3380,7 @@ export function install(rt) {
   })
 
   ctx.on('llm/stream', function normalizeCuaToolCalls(options, next) {
-    if (rt.isCacheAffinityRewritten?.(options) || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
     if (!isBotAt(options.sessionId) || !Array.isArray(options.tools) || !options.tools.some(tool => tool?.name === 'cua')) return next()
     return (async function* normalizeCuaStream() {
       const pending = new Map()

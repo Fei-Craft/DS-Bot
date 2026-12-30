@@ -40,6 +40,7 @@ export function serializeQueueRows(nextTurn, project = message => message) {
       id: message.id,
       content: serializeContent(message.content),
       source: serializeSource(message.source),
+      ...(queued.moving === true ? { moving: true } : {}),
     })
   }
   return out
