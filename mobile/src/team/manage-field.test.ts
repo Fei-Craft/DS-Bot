@@ -2163,6 +2163,51 @@ test('turning duty off clears a superseded duty-text field error when unmount sa
   harness.unmount()
 })
 
+test('turning duty off clears an unrelated non-field error when unmount save succeeds', async () => {
+  const writes: { name: string; body: Record<string, unknown> }[] = []
+  const toggleGate = deferred<unknown>()
+  const nav = createNavigation()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(botTeam({ duty: { on: true, text: 'Old' } }), (name, body) => {
+    writes.push({ name, body })
+    if (name === 'set-main') return Promise.reject(new Error('Cannot change main bot'))
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty && duty.on === false && duty.text === undefined) {
+      harness.setTeam(botTeam({ duty: { on: false, text: 'Old' } }))
+      return toggleGate.promise
+    }
+    return Promise.resolve({})
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Edit duty text (unblurred) and turn 'Finds its own work' off while toggle is in flight.
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('GoodText')
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+  // Optimistic re-render unmounts the duty text Field, queueing unmount save behind toggleGate.
+  tree = harness.render('BotEdit', props)
+
+  // 2. While duty toggle is in flight, an unrelated non-field write (set-main) fails.
+  const mainSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Main Bot'))
+  assert.ok(mainSwitch)
+  mainSwitch.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Cannot change main bot'))
+
+  // 3. Duty toggle succeeds (does not clear the newer set-main error), then unmount save starts and succeeds.
+  toggleGate.resolve({})
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+
+  assert.deepEqual(JSON.parse(JSON.stringify(writes[writes.length - 1])), { name: 'update-bot', body: { id: 'b1', duty: { text: 'GoodText', on: false } } })
+  assert.ok(!textContents(tree).includes('Cannot change main bot'), 'keepError only preserves duty toggle errors, not unrelated set-main errors')
+  harness.unmount()
+})
+
 test('fixing or reverting the second failed Field switches ErrorNote to the remaining failed Field error', async () => {
   const nav = createNavigation()
   const harness = createHarness(botTeam(), async (_name, body) => {

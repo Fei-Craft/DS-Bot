@@ -297,7 +297,7 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
       if (forEntity !== activeEntity.current) return true
       if (myGen > (lastSuccessGen.current.get(slot) ?? 0)) lastSuccessGen.current.set(slot, myGen)
       const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
-      const preserveError = keepError && lastFail.current?.fromField === false
+      const preserveError = keepError && lastFail.current?.fromField === false && lastFail.current.keys === keys
       if (!preserveError && (failGen.current === startFailGen || supersededSameWrite)) {
         if (!hasFailedFields?.()) {
           setErrorState(null)
