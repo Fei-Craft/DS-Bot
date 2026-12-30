@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { claimsFor } from './claims.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import {
   DISPATCH_FLUSH_TIMEOUT_MS,
   GROUP_LINE_READ,
@@ -12140,7 +12141,7 @@ export function install(rt) {
             ? `Part ${number} is the current one; it is in your context.${partsNote}`
             : `Part ${number} is still open and has no closing handoff note yet. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
-        const note = rt.noteText(part)
+        const note = typeof rt.noteTextAsync === 'function' ? await rt.noteTextAsync(part) : rt.noteText(part)
         if (note === undefined && Number.isInteger(part.throughSeq)) {
           return `Part ${number} of ${scopeLabel.toLowerCase()} (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}) has no closing handoff note. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
@@ -16561,7 +16562,7 @@ export function install(rt) {
   })
 
   ctx.on('llm/stream', (options, next) => {
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
     return (async function* relayOrPass() {
       await rt.load()
       const room = rt.roomOf(options.sessionId)

@@ -2181,8 +2181,11 @@ test('usageView excludeAgents strips DSH agents from rows, dailyTotals, activeDa
 
   // Install usage on a dedicated fresh home with timestamped session logs and drive usageRoutes directly.
   const home2 = mkdtempSync(join(tmpdir(), 'ds-bot-usage-excl-'))
-  t.after(() => rmSync(home2, { recursive: true, force: true, maxRetries: 5 }))
   const ctx2 = fakeContext()
+  t.after(async () => {
+    await ctx2.dispose()
+    rmSync(home2, { recursive: true, force: true, maxRetries: 5 })
+  })
   const nowDayMs = Date.UTC(2026, 11, 20, 10, 0, 0)
   const agentOnlyDayMs = nowDayMs - 2 * DAY_MS
   const botHistoryDayMs = nowDayMs - 5 * DAY_MS
@@ -2237,7 +2240,6 @@ test('usageView excludeAgents strips DSH agents from rows, dailyTotals, activeDa
     cachedCatalog: () => [],
   }
   installUsage(rt2)
-  t.after(() => ctx2.dispose())
 
   const routeHandler = usageRoutes(rt2).usage.handler
   const browserView = await routeHandler({

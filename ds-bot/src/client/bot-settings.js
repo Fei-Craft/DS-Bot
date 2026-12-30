@@ -7,7 +7,6 @@ import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
-import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
 import { botEngineOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
@@ -220,7 +219,6 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const [confirming, setConfirming] = useState(false)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
-  const [savingCodeMode, setSavingCodeMode] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -242,11 +240,6 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     if (next === undefined || savingPreset) return
     setSavingPreset(true)
     void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
-  }
-  const saveCodeMode = (next) => {
-    if (readOnly || savingCodeMode) return
-    setSavingCodeMode(true)
-    void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false))
   }
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
@@ -281,16 +274,6 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         h(AgentPresetMenu, {
           value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
           disabled: readOnly || savingPreset, onPick: savePreset,
-        }))) : null,
-    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? h(Card, { title: t('Code mode') },
-      h('div', { className: 'bt-set-row bt-bs-row' },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, t('Code mode')),
-          h('span', { className: 'bt-set-hint' }, codeModeHint(bot.codeMode))),
-        h(CodeModeMenu, {
-          value: bot.codeMode,
-          disabled: readOnly || savingCodeMode,
-          onPick: saveCodeMode,
         }))) : null,
     h(BotConnectors, { bot, roster, actions, run, Card, disabled: readOnly }),
     h(Card, { title: t('Working folder') },

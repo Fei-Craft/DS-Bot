@@ -244,8 +244,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
-.bt-island[data-compact] .bt-pill{width:auto;border-radius:20px;padding-right:10px}
+.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px}
+.bt-island[data-compact] .bt-pill{width:auto;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
 .bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
@@ -253,8 +253,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}
 .bt-island-chip[data-approval]:hover{background:color-mix(in srgb,var(--bt-star) 25%,transparent)}
 .bt-island-chip-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
-.bt-island[data-open] .bt-pill{border-radius:22px 22px 0 0}
-.bt-island .bt-pill:hover{background:var(--bt-hover)}
 .bt-island .bt-pill:active{transform:none}
 /* The swap area holds the goal title and the group name in one cell, so hover
    only swaps the text and never resizes the pill. */
@@ -267,24 +265,28 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
-.bt-goal-pod::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-island[data-no-pill] .bt-goal-pod::before{display:none}
-.bt-island[data-no-pill] .bt-goal-pod>*:first-child{border-radius:20px 20px 0 0}
-.bt-island[data-no-pill] .bt-goal-pod>*:only-child{border-radius:20px}
+/* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
+   center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
+.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
+.bt-island[data-no-pill] .bt-goal-pod{padding-top:4px}
+.bt-goal-pod>*+:not(.bt-island-slot){margin-top:2px}
+.bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:4px}
+.bt-island .bt-pill{position:relative;z-index:0}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar)::before{content:"";position:absolute;z-index:-1;inset:0 4px;border-radius:16px;pointer-events:none;transition:background-color .12s ease}
+.bt-island .bt-pill::before{inset:4px}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):hover::before{background:var(--bt-hover)}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):focus-visible{outline:none}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):focus-visible::before{box-shadow:inset 0 0 0 2px var(--bt-accent)}
 /* Every row under the pill is one row: same height, same type, and a 16px lead
    centered under the pill's avatar, so all the text starts on the title's edge.
    Color marks a state that needs the user; the rest stays in ink. */
-.bt-goal-bar,.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px 0 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;text-align:left;transition:background-color .12s ease}
-.bt-goal-bar:hover,.bt-apv-bar:hover{background:var(--bt-hover)}
-.bt-goal-bar:focus-visible,.bt-apv-bar:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-goal-bar,.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px 0 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;text-align:left}
 .bt-apv-bar,.bt-island[data-idle] .bt-goal-label{color:var(--bt-ink);font-weight:500}
 .bt-apv-dot{flex:none;width:7px;height:7px;margin:0 4.5px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
 .bt-apv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-apv-count{flex:none;font-size:12px;line-height:16px;font-weight:400;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-apv-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
 .bt-apv-panel{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;max-height:min(62vh,520px);overflow-y:auto;overflow-x:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
-.bt-island-sep{flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-island:not([data-open]):not([data-morph]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
 .bt-island[data-open] .bt-goal-pod>*:last-child{border-radius:0 0 18px 18px}
 .bt-goal-ring{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
 .bt-goal-ring svg{width:16px;height:16px}
