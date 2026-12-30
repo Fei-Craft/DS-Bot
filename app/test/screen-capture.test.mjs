@@ -2605,4 +2605,45 @@ test('Wayland ambiguousCapCollision logs diagnostic warning and preserves propor
   assert.equal(res.height, 1080, 'proportional crop maps half-viewport to half of 2160px portal image')
 })
 
+test('heterogeneous X11 combined-source fallback retries from groupList[0] when union capture does not return a single croppable source', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 20, bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },
+  ]
+  let callCount = 0
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    displays,
+    getSources: async (opts) => {
+      callCount += 1
+      if (callCount === 1) {
+        // Initial groupList[0] probe returns a single empty-id source, triggering early break
+        return [{ id: 'screen:0:0', display_id: '', thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height) }]
+      }
+      // Union probe (call 2) and subsequent fallback group queries (calls 3 & 4) return per-display sources
+      return [
+        { id: 'screen:10:0', display_id: '10', thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height) },
+        { id: 'screen:20:0', display_id: '20', thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height) },
+      ]
+    },
+  })
 
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  assert.deepEqual(env.getSourceOptionsHistory().map(o => o.thumbnailSize), [
+    { width: 1920, height: 1080 }, // initial groupList[0] -> early break
+    { width: 4480, height: 1440 }, // union probe -> returns 2 sources (not single combinedSource)
+    { width: 1920, height: 1080 }, // fallback retries groupList[0] instead of skipping it
+    { width: 2560, height: 1440 }, // fallback continues to groupList[1]
+  ])
+  assert.equal(env.windows.length, 2, 'both displays including groupList[0] must receive overlays')
+  assert.deepEqual(env.windows.map(w => w.bounds), [
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: 1920, y: 0, width: 2560, height: 1440 },
+  ])
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})

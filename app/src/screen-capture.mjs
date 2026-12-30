@@ -685,11 +685,10 @@ export function createScreenCapture({
         const sourceKeyOf = (s) => (s?.id !== undefined && String(s.id) !== '' ? String(s.id) : null)
         const groupList = [...resolutionGroups.values()]
         let sawSingleEmptyIdSource = false
-        let nextGroupIndex = 0
+        let brokeEarlyAtIndex = -1
         const matchResolutionGroups = async (startIndex, { allowEarlyBreak = true } = {}) => {
           for (let i = startIndex; i < groupList.length; i += 1) {
             const group = groupList[i]
-            nextGroupIndex = i + 1
             const sources = await raceWithSession(desktopCapturer.getSources({
               types: ['screen'],
               thumbnailSize: group.physicalSize,
@@ -710,7 +709,10 @@ export function createScreenCapture({
               && !sources[0].thumbnail.isEmpty?.()
             ) {
               sawSingleEmptyIdSource = true
-              if (allowEarlyBreak && matchedByIndex.size === 0) break
+              if (allowEarlyBreak && matchedByIndex.size === 0) {
+                brokeEarlyAtIndex = i
+                break
+              }
             }
 
             const usedSources = new Set()
@@ -815,8 +817,8 @@ export function createScreenCapture({
                 dataUrl: previewDataUrlOf(displayImage),
               })
             }
-          } else if (nextGroupIndex < groupList.length) {
-            await matchResolutionGroups(nextGroupIndex, { allowEarlyBreak: false })
+          } else if (brokeEarlyAtIndex >= 0) {
+            await matchResolutionGroups(brokeEarlyAtIndex, { allowEarlyBreak: false })
             if (settled) return await sessionPromise
           }
         }

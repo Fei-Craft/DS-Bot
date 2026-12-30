@@ -133862,8 +133862,7 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
         hostTimer.current = setTimeout(() => {
           finishHostDictation(true);
         }, limitMs);
-      },
-      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
+      }
     }).catch((error) => {
       if (!mounted2.current || hostGen.current !== gen) return;
       if (error?.kind === "blocked") notifyMicBlocked();

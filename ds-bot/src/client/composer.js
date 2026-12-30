@@ -406,7 +406,6 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         clearHostTimer()
         hostTimer.current = setTimeout(() => { finishHostDictation(true) }, limitMs)
       },
-      onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
     })
       .catch((error) => {
         if (!mounted.current || hostGen.current !== gen) return
