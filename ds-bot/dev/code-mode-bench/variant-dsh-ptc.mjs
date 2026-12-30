@@ -6,7 +6,7 @@ import {
   renderScriptSdk,
   safeIdent,
   toolFingerprint,
-} from '../../src/host/code-mode/sdk-gen.js'
+} from './v2-sdk-gen.mjs'
 import { stripTypeScriptSyntax, unwrapCodeFences } from '../../src/host/code-mode/ts-strip.js'
 
 const RUN_CODE_SCHEMA = {

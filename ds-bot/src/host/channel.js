@@ -666,6 +666,7 @@ export function install(rt) {
     learningEnabled: rt.learningEnabled?.() === true,
     learningAvailable: rt.learningAvailable?.() === true,
     codeModeAvailable: typeof rt.codeModeFor === 'function',
+    codeModeDefault: typeof rt.codeModeFor === 'function' && rt.codeModeDefault !== false,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -1253,6 +1254,11 @@ export function install(rt) {
         else state.prefs.defaultBotPreset = defaultBotPreset
       }
     }
+    if (body.defaultWorkMode !== undefined) {
+      if (body.defaultWorkMode === 'router') state.prefs.defaultWorkMode = 'router'
+      else if (body.defaultWorkMode === 'direct' || body.defaultWorkMode === null) delete state.prefs.defaultWorkMode
+      else throw invalid('Unknown Bot work mode')
+    }
     if (body.thinking !== undefined) {
       // A value this version does not know is ignored, not refused: the toggle
       // may grow more states later.
@@ -1276,6 +1282,11 @@ export function install(rt) {
       if (seconds === null) delete state.prefs.backgroundAfterSec
       else if (Number.isInteger(seconds) && seconds >= 0 && seconds <= BACKGROUND_AFTER_MAX_SEC) state.prefs.backgroundAfterSec = seconds
       else throw invalid(`The background wait is 0 to ${BACKGROUND_AFTER_MAX_SEC} seconds`)
+    }
+    if (body.restHours !== undefined) {
+      if (body.restHours === null) delete state.prefs.restHours
+      else if (Number.isFinite(body.restHours) && body.restHours >= 0) state.prefs.restHours = body.restHours
+      else throw invalid('The break before a new part is a number of hours, or 0 for never')
     }
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false

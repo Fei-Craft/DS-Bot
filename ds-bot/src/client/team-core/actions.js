@@ -9,8 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { NEW_WORKER } from '../side-model.js'
-import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
+import { FILE_TABS_MAX, NEW_WORKER, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -428,6 +427,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call('set-all-work-mode', { workMode, changeWorkMode })),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
       const worker = await after(call('worker-start', { botId, ...order }))
@@ -1730,6 +1730,7 @@ export function assembleTeamActions({
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
 
   const actions = {}
+  let changesOpenSeq = 0
   const sharedActions = {
     ...baseActions,
     ...storeActions,
@@ -1751,6 +1752,12 @@ export function assembleTeamActions({
       const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()
+    },
+    // The panel as it was left: the same tab in front, the others beside it.
+    openPanel: (id) => {
+      const { view = 'details', side = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {}
+      const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
+      ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
     },
     toggleDetails: (id, force) => {
       browserCtrl.cancelPendingOpen?.()
@@ -1775,12 +1782,13 @@ export function assembleTeamActions({
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'
         || typeof changes.sessionId !== 'string'
-        || !Number.isInteger(changes.seq)
-        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
-      let available = false
-      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice(t('These changes are no longer available')); return }
-      await host.openChanges?.(changes, actions)
+        || !Number.isInteger(changes.seq)) return
+      const seq = ++changesOpenSeq
+      const place = nav.actions.navSeq()
+      const current = () => seq === changesOpenSeq && place === nav.actions.navSeq()
+      host.cancelChanges?.()
+      const { openChanges } = await import('../changes-open.js')
+      await openChanges(changes, { current, call, actions, host })
     },
 
     steerQueued: async (sessionId) => {
@@ -1815,6 +1823,8 @@ export function assembleTeamActions({
     },
     setSurface: (mode) => {
       browserCtrl.cancelPendingOpen?.()
+      changesOpenSeq += 1
+      host.cancelChanges?.()
       return host.setSurface?.(mode, { actions })
     },
 

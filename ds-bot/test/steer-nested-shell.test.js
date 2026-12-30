@@ -292,7 +292,7 @@ async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hyb
         ctx: child,
         plugin: codeMode,
         config: codeMode.Config({ mode, foregroundWaitMs: 60_000, dryRunPreflight: false }),
-        defaultEnabled: false,
+        defaultEnabled: true,
       })
     },
   })
@@ -331,6 +331,11 @@ async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hyb
     signal,
   })
 
+  const setCodeMode = async (next) => {
+    bot.codeMode = next
+    await rt.scopeCodeMode(agent)
+  }
+
   return {
     ctx,
     rt,
@@ -346,6 +351,7 @@ async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hyb
     waitForSessionEvent,
     steerUser,
     runCalls,
+    setCodeMode,
   }
 }
 
@@ -534,7 +540,8 @@ test('backgroundAfterSec = 0 keeps nested tools.bash synchronous inside run_code
   assert.match(textOf(nestedResult), /"jobId":null/)
   assert.deepEqual(env.notices.filter(n => n.msg?.source?.kind === 'tool-jobs'), [])
 
-  // 2. Top-level direct bash call (exec.parent === undefined) still promotes immediately under backgroundAfterSec = 0.
+  // 2. Top-level direct bash call (when Code Mode is off, exec.parent === undefined) still promotes immediately under backgroundAfterSec = 0.
+  await env.setCodeMode('off')
   const directProcPromise = env.nextSpawn()
   const directResultPromise = env.runCalls([call('bash', {
     description: 'Start long direct task',
