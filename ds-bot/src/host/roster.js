@@ -1057,10 +1057,10 @@ export function install(rt) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
     dutyFrom(patch.duty, bot.duty)
-    const codeModePick = patch.codeMode === undefined ? undefined
-      : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
+    const clearCodeMode = patch.codeMode === undefined ? false
+      : (patch.codeMode === null || patch.codeMode === '' || patch.codeMode === true || patch.codeMode === 'on'
+        || ['layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode)) ? true
+      : (() => { throw new Error('Code Mode is always on per Bot; set config.codeMode.enabled: false in cordis.patch.yml to disable it at the host level') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1207,7 +1207,6 @@ export function install(rt) {
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
-    let modelRouteChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
       else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
@@ -1221,7 +1220,6 @@ export function install(rt) {
       // A failure that blocked the Bot was its old model's (turns.js).
       if ((modelRef ?? undefined) !== prevModel) {
         delete bot.blocked
-        modelRouteChanged = true
       }
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
@@ -1277,9 +1275,8 @@ export function install(rt) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
     }
-    if (codeModePick !== undefined) {
-      if (codeModePick === null) delete bot.codeMode
-      else bot.codeMode = codeModePick
+    if (clearCodeMode) {
+      delete bot.codeMode
     }
     if (patch.workMode === 'router') bot.workMode = 'router'
     if (patch.workMode === 'direct') delete bot.workMode
@@ -1300,14 +1297,11 @@ export function install(rt) {
       rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
-    // Synchronously arm session-scoped retryModel() barriers and drop stale failover
-    // bindings before awaiting save/permission/notification hooks so concurrent group
-    // wakes or user retries never slip past applyModel() on the old model/route.
+    // Synchronously arm session-scoped retryModel() barriers before awaiting
+    // save/permission/notification hooks so concurrent group wakes or user
+    // retries never slip past applyModel() on the old model/route.
     if (modelChanged) {
       for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
-        if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
-          rt.clearSessionQuotaFailover(sessionId)
-        }
         rt.noteSessionModelRetry?.(bot.id, sessionId, true)
       }
     }
@@ -1334,11 +1328,6 @@ export function install(rt) {
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
     if (modelChanged) {
-      if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
-        for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
-          rt.clearSessionQuotaFailover(sessionId)
-        }
-      }
       await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
     }
     if (engineChanged) void rt.followEngine(bot.id)
