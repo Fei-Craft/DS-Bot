@@ -1200,6 +1200,8 @@ export interface HostRuntime {
   markWorkDeliveredPairs: any
   /** @owner src/host/handoffs.js */
   markWorkWorked: any
+  /** @owner src/host/channel.js */
+  matchesPendingImCardClaim: any
   /** @owner src/host/mcp-calls.js */
   mcpCalls: any
   /** @owner src/host/memory.js */

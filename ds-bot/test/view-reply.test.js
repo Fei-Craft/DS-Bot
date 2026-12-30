@@ -1204,3 +1204,67 @@ test('same-run non-IM answerView calls use distinct per-card idempotencyKeys whi
   ], 'non-IM view answers must use per-card idempotencyKey instead of colliding on run-level requestId')
   assert.deepEqual(sent.map(entry => entry.message?.source?.rpcId), [runRpcId, runRpcId])
 })
+
+test('answerView rejects coordDirectContinuation flush === false across retries and settles once flush recovers', async (t) => {
+  const { ctx, show, team, sent, stop } = await start()
+  t.after(stop)
+  const originalFlush = ctx.sessions.flush
+  t.after(() => { ctx.sessions.flush = originalFlush })
+
+  await show('writer-now', { title: 'Direct view', view: CHOICES }, 'call-v-direct')
+  const directPending = (await team()).views['writer-now']
+  const { work } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer-now', priority: 'interactive' })
+  rt.coordDb.parkWaiting(work.workId)
+  rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `view:${directPending.id}`, required: true })
+
+  ctx.sessions.flush = async () => false
+  await assert.rejects(
+    () => rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'session/flush-failed' && error?.delivered === true && error?.durable === false,
+  )
+  assert.equal(rt.state.views['writer-now']?.id, directPending.id, 'Web/API direct continuation view must restore on flush === false')
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 1)
+  assert.equal(sent.length, 1)
+
+  // Retry while flush is still false must keep rejecting without duplicating followup.
+  await assert.rejects(
+    () => rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.views['writer-now']?.id, directPending.id)
+  assert.equal(sent.length, 1)
+
+  ctx.sessions.flush = async () => true
+  assert.equal(await rt.answerView('writer-now', directPending.id, 'pick', { selected: ['A'] }), true)
+  assert.equal(rt.state.views['writer-now'], undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length, 0)
+  assert.equal(sent.length, 1)
+})
+
+test('answerView normalizes thrown sessions.flush() errors to session/flush-failed and keeps deterministic IM claim deferred', async (t) => {
+  const { home, ctx, show, team, stop } = await start()
+  t.after(stop)
+  const originalFlush = ctx.sessions.flush
+  t.after(() => { ctx.sessions.flush = originalFlush })
+
+  await show('writer-now', { title: 'Throw view', view: CHOICES }, 'call-v-throw')
+  const throwPending = (await team()).views['writer-now']
+  const imReqId = `im:telegram:c1:action:bot1:act-v-throw-${throwPending.id}`
+  ctx.sessions.flush = async () => { throw new Error('view flush eio') }
+  await assert.rejects(
+    () => rt.answerView('writer-now', throwPending.id, 'pick', { selected: ['A'] }, imReqId),
+    error => error?.code === 'session/flush-failed'
+      && error?.delivered === true
+      && error?.durable === false
+      && error?.sessionId === 'writer-now'
+      && error?.cause?.message === 'view flush eio',
+  )
+  assert.equal(rt.state.views['writer-now'], undefined, 'deterministic IM view claim stays removed in memory on thrown flush')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'view', throwPending.id), true)
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now']?.id, throwPending.id)
+
+  ctx.sessions.flush = async () => true
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer-now', alreadyDurable: true }), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
+})

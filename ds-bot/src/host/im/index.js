@@ -3700,47 +3700,87 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     assertDurableProof(proof)
     if (proof === undefined) return
-    if (await rt.confirmImCardClaim?.(proof.requestId, { sessionId: proof.sessionId, throwOnSaveError: true }) === false) {
+    if (await rt.confirmImCardClaim?.(proof.requestId, { sessionId: proof.sessionId, throwOnSaveError: true, alreadyDurable: true }) === false) {
       throw undurableActionError()
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
   }
-  // Best-effort guard against a redelivered typed-action receipt (derived from
-  // messageId, not cardId) from an earlier card on the same session colliding
-  // with a newly opened card: if the recorded user/message carries a structured
-  // card reply whose id differs from `cardId`, it answered another card and
-  // must not finalize or settle the current one.
-  const receiptMatchesCard = (sessionId, requestId, kind, cardId) => {
-    const live = ctx.get?.('agents')?.get?.(sessionId)?.session ?? ctx.sessions?.get?.(sessionId)
-    if (live === undefined) return true
-    const events = typeof live.snapshotEvents === 'function'
-      ? live.snapshotEvents()
-      : (Array.isArray(live.promptEvents) ? live.promptEvents : undefined)
-    if (!Array.isArray(events)) return true
+  const messageMatchesCardReply = (content, kind, cardId) => {
+    const textPart = typeof content === 'string'
+      ? content
+      : (Array.isArray(content)
+        ? content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text
+        : undefined)
+    if (textPart === undefined) return false
+    const parsed = readReply(textPart)
+    if (parsed === undefined) return false
+    if (kind === 'question') {
+      return Array.isArray(parsed.questions) && parsed.questions.some(item => item.id === cardId)
+    }
+    if (kind === 'view') {
+      return Array.isArray(parsed.views) && parsed.views.some(item => item.id === cardId)
+    }
+    return false
+  }
+  const eventsMatchCardReply = (events, requestId, kind, cardId) => {
+    if (!Array.isArray(events)) return 'not_found'
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i]
-      if (ev?.type !== 'user/message') continue
-      const evRpcId = ev?.data?.source?.rpcId ?? ev?.source?.rpcId
-      if (evRpcId !== requestId) continue
-      const content = ev?.data?.content ?? ev?.content
-      const textPart = Array.isArray(content)
-        ? content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text
-        : undefined
-      if (textPart === undefined) return true
-      const parsed = readReply(textPart)
-      if (parsed === undefined) return true
-      if (kind === 'question') {
-        const ids = parsed.questions?.map(item => item.id) ?? []
-        if (ids.length > 0) return ids.includes(cardId)
-        if ((parsed.views?.length ?? 0) > 0) return false
-      } else if (kind === 'view') {
-        const ids = parsed.views?.map(item => item.id) ?? []
-        if (ids.length > 0) return ids.includes(cardId)
-        if ((parsed.questions?.length ?? 0) > 0) return false
+      if (ev?.type === 'user/message') {
+        const ids = [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id, ev.source?.rpcId]
+        if (!ids.includes(requestId)) continue
+        const content = ev.data?.content ?? ev.data?.message?.content ?? ev.content
+        return messageMatchesCardReply(content, kind, cardId) ? 'match' : 'mismatch'
       }
-      return true
+      if (ev?.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)) {
+        for (let j = ev.data.inserted.length - 1; j >= 0; j -= 1) {
+          const msg = ev.data.inserted[j]
+          if (msg?.id !== requestId && msg?.source?.rpcId !== requestId) continue
+          return messageMatchesCardReply(msg.content, kind, cardId) ? 'match' : 'mismatch'
+        }
+      }
     }
-    return true
+    return 'not_found'
+  }
+  // Fail-closed guard against a redelivered typed-action receipt (derived from
+  // messageId, not cardId) from an earlier card on the same session colliding
+  // with a newly opened card: only when we can positively prove from the
+  // pending claim, live inbox/events, or persisted session evidence that
+  // `requestId` answered `(kind, cardId)` may we finalize/settle this card.
+  const receiptMatchesCard = async (sessionId, requestId, kind, cardId, { claimMatched = false } = {}) => {
+    if (claimMatched === true) return true
+    if (typeof requestId !== 'string' || requestId === '' || typeof cardId !== 'string' || cardId === '') return false
+    if (rt.matchesPendingImCardClaim?.(requestId, kind, cardId) === true) return true
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+    if (liveAgent !== undefined) {
+      for (const list of [liveAgent.inbox?.nextStep ?? [], liveAgent.inbox?.nextTurn ?? []]) {
+        for (const msg of list) {
+          if (msg?.id !== requestId && msg?.source?.rpcId !== requestId) continue
+          return messageMatchesCardReply(msg.content, kind, cardId)
+        }
+      }
+    }
+    const live = liveAgent?.session ?? ctx.sessions?.get?.(sessionId)
+    if (live !== undefined) {
+      const events = typeof live.snapshotEvents === 'function'
+        ? live.snapshotEvents()
+        : (Array.isArray(live.promptEvents) ? live.promptEvents : undefined)
+      const verdict = eventsMatchCardReply(events, requestId, kind, cardId)
+      if (verdict === 'match') return true
+      if (verdict === 'mismatch') return false
+    }
+    if (typeof rt.readSessionEvidence === 'function') {
+      try {
+        const read = await rt.readSessionEvidence(sessionId, undefined, { preferPersisted: true })
+        if (read?.status === 'ok' && eventsMatchCardReply(read.events, requestId, kind, cardId) === 'match') {
+          return true
+        }
+      } catch {
+        // Fail closed below when persisted evidence cannot be read.
+      }
+    }
+    return false
   }
   // After a restart (or an in-process flush rejection that restored the card),
   // `pendingImCardClaims` is empty while `state.questions` / `state.views` may
@@ -3874,10 +3914,15 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
+    const cardKind = cardKey?.startsWith('v:') ? 'view' : cardKey?.startsWith('q:') ? 'question' : undefined
+    const cardId = cardKind !== undefined ? cardKey.slice(2) : undefined
+    const claimMatched = cardKind !== undefined && rt.matchesPendingImCardClaim?.(verdict.proof.requestId, cardKind, cardId) === true
     await confirmDurableCardClaim(verdict.proof, conn, expectedEpoch, expectedRunner)
     if (cardKey !== undefined) {
-      const cardKind = cardKey.startsWith('v:') ? 'view' : cardKey.startsWith('q:') ? 'question' : undefined
-      if (cardKind === undefined || receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardKey.slice(2))) {
+      const matches = cardKind === undefined
+        || await receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardId, { claimMatched })
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (matches) {
         await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
@@ -3920,8 +3965,11 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
+        const claimMatched = rt.matchesPendingImCardClaim?.(prior.proof.requestId, 'view', found.view.id) === true
         await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
-        if (receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'view', found.view.id)) {
+        const matches = await receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'view', found.view.id, { claimMatched })
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        if (matches) {
           await finalizeConfirmedCardState({
             sessionId: found.sessionId,
             kind: 'view',
@@ -4071,8 +4119,11 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
+        const claimMatched = rt.matchesPendingImCardClaim?.(prior.proof.requestId, 'question', found.question.id) === true
         await confirmDurableCardClaim(prior.proof, conn, expectedEpoch, expectedRunner)
-        if (receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'question', found.question.id)) {
+        const matches = await receiptMatchesCard(prior.proof.sessionId, prior.proof.requestId, 'question', found.question.id, { claimMatched })
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        if (matches) {
           await finalizeConfirmedCardState({
             sessionId: found.sessionId,
             kind: 'question',

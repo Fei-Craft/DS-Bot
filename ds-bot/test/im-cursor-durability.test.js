@@ -5533,9 +5533,16 @@ test('host PR4910 R3 P1-2: post-restart prior.status === confirmed clears state.
   assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Ship release?'))),
     'question card must be sent to IM')
   const qRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-q`
+  const qStructuredReply = JSON.stringify({
+    kind: 'answer_to_pending_question',
+    tool: 'ask_user',
+    callId: 'call-qr',
+    questions: [{ id: 'q-restart-prior', question: 'Ship release?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+    answers: [{ id: 'q-restart-prior', selected: ['Yes'] }],
+  })
   s.agentOf('a').session.promptEvents.push({
     type: 'user/message',
-    data: { content: [{ type: 'text', text: 'Yes' }], source: { kind: 'user', rpcId: qRequestId } },
+    data: { content: [{ type: 'text', text: qStructuredReply }], source: { kind: 'ds-bot:reply', callId: 'call-qr', rpcId: qRequestId } },
   })
   const qAction = {
     id: 'cq-restart-q',
@@ -5580,9 +5587,16 @@ test('host PR4910 R3 P1-2: post-restart prior.status === confirmed clears state.
   assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-restart-prior:'))), 100),
     'view card must be sent to IM')
   const vRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-v`
+  const vStructuredReply = JSON.stringify({
+    kind: 'answer_to_pending_view',
+    tool: 'show_view',
+    callId: 'call-vr',
+    views: [{ id: 'v-restart-prior', title: 'Confirm rollout?', view: { type: 'confirm', id: 'rollout' } }],
+    answers: [{ id: 'v-restart-prior', action: 'confirm', values: { confirmed: true } }],
+  })
   s.agentOf('a').session.promptEvents.push({
     type: 'user/message',
-    data: { content: [{ type: 'text', text: 'Confirm' }], source: { kind: 'user', rpcId: vRequestId } },
+    data: { content: [{ type: 'text', text: vStructuredReply }], source: { kind: 'ds-bot:reply', callId: 'call-vr', rpcId: vRequestId } },
   })
   const vAction = {
     id: 'cq-restart-v',
@@ -5746,9 +5760,16 @@ test('host PR4910 R4 P1-2: typed numeric "1" redelivery settles cards and finali
   assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r4-restart:'))), 100))
   const typedKeyV = `${conn.id}:bot1:dm-u1:msg-r4-restart-v`
   const typedReqIdV = `im:telegram:${conn.id}:action:bot1:inbound:${typedKeyV}`
+  const vRestartReply = JSON.stringify({
+    kind: 'answer_to_pending_view',
+    tool: 'show_view',
+    callId: 'call-r4-v',
+    views: [{ id: 'v-r4-restart', title: 'Restart view?', view: { type: 'confirm', id: 'restart-confirm' } }],
+    answers: [{ id: 'v-r4-restart', action: 'confirm', values: { confirmed: true } }],
+  })
   s.agentOf('a').session.promptEvents.push({
     type: 'user/message',
-    data: { content: [{ type: 'text', text: 'Confirm' }], source: { kind: 'user', rpcId: typedReqIdV } },
+    data: { content: [{ type: 'text', text: vRestartReply }], source: { kind: 'ds-bot:reply', callId: 'call-r4-v', rpcId: typedReqIdV } },
   })
   const editsBeforeRestartV = s.fake.edits.length
   await dm(s, 'u1', '1', { messageId: 'msg-r4-restart-v' })
@@ -5839,4 +5860,141 @@ test('host PR4910 R4 P2-1: confirmDurableCardClaim propagates rt.save() errors w
   assert.ok(s.fake.edits.length > editsBeforeSaveErr, 'retry after save heals must settle the IM card')
   assert.equal(wait.status, 'resolved')
   assert.equal(resolvedWaits.length, 1, 'retry must not resolve user_question wait twice')
+})
+
+test('host PR4910 R5 P1-1 & P2-1: cold-session receiptMatchesCard fails closed via readSessionEvidence and never passes string to sessions.flush()', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r5-cold' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r5-cold', callId: 'call-r5-cold', question: 'Cold check?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const wait = installCoordWait('q-r5-cold', 'wt-r5-cold', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Cold check?'))))
+
+  // Simulate post-restart COLD session: no live agent or session in memory; all evidence comes from readSessionEvidence.
+  const coldEvents = []
+  const origCtxGet = s.ctx.get
+  s.ctx.get = name => (name === 'agents' ? new Map() : origCtxGet(name))
+  const origReadEvidence = s.rt.readSessionEvidence
+  let evidenceReads = 0
+  s.rt.readSessionEvidence = async (sid) => {
+    evidenceReads += 1
+    if (sid !== 'a') return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+    return { status: 'ok', events: [...coldEvents], persisted: true, source: 'persisted' }
+  }
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  s.rt.findAdmittedForSend = async ({ requestId }) => {
+    const hit = coldEvents.some(ev => ev?.type === 'user/message' && ev.data?.source?.rpcId === requestId)
+    return hit ? { admitted: true, sessionId: 'a', durable: true, userMessage: true } : { admitted: false }
+  }
+  const flushArgs = []
+  const origFlush = s.ctx.sessions.flush
+  s.ctx.sessions.flush = async (arg) => {
+    flushArgs.push(arg)
+    return origFlush(arg)
+  }
+  t.after(() => {
+    s.ctx.get = origCtxGet
+    s.rt.readSessionEvidence = origReadEvidence
+    s.rt.findAdmittedForSend = origFindAdmitted
+    s.ctx.sessions.flush = origFlush
+  })
+
+  // 1) Cold session with persisted receipt belonging to DIFFERENT card `q-r5-other`: fails closed, protects `q-r5-cold`.
+  const reqOther = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-other`
+  coldEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r5-other',
+        questions: [{ id: 'q-r5-other', question: 'Older?', options: [{ label: 'Alpha' }], multiSelect: false }],
+        answers: [{ id: 'q-r5-other', selected: ['Alpha'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r5-other', rpcId: reqOther },
+    },
+  })
+  const editsBeforeOther = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-other' })
+  assert.ok(evidenceReads >= 1, 'cold session must consult readSessionEvidence')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r5-cold', 'cold receipt for older card must NOT delete new card')
+  assert.equal(wait.status, 'open', 'cold receipt for older card must NOT resolve new card wait')
+  assert.equal(s.fake.edits.length, editsBeforeOther, 'cold receipt for older card must NOT settle new IM card')
+
+  // 2) Cold session with unstructured receipt (no structured cardId proof): fails closed, protects `q-r5-cold`.
+  const reqUnstructured = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-unstruct`
+  coldEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: 'Alpha' }], source: { kind: 'user', rpcId: reqUnstructured } },
+  })
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-unstruct' })
+  assert.equal(s.rt.state.questions.a?.id, 'q-r5-cold', 'unstructured receipt without cardId proof must fail closed')
+  assert.equal(wait.status, 'open')
+  assert.equal(s.fake.edits.length, editsBeforeOther)
+
+  // 3) Cold session with persisted structured receipt matching `q-r5-cold`: positively matches and finalizes cleanly.
+  const reqMatch = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-match`
+  coldEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r5-cold',
+        questions: [{ id: 'q-r5-cold', question: 'Cold check?', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: false }],
+        answers: [{ id: 'q-r5-cold', selected: ['Alpha'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r5-cold', rpcId: reqMatch },
+    },
+  })
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-match' })
+  assert.equal(s.rt.state.questions.a, undefined, 'positively verified cold receipt must clear state.questions.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(wait.status, 'resolved', 'positively verified cold receipt must resolve wait')
+  assert.ok(s.fake.edits.length > editsBeforeOther, 'positively verified cold receipt must settle & edit IM card')
+  assert.ok(flushArgs.every(arg => typeof arg !== 'string'),
+    `ctx.sessions.flush must never receive a raw string sessionId, got ${JSON.stringify(flushArgs)}`)
 })

@@ -6393,8 +6393,35 @@ export function install(rt) {
         const sid = activeWorkClaims.get(workId)
         return sid !== undefined ? activeClaims.get(sid) : activeClaims.get(entry.sessionId)
       }
-      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
+      const confirmAlreadyEnqueuedFlush = async (sid, existingClaim) => {
+        const liveSession = (typeof sid === 'string' && sid !== ''
+          ? (serviceOf(ctx, 'agents')?.get?.(sid)?.session ?? serviceOf(ctx, 'sessions')?.get?.(sid))
+          : undefined)
+          ?? (existingClaim?.session !== null && typeof existingClaim?.session === 'object' ? existingClaim.session : undefined)
+        if (liveSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+          try {
+            const flushed = await boundedDispatchStage(
+              Promise.resolve().then(() => ctx.sessions.flush(liveSession)),
+              'session flush',
+              sid,
+              flushTimeoutMs(),
+            )
+            if (flushed === false) {
+              const error = Object.assign(
+                new Error(`Session flush for ${sid} returned false`),
+                { code: 'session/flush-failed', delivered: true, durable: false, sessionId: sid },
+              )
+              return { sent: false, held: true, durable: false, error }
+            }
+          } catch (error) {
+            return { sent: false, held: true, durable: false, error }
+          }
+        }
         return { sent: true, held: false, alreadyEnqueued: true }
+      }
+      const initialClaim = activeClaimForItem(item)
+      if (item.state === 'enqueued' && matchesContinuationClaim(initialClaim, item)) {
+        return confirmAlreadyEnqueuedFlush(activeWorkClaims.get(workId) ?? item.sessionId, initialClaim)
       }
       const isContinuationAlreadyAdmittedMeta = (workRow, entry) => {
         if (entry.state === 'enqueued') return true
@@ -6543,8 +6570,9 @@ export function install(rt) {
           status: isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching',
         }
       }
-      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
-        return { sent: true, held: false, alreadyEnqueued: true }
+      const matchedClaim = activeClaimForItem(item)
+      if (item.state === 'enqueued' && matchesContinuationClaim(matchedClaim, item)) {
+        return confirmAlreadyEnqueuedFlush(targetSessionId, matchedClaim)
       }
       const source = {
         ...(item.source ?? {}),
@@ -6710,17 +6738,24 @@ export function install(rt) {
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
+        claimRecord.session = agent.session
         agent.followup(createUserMessage({
           content: item.content,
           source: { ...source, coordClaimToken: claim.claimToken, coordDeliveryKey: claim.deliveryKey },
         }), { idempotencyKey: item.idempotencyKey })
         enqueued = true
-        await boundedDispatchStage(
+        const flushed = await boundedDispatchStage(
           Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
           'session flush',
           targetSessionId,
           flushTimeoutMs(),
         )
+        if (flushed === false) {
+          throw Object.assign(
+            new Error(`Session flush for ${targetSessionId} returned false`),
+            { code: 'session/flush-failed', delivered: true, durable: false, sessionId: targetSessionId },
+          )
+        }
         claimRecord.verifyingSend = false
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseClaimRecord(targetSessionId, claimRecord)
@@ -6892,13 +6927,14 @@ export function install(rt) {
             return { sent: false, held: false, stopped: true }
           }
           if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-            return { sent: false, held: false, error }
+            return { sent: false, held: false, durable: false, error }
           }
           try {
             markPendingContinuationEnqueued(coordDb, workId, item.idempotencyKey, item.continuationToken, claim)
           } catch (markError) {
             if (!isWriteLeaseLossError(markError)) throw markError
           }
+          return { sent: false, held: true, durable: false, error }
         }
         return { sent: false, held: true, error }
       } finally {
@@ -6995,9 +7031,21 @@ export function install(rt) {
   async function sendDirectContinuation({ sessionId, workId, coordWaitTarget, content, source, idempotencyKey }) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || typeof workId !== 'string' || workId === '') return { sent: false, held: false, unavailable: true }
+    const key = typeof idempotencyKey === 'string' && idempotencyKey !== '' ? idempotencyKey : `coord-direct:${workId}:${randomUUID()}`
+    const existingWork = coordDb.getWork(workId)
+    if (existingWork !== undefined && !continuationTerminal(existingWork)
+      && existingWork.status !== 'paused' && existingWork.status !== 'needs_verification' && existingWork.status !== 'stopping') {
+      const alreadyEnqueued = pendingContinuationsOf(existingWork).find(entry =>
+        entry?.state === 'enqueued'
+        && (entry.idempotencyKey === key
+          || (typeof coordWaitTarget === 'string' && coordWaitTarget !== '' && entry.coordWaitTarget === coordWaitTarget)))
+      if (alreadyEnqueued !== undefined) {
+        return pumpDirectContinuation(workId, alreadyEnqueued.idempotencyKey)
+      }
+    }
     const continuationToken = randomUUID()
     const item = {
-      idempotencyKey: typeof idempotencyKey === 'string' && idempotencyKey !== '' ? idempotencyKey : `coord-direct:${workId}:${randomUUID()}`,
+      idempotencyKey: key,
       continuationToken,
       sessionId,
       workId,

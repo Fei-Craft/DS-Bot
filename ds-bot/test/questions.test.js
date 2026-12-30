@@ -921,3 +921,149 @@ test('removed group member does not resurrect deferred card snapshot in state.js
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-removed'], undefined,
     'removed group member card must not be written back to state.json')
 })
+
+test('coordDirectContinuation question reply rejects durability on sessions.flush() === false for both Web/API and IM callers', async (t) => {
+  const { home, emit, ask, followups, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Delegated work'), source: { kind: 'user' } })
+
+  // 1) Web/API caller on a waiting delegated task work (coordDirectContinuation: true).
+  await ask('writer', 'call-direct-web')
+  const askedWeb = rt.state.questions.writer
+  const { work: webWork } = rt.coordDb.createWork({ botId: 'writer', kind: 'task', sessionId: 'writer', priority: 'interactive' })
+  rt.coordDb.parkWaiting(webWork.workId)
+  rt.coordDb.addWait({ workId: webWork.workId, kind: 'user_question', targetId: `question:${askedWeb.id}`, required: true })
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', askedWeb.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.delivered === true && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, askedWeb.id, 'Web/API direct continuation must restore open question on flush === false')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, askedWeb.id)
+  assert.equal(rt.coordDb.listWaits({ workId: webWork.workId, status: 'open' }).length, 1, 'wait stays open on flush === false')
+  assert.equal(followups.length, 1)
+
+  // Retrying while flush is STILL false must continue rejecting instead of succeeding on alreadyEnqueued.
+  await assert.rejects(
+    () => rt.answerQuestion('writer', askedWeb.id, { selected: ['Lookout'] }),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.writer?.id, askedWeb.id)
+  assert.equal(rt.coordDb.listWaits({ workId: webWork.workId, status: 'open' }).length, 1)
+  assert.equal(followups.length, 1, 'retry reuses the already-enqueued continuation without duplicating followup')
+
+  // Once flush recovers, retry succeeds cleanly without duplicating followup.
+  setFlushResult(true)
+  assert.equal(await rt.answerQuestion('writer', askedWeb.id, { selected: ['Lookout'] }), true)
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+  assert.equal(rt.coordDb.listWaits({ workId: webWork.workId, status: 'open' }).length, 0)
+  assert.equal(followups.length, 1)
+
+  // 2) Deterministic IM action on a waiting delegated task work keeps deferred claim & disk snapshot.
+  emit('chief', 'turn/start', { turn: 1 })
+  emit('chief', 'user/message', { content: text('Delegated IM work'), source: { kind: 'user' } })
+  await ask('chief', 'call-direct-im')
+  const askedIm = rt.state.questions.chief
+  const { work: imWork } = rt.coordDb.createWork({ botId: 'chief', kind: 'task', sessionId: 'chief', priority: 'interactive' })
+  rt.coordDb.parkWaiting(imWork.workId)
+  rt.coordDb.addWait({ workId: imWork.workId, kind: 'user_question', targetId: `question:${askedIm.id}`, required: true })
+  const imReqId = `im:telegram:c1:action:bot1:act-direct-im-${askedIm.id}`
+
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('chief', askedIm.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed' && error?.delivered === true && error?.durable === false,
+  )
+  assert.equal(rt.state.questions.chief, undefined, 'deterministic IM direct continuation keeps memory claim')
+  assert.equal(rt.matchesPendingImCardClaim(imReqId, 'question', askedIm.id), true)
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief?.id, askedIm.id,
+    'state.json preserves unconfirmed IM card snapshot during direct continuation flush failure')
+  assert.equal(rt.coordDb.listWaits({ workId: imWork.workId, status: 'open' }).length, 1)
+
+  setFlushResult(true)
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'chief', alreadyDurable: true }), true)
+  assert.equal(rt.coordDb.listWaits({ workId: imWork.workId, status: 'open' }).length, 0)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.chief, undefined)
+})
+
+test('flushReplySession normalizes thrown flush errors and confirmImCardClaim never passes string sessionId to sessions.flush()', async (t) => {
+  const { home, emit, ask, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Flush throw & cold settle'), source: { kind: 'user' } })
+
+  // 1) Throwing ctx.sessions.flush() after agent.followup normalizes to session/flush-failed (durable: false).
+  await ask('writer', 'call-flush-throw')
+  const asked = rt.state.questions.writer
+  const imReqId = `im:telegram:c1:action:bot1:act-throw-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-flush-throw')
+  const prevExisting = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = prevExisting })
+
+  const flushArgs = []
+  const origFlush = rt.ctx.sessions.flush
+  let flushMode = 'throw'
+  rt.ctx.sessions.flush = async (arg) => {
+    flushArgs.push(arg)
+    if (flushMode === 'throw') throw new Error('disk io timeout')
+    return true
+  }
+  t.after(() => { rt.ctx.sessions.flush = origFlush })
+
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, imReqId),
+    error => error?.code === 'session/flush-failed'
+      && error?.delivered === true
+      && error?.durable === false
+      && error?.sessionId === 'writer'
+      && error?.cause?.message === 'disk io timeout',
+  )
+  assert.equal(rt.state.questions.writer, undefined, 'IM claim stays removed in memory on thrown flush')
+  assert.equal(wait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
+
+  // 2) Simulate retired/evicted part: no live Session object exists for the observed rotated sessionId.
+  // confirmImCardClaim must NEVER pass a raw string sessionId to ctx.sessions.flush(), and settles
+  // cleanly once called with alreadyDurable: true (as IM confirmDurableCardClaim does).
+  rt.chatOwners.set('writer-retired', 'writer')
+  emit('writer-retired', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: imReqId } })
+  // Replace observedSession with a cold scenario by emitting string session id on a fresh claim.
+  flushMode = 'ok'
+  assert.equal(await rt.confirmImCardClaim(imReqId, { sessionId: 'writer-retired', alreadyDurable: true }), true)
+  assert.equal(wait.status, 'resolved')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-flush-throw'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+
+  // Explicit no-live-Session claim: resolveAgent returns session: null so claim.session is undefined,
+  // and ctx.sessions.get is absent; confirmImCardClaim(alreadyDurable: false) returns false without
+  // passing any string to flush, while alreadyDurable: true settles cleanly without calling flush(string).
+  await ask('writer', 'call-cold-claim')
+  const coldAsked = rt.state.questions.writer
+  const coldReqId = `im:telegram:c1:action:bot1:act-cold-${coldAsked.id}`
+  const origResolveAgent = rt.resolveAgent
+  rt.resolveAgent = async () => ({ session: null, followup: () => {} })
+  flushMode = 'throw'
+  await assert.rejects(
+    () => rt.answerQuestion('writer', coldAsked.id, { selected: ['Lookout'] }, coldReqId),
+    error => error?.code === 'session/flush-failed' && error?.durable === false,
+  )
+  rt.resolveAgent = origResolveAgent
+  const origReadEvidence = rt.readSessionEvidence
+  rt.readSessionEvidence = async () => ({ status: 'not_found', events: [], persisted: true, source: 'persisted' })
+  t.after(() => { rt.readSessionEvidence = origReadEvidence })
+
+  const flushCountBeforeCold = flushArgs.length
+  assert.equal(await rt.confirmImCardClaim(coldReqId, { sessionId: 'writer' }), false,
+    'without live Session or persisted evidence or alreadyDurable, confirmImCardClaim fails closed')
+  assert.equal(flushArgs.length, flushCountBeforeCold, 'must never invoke ctx.sessions.flush with raw string sessionId')
+  assert.equal(await rt.confirmImCardClaim(coldReqId, { sessionId: 'writer', alreadyDurable: true }), true,
+    'alreadyDurable: true settles cold/retired claim without invoking ctx.sessions.flush(string)')
+  assert.equal(flushArgs.length, flushCountBeforeCold, 'alreadyDurable cold settle must not call ctx.sessions.flush(string)')
+  assert.ok(flushArgs.every(arg => typeof arg !== 'string'),
+    `ctx.sessions.flush must never receive a string, got ${JSON.stringify(flushArgs)}`)
+})
