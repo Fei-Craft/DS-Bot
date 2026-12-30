@@ -48,6 +48,8 @@ export function ComposerDictation(props) {
   const [autoStartToken, setAutoStartToken] = useState(0)
   const mountedRef = useRef(true)
   const cancelledRef = useRef(false)
+  const disabledRef = useRef(Boolean(props.disabled))
+  disabledRef.current = Boolean(props.disabled)
 
   useEffect(() => {
     mountedRef.current = true
@@ -73,7 +75,7 @@ export function ComposerDictation(props) {
     void loadComposerDictation().then((loaded) => {
       if (!mountedRef.current) return
       setLoading(false)
-      if (!cancelledRef.current) setAutoStartToken(++autoStartSeq)
+      if (!cancelledRef.current && !disabledRef.current) setAutoStartToken(++autoStartSeq)
       setMod(loaded)
     }).catch(() => {
       if (!mountedRef.current) return

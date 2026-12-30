@@ -3518,6 +3518,7 @@ test('PR #4917: failed load of math-copy retries from a cache-busted URL on next
     writeFileSync(join(dir, 'bundle.js'), code)
     const { ensureKatex, serializeMathCopySelection } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
     assert.notEqual(await ensureKatex(), null, 'math still renders when math-copy fails transiently')
+    await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(serializeMathCopySelection(), null, 'this copy stays native and triggers a retry')
     let from = null
     for (let i = 0; i < 100 && from === null; i += 1) {
@@ -3525,6 +3526,21 @@ test('PR #4917: failed load of math-copy retries from a cache-busted URL on next
       from = serializeMathCopySelection()
     }
     assert.match(String(from), /\/math-copy-abc123\.js\?retry=1$/, 'retry must cache-bust the failed chunk URL')
+
+    // Also verify a fresh module instance retries math-copy proactively on a subsequent
+    // ensureKatex() call even after katexApi is already cached (P2 #2).
+    const bundle2 = join(dir, 'bundle-ensure-retry.js')
+    writeFileSync(bundle2, code)
+    const mod2 = await import(pathToFileURL(bundle2).href)
+    assert.notEqual(await mod2.ensureKatex(), null, 'first ensureKatex resolves KaTeX despite transient math-copy failure')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.notEqual(await mod2.ensureKatex(), null, 'second ensureKatex hits cached katexApi and proactively retries math-copy')
+    let fromEnsure = null
+    for (let i = 0; i < 100 && fromEnsure === null; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      fromEnsure = mod2.serializeMathCopySelection()
+    }
+    assert.match(String(fromEnsure), /\/math-copy-abc123\.js\?retry=1$/, 'cached ensureKatex must proactively retry math-copy')
   } finally {
     delete globalThis.__TEST_MATH_COPY_URL__
     rmSync(dir, { recursive: true, force: true })
@@ -3891,5 +3907,114 @@ test('PR #4917: tool-cell-lazy and sidebar-account-menu-lazy recover from transi
     }
   } finally {
     console.error = origErr
+  }
+})
+
+test('PR #4917: tool-cell-lazy TOOL_ROSTER_FIELDS matches ds-bot/src/client/tool-cell.js exactly', () => {
+  const lazySrc = readFileSync(join(appDir, 'ui/src/lazy-client/tool-cell-lazy.js'), 'utf8')
+  const realSrc = readFileSync(join(appDir, '../ds-bot/src/client/tool-cell.js'), 'utf8')
+  const parseFields = (src, label) => {
+    const match = src.match(/export const TOOL_ROSTER_FIELDS = (\[[^\]]+\])/)
+    assert.ok(match, `expected TOOL_ROSTER_FIELDS array literal in ${label}`)
+    return Array.from(runInNewContext(match[1]))
+  }
+  assert.deepEqual(
+    parseFields(lazySrc, 'tool-cell-lazy.js'),
+    parseFields(realSrc, 'ds-bot/src/client/tool-cell.js'),
+    'tool-cell-lazy.js TOOL_ROSTER_FIELDS must stay in strict parity with tool-cell.js',
+  )
+})
+
+test('PR #4917: composer-dictation-lazy suppresses autoStartToken when disabled flips true during chunk load', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const code = await memoizedBuild('composer-dictation-lazy-disabled-race', {
+    entryPoints: ['ui/src/lazy-client/composer-dictation-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-composer-dictation-disabled',
+      setup(bundler) {
+        bundler.onLoad({ filter: /composer-dictation-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/composer-dictation.js')",
+            '(ctx) => globalThis.__TEST_LOAD_DICTATION_DISABLED__(ctx)',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in composer-dictation-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: globalThis.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : {}),
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(code, sandbox)
+  const { ComposerDictation } = mod.exports
+
+  let resolveLoad
+  const mountedTokens = []
+  sandbox.__TEST_LOAD_DICTATION_DISABLED__ = () => new Promise((resolve) => {
+    resolveLoad = () => resolve({
+      ComposerDictation: ({ autoStartToken }) => {
+        mountedTokens.push(autoStartToken)
+        return React.createElement('div', { className: 'real-dictation-mounted' }, `token:${autoStartToken}`)
+      },
+    })
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    const baseProps = {
+      composerRoot: { current: null },
+      inputActions: null,
+      actions: { notice() {} },
+      useRoster: () => undefined,
+      voiceChat: true,
+      controlRef: { current: null },
+    }
+    await React.act(async () => {
+      root.render(React.createElement(ComposerDictation, { ...baseProps, disabled: false }))
+    })
+    await React.act(async () => {
+      clickEl(container.querySelector('.bt-mic'))
+    })
+    // Flip disabled to true while the dynamic chunk import is still in flight.
+    await React.act(async () => {
+      root.render(React.createElement(ComposerDictation, { ...baseProps, disabled: true }))
+    })
+    await React.act(async () => {
+      resolveLoad()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.ok(container.querySelector('.real-dictation-mounted'), 'real ComposerDictation mounts after load')
+    assert.equal(mountedTokens.at(-1), 0, 'autoStartToken must stay 0 when disabled became true during load')
+    await React.act(async () => { root.unmount() })
+  } finally {
+    container.remove()
   }
 })

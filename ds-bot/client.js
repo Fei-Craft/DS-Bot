@@ -135789,7 +135789,7 @@ function ComposerDictation({
     });
   };
   const toggleMic = () => {
-    if (hostBusy) return;
+    if (disabled || hostBusy) return;
     if (dictation.listening) {
       dictation.stop();
       return;

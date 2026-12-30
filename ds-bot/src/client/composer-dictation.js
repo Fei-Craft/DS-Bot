@@ -327,7 +327,7 @@ export function ComposerDictation({
     })
   }
   const toggleMic = () => {
-    if (hostBusy) return
+    if (disabled || hostBusy) return
     if (dictation.listening) { dictation.stop(); return }
     if (hostListening && hostCapture.current) { finishHostDictation(false); return }
     if (asrEngine === 'openai' && typeof actions.transcribeVoice === 'function') {

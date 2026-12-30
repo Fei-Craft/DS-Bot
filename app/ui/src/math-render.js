@@ -42,9 +42,9 @@ function loadMathCopy() {
 }
 
 export function ensureKatex() {
+  if (mathCopy === null) void loadMathCopy()
   if (katexApi !== null) return Promise.resolve(katexApi)
   if (katexLoadPromise !== null) return katexLoadPromise
-  if (mathCopy === null) void loadMathCopy()
   katexLoadPromise = Promise.all([
     import('katex'),
     Promise.resolve(styleLoader?.()).catch(() => undefined),
