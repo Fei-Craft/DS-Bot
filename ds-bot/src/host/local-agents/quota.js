@@ -2938,19 +2938,22 @@ export class QuotaProbes {
       live.windows = mergeQuotaWindows(live.windows, incomingWindows)
       if (hasCreditsSignal) live.creditsAvailable = creditsAvailable
       if (planType != null) live.planType = planType
-      if (incomingWindows.length || live.fetchedAt == null) live.fetchedAt = checkedAt
+      if (incomingWindows.length) live.fetchedAt = checkedAt
     }
-    const mergedWindows = mergeQuotaWindows(prev?.groups?.[0]?.windows ?? [], incomingWindows)
+    const previousWindows = prev?.groups?.[0]?.windows ?? []
+    const mergedWindows = mergeQuotaWindows(previousWindows, incomingWindows)
     const groups = mergedWindows.length > 0 ? [{ label: null, description: null, windows: mergedWindows }] : []
     const resolvedPlan = planType ?? prev?.planType ?? null
     // Invalidation retains lastGood for display only. A partial notice cannot
     // turn the other half of that snapshot back into fresh evidence.
     const stale = !prevCached || prevCached.view.stale === true
     const resolvedCredits = hasCreditsSignal ? creditsAvailable : stale ? undefined : prev?.creditsAvailable
-    // A reused stale window cannot prove recovery from a runtime 429.
-    const allWindowsFresh = incomingWindows.length > 0 &&
-      mergedWindows.every(win => incomingWindows.some(w => sameQuotaWindow(w, win)))
-    const keepStaleWindows = stale && mergedWindows.length > 0 && !allWindowsFresh
+    // Claude sends one meter at a time. Keep the outstanding windows on the
+    // cache entry so invalidation or a successful probe resets coverage.
+    const staleWindows = stale
+      ? (prevCached?.staleWindows ?? previousWindows).filter(win => !incomingWindows.some(w => sameQuotaWindow(w, win)))
+      : []
+    const keepStaleWindows = staleWindows.length > 0
     const windowFetchedAt = (incomingWindows.length === 0 || keepStaleWindows) && prev?.fetchedAt != null
       ? prev.fetchedAt
       : checkedAt
@@ -2963,16 +2966,16 @@ export class QuotaProbes {
       ...(typeof resolvedCredits === 'boolean' ? { creditsAvailable: resolvedCredits } : {}),
     }
     this.lastGood.set(route, good)
-    if (!keepStaleWindows) this.failureStreak.delete(route)
+    if (!keepStaleWindows && mergedWindows.length) this.failureStreak.delete(route)
     const view = quotaView(
       goodQuotaResult(good),
       good.fetchedAt,
       keepStaleWindows ? { stale: true, staleError: prevCached?.view.staleError ?? null } : {},
     )
-    const retryAt = keepStaleWindows
+    const retryAt = keepStaleWindows || !mergedWindows.length
       ? (prevCached?.retryAt ?? checkedAt)
       : checkedAt + QUOTA_TTL_MS
-    this.cache.set(route, { checkedAt, retryAt, view })
+    this.cache.set(route, { checkedAt, retryAt, view, staleWindows: keepStaleWindows ? staleWindows : undefined })
     return view
   }
 
@@ -3000,9 +3003,12 @@ export class QuotaProbes {
             ? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
-        // A failed older read cannot discredit a newer live window. A
-        // credits-only notice, however, says nothing about window freshness.
-        if (live.windows.length && result.status !== 'ok') return this.peek(route)
+        // Only a fresh live reading supersedes a transient failure. Sign-out
+        // and version changes must still clear the previous account's data.
+        if (result.status === 'error' && live.windows.length) {
+          const current = this.peek(route)
+          if (current?.status === 'ok' && !current.stale) return current
+        }
         const checkedAt = this.now()
         if (result.status === 'ok') {
           this.failureStreak.delete(route)
@@ -3011,7 +3017,11 @@ export class QuotaProbes {
             const windows = mergeQuotaWindows(groups[0]?.windows ?? [], live.windows)
             groups = [{ label: null, description: null, ...groups[0], windows }, ...groups.slice(1)]
           }
-          const creditsAvailable = live.creditsAvailable ?? result.creditsAvailable
+          // A first window read can omit the credits just reported by the stream.
+          const coldCredits = cached?.view.source === 'live' && !cached.view.stale &&
+            !cached.view.groups.length && checkedAt - cached.view.fetchedAt < QUOTA_TTL_MS
+            ? cached.view.creditsAvailable : undefined
+          const creditsAvailable = live.creditsAvailable ?? result.creditsAvailable ?? coldCredits
           const good = {
             fetchedAt: live.fetchedAt ?? checkedAt,
             groups,
@@ -3020,7 +3030,7 @@ export class QuotaProbes {
             ...(typeof creditsAvailable === 'boolean' ? { creditsAvailable } : {}),
           }
           this.lastGood.set(route, good)
-          const view = quotaView(live.fetchedAt == null ? result : goodQuotaResult(good), good.fetchedAt)
+          const view = quotaView(goodQuotaResult(good), good.fetchedAt)
           this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
           return view
         }
@@ -3033,8 +3043,9 @@ export class QuotaProbes {
           // reports `rate_limits_available: false` while real turns stream `rate_limit_event`).
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
-            const view = quotaView(goodQuotaResult(good), good.fetchedAt)
-            this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
+            const current = this.cache.get(route)
+            const view = current?.view ?? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true })
+            this.cache.set(route, { ...current, checkedAt, retryAt: checkedAt + ttl, view })
             return view
           }
           this.lastGood.delete(route)
@@ -3055,7 +3066,7 @@ export class QuotaProbes {
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )
           : quotaView(result, null)
-        this.cache.set(route, { checkedAt, retryAt: checkedAt + backoffMs, view })
+        this.cache.set(route, { ...this.cache.get(route), checkedAt, retryAt: checkedAt + backoffMs, view })
         return view
       })
       .finally(() => {

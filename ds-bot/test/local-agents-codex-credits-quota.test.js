@@ -587,9 +587,18 @@ test('credits-only windowless live update preserves window fetchedAt and never c
   assert.equal(cd?.cooldownUntil, exhausted.cooldownUntil)
   assert.equal(cd?.consecutiveExhaustions, 1, 'exhaustion backoff history must stay intact')
 
-  // Cache TTL still refreshed from checkedAt so read(refresh:false) returns cached view without probing.
-  const cachedView = await probes.read(ROUTE, { refresh: false, probe: async () => { throw new Error('must use cached TTL view') } })
-  assert.equal(cachedView.fetchedAt, initialFetchedAt)
+  // Credits alone cannot postpone the window probe after invalidation.
+  let attempts = 0
+  const probe = () => {
+    attempts++
+    return { status: 'error', error: 'timeout' }
+  }
+  const failed = await probes.read(ROUTE, { probe })
+  assert.equal(attempts, 1)
+  assert.equal(failed.fetchedAt, initialFetchedAt)
+  assert.equal(failed.staleError, 'timeout')
+  assert.equal(await probes.read(ROUTE, { probe }), failed)
+  assert.equal(attempts, 1)
 
   // 4. A subsequent update carrying actual fresh positive windows DOES clear runtime cooldown.
   clock += 1_000
@@ -861,7 +870,7 @@ test('#3754 Margo 2: windowless ingestLive preserves stale flag, staleError, sou
   assert.equal(refreshed.fetchedAt, 1_131_000)
 })
 
-test('#3754 Margo 3: an older in-flight RPC probe resolving after ingestLive never overwrites newer creditsAvailable or fetchedAt', async () => {
+test('#3754 Margo 3: credit-only live updates override RPC credits but keep the RPC window timestamp', async () => {
   let clock = 1_000_000
   const probes = new QuotaProbes(() => clock)
   const deferred = Promise.withResolvers()
@@ -880,10 +889,13 @@ test('#3754 Margo 3: an older in-flight RPC probe resolving after ingestLive nev
   const resolved = await reading
   assert.equal(resolved.creditsAvailable, false, 'late probe return value must not revert newer live state')
   assert.equal(probes.peek(ROUTE).creditsAvailable, false, 'cache must keep newer live creditsAvailable: false')
-  assert.equal(probes.peek(ROUTE).fetchedAt, 1_000_100, 'late probe must not restamp fetchedAt')
-
-  const cached = await probes.read(ROUTE, { refresh: false, probe: async () => { throw new Error('must serve newer cached view') } })
-  assert.equal(cached.creditsAvailable, false)
+  assert.equal(resolved.fetchedAt, clock)
+  assert.equal(resolved.source, 'rpc')
+  assert.equal(resolved.groups[0].windows[0].remainingFraction, 0.8)
+  let attempts = 0
+  const cached = await probes.read(ROUTE, { probe: () => { attempts++ } })
+  assert.equal(attempts, 0)
+  assert.equal(cached, resolved)
 })
 
 test('an exhausted window cannot restore credits from an invalidated or failed reading', async () => {
@@ -1024,4 +1036,155 @@ test('a stale non-credit meter keeps the upstream runtime reset fallback', () =>
   } })
   const result = parseQuotaCooldownMs({ status: 429 }, { now: BASE_NOW_MS, quotaView: { ...view, stale: true } })
   assert.equal(result.cooldownUntil, FUTURE_RESET_EPOCH_S * 1_000)
+})
+
+const claudeRoute = 'local-claude-code'
+const claudeMeters = () => parseClaudeUsageResponse({ rate_limits: {
+  five_hour: { utilization: 20 }, seven_day: { utilization: 50 },
+} })
+const liveMeter = rateLimitType => parseClaudeRateLimitEvent({ rateLimitType, utilization: 0.25 })
+
+for (const cause of ['invalidate', 'timeout']) {
+  test('separate live windows finish recovery after ' + cause, async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    await probes.read(claudeRoute, { probe: claudeMeters })
+    if (cause === 'invalidate') probes.invalidate(claudeRoute, { dropLastGood: false })
+    else await probes.read(claudeRoute, { refresh: true, probe: () => ({ status: 'error', error: cause }) })
+    for (const key of ['five_hour', 'five_hour', 'seven_day_opus']) {
+      clock++
+      const partial = probes.ingestLive(claudeRoute, liveMeter(key))
+      assert.equal(partial.stale, true)
+      assert.equal(partial.fetchedAt, BASE_NOW_MS)
+    }
+    clock++
+    const fresh = probes.ingestLive(claudeRoute, liveMeter('seven_day'))
+    assert.equal(fresh.stale, undefined)
+    assert.equal(fresh.staleError, undefined)
+    assert.equal(fresh.fetchedAt, clock)
+    clock += 59_999
+    assert.equal(await probes.read(claudeRoute, { probe: claudeMeters }), fresh)
+    clock++
+    assert.notEqual(await probes.read(claudeRoute, { probe: claudeMeters }), fresh)
+  })
+}
+
+test('a second invalidation restarts window coverage and dropping the account forgets it', async () => {
+  const probes = new QuotaProbes()
+  await probes.read(claudeRoute, { probe: claudeMeters })
+  probes.invalidate(claudeRoute, { dropLastGood: false })
+  probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+  probes.invalidate(claudeRoute, { dropLastGood: false })
+  assert.equal(probes.ingestLive(claudeRoute, liveMeter('seven_day')).stale, true)
+  probes.invalidate(claudeRoute)
+  const fresh = probes.ingestLive(claudeRoute, liveMeter('seven_day'))
+  assert.equal(fresh.stale, undefined)
+  assert.equal(fresh.groups[0].windows.length, 1)
+})
+
+for (const [error, delay] of [['timeout', 60_000], ['rate-limited', 120_000]]) {
+  test('partial live updates preserve exponential backoff after ' + error, async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    await probes.read(claudeRoute, { probe: claudeMeters })
+    probes.invalidate(claudeRoute, { dropLastGood: false })
+    let attempts = 0
+    for (const multiplier of [1, 2]) {
+      const rpc = Promise.withResolvers()
+      const pending = probes.read(claudeRoute, { probe: () => { attempts++; return rpc.promise } })
+      await Promise.resolve()
+      assert.equal(attempts, multiplier)
+      clock++
+      probes.ingestLive(claudeRoute, liveMeter('five_hour'), { creditsAvailable: false })
+      clock++
+      rpc.resolve({ status: 'error', error })
+      const failed = await pending
+      assert.equal(failed.staleError, error)
+      assert.equal(failed.stale, true)
+      assert.equal(failed.creditsAvailable, false)
+      assert.equal(failed.groups[0].windows[0].remainingFraction, 0.75)
+      clock += multiplier * delay - 1
+      assert.equal(await probes.read(claudeRoute, { probe: claudeMeters }), failed)
+      clock++
+    }
+    const recovered = probes.ingestLive(claudeRoute, liveMeter('seven_day'))
+    assert.equal(recovered.stale, undefined)
+    assert.equal(recovered.fetchedAt, clock)
+  })
+}
+
+for (const unsupportedReason of ['not-signed-in', 'version', 'api-key']) {
+  test('partial live windows respect unsupported probe policy for ' + unsupportedReason, async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    await probes.read(claudeRoute, { probe: claudeMeters })
+    probes.invalidate(claudeRoute, { dropLastGood: false })
+    const pending = probes.read(claudeRoute, { probe: () => ({ status: 'unsupported', unsupportedReason }) })
+    probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+    const view = await pending
+    if (unsupportedReason === 'api-key') {
+      assert.equal(view.stale, true)
+      assert.equal(view.groups[0].windows[0].remainingFraction, 0.75)
+    } else {
+      assert.equal(view.status, 'unsupported')
+      assert.equal(view.unsupportedReason, unsupportedReason)
+      assert.deepEqual(view.groups, [])
+    }
+    clock += (unsupportedReason === 'not-signed-in' ? 60_000 : 300_000) - 1
+    assert.equal(await probes.read(claudeRoute, { probe: claudeMeters }), view)
+    const next = probes.ingestLive(claudeRoute, liveMeter('seven_day'))
+    assert.equal(next.stale, undefined)
+    assert.equal(next.groups[0].windows.length, unsupportedReason === 'api-key' ? 2 : 1)
+  })
+}
+
+test('cold credits allow an immediate window read without losing the credit signal', async () => {
+  const probes = new QuotaProbes(() => BASE_NOW_MS)
+  const credits = probes.ingestLive(ROUTE, [], { creditsAvailable: true })
+  assert.equal(credits.creditsAvailable, true)
+  let attempts = 0
+  const fresh = await probes.read(ROUTE, { probe: () => {
+    attempts++
+    return parseCodexRateLimits(codexPayload({ usedPercent: 40 }), { source: 'rpc' })
+  } })
+  assert.equal(attempts, 1)
+  assert.equal(fresh.groups[0].windows[0].remainingFraction, 0.6)
+  assert.equal(fresh.creditsAvailable, true)
+})
+
+test('a failure after live recovery makes every meter stale again', async () => {
+  const probes = new QuotaProbes()
+  probes.ingestLive(claudeRoute, claudeMeters().groups[0].windows)
+  await probes.read(claudeRoute, { refresh: true, probe: () => ({ status: 'error', error: 'timeout' }) })
+  const partial = probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+  assert.equal(partial.stale, true)
+  assert.equal(partial.staleError, 'timeout')
+  assert.equal(probes.ingestLive(claudeRoute, liveMeter('seven_day')).stale, undefined)
+})
+
+test('a complete live update supersedes a transient failure but not sign-out', async () => {
+  const probes = new QuotaProbes()
+  const pending = probes.read(claudeRoute, { probe: () => ({ status: 'error', error: 'timeout' }) })
+  const live = probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+  assert.equal(await pending, live)
+  const signOut = probes.read(claudeRoute, {
+    refresh: true,
+    probe: () => ({ status: 'unsupported', unsupportedReason: 'not-signed-in' }),
+  })
+  probes.ingestLive(claudeRoute, liveMeter('five_hour'))
+  assert.equal((await signOut).unsupportedReason, 'not-signed-in')
+})
+
+test('a newer spend cap or an expired credit notice cannot grant credit on the first window read', async () => {
+  for (const capped of [true, false]) {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    probes.ingestLive(ROUTE, [], { creditsAvailable: true })
+    if (!capped) clock += 60_000
+    const view = await probes.read(ROUTE, {
+      probe: () => parseCodexRateLimits(codexPayload({ spendControlReached: capped ? true : undefined })),
+    })
+    assert.equal(view.creditsAvailable, capped ? false : undefined)
+    assert.equal(view.groups.length, 1)
+  }
 })
