@@ -583,7 +583,7 @@ test('installBotCodeMode wires rt.projectCodeModeHistory into llm/stream when a 
   ctx.provide('sessions')
   ctx.set('sessions', { get: id => (id === 'bot-off-proj' ? session : undefined) })
 
-  const bot = { id: 'bot-off-proj', codeMode: 'script' }
+  const bot = { id: 'bot-off-proj', codeMode: 'on' }
   const fakePlugin = {
     apply() {
       return { disposeSync() {} }
@@ -602,7 +602,7 @@ test('installBotCodeMode wires rt.projectCodeModeHistory into llm/stream when a 
         onSaved: () => () => {},
         warn: () => {},
       }
-      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'script' }, defaultEnabled: false })
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: {}, defaultEnabled: true })
     },
   })
   await fiber
@@ -910,6 +910,26 @@ test('projectDirectToolCallsForCodeMode rewrites legacy undeclared direct calls 
   assert.deepEqual(withoutId(projectedAgain), withoutId(projected))
   assert.strictEqual(projectDirectToolCallsForCodeMode(projected, declared), projected)
 
+  // Undeclared browser_exec preserves its original script as non-executable historical data
+  // (never fabricating a callable tools.browser_exec expression) and uses a legacy batch label.
+  const browserExecTurn = createAssistantMessage({
+    content: [
+      { type: 'tool-call', id: 'call_bexec_1', name: 'browser_exec', arguments: '{"script":"await page.goto(\\"https://example.com\\")"}' },
+      { type: 'tool-call', id: 'call_bexec_2', name: 'pwsh', arguments: '{"command":"pwd"}' },
+    ],
+    source: { provider: 'mock', model: 'mock-model' },
+  })
+  const browserExecResult = makeToolResult('call_bexec_1', 'Example Domain')
+  const pwshBatchResult = makeToolResult('call_bexec_2', '/tmp')
+  const browserExecProjected = projectDirectToolCallsForCodeMode([user1, browserExecTurn, browserExecResult, pwshBatchResult], declared)
+  const browserExecCode = JSON.parse(browserExecProjected[1].content[0].arguments).code
+  assert.doesNotMatch(browserExecCode, /tools\.browser_exec/)
+  assert.match(browserExecCode, /legacyBrowserExec/)
+  assert.match(browserExecCode, /https:\/\/example\.com/)
+  assert.match(browserExecCode, /tools\.browser_\*/)
+  assert.match(browserExecProjected[2].content[0].text, /\[r1 legacy browser_exec\]/)
+  assert.doesNotMatch(browserExecProjected[2].content[0].text, /tools\.browser_exec/)
+
   // Undeclared tool_search projects to searchTools(query, opts) and orphan tool results are preserved.
   const codeOnlyDeclared = new Set(['run_code', 'wait_for_script'])
   const orphanTool = makeToolResult('unrelated_call', 'kept')
@@ -949,7 +969,7 @@ test('projectDirectToolCallsForCodeMode rewrites legacy undeclared direct calls 
   assert.equal(seqReverse[4].toolCallId, seqReverse[3].content[0].id)
 })
 
-test('installBotCodeMode projects legacy direct tool history in layered mode and retries once on empty stop (#4868)', async t => {
+test('installBotCodeMode projects legacy direct tool history in Code Mode and retries once on empty stop (#4868)', async t => {
   const { markPrefixReusableCompaction } = await import('../src/host/cache-prefix.js')
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
@@ -968,7 +988,7 @@ test('installBotCodeMode projects legacy direct tool history in layered mode and
   ctx.provide('llm')
   ctx.set('llm', llmService)
 
-  const bot = { id: 'bot-layered-legacy', codeMode: 'layered' }
+  const bot = { id: 'bot-layered-legacy', codeMode: 'on' }
   const fakePlugin = { apply: () => ({ disposeSync() {} }) }
   let rt
   const fiber = ctx.plugin({
@@ -982,7 +1002,7 @@ test('installBotCodeMode projects legacy direct tool history in layered mode and
         onSaved: () => () => {},
         warn: () => {},
       }
-      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' }, defaultEnabled: true })
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: {}, defaultEnabled: true })
     },
   })
   await fiber

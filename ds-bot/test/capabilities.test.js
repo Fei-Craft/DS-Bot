@@ -220,6 +220,38 @@ test('use_pack tools report empty packs, always-on entries, failures and known c
   assert.match(await tool('use_pack').execute({ name: 'echo' }, {}), /Only Bots/)
 })
 
+test('use_pack resolves mounted MCP schemas via toolSchemasOf on DSH 0.4 CodeModeRegistry hosts lacking tools.schemas()', async t => {
+  const { codeModeRegistries } = await import('../src/host/code-mode/registry-view.js')
+  const { renderDeltaBindings } = await import('../src/host/code-mode/sdk-gen.js')
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt, mounts, skills } = env
+  const agent = testAgent('chief', mounts, skills)
+  const runCodeTool = { name: 'run_code', description: 'run', parameters: {} }
+  const mountedEchoTool = {
+    name: 'mcp__echo__ping',
+    description: 'Ping echo server.',
+    parameters: { type: 'object', properties: { msg: { type: 'string' } }, required: ['msg'] },
+  }
+  const fakeRegistry = {
+    registrations: () => [mountedEchoTool, { name: 'other', description: 'Other tool', parameters: {} }],
+    visibleTools: list => list,
+  }
+  codeModeRegistries.set(runCodeTool, fakeRegistry)
+  t.after(() => codeModeRegistries.delete(runCodeTool))
+  // DSH 0.4 exposes getAll() (without legacy tools.schemas()), and CodeModeRegistry hides mcp__* from getAll().
+  agent.ctx.tools = { getAll: () => [runCodeTool, { name: 'use_pack', description: 'use pack', parameters: {} }] }
+  rt.resolveAgent = async () => agent
+  rt.codeModeDeltaFor = (_sid, schemas) => renderDeltaBindings(schemas)
+  await created(env)({ agent })
+  await rt.capabilitySave(mcp('echo'), { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'echo', mode: 'catalog' }, 'chief')
+  const out = await rt.usePack('chief', 'echo')
+  assert.match(out, /^echo: ready\n\nScript tools loaded:/)
+  assert.match(out, /ping\(/)
+  assert.doesNotMatch(out, /\bother\(/)
+})
+
 test('use_pack returns approval, mount error and bounded timeout statuses', async t => {
   const env = await setup()
   t.after(() => env.dispose())
