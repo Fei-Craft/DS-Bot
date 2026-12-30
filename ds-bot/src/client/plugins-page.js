@@ -942,6 +942,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   const exec = (id, promise, { onError } = {}) => {
     const seq = ++seqRef.current
+    if (!hasViewRef.current) loadSeqRef.current += 1
     const busySeq = ++busySeqRef.current
     setBusyId(id)
     if (hasViewRef.current) setError('')
@@ -963,6 +964,15 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           onDismissTour?.()
           const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
           setError(raw || 'Request failed')
+        }
+        if (!hasViewRef.current) {
+          if (handled) {
+            void load(false)
+          } else {
+            setInitialLoadFailed(true)
+            setLoading(false)
+            setRefreshing(false)
+          }
         }
         throw failure
       })
@@ -1179,7 +1189,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const browserSlotError = browserSlot?.status === 'error' || browserSlot?.status === 'unavailable'
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
-  const initialLoadError = Boolean(view === null && !loading && !refreshing && (error || initialLoadFailed))
+  const initialLoadError = Boolean(view === null && !loading && !refreshing)
   const initialLoadErrorCard = initialLoadError
     ? h('div', { key: 'err', className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
         h('div', { className: 'bt-plg-load-error-body' },

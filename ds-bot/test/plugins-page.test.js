@@ -1407,6 +1407,62 @@ test('PluginsPage clears refreshing when exec() supersedes an in-flight load(tru
   }
 })
 
+test('PluginsPage disables Custom form submission while initial load is pending and never leaves main view blank', async () => {
+  const listDeferred = []
+  let sourceSaveCalls = 0
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => new Promise((resolve, reject) => { listDeferred.push({ resolve, reject }) }),
+      pluginsSourceSave: () => {
+        sourceSaveCalls += 1
+        return Promise.reject(new Error('Invalid registry URL'))
+      },
+    },
+  })
+  try {
+    const pendingTree = run.draw()
+    const customBtn = findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn)
+    customBtn.props.onClick()
+
+    // While initial pluginsList is pending (view === null), Custom subview forms are disabled and cannot preempt the load.
+    const customTree = run.draw()
+    assert.equal(customTree.props['aria-busy'], true, 'Custom subview marks aria-busy while initial load is pending')
+    const forms = findAll(customTree, n => n.type === 'form')
+    assert.equal(forms.length, 2, 'Custom subview must render both custom plugin and registry source forms')
+    for (const submitBtn of findAll(customTree, n => n.type === 'button' && n.props?.type === 'submit')) {
+      assert.equal(submitBtn.props.disabled, true, 'Custom form submit buttons must be disabled while view === null')
+    }
+    await forms[1].props.onSubmit({ preventDefault() {} })
+    assert.equal(sourceSaveCalls, 0, 'submitting disabled Custom form while view === null must not invoke exec()')
+
+    // Navigating back to the main view while initial load is still in flight keeps loading state (not blank).
+    const backBtn = findAll(customTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
+    assert.ok(backBtn)
+    backBtn.props.onClick()
+    const mainPending = run.draw()
+    assert.equal(mainPending.props['aria-busy'], true, 'main view must show loading state, not blank')
+
+    // If the initial load fails, main view must render the Retry error card (never blank).
+    listDeferred[0].reject(new Error('Catalog offline'))
+    await flush()
+    const mainFailed = run.draw()
+    assert.match(textOf(mainFailed), /Catalog offline/)
+    const retryBtn = findAll(mainFailed, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'main view must render Retry card when initial load fails')
+
+    // Clicking Retry recovers cleanly.
+    retryBtn.props.onClick()
+    assert.equal(listDeferred.length, 2)
+    listDeferred[1].resolve(SAMPLE_VIEW)
+    await flush()
+    const recovered = run.draw()
+    assert.match(textOf(recovered), /Browser control/)
+  } finally {
+    run.unmount()
+  }
+})
+
 test('PluginsPage hides @deepseek-ai/dsh-cua-bundle, renders unsupported installed plugins cleanly without raw code, attaches browser error to stage, and uses full-width list for installed plugins', async () => {
   const linuxSandboxView = {
     managerAvailable: true,
