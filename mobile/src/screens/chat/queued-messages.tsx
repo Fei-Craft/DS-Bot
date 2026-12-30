@@ -18,6 +18,7 @@ import {
 } from '../../ui/icons.tsx'
 import { type as typeScale, type Palette } from '../../ui/tokens.ts'
 import {
+  canSteerOrSendQueueRow,
   canWithdrawRow,
   editableQueueText,
   formatQueuePreview,
@@ -48,6 +49,7 @@ export interface QueueUpdateOutcome {
 export function QueuedMessagesBody({
   queue,
   running,
+  canSteer = running,
   canSendIdle,
   mutable = true,
   onUpdate,
@@ -57,6 +59,7 @@ export function QueuedMessagesBody({
 }: {
   queue: readonly QueuedMessage[]
   running: boolean
+  canSteer?: boolean
   canSendIdle: boolean
   mutable?: boolean
   onUpdate: (itemId: string, action: QueueUpdateAction) => Promise<QueueUpdateOutcome | void>
@@ -154,7 +157,7 @@ export function QueuedMessagesBody({
             const withdrawable = canWithdrawRow(row)
             const isEditing = editing?.id === row.id
             const disabled = busyId !== null || row.moving === true
-            const canSteerOrSend = running || canSendIdle
+            const canSteerOrSend = canSteerOrSendQueueRow(running, canSteer, canSendIdle)
 
             return (
               <View

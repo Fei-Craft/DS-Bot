@@ -556,7 +556,7 @@ export function ViewJumpBody({ label, onJump, p }: { label: string; onJump: () =
 // The one composition of tail card specs into framed cards: DeepViewCard owns the
 // frame, the title row and the geometry; the bodies own the content. Chat.tsx
 // renders spec rows through this and nothing else.
-export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, queueRunning = false, canSendIdleQueue = false, canQueueUpdate = true, onQueueUpdate, onQueueWithdraw, onQueueError, call }: {
+export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, queueRunning = false, canSteerQueue = queueRunning, canSendIdleQueue = false, canQueueUpdate = true, onQueueUpdate, onQueueWithdraw, onQueueError, call }: {
   spec: TailCardSpec
   p: Palette
   indent?: boolean
@@ -568,6 +568,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
   onOpenBotDetails?: () => void
   onTopUp?: () => void
   queueRunning?: boolean
+  canSteerQueue?: boolean
   canSendIdleQueue?: boolean
   canQueueUpdate?: boolean
   onQueueUpdate?: (itemId: string, action: QueueUpdateAction) => Promise<QueueUpdateOutcome | void>
@@ -669,6 +670,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
           <QueuedMessagesBody
             queue={spec.queue}
             running={queueRunning}
+            canSteer={canSteerQueue}
             canSendIdle={canSendIdleQueue}
             mutable={canQueueUpdate}
             onUpdate={onQueueUpdate ?? (async () => {})}

@@ -1253,7 +1253,7 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
                 name: 'spec.md',
                 bytes: 42,
                 mimeType: 'text/markdown',
-                localPath: '/Users/secret/spec.md',
+                localPath: '/var/tmp/host-only/spec.md',
                 internal: { hostOnly: true },
               },
             },

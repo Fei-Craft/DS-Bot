@@ -1238,8 +1238,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [chatKey, focus, focusToken, inlineViewEntries, tailFocusRows, jumpToRowKey])
   const inlineViewSig = inlineViews.map(entry => `${entry.rowKey}:${entry.view.id ?? ''}`).join('|')
   const listExtraData = useMemo(
-    () => ({ openSteps, inlineViewSig, queueRunning, canSendIdleQueue, canQueueUpdate }),
-    [openSteps, inlineViewSig, queueRunning, canSendIdleQueue, canQueueUpdate],
+    () => ({ openSteps, inlineViewSig, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate }),
+    [openSteps, inlineViewSig, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate],
   )
   // Group rows show each member's name, color and mark; a team refresh that changes
   // none of these keeps the same map, so the rows are not drawn again.
@@ -1262,6 +1262,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')}
             queueRunning={queueRunning}
+            canSteerQueue={canSteerQueueSession}
             canSendIdleQueue={canSendIdleQueue}
             canQueueUpdate={canQueueUpdate}
             onQueueUpdate={handleQueueUpdate}
@@ -1283,7 +1284,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, queueRunning, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (

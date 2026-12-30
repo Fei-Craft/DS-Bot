@@ -141,16 +141,25 @@ export function isQueueSessionRunning(
 }
 
 /**
- * Returns whether the target session can currently be steered live from the
- * composer: it must have an active turn in `work.turns` and must not be
- * running a hidden peer-Bot delegation turn (`work.hiddenTurns`), which the
- * host degrades from `'steer'` to `'queue'`.
+ * Returns whether the target session can currently be steered live (from the
+ * composer or queued-messages tail card): it must have an active turn in
+ * `work.turns` and must not be running a hidden peer-Bot delegation turn
+ * (`work.hiddenTurns`), which the host degrades/rejects.
  */
 export function isQueueSessionSteerable(
   queueSessionId: string | undefined,
   work: { turns?: Record<string, number>; hiddenTurns?: Record<string, boolean> } | undefined,
 ): boolean {
   return isQueueSessionRunning(queueSessionId, work?.turns) && work?.hiddenTurns?.[queueSessionId!] !== true
+}
+
+/**
+ * Returns whether a queued row's Steer/Send action button should be enabled.
+ * While a turn is running, steerability (`canSteer`) gates the button so hidden
+ * peer-Bot delegation turns disable Steer instead of falling back to idle `send`.
+ */
+export function canSteerOrSendQueueRow(running: boolean, canSteer: boolean, canSendIdle: boolean): boolean {
+  return running ? canSteer : canSendIdle
 }
 
 function isPendingInboxItem(item: { id?: string; live?: boolean }): boolean {

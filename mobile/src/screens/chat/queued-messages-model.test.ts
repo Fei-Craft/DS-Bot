@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import type { QueuedMessage } from '../../connection.ts'
 import type { Outgoing } from './rows.ts'
 import {
+  canSteerOrSendQueueRow,
   canWithdrawRow,
   dedupeClaimedQueueRows,
   editableQueueText,
@@ -285,6 +286,19 @@ test('isQueueSessionSteerable requires an active turn and excludes hidden peer t
   assert.equal(isQueueSessionSteerable('bot-idle', work), false)
   assert.equal(isQueueSessionSteerable('bot-m2', { turns: { 'bot-m2': 1700000002000 } }), true)
   assert.equal(isQueueSessionSteerable(undefined, work), false)
+})
+
+test('canSteerOrSendQueueRow disables steer during hidden peer turns instead of falling back to idle send', () => {
+  // Normal running turn (Bot DM or group room): steer enabled.
+  assert.equal(canSteerOrSendQueueRow(true, true, true), true)
+  assert.equal(canSteerOrSendQueueRow(true, true, false), true)
+  // Running hidden peer-Bot delegation turn: steer disabled even when idle send is allowed.
+  assert.equal(canSteerOrSendQueueRow(true, false, true), false)
+  assert.equal(canSteerOrSendQueueRow(true, false, false), false)
+  // Idle Bot DM / Agent: idle send enabled.
+  assert.equal(canSteerOrSendQueueRow(false, false, true), true)
+  // Idle group room: idle send disabled.
+  assert.equal(canSteerOrSendQueueRow(false, false, false), false)
 })
 
 test('markObservedQueuedOutbox and retireDroppedQueuedOutbox retire cross-device deletions when idle while preserving active-turn steers', () => {
