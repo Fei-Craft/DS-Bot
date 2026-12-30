@@ -855,6 +855,18 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       adoptMigrations.delete(migrator)
     }
   }
+  /** @type {Set<Function>} */
+  const cardSnapshotProviders = new Set()
+  const registerCardSnapshotProvider = (provider) => {
+    if (typeof provider !== 'function') return () => {}
+    cardSnapshotProviders.add(provider)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      cardSnapshotProviders.delete(provider)
+    }
+  }
   /** @type {Map<string, { migrate: Function, preservesLegacyExchanges: boolean }>} */
   const storageMigrations = new Map()
   const registerStorageMigration = (id, migrate, { preservesLegacyExchanges = false } = {}) => {
@@ -1935,28 +1947,38 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       // so concurrent readers and queued saves never observe uncommitted edits.
       const epoch = lockEpoch
       const serializeState = () => {
-        const overlay = rt.unconfirmedCardSnapshots?.()
-        if (overlay === undefined) return JSON.stringify(state)
+        if (cardSnapshotProviders.size === 0) return JSON.stringify(state)
         let questions = state.questions
         let views = state.views
-        if (overlay.questions !== undefined) {
-          let nextQuestions
-          for (const [sid, card] of Object.entries(overlay.questions)) {
-            if (own(state.questions, sid) !== undefined) continue
-            nextQuestions ??= { ...state.questions }
-            nextQuestions[sid] = card
+        let nextQuestions
+        let nextViews
+        for (const provider of Array.from(cardSnapshotProviders)) {
+          if (!cardSnapshotProviders.has(provider)) continue
+          let overlay
+          try {
+            overlay = provider()
+          } catch (error) {
+            warnPersistenceError(rt, 'reading card snapshot overlay', error, { disposed: stopped })
+            continue
           }
-          if (nextQuestions !== undefined) questions = nextQuestions
-        }
-        if (overlay.views !== undefined) {
-          let nextViews
-          for (const [sid, card] of Object.entries(overlay.views)) {
-            if (own(state.views, sid) !== undefined) continue
-            nextViews ??= { ...state.views }
-            nextViews[sid] = card
+          if (overlay === null || typeof overlay !== 'object') continue
+          if (overlay.questions !== null && typeof overlay.questions === 'object') {
+            for (const [sid, card] of Object.entries(overlay.questions)) {
+              if (card === undefined || own(state.questions, sid) !== undefined) continue
+              nextQuestions ??= { ...state.questions }
+              if (own(nextQuestions, sid) === undefined) nextQuestions[sid] = card
+            }
           }
-          if (nextViews !== undefined) views = nextViews
+          if (overlay.views !== null && typeof overlay.views === 'object') {
+            for (const [sid, card] of Object.entries(overlay.views)) {
+              if (card === undefined || own(state.views, sid) !== undefined) continue
+              nextViews ??= { ...state.views }
+              if (own(nextViews, sid) === undefined) nextViews[sid] = card
+            }
+          }
         }
+        if (nextQuestions !== undefined) questions = nextQuestions
+        if (nextViews !== undefined) views = nextViews
         if (questions === state.questions && views === state.views) return JSON.stringify(state)
         return JSON.stringify({ ...state, questions, views })
       }
@@ -2223,6 +2245,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     cardClosedRegistry.clear()
     lockTakeoverRegistry.clear()
     adoptMigrations.clear()
+    cardSnapshotProviders.clear()
     storageMigrations.clear()
     partRetirementHooks.clear()
     clearTimeout(waitingForSchedules)
@@ -2649,7 +2672,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
-    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
+    registerAdoptMigration, registerCardSnapshotProvider, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes, readRestNote, writeRestNote, deleteRestNote,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,

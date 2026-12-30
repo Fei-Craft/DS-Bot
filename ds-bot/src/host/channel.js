@@ -3099,7 +3099,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim, unconfirmedCardSnapshots })
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {
@@ -3302,6 +3302,7 @@ export function install(rt) {
       claim.settledPromise = outcome === 'replied' ? saveAfterImCardClaim(claim) : Promise.resolve()
     }
   })
+  const offCardSnapshots = rt.registerCardSnapshotProvider?.(unconfirmedCardSnapshots)
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3345,6 +3346,7 @@ export function install(rt) {
       offLiveHolds?.()
       offLiveInbox?.()
       offCardClosed?.()
+      offCardSnapshots?.()
       offImCardConfirmed?.()
       pendingImCardClaims.clear()
       pendingImCardFlushes.clear()

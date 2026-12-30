@@ -1497,3 +1497,50 @@ test('shutdown keeps state.lock held until an in-flight state publish settles ev
   await Promise.all([retiringRun, shuttingDown])
   assert.equal(fs.existsSync(lockPath), false, 'state.lock releases only after submitted writes settle')
 })
+
+test('registerCardSnapshotProvider overlays unconfirmed cards on disk without mutating state, isolates errors, and supports idempotent unregister', async (t) => {
+  const { rt, statePath, warnings } = runtime(t, {
+    version: 1,
+    revision: 1,
+    questions: { liveQ: { id: 'q-live' } },
+    views: { liveV: { id: 'v-live' } },
+  })
+  await rt.load()
+  assert.doesNotThrow(() => rt.registerCardSnapshotProvider(null)())
+
+  const offPrimary = rt.registerCardSnapshotProvider(() => ({
+    questions: { liveQ: { id: 'q-shadow' }, pendingQ: { id: 'q-pending-1' } },
+    views: { liveV: { id: 'v-shadow' }, pendingV: { id: 'v-pending-1' } },
+  }))
+  const offThrowing = rt.registerCardSnapshotProvider(() => { throw new Error('overlay boom') })
+  const offSecondary = rt.registerCardSnapshotProvider(() => ({
+    questions: { pendingQ: { id: 'q-pending-2' }, secondQ: { id: 'q-second' } },
+    views: { pendingV: { id: 'v-pending-2' }, secondV: { id: 'v-second' } },
+  }))
+
+  await rt.save()
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.equal(saved.questions.liveQ?.id, 'q-live', 'live in-memory question wins over overlay')
+  assert.equal(saved.views.liveV?.id, 'v-live', 'live in-memory view wins over overlay')
+  assert.equal(saved.questions.pendingQ?.id, 'q-pending-1', 'first registered provider wins on duplicate session overlay')
+  assert.equal(saved.views.pendingV?.id, 'v-pending-1')
+  assert.equal(saved.questions.secondQ?.id, 'q-second', 'later provider still runs after throwing provider')
+  assert.equal(saved.views.secondV?.id, 'v-second')
+  assert.equal(rt.state.questions.pendingQ, undefined, 'overlay must not mutate in-memory state.questions')
+  assert.equal(rt.state.views.pendingV, undefined, 'overlay must not mutate in-memory state.views')
+  assert.ok(warnings.some(args => String(args.join(' ')).includes('overlay boom')), 'throwing provider logs warning')
+
+  offPrimary()
+  offPrimary()
+  offThrowing()
+  offSecondary()
+
+  await rt.save()
+  const afterUnregister = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.equal(afterUnregister.questions.liveQ?.id, 'q-live')
+  assert.equal(afterUnregister.questions.pendingQ, undefined)
+  assert.equal(afterUnregister.questions.secondQ, undefined)
+  assert.equal(afterUnregister.views.liveV?.id, 'v-live')
+  assert.equal(afterUnregister.views.pendingV, undefined)
+  assert.equal(afterUnregister.views.secondV, undefined)
+})

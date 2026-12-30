@@ -653,7 +653,8 @@ test('concurrent rt.save() while IM answerQuestion is awaiting flush preserves c
   )
   rt.ensureCapabilities = originalEnsure
   assert.equal(rt.state.questions.writer?.id, asked.id)
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'rolled-back claim must not linger')
+  assert.equal(await rt.confirmImCardClaim(requestId, { sessionId: 'writer' }), undefined,
+    'rolled-back claim must not linger in pendingImCardClaims')
 
   // 2) Concurrent rt.save() while flushReplySession is still pending keeps the card in state.json.
   let flushEntered
@@ -676,7 +677,7 @@ test('concurrent rt.save() while IM answerQuestion is awaiting flush preserves c
 
   finishFlush(true)
   assert.equal(await pendingAnswer, true)
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  assert.equal(await rt.confirmImCardClaim(requestId, { sessionId: 'writer' }), undefined)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined,
     'successful answerQuestion must clear the claim before rt.save() so state.json drops the card')
 })
@@ -696,12 +697,13 @@ test('IM card claims enforce room liveness, missing flush fail-closed, and sessi
     () => rt.answerQuestion('grp-del', 'q-grp-del', { selected: ['Yes'] }, grpReqId),
     error => error?.code === 'session/flush-failed',
   )
-  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.['grp-del']?.id, 'q-grp-del')
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-del']?.id, 'q-grp-del',
+    'live room keeps unconfirmed group-member question in serialized state.json')
   delete rt.state.rooms.roomDel
   await rt.save()
-  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.['grp-del'], undefined,
-    'deleted room must stop unconfirmedCardSnapshots from resurrecting group-member card')
-  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-del'], undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-del'], undefined,
+    'deleted room must stop unconfirmed card snapshot provider from resurrecting group-member card')
 
   // P2-4 & P2-5: missing ctx.sessions.flush fails closed; offCardClosed requires matching sessionId & non-empty card.id.
   emit('writer', 'turn/start', { turn: 1 })
@@ -748,7 +750,8 @@ test('IM card claims enforce room liveness, missing flush fail-closed, and sessi
   rt.closeCard('chief', { id: scoped.id, callId: 'c-other' }, 'dismissed')
   rt.closeCard('writer', { id: '', callId: 'c-empty' }, 'dismissed')
   rt.closeCard('writer', { callId: 'c-missing' }, 'dismissed')
-  assert.equal(rt.unconfirmedCardSnapshots()?.questions?.writer?.id, scoped.id,
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, scoped.id,
     'mismatched sessionId or empty card.id close must not drop writer pending claim')
   setFlushResult(true)
   assert.equal(await rt.confirmImCardClaim(scopedReqId, { sessionId: 'writer' }), true,
@@ -766,7 +769,8 @@ test('IM card claims enforce room liveness, missing flush fail-closed, and sessi
     error => error?.code === 'session/flush-failed',
   )
   rt.closeCard('writer', { id: matched.id, callId: matched.callId }, 'dismissed')
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
   setFlushResult(true)
   assert.equal(await rt.confirmImCardClaim(matchedReqId, { sessionId: 'writer' }), undefined)
 })
@@ -786,9 +790,9 @@ test('non-deterministic IM requestId without :action: restores question on flush
     error => error?.code === 'session/flush-failed' && error?.durable === false,
   )
   assert.equal(rt.state.questions.writer?.id, asked.id, 'non-deterministic IM request must restore state.questions')
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'non-deterministic IM request must not register in pendingImCardClaims')
   setFlushResult(true)
-  assert.equal(await rt.confirmImCardClaim(randomRequestId, { sessionId: 'writer' }), undefined)
+  assert.equal(await rt.confirmImCardClaim(randomRequestId, { sessionId: 'writer' }), undefined,
+    'non-deterministic IM request must not register in pendingImCardClaims')
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer?.id, asked.id)
 })
 

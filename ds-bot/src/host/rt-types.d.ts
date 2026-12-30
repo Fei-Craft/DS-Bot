@@ -1622,6 +1622,8 @@ export interface HostRuntime {
   registerAdoptMigration: any
   /** @owner src/host/approvals.js */
   registerApprovalSource: any
+  /** @owner src/host/store.js */
+  registerCardSnapshotProvider: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
   /** @owner src/host/store.js */
@@ -2140,8 +2142,6 @@ export interface HostRuntime {
   unblockBots: any
   /** @owner src/host/tasks.js */
   unblockTasks: any
-  /** @owner src/host/channel.js */
-  unconfirmedCardSnapshots: any
   /** @owner src/host/delivery.js */
   undeliveredReplyOf: any
   /** @owner src/host/resume.js */

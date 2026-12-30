@@ -1080,7 +1080,7 @@ test('concurrent rt.save() while IM answerView is awaiting ensureCapabilities or
   await assert.rejects(() => failingAttempt, /ensure failed/)
   rt.ensureCapabilities = originalEnsure
   assert.equal(rt.state.views['writer-now']?.id, pending.id, 'failed pre-followup attempt restores view in memory')
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'failed pre-followup attempt forgets claim')
+  assert.equal(await rt.confirmImCardClaim(requestId, { sessionId: 'writer-now' }), undefined, 'failed pre-followup attempt forgets claim')
 
   // 2) Park during flushReplySession: concurrent rt.save() preserves view, then success drops it cleanly.
   let flushEntered
@@ -1103,7 +1103,7 @@ test('concurrent rt.save() while IM answerView is awaiting ensureCapabilities or
 
   finishFlush(true)
   assert.equal(await succeedingAttempt, true)
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined)
+  assert.equal(await rt.confirmImCardClaim(requestId, { sessionId: 'writer-now' }), undefined)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined,
     'successful answerView must clear claim before rt.save() so state.json drops the view')
 })
@@ -1122,7 +1122,8 @@ test('non-deterministic IM requestId restores view on flush failure, and concurr
     error => error?.code === 'session/flush-failed' && error?.durable === false,
   )
   assert.equal(rt.state.views['writer-now']?.id, pending.id, 'non-deterministic IM view request must restore state.views')
-  assert.equal(rt.unconfirmedCardSnapshots(), undefined, 'non-deterministic IM view request must not register in pendingImCardClaims')
+  assert.equal(await rt.confirmImCardClaim(randomRequestId, { sessionId: 'writer-now' }), undefined,
+    'non-deterministic IM view request must not register in pendingImCardClaims')
 
   // Concurrent offCardClosed settlement while flushReplySession is parked sets imClaim.settled === true,
   // so answerView skips calling settleViewWait a second time.
