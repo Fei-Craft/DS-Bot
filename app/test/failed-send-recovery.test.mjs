@@ -127,7 +127,8 @@ const navigatorState = { onLine: true, platform: 'MacIntel', userAgent: 'Mozilla
 
 const sandbox = {
   console,
-  setTimeout,
+  // Previews are let go half a minute after a send; that must not hold the test process.
+  setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); if (ms === 30_000) timer.unref(); return timer },
   clearTimeout,
   setInterval,
   clearInterval,
@@ -353,7 +354,7 @@ test('Issue #2299: host restart Failed to fetch lands in FailedSendBar with deli
     tree = inst.render()
 
     // Optimistic pending bubble is gone; FailedSendBar surfaces visibly in the conversation!
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
     const failedRegion = all(tree, n => n.props?.['data-failed-sends'] === '')[0]
     assert.ok(failedRegion, 'transport failure must immediately render FailedSendBar even when composer is empty')
     const row = all(failedRegion, n => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('dsb-failed-card'))[0]
@@ -841,7 +842,7 @@ test('P1 #2 / R3 P1-1: live non-durable SSE before RPC drop clears optimistic bu
     await tick()
     await tick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
     assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('dsb-failed-card')).length, 1, 'non-durable live SSE must NOT suppress FailedSendBar when HTTP drops')
 
     // Host later confirms durability via feed `send-confirmed` -> clears FailedSendBar cleanly!
@@ -876,7 +877,7 @@ test('P1 #2 / R3 P1-1: live non-durable SSE before RPC drop clears optimistic bu
     await tick()
     tree = inst.render()
     assert.equal(all(tree, n => n.props?.['data-failed-sends'] === '').length, 0, 'host-confirmed durable send must not create FailedSendBar when RPC drops later')
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
   } finally {
     try { sseController?.close() } catch { /* already closed */ }
     inst.unmount()
