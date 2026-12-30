@@ -47,7 +47,8 @@ export function workerRoute(bot, config = {}, args = {}) {
   }
   return {
     model, profile: profile?.id,
-    effort: profile?.effort ?? (model === config.defaultModel ? config.defaultEffort : undefined)
+    // null asks for the model's own level.
+    effort: args.effort !== undefined ? text(args.effort) || undefined : profile?.effort ?? (model === config.defaultModel ? config.defaultEffort : undefined)
       ?? (model === primary ? bot.effort : undefined),
     agentPreset: profile?.agentPreset ?? (model === config.defaultModel ? config.defaultPreset : undefined),
   }

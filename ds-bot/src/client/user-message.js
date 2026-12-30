@@ -16,7 +16,8 @@ import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, stripLiveVoiceHeader } from './text.js'
+import { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader } from '../shared/live-voice-header.js'
+import { clockLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -126,15 +127,17 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else if (block?.type === 'file' && block.attachment !== undefined) attachments.push({ type: 'file', file: block.attachment })
     else extraBlocks.push(block)
   }
+  const raw = texts.join('')
+  const text = stripLiveVoiceHeader(raw)
   return {
-    text: stripLiveVoiceHeader(texts.join('')),
+    text,
     attachments,
     extraBlocks,
     facts: {
       ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
       ...(skillNames === undefined ? {} : { skillNames }),
       ...(Number.isFinite(time) ? { botMentionTime: time } : {}),
-      ...(mentionRefs === undefined ? {} : { botMentionRefs: mentionRefs }),
+      ...(mentionRefs === undefined || text !== raw ? {} : { botMentionRefs: mentionRefs }),
     },
   }
 }
@@ -369,8 +372,7 @@ async function savePresentedFile(target) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-// The files a Bot presented in a group, rendered via the unified DeepViewFileRows
-// block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
+// Presented files in chat history share the DeepView file rows used by other deliverables.
 export function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null
   const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
@@ -384,7 +386,7 @@ export function PresentedFiles({ files, openFile, actions }) {
       ? { sessionId: file.sessionId, seq: file.seq, index: file.index }
       : null
     return {
-      key: `${file.path}:${index}`,
+      key: target === null ? `${file.path}:${index}` : JSON.stringify([target.sessionId, target.seq, target.index]),
       name,
       path: file.path,
       description: meta || '',
@@ -444,6 +446,13 @@ export const ViaTag = ({ via }) => {
     return h('span', { className: 'bt-uvia' }, t('via API · {name}', { name: via.slice(4) }))
   }
   return h('span', { className: 'bt-uvia' }, t('via {platform}', { platform: t(imPlatform(via)?.name ?? via) }))
+}
+
+// Marks a message DS Bot's own window draws before the chat has it.
+export function SendState({ state }) {
+  return h('span', { className: 'dsb-pending-meta dsb-send-state', 'data-reconnecting': state === 'waiting' || undefined },
+    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
+    h('span', null, state === 'waiting' ? t('Waiting to confirm…') : t('Sending…')))
 }
 
 // Before DSH 0.2.1-alpha.3: DS Bot draws the attachments, the text and the other blocks.
@@ -527,7 +536,10 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const apiName = projects ? roster.apiVia?.[sessionId]?.[data.seq] : undefined
   const prepared = projects ? undefined : hostContent(data.content, data)
   const text = prepared?.text ?? contentParts(data.content).text
-  const mentionRefs = useSessionMentions(sessionId, text.includes('@') ? data.seq : undefined)
+  const hasLiveHeader = Array.isArray(data.content) && LIVE_VOICE_HEADER_RE.test(
+    data.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join(projects ? '\n' : ''),
+  )
+  const mentionRefs = useSessionMentions(sessionId, !hasLiveHeader && text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
   const via = projects
