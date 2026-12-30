@@ -454,7 +454,7 @@ export default {
           sender: { id: String(event.operator?.open_id ?? event.user_id ?? ''), name: '' },
           data: String(typeof data === 'object' ? (data.v ?? JSON.stringify(data)) : data),
           ...(typeof data?.deliveryKey === 'string' ? { deliveryKey: data.deliveryKey } : {}),
-          messageId: String(event.message_id ?? event.context?.open_message_id ?? ''),
+          messageId: String(event.message_id ?? '').trim() || String(event.context?.open_message_id ?? '').trim(),
         })
       }
     }

@@ -4746,12 +4746,17 @@ export function install(rt) {
         ? action.deliveryKey !== delivery?.deliveryKey
         : delivery?.topic && action.messageId && delivery.messageId && delivery.messageId !== action.messageId
       if (superseded) {
-        // After settlement the other copy may outlive the saved delivery.
-        // Reply to the clicked card itself, never a replacement's topic.
-        if (action.deliveryKey && action.messageId) chat.topic = { messageId: action.messageId }
+        // Check the old click's receipt without settling the replacement under the same card key.
         const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
-        if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        if (consumed === 'answered') return
+        if (action.deliveryKey) {
+          // Only the clicked message identifies the old topic. A chat-level
+          // fallback would start another topic if the callback omitted it.
+          if (!action.messageId) return
+          chat.topic = { messageId: action.messageId }
+        }
+        await sendCardReply(conn, chat, text('stale'))
         return
       }
     }
@@ -7377,8 +7382,9 @@ export function install(rt) {
     if (rt.groupOwners.has(sessionId)) {
       return memberProvenanceMatchesRoom(sessionId, record.origin, { restore: true, updateMemberRound: true })
     }
-    // The same sender can start another topic while a job is running. Consume
-    // the old notice without letting it claim or invalidate the live reply.
+    // DSH has already admitted this notice into the shared turn. Returning
+    // false here would withhold the same sender's active reply and cards,
+    // not move the notice to a separate turn in the launching topic.
     const active = origins.get(sessionId)
     if (turnWork.has(sessionId) && !nonImTurn.has(sessionId) && isOtherImTopic(active, record.origin)
       && originOf(sessionId) !== undefined) return true

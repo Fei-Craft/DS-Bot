@@ -355,7 +355,7 @@ test('Feishu topic buttons echo the delivery key even when the message ID change
   const { value } = row.columns[0].elements[0].behaviors[0]
   fake.push(ws, fake.dataFrame('card', {
     header: { event_type: 'card.action.trigger' },
-    event: { action: { value }, operator: { open_id: 'ou_u1' }, context: { open_chat_id: 'oc_1', open_message_id: 'om_other' } },
+    event: { message_id: '', action: { value }, operator: { open_id: 'ou_u1' }, context: { open_chat_id: 'oc_1', open_message_id: 'om_other' } },
   }, { messageId: 'fm9' }))
   await until(() => actions.length === 1)
   assert.equal(actions[0].data, 'q:q1:0')

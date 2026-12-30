@@ -1943,6 +1943,30 @@ for (const [launch, source, text] of [
   }
 }
 
+test('Feishu: progress in another topic keeps the launch topic for a later completion (#4781)', async t => {
+  const { s, ask } = await feishuGroup(t)
+  await ask('omt_a', 'om_1')
+  s.imTurn()
+  s.emitEvent('a', 'job/registered', { jobId: 'job-1', owner: 'a' })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  const notice = progress => s.emitEvent('a', 'user/message', {
+    source: { kind: 'tool-jobs', form: 'notice', progress },
+    content: [{ type: 'text', text: 'background job job-1 ' + (progress ? 'is running' : 'finished') }],
+  })
+  await ask('omt_b', 'om_2')
+  s.imTurn()
+  notice(true)
+  assert.equal(s.rt.captureImOrigin('a')?.topic.threadId, 'omt_b')
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  s.emitEvent('a', 'turn/start', { turn: 3 })
+  notice(false)
+  s.emitEvent('a', 'assistant/message', { turn: 3, message: { content: [{ type: 'text', text: 'Done' }] } })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(job => job.chat.topic), [{ threadId: 'omt_a', messageId: 'om_1' }])
+})
+
 test('Feishu: a late notice from another sender still blocks delivery across topics (#4781)', async t => {
   const { s, one, ask } = await feishuGroup(t)
   one.paired.push({ id: 'u2', name: 'U2', at: 1 })
@@ -2002,6 +2026,66 @@ test('Feishu: a button from before the choices changed cannot answer the replace
   assert.equal(s.fake.sent.at(-1).chat.topic.messageId, first.messageId)
   await s.fake.handlers.onAction({ ...click, id: 'current', messageId: second.messageId, deliveryKey: second.deliveryKey })
   assert.equal(s.agentOf('a').followed, 1)
+})
+
+test('Feishu: a superseded click without a message ID cannot reply in the replacement topic (#4781)', async t => {
+  const { s, click, chat } = await feishuQuestion(t)
+  const first = s.fake.sent.find(job => job.buttons)
+  delete s.rt.state.questions.a
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  const topic = { threadId: 'omt_b', messageId: 'om_2' }
+  await gm(s, 'u1', 'ping', { chat: { ...chat, topic }, messageId: topic.messageId })
+  s.imTurn()
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const second = s.fake.sent.filter(job => job.buttons)[1]
+  assert.deepEqual(second.chat.topic, topic)
+  assert.notEqual(first.deliveryKey, second.deliveryKey)
+
+  const sent = s.fake.sent.length
+  await s.fake.handlers.onAction({ ...click, id: 'old', deliveryKey: first.deliveryKey, messageId: '' })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.slice(sent).map(job => job.chat.topic), [])
+  assert.ok(s.rt.state.questions.a)
+  await s.fake.handlers.onAction({ ...click, id: 'current', deliveryKey: second.deliveryKey, messageId: '' })
+  assert.equal(s.agentOf('a').followed, 1)
+})
+
+test('Feishu: a delivered topic button keeps its delivery key and works after restart (#4781)', async t => {
+  let s = await start({ platform: 'feishu' })
+  t.after(() => s.stop())
+  const { conn, one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { botId: 'a' }, at: 1 }
+  await s.rt.save()
+  const chat = { key: 'g1', kind: 'group', title: 'Ops' }
+  const topic = { threadId: 'omt_a', messageId: 'om_1' }
+  await gm(s, 'u1', 'ping', { chat: { ...chat, topic }, messageId: topic.messageId })
+  s.imTurn()
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }], imOrigin: s.rt.captureImOrigin('a') }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const card = s.fake.sent.find(job => job.buttons)
+  const runtime = JSON.parse(readFileSync(join(s.home, 'im', conn.id + '.json'), 'utf8'))
+  const [saved] = runtime.cards['q:q1']
+  assert.equal(saved.delivered, true)
+  assert.ok(card.deliveryKey)
+  assert.equal(saved.deliveryKey, card.deliveryKey)
+  await s.close()
+
+  s = await start({ home: s.home, platform: 'feishu' })
+  await s.rt.load()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0)
+  await s.fake.handlers.onAction({
+    chat, id: 'after-restart', sender: { id: 'u1' }, data: card.buttons[0].data,
+    deliveryKey: card.deliveryKey, messageId: card.messageId,
+  })
+  assert.equal(s.agentOf('a').followed, 1)
+  assert.equal(s.rt.state.questions.a, undefined)
 })
 
 test('Feishu: another click on a settled card gets the stale reply in its topic (#4781)', async t => {
