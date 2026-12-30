@@ -107,7 +107,7 @@ function setup({ tools, services = {} } = {}) {
     agentOf,
     home: directory,
     async stop() {
-      ctx.dispose()
+      await ctx.dispose()
       rmSync(directory, { recursive: true, force: true, maxRetries: 5 })
     },
   }

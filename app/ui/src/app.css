@@ -99,7 +99,11 @@ body[data-bt-bg] .dsb-head::before{background:none}
 /* Keep pending, live, and trailing visible rows out of `content-visibility: auto` so newly
    appended bubbles paint their real text and height on frame 1 instead of flashing a blank
    intrinsic-height box while `pinTail` scrolls them into view. Covers the 12-row tail the
-   scroll-jump fix needed, extended to 24 rows, `.dsb-pending` rows, and intrinsic-size resets. */
+   scroll-jump fix needed, extended to 24 rows, `.dsb-pending` rows, and intrinsic-size resets.
+   On Windows, Blink can serialize stale accessibility text boxes when inline text changes
+   inside a locked offscreen bubble (Chromium issue 552018997). Keep mounted rows laid out
+   from the start since assistive tools can attach after a row has scrolled out of view. */
+html[data-dsb-windows] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-pending :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
@@ -625,7 +629,13 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 .dsb-delivered-image[hidden]{display:none}
 .dsb-delivered-image .dsb-timg{max-height:min(460px,60vh)}
 
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .dsb-mobile-menu{-webkit-backdrop-filter:none;backdrop-filter:none}
+/* Opens the right panel, on the very spot where the panel's own button closes it. */
+.dsb-panel-open{position:absolute;top:calc(12px + env(safe-area-inset-top,0px));right:8px;z-index:10}
+/* Back as soon as the panel starts to leave, so focus can return to it. */
+body:has(>.bt-panel:not([data-leaving])) .dsb-panel-open.dsb-panel-open.dsb-panel-open{display:none}
+.dsb-panel-open:hover{background:var(--bt-hover);color:var(--bt-ink)}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-panel-open{top:calc(var(--bt-titlebar-h,0px) + 12px)}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.dsb-mobile-menu,.dsb-panel-open){-webkit-backdrop-filter:none;backdrop-filter:none}
 
 /* Unified right panel workspace view (`BotPanel` `.bt-panel-workspace` + `WorkspacePaneBody`). */
 .bt-panel-workspace{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
@@ -1539,11 +1549,13 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
   html[data-windows-titlebar] .dsb-frame[data-surface=agent] .dsb-side{position:fixed;top:0;bottom:0;left:0;z-index:35;width:min(288px,84vw);padding:calc(var(--bt-titlebar-h,var(--dsb-band)) + 6px) 12px calc(6px + env(safe-area-inset-bottom,0px)) calc(12px + env(safe-area-inset-left,0px));transform:translateX(-100%);transition:transform .24s cubic-bezier(.2,0,0,1);box-shadow:none}
   .dsb-frame[data-drawer-open] .dsb-side{transform:translateX(0);box-shadow:8px 0 28px rgba(0,0,0,.18)}
   .dsb-drawer-scrim{display:block;position:fixed;inset:0;z-index:34;background:rgba(0,0,0,.36)}
-  .dsb-mobile-menu{display:inline-flex;align-items:center;justify-content:center;position:absolute;left:calc(12px + env(safe-area-inset-left,0px));top:calc(18px + env(safe-area-inset-top,0px));z-index:10;width:36px;height:36px;padding:0;border:.5px solid var(--bt-glass-rim);border-radius:50%;corner-shape:round;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow);box-sizing:border-box;touch-action:manipulation}
-  .dsb-mobile-menu:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
-  .dsb-mobile-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+  .dsb-mobile-menu{left:calc(12px + env(safe-area-inset-left,0px))}
+  html:not([data-windows-titlebar]) .dsb-panel-open{right:calc(12px + env(safe-area-inset-right,0px))}
+  html:not([data-windows-titlebar]) .dsb-panel-open,.dsb-mobile-menu{display:inline-flex;align-items:center;justify-content:center;position:absolute;top:calc(18px + env(safe-area-inset-top,0px));z-index:10;width:36px;height:36px;padding:0;border:.5px solid var(--bt-glass-rim);border-radius:50%;corner-shape:round;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow);box-sizing:border-box;touch-action:manipulation}
+  .dsb-mobile-menu:hover,html:not([data-windows-titlebar]) .dsb-panel-open:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
+  .dsb-mobile-menu:focus-visible,html:not([data-windows-titlebar]) .dsb-panel-open:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
   /* The open panel uses the full chat width. Keep its avatar clear of the drawer toggle. */
-  .dsb-head .bt-island[data-open]:has([data-worker-island][aria-expanded=true]) .bt-island-top{padding-left:calc(clamp(0px,332px - 50vw,28px) + env(safe-area-inset-left,0px))}
+  .dsb-head .bt-island[data-open]:not([data-inline]):has([data-worker-island][aria-expanded=true]) .bt-island-top{padding-left:calc(clamp(0px,332px - 50vw,28px) + env(safe-area-inset-left,0px))}
   /* Frameless desktop titlebar: sit next to macOS traffic lights in the top drag band without colliding with them or messages. */
   html[data-windows-titlebar] .dsb-mobile-menu{left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2);width:28px;height:28px;border:0;border-radius:6px;corner-shape:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;color:var(--bt-ink)}
   html[data-windows-titlebar] .dsb-mobile-menu:hover{background:var(--bt-hover)}
@@ -1559,7 +1571,7 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
 }
 @media (max-width:768px) and (pointer:coarse){
   .dsb-composer-input textarea{font-size:16px}
-  .dsb-mobile-menu,.dsb-send,.dsb-stop{min-width:40px;min-height:40px}
+  .dsb-mobile-menu,.dsb-panel-open,.dsb-send,.dsb-stop{min-width:40px;min-height:40px}
 }
 @media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-turn-proc-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin{animation:none}}
 @supports selector(::details-content){@media (prefers-reduced-motion:reduce){:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{transition:none}}}
