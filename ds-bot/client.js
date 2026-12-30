@@ -66461,6 +66461,66 @@ function botHint(update) {
   const checked = t("Checked {time}", { time: whenText(update.checkedAt) });
   return `${update.latest ? t("Up to date") : t("Could not check for updates.")} · ${checked}`;
 }
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case "rate-limit":
+      return t("GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not reach GitHub. Check your network or proxy settings.");
+    case "verify":
+      return t("Package verification failed.");
+    case "http":
+      return t("GitHub returned an error. Try again later.");
+    default:
+      return "";
+  }
+}
+function ownAppFailedHint(ownApp, version2, isRollback) {
+  const errorKind = typeof ownApp.errorKind === "string" ? ownApp.errorKind : "";
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind);
+    if (reason) {
+      return version2 ? t("Could not roll back to {version}: {reason}", { version: version2, reason }) : t("Could not roll back: {reason}", { reason });
+    }
+    return version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.");
+  }
+  if (ownApp.failedStage === "download") {
+    switch (errorKind) {
+      case "verify":
+        return t("Could not verify the downloaded update.");
+      case "proxy":
+        return t("Could not download the update: proxy connection failed. Check your proxy settings.");
+      case "timeout":
+        return t("Could not download the update: connection timed out. Check your network or proxy settings.");
+      case "network":
+        return t("Could not download the update: could not reach GitHub. Check your network or proxy settings.");
+      case "rate-limit":
+        return t("Could not download the update: GitHub rate limit reached. Try again later.");
+      case "http":
+        return t("Could not download the update: GitHub returned an error. Try again later.");
+      default:
+        return t("Could not download the update.");
+    }
+  }
+  switch (errorKind) {
+    case "rate-limit":
+      return t("Could not check for updates: GitHub rate limit reached. Try again later.");
+    case "proxy":
+      return t("Could not check for updates: proxy connection failed. Check your proxy settings.");
+    case "timeout":
+      return t("Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.");
+    case "network":
+      return t("Could not check for updates: could not reach GitHub. Check your network or proxy settings.");
+    case "http":
+      return t("Could not check for updates: GitHub returned an error. Try again later.");
+    default:
+      return t("Could not check for updates.");
+  }
+}
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
@@ -66487,7 +66547,7 @@ function ownAppRow(ownApp) {
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
       return {
-        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        hint: ownAppFailedHint(ownApp, version2, isRollback),
         button: "check"
       };
     default:
