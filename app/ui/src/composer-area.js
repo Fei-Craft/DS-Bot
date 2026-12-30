@@ -1,3 +1,4 @@
+import { EMPTY_LIST, NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK, NO_CONN_HOOK } from './empty-hooks.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
@@ -36,15 +37,7 @@ import { useComposerFailedSends } from './composer-failed-sends.js'
 import { useComposerClassicControls } from './composer-classic-commands.js'
 import { executeNewPartStage, runComposerSubmit } from './composer-submit.js'
 
-const EMPTY_OBJ = {}
-const EMPTY_LIST = Object.freeze([])
-const EMPTY_WORK = { bots: {}, approvals: [] }
-const EMPTY_SESSIONS = { ids: [], byId: {} }
-const CONNECTED_STATE = Object.freeze({ status: 'connected' })
-const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
-const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
-const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
-const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
+const isDisconnected = state => (state?.status ?? 'connected') !== 'connected'
 
 const MemoDesktopQueueDock = memo(DesktopQueueDock)
 const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
@@ -94,7 +87,7 @@ export const Composer = memo(function Composer({
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
-  const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
+  const reconnecting = (useConnection ?? NO_CONN_HOOK)(isDisconnected)
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
   const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
@@ -624,6 +617,7 @@ export const ComposerArea = memo(function ComposerArea({
   dmWriting,
   pendingQueue,
   hiddenQueueIds = null,
+  watchParked = null,
   composerRootRef,
   addFilesRef,
   withdrawRef,
@@ -651,6 +645,9 @@ export const ComposerArea = memo(function ComposerArea({
   const sessionRunning = hooks.useSessionStatus(map => map.get(composerSessionId)?.running === true)
   const running = sessionRunning || (!isRoom && dmWriting)
   if (runningRef) runningRef.current = running
+  // While disconnected nothing can be told about a sent message, so all of them stay.
+  const reconnecting = (hooks.useConnection ?? NO_CONN_HOOK)(isDisconnected)
+  useEffect(() => (reconnecting ? undefined : watchParked?.(running)), [watchParked, running, reconnecting])
 
   const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)
