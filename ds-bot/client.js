@@ -92767,6 +92767,7 @@ function TeamSidebar(props) {
     let last = null;
     let liveLeft = mode;
     let done = false;
+    let dragSet = false;
     const write = (at3) => {
       const width = at3.left === "rail" ? RAIL_WIDTH : at3.width;
       column.style.width = `${width}px`;
@@ -92799,6 +92800,7 @@ function TeamSidebar(props) {
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();
+        dragSet = true;
         setDrag(last);
       } else if (springUntil > 0 && prev !== null && last.left !== "rail" && last.width !== prev.width) {
         springOff();
@@ -92837,7 +92839,10 @@ function TeamSidebar(props) {
           done = true;
           grip.removeEventListener("pointermove", onMove);
           for (const name of ends) grip.removeEventListener(name, onEnd);
-          if (dragRef.current !== null) setDrag(null);
+          if (dragSet || dragRef.current !== null) {
+            dragSet = false;
+            setDrag(null);
+          }
         }
         if (settleTimer.current) {
           clearTimeout(settleTimer.current);

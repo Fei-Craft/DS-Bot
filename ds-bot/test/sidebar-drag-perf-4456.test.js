@@ -637,3 +637,39 @@ for (const endType of ['pointercancel', 'lostpointercapture']) {
     })
   })
 }
+
+for (const endType of ['pointercancel', 'lostpointercapture']) {
+  test(`Issue #4456 R6 Fei2411 P1: ${endType} before React commits queued setDrag(last) leaves no preview mode stuck`, async (t) => {
+    await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, widthCalls, prefCalls, pref }) => {
+      const grip = document.querySelector('.bt-leftcol-grip')
+      const column = grip?.parentElement
+      assert.ok(grip && column)
+      assert.equal(column.dataset.left, 'open')
+      assert.equal(column.style.width, '280px', 'initial declarative width is 280px')
+
+      await act(async () => {
+        grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      })
+
+      // Queue cross-snap track in rAF outside act so React queues setDrag(last) without committing it yet.
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 100, bubbles: true }))
+      flushRaf(16)
+      assert.equal(column.style.width, '88px', 'rAF track wrote inline rail preview width before cancel')
+
+      // Cancel in the same synchronous turn before React commits the queued setDrag(last).
+      grip.dispatchEvent(new win.MouseEvent(endType, { clientX: 100, bubbles: true }))
+
+      // Now let React commit whatever updates were queued before and during cancel.
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(32 + i)
+      })
+
+      assert.equal(column.dataset.left, 'open', `${endType} must not commit stale preview drag.left after cancel`)
+      assert.equal(column.style.width, '280px', `${endType} must keep restored declarative open width 280px`)
+      assert.equal(pref.getSnapshot(), 'open')
+      assert.deepEqual(widthCalls, [], `${endType} must not persist width`)
+      assert.deepEqual(prefCalls, [], `${endType} must not write pref`)
+    })
+  })
+}
