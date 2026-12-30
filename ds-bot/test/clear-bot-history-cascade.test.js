@@ -5,8 +5,10 @@
 // failed switch's orphan fresh part survives the clear, and deleteBot cascades
 // into the retired chat sessions.
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { baseTeam, dmEvents, openHost } from './clear-bot-history-helpers.js'
+import { baseTeam, dmEvents, openHost, seedArtifacts } from './clear-bot-history-helpers.js'
 
 function openClearingHost(t, options = {}) {
   return openHost(t, {
@@ -160,11 +162,159 @@ test('a scheduled wake promised to a retiring part is rejected instead of starti
     step: 1,
     messages: [{ id: 'm1', source: { kind: 'schedule' }, content: [{ type: 'text', text: '[SCHEDULE REMINDER] ping' }] }],
   }
-  // The parts pre-step registers last among the middleware; only its decision is
-  // under test here, so earlier middleware that cannot run on a synthetic payload
-  // is skipped.
-  let nextCalled = false
-  const decision = await handlers.at(-1)(payload, async () => { nextCalled = true })
-  assert.equal(decision?.kind, 'reject', 'the scheduled wake must be rejected for the retiring part')
-  assert.equal(nextCalled, false, 'the rejected wake never reaches the retiring part')
+  // Locate the middleware by behavior rather than registration order: other modules
+  // also register agent/pre-step and cannot run on this synthetic payload.
+  let rejecting
+  for (const handler of handlers) {
+    let nextCalled = false
+    let decision
+    try {
+      decision = await handler(payload, async () => { nextCalled = true })
+    } catch {
+      continue
+    }
+    if (decision?.kind === 'reject') {
+      rejecting = { nextCalled }
+      break
+    }
+  }
+  assert.ok(rejecting, 'a pre-step handler must reject the scheduled wake for the retiring part')
+  assert.equal(rejecting.nextCalled, false, 'the rejected wake never reaches the retiring part')
+})
+
+test('heldBack replays the Bot-level cleanup and pending cards of a crashed clear', async (t) => {
+  const h = openHost(t, {
+    team: baseTeam({
+      switching: {
+        'dm-1': {
+          botId: 'b1',
+          archiveOnly: true,
+          cleared: true,
+          since: 1,
+          pendingCards: [{ kind: 'view', card: { id: 'v-1', callId: 'call-v' } }],
+        },
+      },
+    }),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  const moved = []
+  const origMoveNotes = rt.moveSilentNotes
+  rt.moveSilentNotes = async (from, to) => {
+    moved.push([from, to])
+    return origMoveNotes?.call(rt, from, to)
+  }
+  const retired = []
+  const origRetire = rt.retireForegroundNotes
+  rt.retireForegroundNotes = (botId, freshId) => {
+    retired.push([botId, freshId])
+    return origRetire?.call(rt, botId, freshId)
+  }
+  const closed = []
+  rt.closeCard = (sessionId, card, outcome) => closed.push([sessionId, card?.id, outcome])
+  const resolved = []
+  rt.resolveUserQuestionWait = entry => resolved.push(entry)
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('dm-1'), 'the retired part is archived')
+  assert.ok(moved.some(([from, to]) => from === 'dm-1' && to === 'dm-2'), `silent notes rebind to the kept part: ${JSON.stringify(moved)}`)
+  assert.ok(retired.some(([botId, freshId]) => botId === 'b1' && freshId === 'dm-2'), `foreground notes retire onto the kept part: ${JSON.stringify(retired)}`)
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'old side chats are removed on replay')
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), true, 'another Bot keeps its side chats')
+  assert.equal(existsSync(join(home, 'btw', 'b1')), false, 'old aside cards are removed on replay')
+  assert.equal(existsSync(join(home, 'btw', 'b2', 'dm-b2.json')), true, 'another Bot keeps its aside cards')
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the old chat tail is removed on replay')
+  assert.equal(existsSync(join(home, 'chat-tails', 'b2.json')), true, 'another Bot keeps its chat tail')
+  assert.deepEqual(closed, [['dm-1', 'v-1', 'dismissed']], 'pending cards close without history')
+  assert.deepEqual(resolved.map(entry => [entry.sessionId, entry.kind, entry.cardId, entry.status]), [['dm-1', 'view', 'v-1', 'cancelled']], 'pending card waits resolve')
+})
+
+test('a cleared part that keeps failing does not stall permanently and archives once the backend recovers', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failArchive = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failArchive && id === 'dm-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const reply = await rt.clearBotHistory('b1')
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  for (let i = 0; i < 6; i += 1) await rt.heldBack()
+  const record = rt.state.switching['dm-1']
+  assert.ok(record, 'the retired part is still pending while the backend fails')
+  assert.equal(record.cleared, true)
+  assert.notEqual(record.stalled, true, 'the cleared cleanup is not permanently stalled')
+  assert.ok(record.attempts >= 5, `the retry budget was exercised: ${record.attempts}`)
+  failArchive = false
+  await rt.heldBack()
+  assert.equal(rt.state.switching['dm-1'], undefined, 'the recorded retry completes once the backend recovers')
+  assert.ok(archived.includes('dm-1'))
+})
+
+test('deleteBot archives an orphan fresh part left on a cleared part switching record', async (t) => {
+  const h = openClearingHost(t, {
+    team: baseTeam({ mainBotIds: [], switching: { 'dm-1': { botId: 'b1', orphanOnly: true, freshId: 'orphan-9', stalled: true, since: 1 } } }),
+  })
+  const { rt, archived } = h
+  await rt.load()
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = async (from, to, opts) => {
+    if (from === 'dm-1') throw new Error('schedule db locked')
+    return origMove.call(rt, from, to, opts)
+  }
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failOrphan = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failOrphan && id === 'orphan-9') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.clearBotHistory('b1')
+  assert.equal(rt.state.switching['dm-1']?.freshId, 'orphan-9', 'the orphan stays recorded while its archive fails')
+  assert.equal(archived.includes('orphan-9'), false)
+  rt.moveSchedules = origMove
+  failOrphan = false
+  await rt.deleteBot('b1')
+  assert.ok(archived.includes('dm-1'), 'the cleared part is archived with the Bot')
+  assert.ok(archived.includes('orphan-9'), 'the orphan fresh part is archived with the Bot')
+  assert.equal(rt.state.switching['dm-1'], undefined, 'no cleanup record outlives the Bot')
+})
+
+test('a clear keeps pending cards on the retired part record until inline cleanup handles them', async (t) => {
+  const h = openClearingHost(t)
+  const { rt } = h
+  await rt.load()
+  let seen
+  const origCancel = rt.cancelApprovals
+  rt.cancelApprovals = sessionId => {
+    if (sessionId === 'dm-1' && seen === undefined) {
+      const record = rt.state.switching['dm-1']
+      seen = {
+        cleared: record?.cleared,
+        pendingCards: JSON.parse(JSON.stringify(record?.pendingCards)),
+      }
+    }
+    return origCancel?.(sessionId)
+  }
+  const reply = await rt.clearBotHistory('b1')
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(seen?.cleared, true)
+  assert.deepEqual(seen?.pendingCards, [{ kind: 'view', card: { id: 'v-1', callId: 'call-v' } }])
+  assert.equal(rt.state.switching['dm-1'], undefined, 'the record is removed once the clear finishes')
+})
+
+test('a legacy stalled cleared cleanup record is retried by the default heldBack pass', async (t) => {
+  const team = baseTeam({
+    switching: { 'dm-1': { botId: 'b1', archiveOnly: true, stalled: true, attempts: 5, since: Date.now() - 60_000 } },
+  })
+  team.bots.b1.retiredChatSessions = ['dm-1']
+  const h = openClearingHost(t, { team })
+  const { rt, archived } = h
+  await rt.load()
+  await rt.heldBack()
+  assert.ok(archived.includes('dm-1'), 'the legacy stalled record is retried without an explicit retryStalled')
+  assert.deepEqual(rt.state.switching, {})
 })

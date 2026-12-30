@@ -4205,6 +4205,16 @@ export function install(rt) {
 
   const isSwitchingStalled = owner => owner?.stalled === true
   const isCleanupOnlySwitching = owner => owner?.archiveOnly === true || owner?.orphanOnly === true
+  // A cleanup-only record left behind by clearBotHistory: marked at commit with
+  // `cleared`, or recognized on older state through the Bot's retired chat list.
+  const isClearRetiredSwitching = (sessionId, owner) => {
+    if (owner == null) return false
+    if (owner.cleared === true) return true
+    if (owner.archiveOnly !== true && owner.orphanOnly !== true) return false
+    if (owner.botId === undefined) return false
+    const bot = rt.botOf?.(owner.botId)
+    return Array.isArray(bot?.retiredChatSessions) && bot.retiredChatSessions.includes(sessionId)
+  }
   const isStalledSwitchingEntry = (sessionId) => {
     const owner = state.switching?.[sessionId]
     return owner != null && !isCleanupOnlySwitching(owner) && owner.stalled === true
@@ -4247,7 +4257,7 @@ export function install(rt) {
     }
     for (const exId of ids) rt.forgetDelivery(exId)
   }
-  const hasActiveSwitchingEntries = () => Object.values(state.switching ?? {}).some(owner => owner != null && !isSwitchingStalled(owner))
+  const hasActiveSwitchingEntries = () => Object.entries(state.switching ?? {}).some(([sessionId, owner]) => owner != null && (!isSwitchingStalled(owner) || isClearRetiredSwitching(sessionId, owner)))
   const formatSwitchError = (error, fallback = 'part switch failed') => (
     String(error?.message ?? error ?? fallback).replace(/\s+/g, ' ').trim().slice(0, 300) || fallback
   )
@@ -4325,6 +4335,20 @@ export function install(rt) {
     if (typeof error?.code === 'string' && error.code !== '') owner.lastErrorCode = error.code
     else delete owner.lastErrorCode
     if (isSwitchingExhausted(owner)) {
+      // A clear's retired part must not be abandoned forever: a backend that comes
+      // back later (schedules attach, archive lock released) still needs its old part
+      // archived and its schedules moved. Keep it retryable on the slow background
+      // cadence instead of leaving it permanently stalled.
+      if (isClearRetiredSwitching(sessionId, owner)) {
+        const newlyExhausted = owner.cleanupExhausted !== true
+        delete owner.stalled
+        delete owner.stalledAt
+        if (newlyExhausted) {
+          owner.cleanupExhausted = true
+          rt.warn('ds-bot: retired cleared part %s keeps retrying cleanup in the background after %d attempt(s): %s', sessionId, owner.attempts, owner.lastError)
+        }
+        return { stalled: false }
+      }
       const newlyStalled = owner.stalled !== true
       owner.stalled = true
       owner.stalledAt = Date.now()
@@ -4977,7 +5001,7 @@ export function install(rt) {
     const units = []
     const targets = new Map()
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
-      if (!includeStalled && isSwitchingStalled(owner)) continue
+      if (!includeStalled && isSwitchingStalled(owner) && !isClearRetiredSwitching(sessionId, owner)) continue
       if (heldBackKeyOf(sessionId, owner) !== key) continue
       const target = threadTargetOf(sessionId, owner)
       if (target === sessionId) {
@@ -5055,7 +5079,7 @@ export function install(rt) {
   function heldBack({ keys: filterKeys, retryStalled = false } = {}) {
     const keys = new Set()
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
-      if (!retryStalled && isSwitchingStalled(owner)) continue
+      if (!retryStalled && isSwitchingStalled(owner) && !isClearRetiredSwitching(sessionId, owner)) continue
       const key = heldBackKeyOf(sessionId, owner)
       if (filterKeys !== undefined && !filterKeys.has(key)) continue
       keys.add(key)
@@ -5180,7 +5204,7 @@ export function install(rt) {
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
       const stalled = isSwitchingStalled(owner)
       if (isCleanupOnlySwitching(owner)) {
-        if (!retryStalled && stalled) continue
+        if (!retryStalled && stalled && !isClearRetiredSwitching(sessionId, owner)) continue
         if (unit?.key !== undefined && heldBackKeyOf(sessionId, owner) !== unit.key) continue
         const cleanupTarget = threadTargetOf(sessionId, owner)
         if (unit?.kind === 'same' && sessionId !== unit.sessionId) continue
@@ -5324,6 +5348,26 @@ export function install(rt) {
             rt.forgetSessionChanges?.(sessionId)
             rt.forgetHeldSteps?.(sessionId)
             try { await rt.deleteSegmentNotes?.([sessionId]) } catch (error) { rt.warn('ds-bot: segment notes of retired part %s not deleted: %s', sessionId, error) }
+            // A clear interrupted after its commit also left the Bot-level artifacts and
+            // the notes bound to the old Session behind; replay them idempotently here.
+            const clearedRetired = isClearRetiredSwitching(sessionId, owner)
+            if (clearedRetired) {
+              if (hasLiveCleanupTarget) {
+                try { await rt.moveSilentNotes?.(sessionId, cleanupTarget) } catch (error) { rt.warn('ds-bot: silent notes of retired cleared part %s not moved: %s', sessionId, error) }
+              }
+              const clearBot = ownerBotGone ? undefined : rt.botOf(owner.botId)
+              if (clearBot !== undefined) {
+                try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
+                try { await clearOwnChatTail(clearBot.id, [sessionId, cleanupTarget]) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
+                try { await rt.clearBotChatCards?.(clearBot.id) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
+                try { await rt.clearBotSideChats?.(clearBot.id) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+              }
+              if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
+                closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
+                delete owner.pendingCards
+                await rt.save().catch(() => {})
+              }
+            }
             const finishSchedules = ownerBotGone
               ? undefined
               : await rt.moveSchedules?.(sessionId, cleanupTarget, { stopActivity: true, resolveTarget: () => threadTargetOf(sessionId, owner) })
@@ -5342,6 +5386,7 @@ export function install(rt) {
                   botId: owner.botId,
                   ...(owner.roomId !== undefined ? { roomId: owner.roomId } : {}),
                   orphanOnly: true,
+                  ...(clearedRetired ? { cleared: true } : {}),
                   freshId: owner.freshId,
                   since: Date.now(),
                 }
@@ -10361,6 +10406,20 @@ export function install(rt) {
       }
     }
   }
+  function closeClearedPendingCards(sessionId, cards, label = 'cleared part') {
+    for (const { kind, card } of Array.isArray(cards) ? cards : []) {
+      try {
+        rt.closeCard?.(sessionId, card, 'dismissed', undefined, { record: false })
+      } catch (error) {
+        rt.warn('ds-bot: pending %s of %s %s not closed: %s', kind, label, sessionId, error)
+      }
+      try {
+        rt.resolveUserQuestionWait?.({ sessionId, kind, cardId: card?.id, callId: card?.callId, status: 'cancelled', resolution: { dismissed: true } })
+      } catch (error) {
+        rt.warn('ds-bot: pending %s of %s %s not resolved: %s', kind, label, sessionId, error)
+      }
+    }
+  }
   const clearOwnChatTail = async (botId, sessionIds = []) => {
     const lease = captureTailLease()
     pendingTailSnapshots.delete(botId)
@@ -12246,7 +12305,19 @@ export function install(rt) {
           // It must survive the overwrite so a later heldBack retry can still retire it.
           const prior = priorSwitching.get(sid)
           const priorFreshId = typeof prior?.freshId === 'string' && prior.freshId !== '' && prior.freshId !== sid ? prior.freshId : undefined
-          state.switching[sid] = { botId: bot.id, archiveOnly: true, since, ...(priorFreshId !== undefined ? { freshId: priorFreshId } : {}) }
+          // Keep just enough of any open card to close/resolve its waiter if a crash
+          // interrupts the inline cleanup after the state no longer holds the card.
+          const pendingCards = []
+          if (state.questions?.[sid] != null) pendingCards.push({ kind: 'question', card: { id: state.questions[sid].id, callId: state.questions[sid].callId } })
+          if (state.views?.[sid] != null) pendingCards.push({ kind: 'view', card: { id: state.views[sid].id, callId: state.views[sid].callId } })
+          state.switching[sid] = {
+            botId: bot.id,
+            archiveOnly: true,
+            cleared: true,
+            since,
+            ...(priorFreshId !== undefined ? { freshId: priorFreshId } : {}),
+            ...(pendingCards.length > 0 ? { pendingCards } : {}),
+          }
           for (const key of ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
             if (state[key] != null) delete state[key][sid]
           }
@@ -12339,7 +12410,8 @@ export function install(rt) {
           } else {
             rt.warn('ds-bot: schedules of cleared part %s not moved yet: %s', oldSid, error)
             if (state.switching[oldSid] !== undefined) {
-              const { stalled } = recordSwitchingFailure(oldSid, state.switching[oldSid], error, { surfaceOnStall: false })
+              const record = state.switching[oldSid]
+              const { stalled } = recordSwitchingFailure(oldSid, record, error, { surfaceOnStall: false })
               if (!stalled) scheduleHeldBackRetry()
             }
           }
@@ -12480,7 +12552,7 @@ export function install(rt) {
           if (prior !== undefined && typeof prior.freshId === 'string' && prior.freshId !== '' && prior.freshId !== oldSid) {
             orphanPending = await retireOrphanFresh(oldSid, prior)
             if (orphanPending) {
-              state.switching[oldSid] = { botId: bot.id, orphanOnly: true, freshId: prior.freshId, since: Date.now() }
+              state.switching[oldSid] = { botId: bot.id, orphanOnly: true, cleared: true, freshId: prior.freshId, since: Date.now() }
               scheduleHeldBackRetry()
             }
           }
@@ -12498,17 +12570,18 @@ export function install(rt) {
         await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       }
       for (const { sessionId, kind, card } of pendingCards) {
-        try {
-          rt.closeCard?.(sessionId, card, 'dismissed', undefined, { record: false })
-        } catch (error) {
-          rt.warn('ds-bot: pending %s of cleared part %s not closed: %s', kind, sessionId, error)
-        }
-        try {
-          rt.resolveUserQuestionWait?.({ sessionId, kind, cardId: card?.id, callId: card?.callId, status: 'cancelled', resolution: { dismissed: true } })
-        } catch (error) {
-          rt.warn('ds-bot: pending %s of cleared part %s not resolved: %s', kind, sessionId, error)
+        closeClearedPendingCards(sessionId, [{ kind, card }])
+      }
+      // The cards are handled now; drop their replay copy from any still-pending
+      // cleanup record so a later heldBack retry does not close them twice.
+      let cardsChanged = false
+      for (const oldSid of oldSids) {
+        if (state.switching[oldSid]?.pendingCards !== undefined) {
+          delete state.switching[oldSid].pendingCards
+          cardsChanged = true
         }
       }
+      if (cardsChanged) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       rt.notifyLive?.()
       return { sessionId: freshId, memoryCleared, clearedParts: oldSids.length }
     } finally {

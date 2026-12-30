@@ -2455,6 +2455,36 @@ export function install(rt) {
       // Retired chat sessions from an earlier clear join the cascade: their pending
       // cleanup records, caches and armed scheduled tasks must not outlive the Bot.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts, ...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : [])])
+      // A failed switch or clear can leave an unowned fresh part recorded only as
+      // `freshId` on a switching record. Once that record is deleted with the Bot,
+      // nothing else can archive or release it, so fold it into the cascade unless
+      // another Bot or room holds it.
+      const heldByTeam = (sessionId) => {
+        for (const other of Object.values(state.bots ?? {})) {
+          if (other === bot || other?.id === id) continue
+          if (other?.sessionId === sessionId) return true
+          if ((other?.segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          for (const task of other?.tasks ?? []) {
+            if (task?.sessionId === sessionId) return true
+            if ((task?.segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          }
+        }
+        for (const room of Object.values(state.rooms ?? {})) {
+          if (room?.sessionId === sessionId) return true
+          if (Object.values(room?.sessions ?? {}).includes(sessionId)) return true
+          if ((room?.parts ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          for (const segments of Object.values(room?.segments ?? {})) {
+            if ((segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          }
+        }
+        return false
+      }
+      for (const [sid, owner] of Object.entries(state.switching ?? {})) {
+        if (owner?.botId !== id) continue
+        const freshId = owner.freshId
+        if (typeof freshId !== 'string' || freshId === '' || freshId === sid) continue
+        if (!parts.has(freshId) && !heldByTeam(freshId)) parts.add(freshId)
+      }
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {

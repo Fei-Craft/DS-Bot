@@ -434,3 +434,45 @@ test('a cleared Bot stays empty and unsearchable after the host restarts', async
   assert.ok(memory.value.entries.some(entry => entry.text.includes('CANARY_MEM_OWN')))
   assert.deepEqual(second.warnings.filter(line => !/needs the team tools|working folder/.test(line)), [])
 })
+
+test('cleared chat parts cannot be read back through the mobile image endpoint', async (t) => {
+  const TINY_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0XQAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const imageEvent = (time, callId, attachmentId) => ({
+    seq: 5,
+    time,
+    type: 'tool/result',
+    data: {
+      callId,
+      message: {
+        toolCallId: callId,
+        ok: true,
+        content: [{ type: 'image', attachment: { attachmentId, mediaType: 'image/png', width: 1, height: 1, bytes: TINY_PNG.length } }],
+      },
+    },
+  })
+  const events = {
+    'dm-1': [...dmEvents('dm1', 100), imageEvent(105, 'call-img-old', 'att-old')],
+    'dm-2': dmEvents('dm2', 200),
+    'dm-b2': [...dmEvents('b2', 300), imageEvent(305, 'call-img-b2', 'att-b2')],
+  }
+  const h = openHost(t, { team: baseTeam(), events, beforeApply: seedArtifacts })
+  const { rt, ctx } = h
+  const origGet = ctx.get
+  ctx.get = name => name === 'attachments' ? { readImage: async () => ({ data: TINY_PNG }) } : origGet(name)
+  await rt.load()
+  const before = await rt.mobileEndpoint('image', { sessionId: 'dm-1', attachmentId: 'att-old' })
+  assert.equal(before.mime, 'image/png', 'the old part image is readable before the clear')
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.ok(rt.botOf('b1').retiredChatSessions.includes('dm-1'))
+  await assert.rejects(
+    rt.mobileEndpoint('image', { sessionId: 'dm-1', attachmentId: 'att-old' }),
+    error => error.code === 'bot/not-found',
+    'the retired sessionId must not read the cleared image back',
+  )
+  const other = await rt.mobileEndpoint('image', { sessionId: 'dm-b2', attachmentId: 'att-b2' })
+  assert.equal(other.mime, 'image/png', 'another Bot past session stays readable')
+})

@@ -1436,17 +1436,22 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
-    await backfillSessionsImVia(index, sessions.filter(sessionId => !purgedSessions.has(sessionId)))
+    // Cleared sessions whose index rows are still present (the purge is pending) must
+    // be excluded before the SQL LIMIT: filtering them afterwards lets their rows fill
+    // the quota and drop matches from the live sessions in the same scope.
+    const liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
+    await backfillSessionsImVia(index, liveSessions)
     if (disposed || index !== chatIndex) {
       const scanned = await scanOwnChat(botId, query, cappedLimit, askingId, { roomId, taskId, partNumber })
       return { lines: scanned.lines, every: true, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
     }
     const bounds = scopedParts
-      .filter(part => Number.isInteger(part.throughSeq))
+      .filter(part => Number.isInteger(part.throughSeq) && !purgedSessions.has(part.sessionId))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const run = (wanted, max) => {
-      const { sql, args } = termQuery(wanted, sessions, max, hidden, bounds)
-      return index.db.prepare(sql).all(...args).filter(row => !purgedSessions.has(row.session))
+      const { sql, args } = termQuery(wanted, liveSessions, max, hidden, bounds)
+      return index.db.prepare(sql).all(...args)
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const anyOf = (wanted) => {
@@ -1513,13 +1518,15 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
+    const liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
     const bounds = scopedParts
-      .filter(part => Number.isInteger(part.throughSeq))
+      .filter(part => Number.isInteger(part.throughSeq) && !purgedSessions.has(part.sessionId))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const filterOpts = { bounds, tool, file, onlyErrors }
     const run = (wanted, max) => {
-      const { sql, args } = toolTermQuery(wanted, sessions, { ...filterOpts, limit: max })
-      return index.db.prepare(sql).all(...args).filter(row => !purgedSessions.has(row.session))
+      const { sql, args } = toolTermQuery(wanted, liveSessions, { ...filterOpts, limit: max })
+      return index.db.prepare(sql).all(...args)
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const anyOf = (wanted) => {
@@ -1984,13 +1991,24 @@ export function install(rt) {
   // the deletion instead of leaving cleared messages in chat-index.sqlite forever.
   const pendingPurgePath = join(home, 'chat-index-purge.json')
   let pendingPurges
+  // Set when deleted rows could not be followed by the FTS rebuild/optimize. It is
+  // persisted beside the ids so the next retry rebuilds even though the rows are gone.
+  let pendingRebuild = false
+  const validPendingIds = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string' && id !== '') : [])
   function readPendingPurgesSync() {
     if (pendingPurges !== undefined) return pendingPurges
     try {
       const parsed = JSON.parse(readFileSync(pendingPurgePath, 'utf8'))
-      pendingPurges = new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id !== '') : [])
+      if (Array.isArray(parsed)) {
+        pendingPurges = new Set(validPendingIds(parsed))
+        pendingRebuild = false
+      } else {
+        pendingPurges = new Set(validPendingIds(parsed?.ids))
+        pendingRebuild = parsed?.rebuild === true
+      }
     } catch {
       pendingPurges = new Set()
+      pendingRebuild = false
     }
     return pendingPurges
   }
@@ -1998,16 +2016,20 @@ export function install(rt) {
   function writePendingPurges() {
     const write = async () => {
       const ids = [...(pendingPurges ?? [])]
+      let temp
       try {
-        if (ids.length === 0) {
+        if (ids.length === 0 && !pendingRebuild) {
           await rm(pendingPurgePath, { force: true })
           return
         }
         await mkdir(home, { recursive: true })
-        const temp = `${pendingPurgePath}.${process.pid}.${randomUUID()}.tmp`
-        await writeFile(temp, JSON.stringify(ids), 'utf8')
+        temp = `${pendingPurgePath}.${process.pid}.${randomUUID()}.tmp`
+        const payload = pendingRebuild ? { ids, rebuild: true } : ids
+        await writeFile(temp, JSON.stringify(payload), 'utf8')
         await replaceFile(temp, pendingPurgePath)
+        temp = undefined
       } catch (error) {
+        if (temp !== undefined) await rm(temp, { force: true }).catch(() => {})
         rt.warn('ds-bot: pending chat index purges not saved: %s', error)
       }
     }
@@ -2020,7 +2042,7 @@ export function install(rt) {
     const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
     const pending = readPendingPurgesSync()
     for (const id of ids) pending.add(id)
-    if (pending.size === 0) return []
+    if (pending.size === 0 && !pendingRebuild) return []
     for (const id of pending) {
       purgedSessions.add(id)
       forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
@@ -2080,7 +2102,7 @@ export function install(rt) {
     }
     if (disposed || index !== chatIndex) {
       for (const id of targets) failed.add(id)
-    } else if (deletedRows > 0) {
+    } else if (deletedRows > 0 || pendingRebuild) {
       // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
       // event loop once per cleared segment and repeat identical full-table work.
       try {
@@ -2088,7 +2110,9 @@ export function install(rt) {
         index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
         index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
         index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
+        pendingRebuild = false
       } catch (error) {
+        pendingRebuild = true
         for (const id of targets) failed.add(id)
         rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
       }

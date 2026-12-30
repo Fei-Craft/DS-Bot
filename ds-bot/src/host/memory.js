@@ -155,20 +155,51 @@ export function install(rt) {
   let pendingArchiveRowsRead
   const readPendingArchiveRows = async () => {
     if (pendingArchiveRows !== undefined) return pendingArchiveRows
-    pendingArchiveRowsRead ??= readFile(pendingArchiveRowsPath, 'utf8').then(text => {
-      const parsed = JSON.parse(text)
-      return Array.isArray(parsed) ? parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive') : []
-    }, () => [])
-    const rows = await pendingArchiveRowsRead
-    pendingArchiveRows ??= rows
-    return pendingArchiveRows
+    pendingArchiveRowsRead ??= (async () => {
+      let text
+      try {
+        text = await readFile(pendingArchiveRowsPath, 'utf8')
+      } catch (error) {
+        if (error?.code === 'ENOENT') return []
+        throw error
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(text)
+      } catch (error) {
+        throw Object.assign(new Error(`pending archive rows file is not valid JSON: ${error.message}`), { cause: error })
+      }
+      if (!Array.isArray(parsed)) throw new Error('pending archive rows file does not hold an array')
+      return parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive')
+    })()
+    try {
+      const rows = await pendingArchiveRowsRead
+      pendingArchiveRows ??= rows
+      return pendingArchiveRows
+    } catch (error) {
+      // A transient read failure or a damaged file must not be cached as an empty queue:
+      // keep the file untouched and let the next read/recovery retry or report it.
+      pendingArchiveRowsRead = undefined
+      return unreadable(pendingArchiveRowsPath, error)
+    }
   }
   const persistPendingArchiveRows = async () => {
     const rows = await readPendingArchiveRows()
+    let temp
     try {
-      if (rows.length === 0) await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
-      else await writeFileFlushed(pendingArchiveRowsPath, JSON.stringify(rows))
+      if (rows.length === 0) {
+        await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      } else {
+        await mkdir(root, { recursive: true })
+        temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
+        await writeFileFlushed(temp, JSON.stringify(rows), 'utf8')
+        await replaceFile(temp, pendingArchiveRowsPath)
+        temp = undefined
+        await syncDir(root)
+      }
     } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
       rt.warn('ds-bot: pending memory archive rows not saved: %s', error)
     }
   }

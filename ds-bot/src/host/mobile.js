@@ -1218,7 +1218,19 @@ export function install(rt) {
     return out
   }
 
+  // Cleared chat parts keep their pastOwners entry for privacy/telemetry, but their
+  // archived Session is not a readable chat anymore: old sessionId + attachmentId
+  // must not fetch pre-clear images or files through the mobile API.
+  const isRetiredChatSession = (id) => {
+    if (typeof id !== 'string' || id === '') return false
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (Array.isArray(bot?.retiredChatSessions) && bot.retiredChatSessions.includes(id)) return true
+    }
+    return false
+  }
+
   const resolveKnownOwner = (id) => {
+    if (isRetiredChatSession(id)) return { room: undefined, botId: undefined, ok: false }
     const room = rt.roomOf(id) ?? rt.roomOf(rt.pastOwners.get(id)?.roomId)
     const botId = room === undefined
       ? rt.chatOwners.get(id) ?? rt.pastOwners.get(id)?.botId ?? rt.taskOwners?.get(id)?.botId ?? rt.groupOwners?.get(id)?.botId
@@ -1379,6 +1391,7 @@ export function install(rt) {
     const chunkOpts = { offset: body.offset, chunkable: body.chunkable === true, remote: options?.remote === true }
     const attachments = ctx.get?.('attachments')
     if (attachments === undefined) throw Object.assign(new Error('Attachments unavailable'), { code: 'bot/refused' })
+    if (isRetiredChatSession(sessionId)) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
 
     if (parent !== undefined) {
       const allowed = await verifySubagentAncestry(parent, body.ancestors)
@@ -1396,7 +1409,7 @@ export function install(rt) {
       ...(room !== undefined ? [rt.sessionOfRoom(room)] : []),
       sessionId,
       ...rt.partsOf(botId, room?.id).map(part => part.sessionId).reverse(),
-    ])]
+    ])].filter(id => !isRetiredChatSession(id))
     const locatorKey = `${sessionId}\n${wantedId}`
     const cachedLocator = imageLocators.get(locatorKey)
     if (cachedLocator !== undefined && cachedLocator.expires > Date.now() && sessions.includes(cachedLocator.targetId)) {
@@ -1512,6 +1525,7 @@ export function install(rt) {
     const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (isRetiredChatSession(sessionId)) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
     const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
