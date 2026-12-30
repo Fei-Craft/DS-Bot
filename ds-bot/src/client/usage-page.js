@@ -1044,13 +1044,12 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const colorTimer = useRef(null)
   const unmounted = useRef(false)
   const loadSeq = useRef(0)
+  const refreshRef = useRef(null)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const tabs = useRef(null)
   const normalizedFocusId = typeof focusId === 'string' && focusId !== '' ? focusId : null
   const queryKey = `${rangeId}\n${span?.from ?? ''}\n${span?.to ?? ''}\n${normalizedFocusId ?? ''}`
-  const activeQueryKeyRef = useRef(queryKey)
-  activeQueryKeyRef.current = queryKey
   const queryFailed = failed.key === queryKey && failed.message !== ''
   const error = (failed.key === null || failed.key === queryKey) ? failed.message : ''
   const readOnly = Boolean(roster?.readOnly)
@@ -1099,18 +1098,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   useEffect(() => { setLocalBudget(null) }, [savedBudget])
   const budgetConfig = localBudget ?? savedBudget
   const refreshLoadedUsage = () => {
-    if (typeof actionsRef.current?.usage !== 'function') return
-    const seq = (loadSeq.current += 1)
-    const queryRangeId = rangeId
-    const querySpan = span ? { from: span.from, to: span.to } : null
-    const queryFocusId = normalizedFocusId
-    const reqKey = queryKey
-    void Promise.resolve(actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId)))
-      .then((value) => {
-        if (!unmounted.current && loadSeq.current === seq && activeQueryKeyRef.current === reqKey) {
-          startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
-        }
-      }, () => {})
+    refreshRef.current?.()
   }
   const saveModelPricing = async (modelKey, entry) => {
     if (typeof actionsRef.current?.setPrefs === 'function') {
@@ -1124,6 +1112,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     if (typeof actionsRef.current?.setPrefs === 'function') {
       await actionsRef.current.setPrefs({ usageBudget: nextBudget })
     }
+    if (unmounted.current) return
     setLocalBudget(nextBudget)
     refreshLoadedUsage()
   }
@@ -1242,6 +1231,10 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     const querySpan = span ? { from: span.from, to: span.to } : null
     const queryFocusId = normalizedFocusId
     const load = async () => {
+      if (typeof actionsRef.current?.usage !== 'function') {
+        setLoading(false)
+        return
+      }
       const seq = (loadSeq.current += 1)
       setLoading(true)
       try {
@@ -1260,6 +1253,9 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
         schedule(10000)
       }
     }
+    refreshRef.current = () => {
+      if (!stopped && !isHidden()) void load()
+    }
     const onVisibility = () => {
       if (isHidden()) clearTimeout(timer)
       else if (!stopped) void load()
@@ -1269,6 +1265,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     if (!isHidden()) void load()
     return () => {
       stopped = true
+      refreshRef.current = null
       clearTimeout(timer)
       clearTimeout(midnightTimer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)

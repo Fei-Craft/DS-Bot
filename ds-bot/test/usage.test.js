@@ -3693,6 +3693,15 @@ test('sessionUsage ignores unclosed openTurnStart on idle/sealed sessions, isola
           message(1, 0, usage(200_000, 50_000), nowMs - 1_000),
         ],
       },
+      'agent-s1-sub': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        parentSessionId: 'agent-s1',
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(300_000, 60_000), nowMs - 500),
+        ],
+      },
     },
     rtExtra: { load: async () => {} },
   })
@@ -3704,6 +3713,14 @@ test('sessionUsage ignores unclosed openTurnStart on idle/sealed sessions, isola
   }
   host.rt.state.agents = { a1: { id: 'a1', name: 'Classic', sessions: ['agent-s1'] } }
   t.after(() => host.ctx.dispose())
+
+  // 2a) Newly spawned Classic DSH Agent subagent (not yet in `listed` or `owners`) must be
+  // isolated after syncConversationSessions refreshes `listed` — both in summary and dailyBudget.
+  const subagentLeaked = await host.rt.sessionUsage('agent-s1-sub', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(subagentLeaked.calls, 0, 'excludeAgents must isolate newly discovered agent subagent sessionId')
+  assert.equal(subagentLeaked.totalTokens, 0)
+  assert.equal(subagentLeaked.models.length, 0)
+  assert.equal(subagentLeaked.dailyBudget.usedTokens, 0, 'newly discovered agent subagent must be excluded from dailyBudget')
 
   // Idle/sealed session with unclosed turn/start must NOT inflate durationMs with wall-clock time.
   const idleSummary = await host.rt.sessionUsage('bot-idle', { timeZone: 'UTC' })

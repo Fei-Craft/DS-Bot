@@ -22,6 +22,9 @@ import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './serv
 import { defaultPrefixTracker } from './cache-prefix.js'
 import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
 
+// Keep LEDGER_VERSION = 5 for zero-migration downgrade compatibility: existing pre-upgrade
+// marks whose `fold` JSON predates `turns`/`durationMs` are not destructively re-folded,
+// so older sealed conversations incrementally omit turns/duration until new events arrive.
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
 const PAGE_TIMEOUT_MS = 20_000
@@ -2798,10 +2801,16 @@ export function install(rt) {
     const opened = ledger !== undefined ? ledger : await openLedger().catch(() => memoryLedger())
     if (disposed || signal?.aborted) return emptySummary()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
-    const excluded = excludeAgents ? agentSessionsFor(book) : undefined
+    let excluded = excludeAgents ? agentSessionsFor(book) : undefined
     if (excluded?.has(sessionId)) return emptySummary(book, excluded)
     const syncIncomplete = await syncConversationSessions(book, sessionId, signal)
     if (disposed || signal?.aborted) return emptySummary()
+    if (excludeAgents) {
+      // Recompute after syncConversationSessions refreshes `listed` parent mappings and commits rows,
+      // so newly spawned Classic DSH Agent subagents are isolated before aggregation and budget math.
+      excluded = agentSessionsFor(book)
+      if (excluded.has(sessionId)) return emptySummary(book, excluded)
+    }
     const sessionIds = conversationSessionsOf(sessionId, book)
     if (excluded && excluded.size > 0) {
       for (const id of excluded) sessionIds.delete(id)
@@ -2893,6 +2902,8 @@ export function install(rt) {
       liveAgents?.get?.(id)?.status === 'running'
       || rt.live?.get?.(id)?.turn !== undefined
     )
+    // Pre-upgrade v5 marks lack `fold.turns`/`fold.durationMs` (deliberate v5 compatibility);
+    // count() reads missing fields as 0 and HeaderSpendPopover omits zero turns/duration gracefully.
     for (const id of sessionIds) {
       const mark = book.mark(id)
       const fold = mark?.fold

@@ -114955,6 +114955,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   const colorTimer = (0, import_react114.useRef)(null);
   const unmounted = (0, import_react114.useRef)(false);
   const loadSeq = (0, import_react114.useRef)(0);
+  const refreshRef = (0, import_react114.useRef)(null);
   const actionsRef = (0, import_react114.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react114.useRef)(null);
@@ -114963,8 +114964,6 @@ function UsagePage({ roster, actions, focusId, active = true }) {
 ${span?.from ?? ""}
 ${span?.to ?? ""}
 ${normalizedFocusId ?? ""}`;
-  const activeQueryKeyRef = (0, import_react114.useRef)(queryKey);
-  activeQueryKeyRef.current = queryKey;
   const queryFailed = failed.key === queryKey && failed.message !== "";
   const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
@@ -115015,18 +115014,7 @@ ${normalizedFocusId ?? ""}`;
   }, [savedBudget]);
   const budgetConfig = localBudget ?? savedBudget;
   const refreshLoadedUsage = () => {
-    if (typeof actionsRef.current?.usage !== "function") return;
-    const seq = loadSeq.current += 1;
-    const queryRangeId = rangeId;
-    const querySpan = span ? { from: span.from, to: span.to } : null;
-    const queryFocusId = normalizedFocusId;
-    const reqKey = queryKey;
-    void Promise.resolve(actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))).then((value) => {
-      if (!unmounted.current && loadSeq.current === seq && activeQueryKeyRef.current === reqKey) {
-        (0, import_react114.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
-      }
-    }, () => {
-    });
+    refreshRef.current?.();
   };
   const saveModelPricing = async (modelKey, entry) => {
     if (typeof actionsRef.current?.setPrefs === "function") {
@@ -115040,6 +115028,7 @@ ${normalizedFocusId ?? ""}`;
     if (typeof actionsRef.current?.setPrefs === "function") {
       await actionsRef.current.setPrefs({ usageBudget: nextBudget });
     }
+    if (unmounted.current) return;
     setLocalBudget(nextBudget);
     refreshLoadedUsage();
   };
@@ -115158,6 +115147,10 @@ ${normalizedFocusId ?? ""}`;
     const querySpan = span ? { from: span.from, to: span.to } : null;
     const queryFocusId = normalizedFocusId;
     const load = async () => {
+      if (typeof actionsRef.current?.usage !== "function") {
+        setLoading(false);
+        return;
+      }
       const seq = loadSeq.current += 1;
       setLoading(true);
       try {
@@ -115174,6 +115167,9 @@ ${normalizedFocusId ?? ""}`;
         schedule(1e4);
       }
     };
+    refreshRef.current = () => {
+      if (!stopped && !isHidden()) void load();
+    };
     const onVisibility3 = () => {
       if (isHidden()) clearTimeout(timer3);
       else if (!stopped) void load();
@@ -115183,6 +115179,7 @@ ${normalizedFocusId ?? ""}`;
     if (!isHidden()) void load();
     return () => {
       stopped = true;
+      refreshRef.current = null;
       clearTimeout(timer3);
       clearTimeout(midnightTimer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);

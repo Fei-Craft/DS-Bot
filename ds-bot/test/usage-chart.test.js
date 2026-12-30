@@ -913,3 +913,81 @@ test('DailyBudgetCard preserves saved USD limit when toggled off after switching
   assert.doesNotMatch(textOf(stats), /99/, 'stale refreshLoadedUsage payload must be ignored')
 })
 
+test('UsagePage clears loading and reschedules polling when saveBudget supersedes an in-flight load', async (t) => {
+  const prevWindow = globalThis.window
+  if (globalThis.window === undefined) {
+    globalThis.window = { addEventListener() {}, removeEventListener() {} }
+    t.after(() => {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    })
+  }
+  const origSetTimeout = globalThis.setTimeout
+  const scheduled = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 3000 || ms === 10000 || ms === 20000) scheduled.push({ fn, ms })
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const baseView = {
+    now: '2026-12-19 10',
+    owners: [{ key: 'bot:b1', kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [{ key: 'deepseek/deepseek-chat', provider: 'deepseek', model: 'deepseek-chat', name: 'DeepSeek Chat' }],
+    kinds: ['chat'],
+    rows: [['2026-12-19 09', 0, 0, 0, 100_000, 0, 0, 20_000, 1]],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 50, warnAt: 80, used: 2, usedUsd: 2, usedTokens: 120_000, unpricedTokens: 0, pct: 4, warned: false, exceeded: false },
+    scanning: false,
+  }
+  const roster = {
+    byId: { b1: { id: 'b1', name: 'Ops' } },
+    roomsById: {},
+    prefs: {
+      usagePricing: null,
+      usageBudget: { enabled: true, unit: 'usd', limit: 50, warnAt: 80 },
+    },
+  }
+  let usageCalls = 0
+  let resolvePollLoad
+  const actions = {
+    usage: async () => {
+      usageCalls += 1
+      if (usageCalls === 2) {
+        return await new Promise((resolve) => { resolvePollLoad = resolve })
+      }
+      return { ...baseView, dailyBudget: { ...baseView.dailyBudget, enabled: usageCalls < 3 } }
+    },
+    setPrefs: async () => {},
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  // Initial load (#1) completes and schedules a 20s background poll.
+  draw()
+  await new Promise(resolve => origSetTimeout(resolve, 0))
+  let tree = draw()
+  assert.equal(scheduled.length, 1)
+  assert.equal(scheduled[0].ms, 20000)
+
+  // Switch range to 30 days so load #2 is in flight with aria-busy=true while DailyBudgetCard is mounted.
+  findAll(tree, n => n.type === 'button' && textOf(n) === '30 days')[0].props.onClick()
+  tree = draw()
+  const rootBefore = findAll(tree, n => n.props?.className === 'bt-us')[0]
+  assert.equal(rootBefore.props['aria-busy'], true)
+
+  // Save budget while load #2 is still pending, superseding it via refreshLoadedUsage() (#3).
+  const switchBtn = findAll(findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0], n => n.props?.role === 'switch')[0]
+  switchBtn.props.onClick()
+  await new Promise(resolve => origSetTimeout(resolve, 0))
+  // Now resolve the superseded load #2; it must not overwrite or break state.
+  resolvePollLoad(baseView)
+  await new Promise(resolve => origSetTimeout(resolve, 0))
+  tree = draw()
+
+  assert.equal(usageCalls, 3)
+  const rootAfter = findAll(tree, n => n.props?.className === 'bt-us')[0]
+  assert.equal(rootAfter.props['aria-busy'], undefined, 'aria-busy must clear after superseding refresh finishes')
+  assert.equal(scheduled.length, 2, 'polling timer must be rescheduled after superseding refresh finishes')
+  assert.equal(scheduled[1].ms, 20000)
+})
+
