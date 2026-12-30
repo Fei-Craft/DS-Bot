@@ -672,7 +672,29 @@ test('retireWorkers and recoverWorkers migrate legacy Worker schedules before ar
   assert.equal(journal.get(wRejoin.id), undefined)
   assert.equal(rt.workerOwners.has('ws-rejoin-1'), false)
 
-  // 4. liveSessionForWorker skips Bots/rooms marked in deletingBots / deletingRooms during concurrent teardown.
+  // 4. Crash-recovery orphan retirement (member removed before retireWorkers ran) persists dropSchedules: true.
+  schedule.tasks.set('t-orphan-crash', {
+    record: { id: 't-orphan-crash', kind: 'at', title: 'Orphaned member worker task', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
+    target: { kind: 'session', sessionId: 'ws-orphan-1' },
+    status: 'active',
+  })
+  const wOrphan = journal.accept({ botId: 'p1', roomId: 'g1', title: 'Orphan member worker', model: 'm', workDir: home, input: ['x'], attachments: [] }, 'w-orphan').worker
+  const wOrphanLive = journal.change(wOrphan, ['queued'], { status: 'completed', sessionId: 'ws-orphan-1' })
+  rt.workerOwners.set('ws-orphan-1', wOrphanLive)
+  let failOrphanArchive = true
+  ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'ws-orphan-1' && failOrphanArchive) throw new Error('transient archive failure')
+    return baseArchive(sid)
+  }
+  await rt.recoverWorkers()
+  assert.equal(journal.get(wOrphan.id)?.status, 'retired')
+  assert.equal(journal.get(wOrphan.id)?.dropSchedules, true, 'orphan retirement on recovery persists dropSchedules: true')
+  failOrphanArchive = false
+  await rt.retirePendingWorkers()
+  assert.deepEqual(schedule.tasks.get('t-orphan-crash').target, { kind: 'session', sessionId: 'ws-orphan-1' })
+  assert.equal(journal.get(wOrphan.id), undefined)
+
+  // 5. liveSessionForWorker skips Bots/rooms marked in deletingBots / deletingRooms during concurrent teardown.
   schedule.tasks.set('t-deleting-bot', {
     record: { id: 't-deleting-bot', kind: 'at', title: 'Deleting bot worker task', prompt: 'run', scheduledAt: '2030-01-01T00:00:00.000Z' },
     target: { kind: 'session', sessionId: 'ws-deleting-1' },

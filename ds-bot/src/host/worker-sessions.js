@@ -628,7 +628,7 @@ export function install(rt) {
             continue
           }
           if (w.status !== 'retired' && hasOwner(w)) continue
-          const row = ledger.retire(w)
+          const row = ledger.retire(w, { dropSchedules: !hasOwner(w) })
           if (!row) continue
           remember(row)
           retired.push(row)
@@ -645,7 +645,7 @@ export function install(rt) {
     const retired = []
     for (const w of ledger?.list() ?? []) {
       if (retiringOwner(w.botId, w.roomId) || (w.status !== 'retired' && hasOwner(w))) continue
-      const row = ledger.retire(w)
+      const row = ledger.retire(w, { dropSchedules: !hasOwner(w) })
       if (!row) continue
       remember(row)
       retired.push(row)

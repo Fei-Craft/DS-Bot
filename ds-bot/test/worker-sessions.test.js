@@ -1272,6 +1272,32 @@ test('long Worker output surfaces truncation explicitly and worker_inspect pages
     const ackReport = workerReceipt(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact)
     assert.equal(ackReport.truncated, undefined, 'short single-line post-report ack must not false-positive as truncated')
 
+    const preNarrationTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'pre-narr' } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Now reporting results.' }] } } },
+      { type: 'tool/call', data: { callId: 'rep-pre', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Tests passed: 12/12.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-pre', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerReceipt(preNarrationTurn, { status: 'completed', summary: 'Tests passed: 12/12.' }, redact).truncated,
+      undefined,
+      'short single-line same-step pre-report narration must not false-positive as truncated',
+    )
+
+    const containingAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cont-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-cont', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Done.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cont', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done. Reported to the Router.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerReceipt(containingAckTurn, { status: 'completed', summary: 'Done.' }, redact).truncated,
+      undefined,
+      'short single-line post-report ack containing summary must not false-positive as truncated',
+    )
+
     const multilinePostTurn = [
       { type: 'user/message', data: { source: { idempotencyKey: 'multi-post' } } },
       { type: 'tool/call', data: { callId: 'rep-multi', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Summary.' }) } },

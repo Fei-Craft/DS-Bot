@@ -191,14 +191,12 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
     }
   }
   const bestAnswer = stepAnswer.length >= lastAnswer.length ? stepAnswer : lastAnswer
-  const bestAnswerFromPostReport = bestAnswer === lastAnswer && stepAnswer.length < lastAnswer.length
-    && (lastReportIndex >= 0 || Boolean(preserve(candidate?.summary)))
   const reportTrim = reportText.trim()
   const answerTrim = bestAnswer.trim()
-  // A short single-line post-report message (e.g. "Done, reported.") is typically a
-  // turn-ending acknowledgement after worker_report returned "Report recorded. End the
-  // turn now." Retain it in workerFullOutput, but do not spuriously flag truncation on it.
-  const isShortSingleLinePostAck = bestAnswerFromPostReport && !answerTrim.includes('\n') && answerTrim.length <= 120
+  // Brief single-line same-step narration ("Now reporting results.") or post-report
+  // closing acknowledgements ("Done. Reported to the Router.") are retained in
+  // workerFullOutput when distinct, but must not spuriously flag truncated: true.
+  const isShortSingleLineNote = !answerTrim.includes('\n') && answerTrim.length <= 120
   let fullOutput
   let hasUnreportedAnswer = false
   if (!reportText) {
@@ -209,10 +207,10 @@ function extractFullOutputParts(turn, candidate, redact = value => value) {
     fullOutput = reportText
   } else if (answerTrim.includes(reportTrim)) {
     fullOutput = bestAnswer
-    hasUnreportedAnswer = answerTrim.length > reportTrim.length
+    hasUnreportedAnswer = !isShortSingleLineNote && answerTrim.length > reportTrim.length
   } else {
     fullOutput = `${reportText}\n\n${bestAnswer}`
-    hasUnreportedAnswer = !isShortSingleLinePostAck
+    hasUnreportedAnswer = !isShortSingleLineNote
   }
   return { fullOutput, hasUnreportedAnswer }
 }
