@@ -72,6 +72,8 @@ export function install(rt) {
     const targetBots = botIds !== undefined ? new Set(botIds) : (botId !== undefined ? new Set([botId]) : undefined)
     const stoppedWorkIds = new Set()
     const wokenWorkIds = new Set()
+    const wokenGroupParentIds = new Set()
+    let hasNonGroupWoken = false
     const settledEvents = []
     try {
       db.transaction(() => {
@@ -196,6 +198,15 @@ export function install(rt) {
             for (const askerId of res.wokenAskers ?? []) wokenWorkIds.add(askerId)
           }
         }
+        for (const parentId of wokenWorkIds) {
+          const parentWork = db.getWork(parentId)
+          if (parentWork && TERMINAL_COORD_STATUSES.has(parentWork.status)) continue
+          if (parentWork?.kind === 'room_work' && parentWork.originKind === 'group') {
+            wokenGroupParentIds.add(parentId)
+          } else {
+            hasNonGroupWoken = true
+          }
+        }
       })
     } catch (error) {
       rt.warn?.('ds-bot: stopping coordination works failed: %s', error?.message ?? error)
@@ -210,7 +221,14 @@ export function install(rt) {
       await Promise.allSettled(settledEvents.map(({ executionSnapshots }) =>
         rt.abortWorkExecution({ executionSnapshots }, { reason, by })))
     }
-    if (wokenWorkIds.size > 0) {
+    if (wokenGroupParentIds.size > 0 && typeof rt.wakeGroupReportParent === 'function') {
+      await Promise.resolve()
+      await Promise.allSettled([...wokenGroupParentIds].map(parentId =>
+        Promise.resolve(rt.wakeGroupReportParent(parentId)).catch((error) => {
+          rt.warn?.('ds-bot: waking group report parent %s after stopping works failed: %s', parentId, error)
+        })))
+    }
+    if (hasNonGroupWoken || (wokenGroupParentIds.size > 0 && typeof rt.wakeGroupReportParent !== 'function')) {
       void Promise.resolve(rt.kickScheduler?.()).catch(() => {})
     }
     return { stoppedWorkIds: [...stoppedWorkIds], wokenWorkIds: [...wokenWorkIds] }

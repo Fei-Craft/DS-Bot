@@ -6806,8 +6806,8 @@ export function install(rt) {
   const unreadReportRefsOf = (parentWorkId, { throughSeq } = {}) => {
     const handle = existingDb()
     if (handle === null || handle.isClosed?.() || !parentWorkId) return []
-    const rows = handle.listInbox(parentWorkId, { unreadOnly: true, includeNotes: false })
-      .filter(msg => isReportInboxMessage(msg) && (!Number.isInteger(throughSeq) || msg.seq <= throughSeq))
+    const rows = handle.listInbox(parentWorkId, { unreadOnly: true, includeNotes: false, limit: Infinity })
+      .filter(msg => isReportInboxMessage(msg) && msg.archived !== true && (!Number.isInteger(throughSeq) || msg.seq <= throughSeq))
     return rows.map((msg) => {
       const payload = msg.payload ?? {}
       const roomId = payload.roomId ?? payload.workMeta?.roomId ?? payload.callMeta?.roomId
@@ -7086,8 +7086,8 @@ export function install(rt) {
   const unreadChildResultsOf = (workId) => {
     const handle = existingDb()
     if (handle === null || handle.isClosed?.() || !workId) return []
-    return handle.listInbox(workId, { unreadOnly: true, includeNotes: false })
-      .filter(msg => msg.kind === 'result')
+    return handle.listInbox(workId, { unreadOnly: true, includeNotes: false, limit: Infinity })
+      .filter(msg => msg.kind === 'result' && msg.archived !== true)
   }
 
   // Tracks the highest unread child `result` inbox seq for which this process has ALREADY
@@ -7103,11 +7103,12 @@ export function install(rt) {
 
   const maxUnreadResultSeq = (workId) => unreadChildResultsOf(workId).reduce((m, r) => Math.max(m, r.seq), 0)
 
-  const findWaitingSynthesisSlot = (workId) => {
+  const findWaitingSynthesisSlot = (workId, { excludeSlot } = {}) => {
     if (!workId) return undefined
     for (const round of rt.roomProgress.values()) {
       if (round.closed) continue
-      const slot = round.slots.findLast(s => s.status === 'waiting'
+      const slot = round.slots.findLast(s => s !== excludeSlot
+        && s.status === 'waiting'
         && ((s.workId === workId && s.resumedUpstream === true) || s.resultWorkIds?.has(workId) === true))
       if (slot !== undefined) return slot
     }
@@ -7312,6 +7313,7 @@ export function install(rt) {
     const abandonedIds = new Set()
     for (const rwId of slot.resultWorkIds) {
       if (carriedWorks?.has(rwId)) continue
+      if (findWaitingSynthesisSlot(rwId, { excludeSlot: slot }) !== undefined) continue
       const gen = slot.resultWakeSeqs?.get(rwId) ?? 0
       if (gen > 0) releaseSynthesisWake(rwId, gen)
       if (!stopCallers || handle === null || disposed) continue
@@ -7934,7 +7936,7 @@ export function install(rt) {
         const callerAlive = rt.botOf(pWork.botId) !== undefined
         const hasUnreadReport = unreadChildResultsOf(parentWorkId).some(isReportInboxMessage)
         if (callerAlive && hasUnreadReport) ensureForegroundForReportReanchor(handle, parentWorkId, pWork.botId)
-        const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true }).at(-1)?.seq
+        const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true, limit: Infinity }).at(-1)?.seq
         const stopRes = handle.settleWork({
           workId: parentWorkId,
           outcome: 'stopped',
@@ -7991,9 +7993,8 @@ export function install(rt) {
     if (parentSatisfiedWhileRunning) {
       if (parentWork.status === 'running' && inRound && wake !== undefined && caller !== undefined && room.members.includes(caller.id)) {
         const parentMaxSeq = maxUnreadResultSeq(parentWorkId)
-        const wakeSeq = isNestedUpstream ? parentMaxSeq : 0
-        if (isNestedUpstream && wakeSeq > 0) {
-          const claimed = claimSynthesisWake(parentWorkId, wakeSeq, { wake })
+        if (parentMaxSeq > 0) {
+          const claimed = claimSynthesisWake(parentWorkId, parentMaxSeq, { wake })
           if (claimed.action === 'skip') return { wokenCount: 0, usedFirstPost: false }
           if (claimed.action === 'merged') {
             expandScopedReports(room.id, childActor?.id ?? work.botId, [caller])
@@ -8244,6 +8245,7 @@ export function install(rt) {
     }
     return resumeParentWithUnreadResults(room, member, work, { writeLease })
   }
+  rt.wakeGroupReportParent = wakeGroupReportParent
 
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
@@ -9177,10 +9179,27 @@ export function install(rt) {
     const reports = []
     if (reportRefs.length > 0) {
       const handle = existingDb()
+      const dbOpen = handle !== null && !handle.isClosed?.()
       const inboxCache = new Map()
+      const workCache = new Map()
+      const seenReportRows = new Set()
       for (const ref of reportRefs) {
         let msg
-        if (handle !== null && !handle.isClosed?.() && typeof ref?.workId === 'string' && ref.workId !== '') {
+        if (dbOpen && typeof ref?.workId === 'string' && ref.workId !== '') {
+          let refWork = workCache.get(ref.workId)
+          if (refWork === undefined && !workCache.has(ref.workId)) {
+            refWork = handle.getWork(ref.workId)
+            workCache.set(ref.workId, refWork)
+          }
+          if (refWork !== undefined && (TERMINAL_STATUSES.has(refWork.status) || isHeldRoomStatus(refWork.status))) {
+            continue
+          }
+          const isNestedRef = refWork !== undefined
+            ? isCallWork(refWork)
+            : (slot.workId !== undefined && slot.workId === ref.workId)
+          if (!isNestedRef && hasDeliveredResultWake(ref.workId, Number.isInteger(ref.inboxSeq) ? ref.inboxSeq : undefined)) {
+            continue
+          }
           let rows = inboxCache.get(ref.workId)
           if (rows === undefined) {
             rows = handle.listInbox(ref.workId, { unreadOnly: false, includeNotes: false, limit: Infinity })
@@ -9189,6 +9208,14 @@ export function install(rt) {
           msg = rows.find(row => Number.isInteger(ref.inboxSeq) && row.seq === ref.inboxSeq)
             ?? rows.find(row => isReportInboxMessage(row) && ref.reportId !== undefined
               && (row.payload?.reportId === ref.reportId || row.payload?.replyTo === ref.reportId))
+          if (msg !== undefined && (msg.readAt != null || msg.archived === true)) {
+            continue
+          }
+          if (msg !== undefined) {
+            const rowKey = `${ref.workId}:${msg.seq}`
+            if (seenReportRows.has(rowKey)) continue
+            seenReportRows.add(rowKey)
+          }
         }
         const payload = msg?.payload ?? {}
         const roomName = ref?.roomName ?? reportRoomNameOf(payload)
@@ -10427,9 +10454,11 @@ export function install(rt) {
       // report that was NOT carried by this slot.
       const deliveredResultGenerations = new Map()
       const deliveredLegacyPairBounds = new Map()
-      if (slot.resultWorkIds !== undefined) {
+      const hadResultWorkIds = slot.resultWorkIds !== undefined && slot.resultWorkIds.size > 0
+      if (hadResultWorkIds) {
         const snapHandle = existingDb()
         const snapDbOpen = snapHandle && !snapHandle.isClosed?.()
+        const staleResultWorkIds = []
         for (const rwId of slot.resultWorkIds) {
           let gen = slot.resultWakeSeqs?.get(rwId) ?? 0
           for (const pending of slot.pendingResultPosts ?? []) {
@@ -10441,6 +10470,11 @@ export function install(rt) {
               gen = report.inboxSeq
             }
           }
+          if (shouldSkipResultWake(rwId, gen, { isNested: false })) {
+            if (gen > 0) releaseSynthesisWake(rwId, gen)
+            staleResultWorkIds.push(rwId)
+            continue
+          }
           deliveredResultGenerations.set(rwId, gen)
           // For legacy seq-less result wakes (`gen === 0`), only snapshot non-report result rows
           // for pair-ledger `delivered` marks (#2694) without touching `deliveredResultWakes`.
@@ -10451,6 +10485,21 @@ export function install(rt) {
             if (legacyPairSeq > 0) deliveredLegacyPairBounds.set(rwId, legacyPairSeq)
           }
         }
+        if (staleResultWorkIds.length > 0) {
+          const staleSet = new Set(staleResultWorkIds)
+          for (const rwId of staleSet) slot.resultWorkIds.delete(rwId)
+          if (Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0) {
+            slot.pendingResultPosts = slot.pendingResultPosts.filter((pending) => {
+              const pendingWorkId = pending?.parentWorkId ?? pending?.batch ?? pending?.route?.callId ?? pending?.route?.batch
+              return !staleSet.has(pendingWorkId)
+            })
+          }
+        }
+      }
+      if (slot.resultOnly === true && slot.workId === undefined && hadResultWorkIds && deliveredResultGenerations.size === 0) {
+        slot.status = 'cancelled'
+        slot.pendingResultPosts = []
+        return
       }
       let session
       try {
@@ -11211,8 +11260,25 @@ export function install(rt) {
       const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
       const isNested = extra.resumeWorkId !== undefined || isCallWork(resultWork)
       const postGen = resultGenerationOf(post, resultWorkId)
-      const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-      const effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+      let wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
+      let effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+      if (effectiveGen === 0 && resultWorkId !== undefined) {
+        const fallbackGen = maxUnreadResultSeq(resultWorkId)
+        if (fallbackGen > 0) {
+          effectiveGen = fallbackGen
+          const liveWake = wakeSnapshotOfParent(resultWorkId, { throughSeq: fallbackGen })
+          if (liveWake !== undefined) {
+            wake = wake === undefined
+              ? liveWake
+              : {
+                  names: [...new Set([...(wake.names ?? []), ...(liveWake.names ?? [])])],
+                  results: [...new Map([...(wake.results ?? []), ...(liveWake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r])).values()],
+                  ...((wake.reports?.length || liveWake.reports?.length) ? { reports: mergeWakeReports(wake.reports, liveWake.reports) } : {}),
+                  worked: wake.worked === true || liveWake.worked === true,
+                }
+          }
+        }
+      }
       if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
         return false
       }
@@ -11232,7 +11298,7 @@ export function install(rt) {
           throughSeq: effectiveGen,
           pendingPost: {
             ...post,
-            ...(wake !== undefined && post.wakeSnapshot === undefined ? { wakeSnapshot: wake } : {}),
+            ...(wake !== undefined ? { wakeSnapshot: wake } : {}),
             ...(effectiveGen > 0 && !(Number.isInteger(post.throughSeq) && post.throughSeq > 0) ? { throughSeq: effectiveGen } : {}),
             ...(resTrust ? { trust: resTrust } : {}),
             askedBy: peer.id,
@@ -12307,8 +12373,25 @@ export function install(rt) {
           const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
           const isNested = post.resumeWorkId !== undefined || isCallWork(resultWork)
           const postGen = resultGenerationOf(post, resultWorkId)
-          const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-          const effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+          let wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
+          let effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+          if (effectiveGen === 0 && resultWorkId !== undefined) {
+            const fallbackGen = maxUnreadResultSeq(resultWorkId)
+            if (fallbackGen > 0) {
+              effectiveGen = fallbackGen
+              const liveWake = wakeSnapshotOfParent(resultWorkId, { throughSeq: fallbackGen })
+              if (liveWake !== undefined) {
+                wake = wake === undefined
+                  ? liveWake
+                  : {
+                      names: [...new Set([...(wake.names ?? []), ...(liveWake.names ?? [])])],
+                      results: [...new Map([...(wake.results ?? []), ...(liveWake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r])).values()],
+                      ...((wake.reports?.length || liveWake.reports?.length) ? { reports: mergeWakeReports(wake.reports, liveWake.reports) } : {}),
+                      worked: wake.worked === true || liveWake.worked === true,
+                    }
+              }
+            }
+          }
           if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
             continue
           }
@@ -12327,7 +12410,7 @@ export function install(rt) {
               throughSeq: effectiveGen,
               pendingPost: {
                 ...post,
-                ...(wake !== undefined && post.wakeSnapshot === undefined ? { wakeSnapshot: wake } : {}),
+                ...(wake !== undefined ? { wakeSnapshot: wake } : {}),
                 ...(effectiveGen > 0 && !(Number.isInteger(post.throughSeq) && post.throughSeq > 0) ? { throughSeq: effectiveGen } : {}),
                 ...(resTrust ? { trust: resTrust } : {}),
                 askedBy: member.id,

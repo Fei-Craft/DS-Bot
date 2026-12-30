@@ -3374,3 +3374,467 @@ test('Issue #4844 R4: cascade BFS re-anchor, merged room_call+resultOnly abandon
     })
   })
 })
+
+test('Issue #4844 R5: memberTurn stale slot cancellation, finishedLines acked/archived filter, Gen-2 waiting-slot preservation, roster group-parent wake, and seq-less effectiveGen fallback', async (t) => {
+  await t.test('R5/P1-1a: memberTurn cancels a waiting resultOnly slot without starting a zombie turn if callerWork was stopped while waiting', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_memberturn_stale_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-zombie-slot:result',
+      senderAddress: 'room-report:rB:r5-zombie-slot',
+      senderBotId: 'a',
+      bodyPreview: 'R5_ZOMBIE_SLOT_REPORT_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-zombie-slot',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_ZOMBIE_SLOT_REPORT_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+
+    // Hold Lead busy in an active round so the resultOnly wake queues as a `waiting` slot.
+    h.userPostToRoom('rA', '@Lead Hold Turn 1 while waiting resultOnly slot is queued.')
+    const roundA = h.runRoom('rA')
+    await waitFor(() => h.next('ga'), 'Lead Turn 1 prompt')
+    h.begin('ga')
+
+    await h.rt.settleRoomBatches()
+    const activeRound = [...h.rt.roomProgress.values()].find(r => r.roomId === 'rA')
+    const waitingSlot = activeRound.slots.find(s => s.id === 'a' && s.status === 'waiting' && s.resultOnly === true)
+    assert.ok(waitingSlot, 'expected waiting resultOnly slot for Lead')
+
+    // Stop Lead's work BEFORE Lead finishes Turn 1 (so before waitingSlot enters memberTurn).
+    await h.rt.stopMemberWork('rA', 'a', { wake: false })
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'stopped')
+    const fgMsg = await waitFor(() => h.next('a'), 're-anchored report on fg:a', 5000)
+    assert.match(messageText(fgMsg), /R5_ZOMBIE_SLOT_REPORT_4844/)
+
+    // Now finish Turn 1 -> waitingSlot enters memberTurn and MUST cancel immediately without calling roomTurn!
+    h.finish('ga', 'Turn 1 complete.')
+    await roundA
+    assert.equal(waitingSlot.status, 'cancelled', 'stale waiting resultOnly slot must cancel before starting a zombie turn')
+    assert.equal(h.next('ga'), undefined, 'no zombie model turn may start on ga for stopped callerWork')
+  })
+
+  await t.test('R5/P1-1b: finishedLines skips already-acked Gen-1 report and renders only unread Gen-2 report', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_finished_filter_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    const row1 = h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-acked-g1:result',
+      senderAddress: 'room-report:rB:r5-acked-g1',
+      senderBotId: 'a',
+      bodyPreview: 'R5_ALREADY_ACKED_GEN1_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-acked-g1',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_ALREADY_ACKED_GEN1_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    }).message
+
+    h.userPostToRoom('rA', '@Lead Hold Turn 1 while Gen-1 and Gen-2 merge into waiting slot.')
+    const roundA = h.runRoom('rA')
+    await waitFor(() => h.next('ga'), 'Lead Turn 1 prompt')
+    h.begin('ga')
+
+    // Queue waiting slot with Gen-1 report ref.
+    await h.rt.settleRoomBatches()
+    const activeRound = [...h.rt.roomProgress.values()].find(r => r.roomId === 'rA')
+    const waitingSlot = activeRound.slots.find(s => s.id === 'a' && s.status === 'waiting' && s.resultOnly === true)
+    assert.ok(waitingSlot, 'expected waiting resultOnly slot with Gen-1')
+
+    // Ack Gen-1 in SQLite, then arrive Gen-2 and merge into the SAME waiting slot.
+    h.rt.coordDb.ackInbox(callerWork.workId, row1.seq, { includeNotes: false })
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-unread-g2:result',
+      senderAddress: 'room-report:rB:r5-unread-g2',
+      senderBotId: 'a',
+      bodyPreview: 'R5_FRESH_UNREAD_GEN2_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-unread-g2',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_FRESH_UNREAD_GEN2_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+    await h.rt.wakeGroupReportParent(callerWork.workId)
+    assert.equal(waitingSlot.finished?.reports?.length, 2, 'merged slot carries both Gen-1 and Gen-2 refs before filtering')
+
+    // Release Turn 1 -> waitingSlot runs memberTurn -> prompt must contain ONLY unread Gen-2!
+    h.finish('ga', 'Turn 1 complete.')
+    const synthPrompt = await waitFor(() => h.next('ga'), 'Lead Gen-2 synthesis prompt', 5000)
+    const promptText = messageText(synthPrompt)
+    assert.doesNotMatch(promptText, /R5_ALREADY_ACKED_GEN1_4844/, 'finishedLines must skip already-acked Gen-1 report')
+    assert.match(promptText, /R5_FRESH_UNREAD_GEN2_4844/, 'finishedLines must still render unread Gen-2 report')
+    h.begin('ga')
+    h.finish('ga', 'Handled Gen-2 only.')
+    await roundA
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'done')
+  })
+
+  await t.test('R5/P1-1c: failed Gen-1 slot does NOT stop callerWork when a Gen-2 slot is already waiting in the same open round', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_gen2_survives_fail_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-fail-g1:result',
+      senderAddress: 'room-report:rB:r5-fail-g1',
+      senderBotId: 'a',
+      bodyPreview: 'R5_GEN1_SURVIVES_FAIL_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-fail-g1',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_GEN1_SURVIVES_FAIL_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+
+    // Enqueue Gen-1 wake on cold room rA, then intercept Lead's first deliver to pause BEFORE onDelivered!
+    await h.rt.wakeGroupReportParent(callerWork.workId)
+    const gen1Relay = await waitFor(() => h.next('rA'), 'Gen-1 wake relay on rA')
+
+    let failGateResolve
+    const failGate = new Promise((resolve) => { failGateResolve = resolve })
+    let leadDeliverCalls = 0
+    const origDeliver = h.rt.deliver
+    h.rt.deliver = async (args) => {
+      if (args.toId === 'a' && args.role === 'room') {
+        leadDeliverCalls += 1
+        if (leadDeliverCalls === 1) {
+          await failGate
+          throw new Error('simulated transient deliver failure on Gen-1 slot')
+        }
+      }
+      return origDeliver(args)
+    }
+
+    const roundA = h.runRoom('rA', gen1Relay)
+    await waitFor(() => leadDeliverCalls === 1, 'Gen-1 slot entered deliver')
+
+    // While Gen-1 slot is speaking (not yet durably delivered), Gen-2 arrives -> queues waiting Slot 2!
+    h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-fail-g2:result',
+      senderAddress: 'room-report:rB:r5-fail-g2',
+      senderBotId: 'a',
+      bodyPreview: 'R5_GEN2_QUEUED_WHILE_G1_SPEAKS_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-fail-g2',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_GEN2_QUEUED_WHILE_G1_SPEAKS_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    })
+    await h.rt.wakeGroupReportParent(callerWork.workId)
+    const activeRound = [...h.rt.roomProgress.values()].find(r => r.roomId === 'rA')
+    const waitingSlot2 = activeRound.slots.find(s => s.id === 'a' && s.status === 'waiting' && s.resultWorkIds?.has(callerWork.workId))
+    assert.ok(waitingSlot2, 'Gen-2 slot must be waiting in the same open round')
+
+    // Fail Slot 1 before onDelivered -> abandonUndeliveredResultWakes MUST spare callerWork for Slot 2!
+    failGateResolve()
+    const slot2Prompt = await waitFor(() => h.next('ga'), 'Slot 2 prompt after Slot 1 failed', 5000)
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'done', 'Slot 2 durable delivery settles callerWork done')
+    const slot2Text = messageText(slot2Prompt)
+    assert.match(slot2Text, /R5_GEN1_SURVIVES_FAIL_4844/, 'Slot 2 delivers undelivered Gen-1 report')
+    assert.match(slot2Text, /R5_GEN2_QUEUED_WHILE_G1_SPEAKS_4844/, 'Slot 2 delivers Gen-2 report')
+    assert.equal(h.rt.coordDb.getWork('fg:a'), undefined, 'callerWork was NOT prematurely stopped/re-anchored to fg:a')
+    h.begin('ga')
+    h.finish('ga', 'Delivered both Gen-1 and Gen-2 cleanly.')
+    h.rt.deliver = origDeliver
+    await roundA
+  })
+
+  await t.test('R5/P1-2: deleting target group B wakes originKind=group parent in group A via rt.wakeGroupReportParent (not kickScheduler)', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_delete_target_room_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    const reportChild = h.rt.coordDb.createWork({
+      workId: 'rw_report_r5_in_rB_4844',
+      botId: 'b',
+      kind: 'room_work',
+      logicalAddress: 'room-report:rB:rep-del-4844',
+      status: 'running',
+      priority: 'background',
+      parentWorkId: callerWork.workId,
+      roomId: 'rB',
+      originKind: 'group',
+      meta: { kind: 'room_report', roomId: 'rB', roomName: 'Beta', reportId: 'rep-del-4844' },
+    }).work
+    h.rt.coordDb.createCall({
+      callId: 'call:r5-delete-room-b',
+      parentWorkId: callerWork.workId,
+      childWorkId: reportChild.workId,
+      callerBotId: 'a',
+      calleeBotId: 'b',
+      roomId: 'rB',
+      required: true,
+      meta: { kind: 'room_report', roomId: 'rB', roomName: 'Beta', reportId: 'rep-del-4844' },
+    })
+
+    const kicked = []
+    const origKick = h.rt.kickScheduler
+    h.rt.kickScheduler = async (...args) => {
+      kicked.push(args)
+      return origKick?.(...args)
+    }
+    const wokenGroups = []
+    const origWakeGroup = h.rt.wakeGroupReportParent
+    h.rt.wakeGroupReportParent = async (parentId, opts) => {
+      wokenGroups.push(parentId)
+      return origWakeGroup(parentId, opts)
+    }
+    // Simulate forgetRoomReports failing so roster.js:deleteRoom falls through to its
+    // stopCoordWorks({ roomId: 'rB' }) sweep — directly exercising roster.js's own wake routing.
+    const origForget = h.rt.forgetRoomReports
+    h.rt.forgetRoomReports = async () => { throw new Error('simulated forgetRoomReports failure') }
+
+    // Delete target group Beta -> roster.js:stopCoordWorks stops rw_report_r5_in_rB_4844 and
+    // must route Group A's originKind='group' parent wake to rt.wakeGroupReportParent!
+    await h.rt.deleteRoom('rB')
+
+    h.rt.forgetRoomReports = origForget
+    h.rt.kickScheduler = origKick
+    h.rt.wakeGroupReportParent = origWakeGroup
+
+    assert.equal(h.rt.coordDb.getWork(reportChild.workId)?.status, 'stopped', 'report child in deleted room B must be stopped')
+    assert.deepEqual(wokenGroups, [callerWork.workId], 'roster.js must wake originKind=group parent via rt.wakeGroupReportParent')
+    assert.equal(kicked.length, 0, 'group parent wake must not fall through to kickScheduler')
+
+    const wakeRelayA = await waitFor(() => h.next('rA'), 'Group A receives resultOnly wake relay after group B deletion', 5000)
+    assert.equal(wakeRelayA.source?.parentWorkId, callerWork.workId)
+    assert.equal(wakeRelayA.source?.resultOnly, true)
+
+    const roundA = h.runRoom('rA', wakeRelayA)
+    const promptA = await waitFor(() => h.next('ga'), 'Lead prompt with Beta deletion notice', 5000)
+    assert.match(messageText(promptA), /Group "Beta" was deleted before it finished/)
+    h.begin('ga')
+    h.finish('ga', 'Noted that Beta was deleted.')
+    await roundA
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'done')
+  })
+
+  await t.test('R5/P2-1: seq-less result relay (generation=0) falls back to maxUnreadResultSeq so finalizeDurableDelivery acks without immediate duplicate re-wake', async (st) => {
+    const h = await startTwoGroupHost(st)
+    const callerWork = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_seqless_gen0_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    const row1 = h.rt.coordDb.receiveMessage({
+      workId: callerWork.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-seqless:result',
+      senderAddress: 'room-report:rB:r5-seqless',
+      senderBotId: 'a',
+      bodyPreview: 'R5_SEQLESS_REPORT_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-seqless',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_SEQLESS_REPORT_4844',
+        outcome: 'done',
+      },
+      wake: true,
+    }).message
+
+    // Case 1 (startRound): real cold-room postToRoom with a seq-less result relay
+    // (no throughSeq, wakeSnapshot report lacks inboxSeq).
+    await h.rt.postToRoom(h.rt.roomOf('rA'), h.rt.botOf('a'), '', {
+      late: true,
+      done: true,
+      askedBy: 'a',
+      batch: callerWork.workId,
+      parentWorkId: callerWork.workId,
+      resultOnly: true,
+      route: { kind: 'result', to: ['a'], callId: callerWork.workId, batch: callerWork.workId },
+      wakeSnapshot: {
+        names: [],
+        results: [],
+        reports: [{ workId: callerWork.workId, roomId: 'rB', roomName: 'Beta', reportId: 'r5-seqless' }],
+        worked: false,
+      },
+      trustResolved: true,
+    })
+    const seqlessRelay = await waitFor(() => h.next('rA'), 'seq-less startRound relay on rA')
+    const roundA = h.runRoom('rA', seqlessRelay)
+    const promptA = await waitFor(() => h.next('ga'), 'Lead prompt from seq-less startRound relay', 5000)
+    assert.equal(
+      messageText(promptA).match(/R5_SEQLESS_REPORT_4844/g)?.length,
+      1,
+      'seq-less fallback must render the unread report exactly once without duplication',
+    )
+    h.begin('ga')
+    h.finish('ga', 'Done.')
+    await roundA
+
+    assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'done', 'callerWork settles done after seq-less startRound fallback')
+    assert.deepEqual(
+      h.rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false }),
+      [],
+      `row seq=${row1.seq} must be acknowledged`,
+    )
+    assert.equal(h.next('rA'), undefined, 'no duplicate re-wake relay may be enqueued after seq-less startRound delivery')
+
+    // Case 2 (callPost with an open second wait): seq-less result wake arrives during an active
+    // round -> finalizeDurableDelivery takes the `else` branch and MUST consume row seq=1 via
+    // fallback effectiveGen instead of skipping consumeParentResults and immediately re-waking!
+    const caller2 = h.rt.coordDb.createWork({
+      workId: 'rw_caller_r5_seqless_callpost_4844',
+      botId: 'a',
+      kind: 'room_work',
+      logicalAddress: 'room:rA:a',
+      status: 'waiting',
+      priority: 'background',
+      roomId: 'rA',
+      originKind: 'group',
+      sessionId: 'ga',
+      meta: { kind: 'room_caller', roomId: 'rA', callerBotId: 'a' },
+    }).work
+    const pendingChild = h.rt.coordDb.createWork({
+      workId: 'rw_child_r5_open_wait_4844',
+      botId: 'b',
+      kind: 'room_work',
+      logicalAddress: 'room-report:rB:still-running-4844',
+      status: 'running',
+      priority: 'background',
+      parentWorkId: caller2.workId,
+      roomId: 'rB',
+      originKind: 'group',
+      meta: { kind: 'room_report', roomId: 'rB', roomName: 'Beta', reportId: 'still-running-4844' },
+    }).work
+    h.rt.coordDb.createCall({
+      callId: 'call:r5-still-running',
+      parentWorkId: caller2.workId,
+      childWorkId: pendingChild.workId,
+      callerBotId: 'a',
+      calleeBotId: 'b',
+      roomId: 'rB',
+      required: true,
+      meta: { kind: 'room_report', roomId: 'rB', roomName: 'Beta', reportId: 'still-running-4844' },
+    })
+    const row2 = h.rt.coordDb.receiveMessage({
+      workId: caller2.workId,
+      kind: 'result',
+      dedupKey: 'call:report:r5-seqless-callpost:result',
+      senderAddress: 'room-report:rB:r5-seqless-callpost',
+      senderBotId: 'a',
+      bodyPreview: 'R5_SEQLESS_CALLPOST_REPORT_4844',
+      payload: {
+        role: 'report',
+        roomId: 'rB',
+        roomName: 'Beta',
+        reportId: 'r5-seqless-callpost',
+        renderedText: '[Group chat "Beta" · replies to your post]\nR5_SEQLESS_CALLPOST_REPORT_4844',
+        outcome: 'done',
+      },
+      wake: false,
+    }).message
+
+    h.userPostToRoom('rA', '@Peer Hold active round for callPost seq-less fallback.')
+    const activeR = h.runRoom('rA')
+    await waitFor(() => h.next('gc'), 'Peer prompt in active round')
+    h.begin('gc')
+
+    // Post seq-less result wake (no throughSeq, no inboxSeq) into the active round via callPost.
+    await h.rt.postToRoom(h.rt.roomOf('rA'), h.rt.botOf('c'), '', {
+      late: true,
+      done: true,
+      askedBy: 'a',
+      batch: caller2.workId,
+      route: { kind: 'result', to: ['a'], callId: caller2.workId, batch: caller2.workId },
+      parentWorkId: caller2.workId,
+      resultOnly: true,
+      wakeSnapshot: { names: ['Peer'], results: [], worked: false },
+      trustResolved: true,
+    })
+    const prompt2 = await waitFor(() => h.next('ga'), 'Lead prompt from seq-less callPost wake', 5000)
+    assert.match(messageText(prompt2), /R5_SEQLESS_CALLPOST_REPORT_4844/, 'callPost seq-less fallback merges live unread report')
+    h.begin('ga')
+    h.finish('ga', 'Handled seq-less callPost report.')
+    h.finish('gc', 'Peer done.')
+    await activeR
+
+    assert.equal(h.rt.coordDb.getWork(caller2.workId)?.status, 'waiting', 'caller2 stays waiting on its still-open child wait')
+    assert.deepEqual(
+      h.rt.coordDb.listInbox(caller2.workId, { unreadOnly: true, includeNotes: false }),
+      [],
+      `row seq=${row2.seq} must be consumed via effectiveGen fallback so no duplicate re-wake fires`,
+    )
+    assert.equal(h.next('ga'), undefined, 'no immediate duplicate Lead prompt after seq-less callPost delivery')
+    assert.equal(h.next('rA'), undefined, 'no duplicate re-wake relay on rA')
+  })
+})
