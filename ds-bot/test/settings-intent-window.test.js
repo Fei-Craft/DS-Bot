@@ -21,7 +21,8 @@ const { outputFiles } = await build({
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
-      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
+      export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -52,7 +53,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage, acceptValue, cleanSpecs, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -109,10 +110,15 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     click: selector => act(async () => { $(selector).dispatchEvent(new window.MouseEvent('click', { bubbles: true })) }),
   }
 }
+/** Compact floating Settings input mode (opted into via `prefs.settingsExpanded = false`). */
+const openCompact = ({ roster = makeRoster(), ...rest } = {}) => open({
+  ...rest,
+  roster: { ...roster, prefs: { ...roster.prefs, settingsExpanded: false } },
+})
 const DARK_16 = () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'font-size', value: 16 }], note: '' })
 
 test('one sentence becomes rows, one Enter saves them together, and Undo takes them back', async () => {
-  const ui = await open({ plan: DARK_16 })
+  const ui = await openCompact({ plan: DARK_16 })
   assert.equal(ui.phase(), 'idle')
   assert.equal(ui.$('.bt-settings'), null, 'the pages are not laid out behind the input')
   await ui.type('dark, bigger text')
@@ -155,7 +161,7 @@ test('typing finds controls without a model, and a control moved by hand saves a
 
 test('a refused save stays with its reason; a refused undo is never called undone', async () => {
   let reason = 'Disk is full'
-  const ui = await open({ plan: DARK_16, refuse: () => reason })
+  const ui = await openCompact({ plan: DARK_16, refuse: () => reason })
   await ui.type('dark')
   await ui.enter()
   await ui.wait(400)
@@ -176,7 +182,7 @@ test('when part of a plan is refused, what was saved can still be undone, alone 
   for (const retry of [false, true]) {
     let refused = true
     const updates = []
-    const ui = await open({
+    const ui = await openCompact({
       plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
       more: { updateBot: async (id, patch) => { if (refused) throw new Error('Not now'); updates.push(patch) } },
     })
@@ -248,7 +254,7 @@ test('with a page open, Enter on an app keeps its row and Enter on a setting goe
 
 test('a click beside the window does not close it while a save is under way', async () => {
   let land
-  const ui = await open({ plan: () => ({ items: [{ id: 'bot:chief:role', value: 'Boss' }], note: '' }), more: { updateBot: () => new Promise((_, fail) => { land = () => fail(new Error('Not now')) }) } })
+  const ui = await openCompact({ plan: () => ({ items: [{ id: 'bot:chief:role', value: 'Boss' }], note: '' }), more: { updateBot: () => new Promise((_, fail) => { land = () => fail(new Error('Not now')) }) } })
   await ui.type('call Chief the boss')
   await ui.enter()
   await ui.wait(400)
@@ -312,13 +318,13 @@ test('Escape goes back one step at a time and stops a request under way', async 
 
 test('one place to go opens right there; every page is one click away', async () => {
   const plan = ({ settings }) => ({ items: [{ id: settings.find(spec => spec.kind === 'open' && /secrets/i.test(spec.name)).id }], note: '' })
-  const ui = await open({ plan })
+  const ui = await openCompact({ plan })
   await ui.type('where do my tokens live')
   await ui.enter()
   assert.equal(ui.$('.bt-settings'), null, 'the pages stay closed')
   assert.ok(ui.$('.bt-live[data-open] .bt-live-page'), 'the page is open in the list')
   await ui.close()
-  const all = await open()
+  const all = await openCompact()
   await all.click('.bt-intent-go')
   assert.ok(all.$('.bt-settings'))
   await all.close()
@@ -396,7 +402,7 @@ test('a row whose setting is gone leaves the list, not the window', async () => 
 })
 
 test('a letter typed anywhere goes to the input, but not from a field, an open menu or a shortcut', async () => {
-  const ui = await open()
+  const ui = await openCompact()
   await ui.click('.bt-intent-go')
   const input = ui.$('.bt-intent-input')
   assert.ok(window.document.activeElement === input, 'the button that opened the pages hands the keyboard back')
@@ -418,7 +424,7 @@ test('a letter typed anywhere goes to the input, but not from a field, an open m
 })
 
 test('the search shortcut brings the input back while the last change is still shown', async () => {
-  const ui = await open({ plan: () => ({ items: [{ id: 'accent', value: '#111111' }], note: '' }) })
+  const ui = await openCompact({ plan: () => ({ items: [{ id: 'accent', value: '#111111' }], note: '' }) })
   await ui.type('a dark accent')
   await ui.enter()
   await ui.wait(400)
@@ -501,6 +507,31 @@ test('colors asked for together with a theme or a mode land there, in one save, 
   assert.match(moved[0].theme, /^my-(?!first$)/, 'a copy of the theme that was asked for')
   assert.equal(moved[0].themes['my-first'], undefined, 'the theme left behind is not touched')
   assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
+})
+
+test('Settings Intent carries accent preset identities through specs and labels', () => {
+  const roster = makeRoster({ prefs: { theme: 'deepseek', accent: 'charcoal' } })
+  const catalog = intentCatalog({ roster, actions: {} })
+  const control = catalog.controls.get('accent')
+  assert.ok(control.presets.includes('charcoal'))
+  assert.equal(valueText(control, 'charcoal'), 'Charcoal')
+  assert.equal(valueText(control, 'graphite'), 'Graphite')
+  assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
+  assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  // A team that saved a preset's old color has that preset, so asking for it changes nothing.
+  const old = intentCatalog({ roster: makeRoster({ prefs: { theme: 'deepseek', accent: '#4D6BFE' } }), actions: {} })
+  assert.equal(old.controls.get('accent').value, 'deepseek')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'deepseek' }], old), [{ id: 'accent' }])
+  const spec = intentSpecs(catalog).find(item => item.id === 'accent')
+  assert.deepEqual(spec.presets, control.presets)
+  assert.equal(spec.value, 'charcoal')
+  const contract = cleanSpecs([spec]).get('accent')
+  assert.deepEqual(contract.presets, control.presets)
+  assert.deepEqual(acceptValue(contract, 'graphite'), { value: 'graphite' })
+  assert.deepEqual(acceptValue(contract, '#AABBCC'), { value: '#aabbcc' })
+  assert.equal(acceptValue(contract, 'not-a-preset'), undefined)
+  assert.equal(acceptValue({ kind: 'color' }, 'graphite'), undefined, 'a color without presets only accepts hex')
 })
 
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {
@@ -611,7 +642,7 @@ test('rows of one page share one live copy of it; a thing and a page stand alone
 })
 
 test('an app is connected from its own row, with no page around it', async () => {
-  const ui = await open({ roster: makeRoster(withApps) })
+  const ui = await openCompact({ roster: makeRoster(withApps) })
   await ui.type('github')
   await ui.wait(220)
   assert.equal(ui.text('.bt-intent-item').length, 1)
@@ -622,7 +653,7 @@ test('an app is connected from its own row, with no page around it', async () =>
 
 test('Enter on the name of anything keeps on screen what typing it brought up', async () => {
   for (const name of ['Chief', 'GitHub', 'Slack', 'Telegram', 'Usage', 'Keyboard shortcuts', 'Extensions', 'Font size']) {
-    const ui = await open({ roster: makeRoster(withApps) })
+    const ui = await openCompact({ roster: makeRoster(withApps) })
     const shown = () => ui.text('.bt-intent-found .bt-intent-item').length
     await ui.type(name)
     await ui.wait(250)
@@ -660,7 +691,7 @@ test('a plugin comes up when its list arrives after the words', async () => {
 })
 
 test('a page opens in the list and its links stay there', async () => {
-  const ui = await open()
+  const ui = await openCompact()
   await ui.type('bots')
   await ui.wait(220)
   assert.equal(ui.$('.bt-live-page').dataset.page, 'bots')
@@ -760,7 +791,7 @@ test('appended add-provider stays collapsed under single-result searches when ne
   const providersAction = async () => ({ available: true, providers: [], revision: 1 })
 
   // Floating mode (`paged === false`): single-result search keeps add-provider collapsed.
-  const floating = await open({ roster: noModelsRoster, more: { providers: providersAction } })
+  const floating = await openCompact({ roster: noModelsRoster, more: { providers: providersAction } })
   await floating.type('font size')
   await floating.wait(220)
   const floatingFolds = [...window.document.querySelectorAll('.bt-intent-found .bt-live')]
@@ -782,7 +813,7 @@ test('appended add-provider stays collapsed under single-result searches when ne
   await paged.close()
 
   // Explicitly searching "add provider" still opens it directly.
-  const explicit = await open({ roster: noModelsRoster, more: { providers: providersAction } })
+  const explicit = await openCompact({ roster: noModelsRoster, more: { providers: providersAction } })
   await explicit.type('add provider')
   await explicit.wait(220)
   assert.ok(explicit.$('.bt-intent-found .bt-live[data-open] .bt-live-page'))
@@ -1138,41 +1169,50 @@ test('editing or pressing Escape during settleDevice aborts ask() and Escape pre
   }
 })
 
-test('settingsExpanded pref opens Settings directly in full mode and is toggleable from General and intent search', async () => {
-  // Default (unset): opens compact input bar on overview.
-  const compact = await open({ page: 'overview' })
+test('settingsExpanded defaults to full traditional mode and is toggleable to compact mode from General and intent search', async () => {
+  // Default (unset): opens directly into full expanded Settings on overview.
+  const defaultOpen = await open({ page: 'overview' })
+  assert.ok(defaultOpen.$('.bt-settings'), 'full settings pages render by default when settingsExpanded is unset')
+  assert.equal(defaultOpen.$('.bt-intent').dataset.entry, 'pages')
+  assert.ok(defaultOpen.$('.bt-intent').hasAttribute('data-pages'))
+  await defaultOpen.close()
+
+  // Legacy saved settingsExpanded: true keeps opening directly into full expanded Settings.
+  const explicitExpanded = await open({
+    page: 'overview',
+    roster: makeRoster({ prefs: { appearance: { mode: 'light', fontSize: 14 }, settingsExpanded: true } }),
+  })
+  assert.ok(explicitExpanded.$('.bt-settings'), 'full settings pages render when settingsExpanded is true')
+  assert.equal(explicitExpanded.$('.bt-intent').dataset.entry, 'pages')
+  await explicitExpanded.close()
+
+  // With settingsExpanded: false, overview opens the compact input bar.
+  const compact = await openCompact({ page: 'overview' })
   assert.equal(compact.$('.bt-settings'), null)
   assert.equal(compact.$('.bt-intent').dataset.entry, 'input')
   await compact.close()
 
-  // With settingsExpanded: true, overview opens directly into full expanded Settings.
-  const expanded = await open({
-    page: 'overview',
-    roster: makeRoster({ prefs: { appearance: { mode: 'light', fontSize: 14 }, settingsExpanded: true } }),
-  })
-  assert.ok(expanded.$('.bt-settings'), 'full settings pages render immediately when settingsExpanded is enabled')
-  assert.equal(expanded.$('.bt-intent').dataset.entry, 'pages')
-  assert.ok(expanded.$('.bt-intent').hasAttribute('data-pages'))
-  await expanded.close()
-
-  // Toggle from General -> Basics saves settingsExpanded without collapsing the open window.
+  // Toggle from General -> Basics starts ON and saves settingsExpanded without collapsing the open window.
   const gen = await open({ page: 'general' })
   const toggle = gen.$('[data-setting="settings-expanded"] [role="switch"]')
   assert.ok(toggle, 'General page renders Always open full settings switch')
-  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(toggle.getAttribute('aria-checked'), 'true')
   await act(async () => { toggle.click() })
-  assert.deepEqual(gen.saved, [{ settingsExpanded: true }])
-  assert.ok(gen.$('.bt-settings'), 'window stays open after toggling')
-  await act(async () => { toggle.click() })
-  assert.deepEqual(gen.saved.at(-1), { settingsExpanded: false })
+  assert.deepEqual(gen.saved, [{ settingsExpanded: false }])
   assert.ok(gen.$('.bt-settings'), 'disabling does not collapse the currently open dialog')
+  await act(async () => { toggle.click() })
+  assert.deepEqual(gen.saved.at(-1), { settingsExpanded: true })
+  assert.ok(gen.$('.bt-settings'), 'window stays open after re-enabling')
   await gen.close()
 
-  // Searchable via Settings Intent by English and Chinese keywords.
+  // Searchable via Settings Intent by both classic and compact/new keywords.
   const search = await open({ page: 'overview' })
   await search.type('传统模式')
   await search.wait(220)
-  assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch')
+  assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch by classic keyword')
+  await search.type('新版设置')
+  await search.wait(220)
+  assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch by new/compact keyword')
 })
 
 test('pre-effect paste + Enter reuses kicked pluginsList without duplicate RPC and waits past 150ms for slow plugins', async () => {
@@ -1338,7 +1378,7 @@ test('hung proxy.get / telemetryStatus / pluginsList never blocks exact local na
   await full.close()
 
   // 2. Exact local non-device control hit in compact Settings resolves synchronously too.
-  const compact = await open({ page: 'overview', more: hungMore })
+  const compact = await openCompact({ page: 'overview', more: hungMore })
   await compact.type('Font size')
   await compact.enter()
   assert.equal(settleTimers, 0, 'exact local setting hit bypasses settleDevice completely')
@@ -1365,7 +1405,7 @@ test('hung proxy.get / telemetryStatus / pluginsList never blocks exact local na
   await withModel.close()
 
   // 4. Local fallback without a model still runs after bounded timeout when IPCs hang.
-  const noModel = await open({ page: 'overview', roster: makeRoster({ models: [] }), more: hungMore })
+  const noModel = await openCompact({ page: 'overview', roster: makeRoster({ models: [] }), more: hungMore })
   await noModel.type('font size please')
   await noModel.enter()
   assert.equal(settleTimers, 3)
