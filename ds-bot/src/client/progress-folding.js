@@ -7,6 +7,7 @@ import { CARD_TOOLS, EVENT_TOOLS, GAP_MS, isCua, walkCalls } from './transcript-
 function foldProgress(rows, progressKey, rowKey, isUnread, checkpoints) {
   const groups = new Map()
   let output = null
+  let lastVisibleGroup = null
   let previousTime
   let unread = false
   for (let i = 0; i < rows.length; i += 1) {
@@ -20,21 +21,26 @@ function foldProgress(rows, progressKey, rowKey, isUnread, checkpoints) {
     const key = progressKey(row)
     if (key === null) {
       if (isAnswer(row) || row.kind === 'deliverables' || row.kind === 'changes' || checkpoints?.has(row)) groups.clear()
+      // Silent work tools and hidden reasoning can sit between adjacent updates.
+      else if (row.kind !== 'tool' && row.kind !== 'assistant') lastVisibleGroup = null
       output?.push(row)
       continue
     }
     output ??= rows.slice(0, i)
     let group = groups.get(key)
-    if (!group) {
+    // Other Bots can keep the room busy across a long pause in this task.
+    if (!group || row.time - (group.end ?? group.endTime) >= GAP_MS) {
       group = {
         kind: 'progress-group', key: `progress:${rowKey(row)}`, items: [],
         time: row.time, sessionId: row.sessionId, botId: row.botId, name: row.name, color: row.color,
       }
       groups.set(key, group)
       output.push(group)
+      lastVisibleGroup = group
     }
     group.items.push(row)
-    if (Number.isFinite(end)) group[row.kind === 'post' ? 'end' : 'endTime'] = end
+    // The clock of an earlier disclosure must not advance past intervening rows.
+    if (group === lastVisibleGroup && Number.isFinite(end)) group[row.kind === 'post' ? 'end' : 'endTime'] = end
     if (unreadHere) group.unreadHere = true
   }
   return output ?? rows
@@ -49,7 +55,7 @@ const isWorkTool = name => typeof name === 'string' && name !== ''
 
 // In a DM, a text-only assistant reply is ambiguous unless the same model step
 // continues into tool work. Keep standalone replies and action lead-ins visible.
-export function foldBotProgress(rows, events, firstUnreadKey) {
+export function foldBotProgress(rows, events, firstUnreadKey, showThinking = false) {
   const completed = new Set()
   const eligibleText = new Set()
   const toolsByStep = new Map()
@@ -83,6 +89,7 @@ export function foldBotProgress(rows, events, firstUnreadKey) {
   const checkpoints = new Set()
   for (const row of rows) {
     if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row)
+    if (showThinking && row.kind === 'assistant' && (row.reasoning || row.activity?.length)) checkpoints.add(row)
     for (const item of row.kind === 'event-group' ? row.items : [row]) {
       if (item.kind !== 'tool') continue
       for (const call of walkCalls(item.block)) {

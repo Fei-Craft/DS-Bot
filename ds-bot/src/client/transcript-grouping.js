@@ -342,8 +342,14 @@ function summarizeProgress(items, bot) {
 }
 
 export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, progress, preview, className = '', dataAttrs = null, reveal = false, children }) {
-  const [expanded, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
-  const open = expanded || reveal
+  const [open, setOpen] = useState(() => reveal || Boolean(groupKey && expandedEventGroups.has(groupKey)))
+  const [wasRevealed, setWasRevealed] = useState(reveal)
+  // Mount the jump target before the parent's layout pass, but let a click or
+  // Escape close it even if the jump is still being centered.
+  if (reveal !== wasRevealed) {
+    setWasRevealed(reveal)
+    if (reveal) setOpen(true)
+  }
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
   const toggleRef = useRef(null)
@@ -365,8 +371,6 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId
 
   useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true })
-
-  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
 
   useEffect(() => {
     if (!open || !justOpenedRef.current) return undefined

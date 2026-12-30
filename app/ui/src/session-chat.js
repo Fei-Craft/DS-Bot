@@ -2372,7 +2372,7 @@ export function SessionTranscript({
       separatorGapMs: SEPARATOR_GAP_MS,
       turns: turnFacts.turns,
     })
-    return classic ? compacted : progressFolding?.foldBotProgress(compacted, log?.events ?? [], firstUnreadKey) ?? compacted
+    return classic ? compacted : progressFolding?.foldBotProgress(compacted, log?.events ?? [], firstUnreadKey, showThinking) ?? compacted
   }, [rowParts.committed, log?.events, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion, progressFolding])
   const totalCommitted = displayCommitted.length
 

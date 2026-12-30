@@ -86827,6 +86827,7 @@ init_text();
 function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
   const groups = /* @__PURE__ */ new Map();
   let output = null;
+  let lastVisibleGroup = null;
   let previousTime;
   let unread = false;
   for (let i = 0; i < rows2.length; i += 1) {
@@ -86839,12 +86840,13 @@ function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
     const key = progressKey(row);
     if (key === null) {
       if (isAnswer(row) || row.kind === "deliverables" || row.kind === "changes" || checkpoints?.has(row)) groups.clear();
+      else if (row.kind !== "tool" && row.kind !== "assistant") lastVisibleGroup = null;
       output?.push(row);
       continue;
     }
     output ??= rows2.slice(0, i);
     let group = groups.get(key);
-    if (!group) {
+    if (!group || row.time - (group.end ?? group.endTime) >= GAP_MS) {
       group = {
         kind: "progress-group",
         key: `progress:${rowKey(row)}`,
@@ -86857,9 +86859,10 @@ function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
       };
       groups.set(key, group);
       output.push(group);
+      lastVisibleGroup = group;
     }
     group.items.push(row);
-    if (Number.isFinite(end)) group[row.kind === "post" ? "end" : "endTime"] = end;
+    if (group === lastVisibleGroup && Number.isFinite(end)) group[row.kind === "post" ? "end" : "endTime"] = end;
     if (unreadHere) group.unreadHere = true;
   }
   return output ?? rows2;
@@ -86867,7 +86870,7 @@ function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
 var isAnswer = (row) => row.kind === "assistant" && (row.texts?.length > 0 || row.images?.length > 0);
 var hasLink = (text) => /\]\(\s*\S/.test(text);
 var isWorkTool = (name) => typeof name === "string" && name !== "" && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && !isCua(name) && name !== "present" && name !== "present_file";
-function foldBotProgress(rows2, events, firstUnreadKey) {
+function foldBotProgress(rows2, events, firstUnreadKey, showThinking = false) {
   const completed = /* @__PURE__ */ new Set();
   const eligibleText = /* @__PURE__ */ new Set();
   const toolsByStep = /* @__PURE__ */ new Map();
@@ -86899,6 +86902,7 @@ function foldBotProgress(rows2, events, firstUnreadKey) {
   const checkpoints = /* @__PURE__ */ new Set();
   for (const row of rows2) {
     if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row);
+    if (showThinking && row.kind === "assistant" && (row.reasoning || row.activity?.length)) checkpoints.add(row);
     for (const item of row.kind === "event-group" ? row.items : [row]) {
       if (item.kind !== "tool") continue;
       for (const call2 of walkCalls(item.block)) {
@@ -87313,8 +87317,12 @@ function summarizeProgress(items, bot) {
   };
 }
 function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, progress, preview, className = "", dataAttrs = null, reveal = false, children }) {
-  const [expanded, setOpen] = (0, import_react74.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
-  const open = expanded || reveal;
+  const [open, setOpen] = (0, import_react74.useState)(() => reveal || Boolean(groupKey && expandedEventGroups.has(groupKey)));
+  const [wasRevealed, setWasRevealed] = (0, import_react74.useState)(reveal);
+  if (reveal !== wasRevealed) {
+    setWasRevealed(reveal);
+    if (reveal) setOpen(true);
+  }
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
   const rootRef = (0, import_react74.useRef)(null);
   const toggleRef = (0, import_react74.useRef)(null);
@@ -87331,9 +87339,6 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
   const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === "function" || typeof actions?.openExchange === "function"));
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId;
   useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true });
-  (0, import_react74.useEffect)(() => {
-    if (reveal) setOpen(true);
-  }, [reveal]);
   (0, import_react74.useEffect)(() => {
     if (!open || !justOpenedRef.current) return void 0;
     justOpenedRef.current = false;

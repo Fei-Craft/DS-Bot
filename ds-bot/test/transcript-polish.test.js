@@ -199,7 +199,11 @@ test('Bot DM folds only text followed by work in a completed turn', () => {
   assert.deepEqual(split.map(r => r.key), ['progress:text:2', 'note', 'progress:text:4', final.key])
   assert.equal(split[2].unreadHere, true)
   assert.deepEqual(foldBotProgress(steps, withWork, between.key).map(r => r.key), split.map(r => r.key))
-  assert.equal(foldBotProgress(steps, withWork)[0].endTime, 2000)
+  assert.equal(foldBotProgress(steps, withWork)[0].endTime, 0, 'keep the clock before the intervening event')
+  const thinking = { ...between, kind: 'assistant', texts: [], reasoning: 'Checking the file.' }
+  const withThinking = [steps[0], thinking, ...steps.slice(2)]
+  assert.equal(foldBotProgress(withThinking, withWork)[0].endTime, 2000)
+  assert.deepEqual(foldBotProgress(withThinking, withWork, null, true).map(r => r.key), split.map(r => r.key))
   for (const boundary of [{ kind: 'answer' }, { kind: 'deliverables' }, cardLeadIn,
     { kind: 'tool', turn: 1, step: 3, block: { name: 'ask_user' } }]) {
     const separated = foldBotProgress([stepText, boundary, independent, final], withWork)
@@ -251,6 +255,9 @@ test('group progress uses its own Bot, exchange and part, preserving unrelated s
   assert.equal(split[2].items.length, 2)
   const pause = foldRoomProgress([timeline[0], { ...next, time: 30 * minute }, end], row => row.key)
   assert.deepEqual(pause.map(row => row.key), ['progress:Inspecting', 'progress:Comparing', end.key])
+  const busy = foldRoomProgress([timeline[0], { ...otherBot, time: 20 * minute }, { ...regular, time: 40 * minute },
+    { ...next, time: 50 * minute }, { ...end, time: 51 * minute }], row => row.key)
+  assert.deepEqual(busy.map(row => row.end ?? row.time), [0, 20, 40, 50, 51].map(n => n * minute))
 })
 
 test('EventGroup summarizes participating bots and latest preview, and toggles aria-expanded on click', () => {
