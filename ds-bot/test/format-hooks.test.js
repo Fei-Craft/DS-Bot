@@ -488,6 +488,7 @@ test('check.sh, pre-commit, and test.yml include format, build-link, trap, and s
   const checkSh = readFileSync(join(REPO, 'ds-bot', 'dev', 'check.sh'), 'utf8')
   assert.match(checkSh, /node scripts\/build-link\.mjs --check/)
   assert.match(checkSh, /scripts\/scan\.mjs/)
+  assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?scripts\/check-format\.mjs/)
   assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?trap 'rm -rf "\$tmp"' EXIT/)
 
   const testYml = readFileSync(join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')

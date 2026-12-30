@@ -3,7 +3,7 @@
 #   unit     npm test
 #   build    client.js and link.js match sources (build-client.mjs --check, build-link.mjs --check)
 #   lint     npm run lint (warnings do not fail)
-#   scan     repo-wide leak/hygiene scan (scripts/scan.mjs on HEAD archive)
+#   scan     repo-wide leak/hygiene & format scan (scripts/scan.mjs on HEAD archive, scripts/check-format.mjs)
 #   smoke    a fresh smoke bench and dev/smoke.mjs
 #   web      a fresh Web bench and dev/ui-shots.mjs (sidebar, private chat, group, settings)
 #   desktop  a fresh Desktop (desktop-linux/desktop.sh), the same shots, browser-check.mjs,
@@ -95,7 +95,7 @@ step_scan() {
   trap 'rm -rf "$tmp"; exit 130' INT TERM
   status=1
   if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --format=tar HEAD > "$tmp/tree.tar" && (cd "$tmp/tree" && tar -xf -) < "$tmp/tree.tar"; then
-    node "$ROOT/scripts/scan.mjs" "$tmp/tree"
+    node "$ROOT/scripts/scan.mjs" "$tmp/tree" && (cd "$ROOT" && node "$ROOT/scripts/check-format.mjs")
     status=$?
   fi
   rm -rf "$tmp"
