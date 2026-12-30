@@ -3204,6 +3204,12 @@ export function install(rt) {
       if (rt.inScheduledCheck?.() === true && !rt.workerOwners?.has(id) && !rt.taskOwners?.has(id)) {
         const botId = rt.selfOf(id)
         if (botId && rt.isPluginToolBlockedForBot?.(botId, name) === true) return true
+        // Preserve PTC container visibility for Direct-mode Bots so buildToolBindings can
+        // detect an active PTC root and read scoped registrations; DISALLOWED_SCRIPT_TOOLS
+        // and guardWorkerTools still prevent scripts from binding or invoking run_code.
+        if (name === 'run_code' || name === 'cua_run_code') {
+          return rt.isBotSession(id) && rt.workerToolAllowed?.(id, name) === false
+        }
         return rt.isScheduledCheckToolAllowed?.(name, { isGroup: rt.groupOwners?.has(id) === true }) === false
       }
       return (rt.isBotSession(id) || rt.workerOwners?.has(id) === true) && rt.workerToolAllowed?.(id, name) === false

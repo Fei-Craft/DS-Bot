@@ -1575,4 +1575,87 @@ test('Router-mode schedule_script preserves web, MCP, and team read tools across
       assert.equal(readAgentToolNames().includes('mcp__github__list_issues'), false)
     }
   }
+
+  // Case 4: Direct-mode Bot under a real DSH PTC root (`tools: { mode: 'ptc' }`) with real
+  // `setHosts` installed must still detect `run_code` so buildToolBindings reads scoped
+  // registrations and exposes permitted read tools like web_fetch while blocking bash/run_code.
+  {
+    const { PtcRuntime } = await import('@deepseek-ai/dsh-ptc-runtime')
+    const directTeam = structuredClone(TEAM)
+    const ptcHome = mkdtempSync(join(tmpdir(), 'dsb-script-ptc-direct-'))
+    writeFileSync(join(ptcHome, 'state.json'), JSON.stringify(directTeam))
+    const ptcRoot = new Context()
+    t.after(async () => { await ptcRoot.fiber.dispose() })
+    let ptcSeenTools = []
+    await ptcRoot.plugin(class extends PtcRuntime {
+      language = 'typescript'
+      isolation = 'test'
+      get programFormat() { return 'scoped-repl' }
+      resolve(request) { return request }
+      async run(spec) {
+        const fns = spec.bindings.find(b => b.global === 'tools')?.functions ?? {}
+        ptcSeenTools = Object.keys(fns).sort()
+        const w = await fns.web_fetch({})
+        return { value: { wake: true, prompt: w }, output: [] }
+      }
+    })
+    await mountAgentLoopTestDependencies(ptcRoot, { tools: { mode: 'ptc' } })
+    ptcRoot.llm.registerAdapter(['direct-ptc-test'], new class extends LlmAdapter {
+      async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } } }
+    }())
+    await mountAgentLoopTestHarness(ptcRoot)
+    ptcRoot.tools.register(defineTool({
+      name: 'web_fetch',
+      description: 'Fetch URL',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'ptc-web-ok',
+    }))
+    ptcRoot.tools.register(defineTool({
+      name: 'bash',
+      description: 'Run shell',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_, v) => [{ type: 'text', text: String(v) }] },
+      execute: async () => 'bash-nope',
+    }))
+    const ptcAgent = await createTestAgent(ptcRoot, SessionId('m1'), { provider: 'direct-ptc-test', model: 'test' })
+    const ptcServices = {
+      agents: { get: id => (id === 'm1' ? ptcAgent : undefined), list: () => [ptcAgent] },
+      approval: { async request() { return 'allowed-once' } },
+      ptcRuntime: ptcRoot.get('ptcRuntime'),
+    }
+    const ptcCtx = fakeContext({ services: ptcServices })
+    ptcCtx.tools = ptcRoot.tools
+    ptcCtx.events = ptcRoot.events
+    ptcCtx.waterfall = (...args) => ptcRoot.waterfall(...args)
+    const origPtcOn = ptcCtx.on.bind(ptcCtx)
+    ptcCtx.on = (event, listener, options) => {
+      origPtcOn(event, listener, options)
+      return ptcRoot.on(event, listener, options)
+    }
+    ptcCtx.get = name => (name === 'tools' ? ptcCtx.tools : ptcServices[name])
+    const ptcRt = createRuntime(ptcCtx, { home: ptcHome, memoryReview: false })
+    ptcRt.resolveAgent = async id => (id === 'm1' ? ptcAgent : undefined)
+    ptcRt.withSessionLease = async (_id, fn) => fn()
+    t.after(async () => {
+      await ptcCtx.dispose()
+      rmSync(ptcHome, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await ptcRt.load()
+    await ptcRt.hideBotUnusedTools(ptcAgent)
+    assert.deepEqual(ptcRoot.tools.getAll(ptcAgent).map(d => d.name), ['run_code'], 'Direct Bot starts under real PTC root')
+    const ptcSchedTool = ptcRt.teamTools.find(d => d.name === 'schedule_script')
+    const ptcCreated = await ptcSchedTool.execute({
+      action: 'create',
+      title: 'Direct PTC check',
+      script: 'return "ok";',
+      when: { kind: 'every', minutes: 10 },
+    }, { agent: ptcAgent })
+    const ptcRun = await ptcSchedTool.execute({ action: 'run', id: ptcCreated.id, dry_run: true }, { agent: ptcAgent })
+    assert.equal(ptcRun.outcome, 'triggered', ptcRun.error)
+    assert.equal(ptcRun.prompt, 'ptc-web-ok')
+    assert.equal(ptcSeenTools.includes('web_fetch'), true)
+    assert.equal(ptcSeenTools.includes('run_code'), false)
+    assert.equal(ptcSeenTools.includes('bash'), false)
+  }
 })
