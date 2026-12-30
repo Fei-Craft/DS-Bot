@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm'
 import { build as esbuild } from 'esbuild'
 import { defineConfig } from 'vite'
 import { scaleCss } from '../ds-bot/src/client/css-scale.js'
+import { NEW_WORKER } from '../ds-bot/src/client/side-model.js'
 import { DEEP_VIEW_CSS } from '../ds-bot/src/deep-view/styles.js'
 
 // Rolldown/Vite normalize module IDs to POSIX forward slashes on Windows (`C:/...`);
@@ -396,6 +397,7 @@ export function createOwnPrimitivesPlugin(paths = {}) {
   const scopedLazy = normalizeTargetMap(paths.scopedLazyAliases ?? SCOPED_LAZY_ALIASES, sep)
   const uiLazy = normalizeTargetMap(paths.uiLazyAliases ?? UI_LAZY_ALIASES, sep)
   const anserShimId = `${shimsPath}?anser`
+  const newWorkerVirtualId = '\0virtual:ds-bot-new-worker'
 
   return {
     name: 'ds-bot-primitives',
@@ -403,6 +405,9 @@ export function createOwnPrimitivesPlugin(paths = {}) {
     resolveId(source, importer) {
       const norm = normPath(source)
       const imp = normPath(importer)
+      if (norm === '../side-model.js' && imp.endsWith('/ds-bot/src/client/team-core/actions.js')) {
+        return newWorkerVirtualId
+      }
       const fromClient = imp.includes('/ds-bot/src/client/')
       const fromUi = imp.startsWith(`${appUiSrcDir}/`) && !imp.startsWith(`${appUiSrcDir}/lazy-client/`)
       const impDir = parentDirOf(imp)
@@ -442,6 +447,9 @@ export function createOwnPrimitivesPlugin(paths = {}) {
       return resolvedBare.get(norm) ?? null
     },
     load(id) {
+      if (id === newWorkerVirtualId) {
+        return `export const NEW_WORKER = ${JSON.stringify(NEW_WORKER)}\n`
+      }
       if (normPath(id) === anserShimId) {
         return `import { Anser } from ${JSON.stringify(shimsPath)}\nexport default Anser\n`
       }
@@ -456,7 +464,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|theme-derive|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/](?:client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)|shared[\\/]theme-derive)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({

@@ -1,9 +1,9 @@
 // On-demand theme editing & VS Code import helpers (Settings → Appearance).
 // Re-exported by `themes.js` and grouped into the desktop `ds-bot-on-demand` chunk
 // so cold-start eager JS only loads the runtime theme renderer.
-import { isHex, luminance } from '../shared/inks.js'
-import { BASE_KEYS, contrast, READABLE } from '../shared/appearance.js'
-import { accentInk, bubbleFollows, bubbleTint } from '../shared/theme-palette.js'
+import { isHex, luminance } from './inks.js'
+import { BASE_KEYS, contrast, READABLE } from './appearance.js'
+import { accentInk, bubbleFollows, bubbleTint } from './theme-palette.js'
 
 // Where a new background starts when the user picks its kind (appearance-page.js).
 export const BACKGROUND_STARTS = { color: { light: '#dfe6f5', dark: '#1d2433' }, from: '#9ab6ff', to: '#f7c6d9' }

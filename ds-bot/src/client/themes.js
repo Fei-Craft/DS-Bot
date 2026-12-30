@@ -6,7 +6,7 @@ import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/re
 import { bubbleFollows, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
 
 export { accentIn, botTintStyle, darkAccent } from '../shared/theme-palette.js'
-export { BACKGROUND_STARTS, deriveThemeMode, followBasics, moveAccent, moveBasics, VSCODE_DEFAULTS } from './theme-derive.js'
+export { BACKGROUND_STARTS, deriveThemeMode, followBasics, moveAccent, moveBasics, VSCODE_DEFAULTS } from '../shared/theme-derive.js'
 
 // -------------------------------------------------------------------------
 // Themes. A theme names eight colors per mode; every `--bt-*` variable and the shell
