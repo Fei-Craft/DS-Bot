@@ -1182,3 +1182,25 @@ test('non-deterministic IM requestId restores view on flush failure, and concurr
   assert.equal(resolvedWaits.length, 1)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).views['writer-now'], undefined)
 })
+
+test('same-run non-IM answerView calls use distinct per-card idempotencyKeys while keeping source.rpcId', async (t) => {
+  const { show, team, sent, stop } = await start()
+  t.after(stop)
+  const runRpcId = 'api:key-1:run-42:v'
+
+  await show('writer-now', { title: 'Pick 1', view: CHOICES }, 'call-v-run-1')
+  const v1 = (await team()).views['writer-now']
+  assert.equal(await rt.answerView('writer-now', v1.id, 'pick', { selected: ['A'] }, runRpcId), true)
+
+  await show('writer-now', { title: 'Pick 2', view: CHOICES }, 'call-v-run-2')
+  const v2 = (await team()).views['writer-now']
+  assert.ok(v2 && v2.id !== v1.id)
+  assert.equal(await rt.answerView('writer-now', v2.id, 'pick', { selected: ['B'] }, runRpcId), true)
+
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent.map(entry => entry.options?.idempotencyKey), [
+    `card:view:writer-now:${v1.id}`,
+    `card:view:writer-now:${v2.id}`,
+  ], 'non-IM view answers must use per-card idempotencyKey instead of colliding on run-level requestId')
+  assert.deepEqual(sent.map(entry => entry.message?.source?.rpcId), [runRpcId, runRpcId])
+})

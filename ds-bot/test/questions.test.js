@@ -864,3 +864,60 @@ test('answerQuestion skips duplicate resolveUserQuestionWait when imClaim is con
   assert.equal(resolvedWaits.length, 1)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
 })
+
+test('same-run External API question answers use distinct per-card idempotencyKeys while keeping run-level source.rpcId', async (t) => {
+  const { emit, ask, followups, followupOptions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Run two questions'), source: { kind: 'user' } })
+
+  const runRpcId = 'api:key-1:run-42:q'
+  await ask('writer', 'call-q1')
+  const q1 = rt.state.questions.writer
+  assert.ok(q1)
+  assert.equal(await rt.answerQuestion('writer', q1.id, { selected: ['Lookout'] }, runRpcId), true)
+
+  await ask('writer', 'call-q2')
+  const q2 = rt.state.questions.writer
+  assert.ok(q2 && q2.id !== q1.id)
+  assert.equal(await rt.answerQuestion('writer', q2.id, { selected: ['Lookout'] }, runRpcId), true)
+
+  assert.equal(followups.length, 2)
+  assert.deepEqual(followupOptions.map(options => options?.idempotencyKey), [
+    `card:question:writer:${q1.id}`,
+    `card:question:writer:${q2.id}`,
+  ], 'non-IM run-level requestId must use per-card idempotencyKey so Q1 and Q2 never collide')
+  assert.deepEqual(followups.map(message => message.source?.rpcId), [runRpcId, runRpcId],
+    'source.rpcId must continue preserving the caller-supplied run requestId')
+})
+
+test('removed group member does not resurrect deferred card snapshot in state.json while bot and room stay alive', async (t) => {
+  const { home, setFlushResult, stop } = await start()
+  t.after(stop)
+
+  rt.state.rooms.roomKeep = { id: 'roomKeep', name: 'Active Room', members: ['writer'], sessions: { writer: 'grp-removed' }, log: [], seq: 0 }
+  rt.state.questions['grp-removed'] = { id: 'q-grp-rem', callId: 'c-grp-rem', question: 'Still in group?', options: [{ label: 'Yes' }], askedAt: 1 }
+  await rt.save()
+  rt.groupOwners.set('grp-removed', { botId: 'writer', roomId: 'roomKeep' })
+
+  setFlushResult(false)
+  const grpReqId = 'im:telegram:c1:action:bot1:act-grp-removed'
+  await assert.rejects(
+    () => rt.answerQuestion('grp-removed', 'q-grp-rem', { selected: ['Yes'] }, grpReqId),
+    error => error?.code === 'session/flush-failed',
+  )
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-removed']?.id, 'q-grp-rem',
+    'active group member preserves unconfirmed question snapshot on disk')
+
+  // Remove the member from the room while BOTH the Bot (`writer`) and the room (`roomKeep`) remain alive.
+  rt.state.rooms.roomKeep.members = []
+  delete rt.state.rooms.roomKeep.sessions.writer
+  rt.groupOwners.delete('grp-removed')
+  assert.ok(rt.botOf('writer'), 'Bot remains alive')
+  assert.ok(rt.roomOf('roomKeep'), 'Room remains alive')
+
+  await rt.save()
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions['grp-removed'], undefined,
+    'removed group member card must not be written back to state.json')
+})
