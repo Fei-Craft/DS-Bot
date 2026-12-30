@@ -455,6 +455,7 @@ function explicitTestFiles(repoPath) {
     repoPath.startsWith('.githooks/')
     || repoPath === 'scripts/setup-hooks.mjs'
     || repoPath === 'scripts/check-format.mjs'
+    || repoPath === '.editorconfig'
   ) {
     tests.push('test/format-hooks.test.js')
   }

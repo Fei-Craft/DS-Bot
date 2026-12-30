@@ -472,6 +472,27 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
   assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
 
+  // When both --local and --worktree have custom values, --force updates --worktree to .githooks,
+  // leaves --local intact for other worktrees with an informational note, and subsequent non-forced
+  // and --force runs remain idempotent instead of failing in a loop.
+  gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-local'])
+  gitOk(repo, ['config', '--worktree', 'core.hooksPath', '.custom-wt'])
+  const forceBoth = runNode(repo, ['scripts/setup-hooks.mjs', '--force'])
+  assert.equal(forceBoth.status, 0, `setup-hooks --force with custom local+worktree failed: ${forceBoth.stderr}\n${forceBoth.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-local')
+  assert.match(forceBoth.stdout, /shadowed by worktree config/)
+
+  const idempotentAfterWorktree = runNode(repo, ['scripts/setup-hooks.mjs'])
+  assert.equal(idempotentAfterWorktree.status, 0, `non-forced setup-hooks must be idempotent when worktree=.githooks shadows custom local: ${idempotentAfterWorktree.stderr}\n${idempotentAfterWorktree.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-local')
+  assert.match(idempotentAfterWorktree.stdout, /shadowed by worktree config/)
+
+  const forceAlreadyWorktree = runNode(repo, ['scripts/setup-hooks.mjs', '--force'])
+  assert.equal(forceAlreadyWorktree.status, 0, `forced setup-hooks when worktree is already .githooks failed: ${forceAlreadyWorktree.stderr}\n${forceAlreadyWorktree.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-local')
+  assert.match(forceAlreadyWorktree.stdout, /shadowed by worktree config/)
+
   // Empty-string core.hooksPath (which disables hooks in Git) in worktree/local/global scopes
   // must be refused without --force without mutating --local, and fixed with --force.
   gitOk(repo, ['config', '--local', '--unset', 'core.hooksPath'])

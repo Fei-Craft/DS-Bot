@@ -65,7 +65,7 @@ function main() {
       console.error(`setup-hooks: core.hooksPath is already set in worktree config to "${worktreeHooksPath}". Re-run with --force to overwrite it with .githooks.`)
       process.exit(1)
     }
-    if (localHooksPath !== null && localHooksPath !== '.githooks') {
+    if (worktreeHooksPath === null && localHooksPath !== null && localHooksPath !== '.githooks') {
       console.error(`setup-hooks: core.hooksPath is already set locally to "${localHooksPath}". Re-run with --force to overwrite it with .githooks.`)
       process.exit(1)
     }
@@ -99,6 +99,9 @@ function main() {
     process.exit(1)
   }
   console.log(`setup-hooks: configured core.hooksPath=${configured} (active hook: .githooks/pre-commit)`)
+  if (worktreeConfigEnabled && worktreeHooksPath !== null && localHooksPath !== null && localHooksPath !== '.githooks') {
+    console.log(`setup-hooks: note: repository-local core.hooksPath="${localHooksPath}" is shadowed by worktree config and was left unchanged for other worktrees.`)
+  }
 }
 
 main()
