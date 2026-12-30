@@ -7,7 +7,7 @@ import { roomTitle } from '../ui/phrases.ts'
 import { optimistic } from './optimistic.ts'
 import type { TeamState } from '../connection.ts'
 
-type ElementNode = { type: unknown; props: Record<string, any> }
+type ElementNode = { type: unknown; props: Record<string, any>; key?: unknown }
 type RenderedNode = { type: unknown; props: Record<string, any>; children: unknown[] }
 
 const source = ts.transpileModule(readFileSync(new URL('../screens/manage.tsx', import.meta.url), 'utf8'), {
@@ -151,7 +151,7 @@ function createHarness(
   let preventRemoveValue = { setPreventRemove, notifyPreventRemove, preventedRoutes }
 
   const alerts: [string, string][] = []
-  const jsx = (type: unknown, props: Record<string, any>) => ({ type, props })
+  const jsx = (type: unknown, props: Record<string, any>, key?: unknown) => ({ type, props, key })
   const modules: Record<string, unknown> = {
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
     '@react-navigation/native': {
@@ -276,11 +276,12 @@ function createHarness(
     if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}.${i}`))
     if (!node || typeof node !== 'object' || !('type' in node)) return node
     const element = node as ElementNode
+    const nodePath = element.key !== undefined && element.key !== null ? `${path}[${String(element.key)}]` : path
     if (typeof element.type === 'function') {
       const prevSlot = activeSlot
       const prevHook = hookCursor
       const prevEffect = effectCursor
-      const slotKey = `${path}:${element.type.name || 'anon'}`
+      const slotKey = `${nodePath}:${element.type.name || 'anon'}`
       visitedSlots?.add(slotKey)
       activeSlot = getSlot(slotKey)
       hookCursor = 0
@@ -293,14 +294,14 @@ function createHarness(
         hookCursor = prevHook
         effectCursor = prevEffect
       }
-      return expand(rendered, `${path}>`)
+      return expand(rendered, `${nodePath}>`)
     }
     const rawChildren = element.props?.children
     const childList = Array.isArray(rawChildren) ? rawChildren : rawChildren === undefined ? [] : [rawChildren]
     return {
       type: element.type,
       props: element.props,
-      children: childList.map((child, i) => expand(child, `${path}.${i}`)),
+      children: childList.map((child, i) => expand(child, `${nodePath}.${i}`)),
     } satisfies RenderedNode
   }
 
@@ -2834,5 +2835,263 @@ test('unfocused POP_TO replay is invalidated if focus or route state changes whi
     harness.unmount()
   }
 })
+
+test('BotEdit unmount flush does not send b1 duty text with b2 dutyOn flag on in-place entity switch', async () => {
+  // 1. b1 duty ON with dirty duty text -> switch in place to b2 (duty OFF): b1 must not be written with on:false.
+  {
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam(),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue', duty: { on: true, text: 'Old b1' } },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green', duty: { on: false, text: '' } },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name, body) => {
+      calls.push({ name, body })
+      return Promise.resolve({})
+    })
+    const tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    const b1DutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    b1DutyInput.props.onChangeText('New duty for b1')
+
+    // Switch in place to b2 without blurring b1's duty text Field.
+    harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+    await flushMicrotasks()
+
+    const b1Writes = calls.filter(c => c.name === 'update-bot' && c.body.id === 'b1')
+    assert.equal(b1Writes.length, 0, 'unmount flush after entity switch must not read b2 dutyOn and corrupt b1 duty.on')
+    harness.unmount()
+  }
+
+  // 2. Inverse: b1 has pending OFF toggle with dirty duty text -> switch in place to b2 (duty ON): b1 must not be written with on:true.
+  {
+    const b1OffGate = deferred<unknown>()
+    const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam(),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue', duty: { on: true, text: 'Old b1' } },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green', duty: { on: true, text: 'Old b2' } },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name, body) => {
+      calls.push({ name, body })
+      if (name === 'update-bot' && body.id === 'b1' && (body.duty as { on?: boolean; text?: string } | undefined)?.on === false) {
+        return b1OffGate.promise
+      }
+      return Promise.resolve({})
+    })
+    const tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    const b1DutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+    b1DutyInput.props.onChangeText('Pending off text')
+    const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+    assert.ok(dutySwitch)
+    dutySwitch.props.onPress()
+
+    // Switch in place to b2 (duty ON) while b1's OFF toggle is still pending.
+    harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+    await flushMicrotasks()
+
+    const b1DutyTextWrites = calls.filter(c => c.name === 'update-bot' && c.body.id === 'b1' && (c.body.duty as { text?: string } | undefined)?.text !== undefined)
+    assert.equal(b1DutyTextWrites.length, 0, 'unmount flush after entity switch must not send b1 duty text with b2 duty.on === true')
+    b1OffGate.resolve({})
+    await flushMicrotasks()
+    harness.unmount()
+  }
+})
+
+test('useWrite error state does not leak across in-place entity switches and routes old unmount failures to Alert', async () => {
+  // 1. BotEdit: b1 has an active error and a dirty Role whose unmount flush fails after switching to b2.
+  {
+    const nav = createNavigation()
+    const twoBotsTeam = {
+      ...botTeam(),
+      bots: [
+        { id: 'b1', name: 'Bot1', role: 'Helper', instructions: '', avatar: { shape: 'star' }, color: 'blue' },
+        { id: 'b2', name: 'Bot2', role: 'Ops', instructions: '', avatar: { shape: 'star' }, color: 'green' },
+      ],
+    }
+    const harness = createHarness(twoBotsTeam, (name, body) => {
+      if (name === 'update-bot' && body.id === 'b1' && body.name === 'BadName') return Promise.reject(new Error('b1 name error'))
+      if (name === 'update-bot' && body.id === 'b1' && body.role === 'Unsaved role') return Promise.reject(new Error('b1 unmount role error'))
+      return Promise.resolve({})
+    })
+    let tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+    // Trigger b1 write error.
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('BadName')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+    assert.ok(textContents(tree).includes('b1 name error'))
+
+    // Leave b1 Role dirty without blurring, then switch in place to b2.
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Unsaved role')
+    tree = harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+    assert.equal(textContents(tree).includes('b1 name error'), false, 'b1 error must not leak into b2 ErrorNote')
+
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', { route: { params: { botId: 'b2' } }, navigation: nav.navigation })
+    assert.equal(textContents(tree).includes('b1 unmount role error'), false, 'b1 unmount failure must not populate b2 ErrorNote')
+    assert.deepEqual(harness.alerts, [['Not saved', 'b1 unmount role error']], 'b1 unmount failure routes to Alert instead of b2 ErrorNote')
+    harness.unmount()
+  }
+
+  // 2. GroupSettings: r1 has an active error and a dirty Notice whose unmount flush fails after switching to r2.
+  {
+    const nav = createNavigation()
+    const twoRoomsTeam = {
+      ...groupTeam(),
+      rooms: [
+        { id: 'r1', name: 'Room1', named: true, notice: 'n1', members: ['b1'], admin: 'b1', mode: 'admin' },
+        { id: 'r2', name: 'Room2', named: true, notice: 'n2', members: ['b1'], admin: 'b1', mode: 'admin' },
+      ],
+    }
+    const harness = createHarness(twoRoomsTeam, (name, body) => {
+      if (name === 'update-room' && body.id === 'r1' && body.name === 'BadRoom') return Promise.reject(new Error('r1 name error'))
+      if (name === 'update-room' && body.id === 'r1' && body.notice === 'Unsaved notice') return Promise.reject(new Error('r1 unmount notice error'))
+      return Promise.resolve({})
+    })
+    let tree = harness.render('GroupSettings', { route: { params: { roomId: 'r1' } }, navigation: nav.navigation })
+
+    findInputByPlaceholder(tree, 'Name after members').props.onChangeText('BadRoom')
+    findInputByPlaceholder(tree, 'Name after members').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('GroupSettings', { route: { params: { roomId: 'r1' } }, navigation: nav.navigation })
+    assert.ok(textContents(tree).includes('r1 name error'))
+
+    findInputByPlaceholder(tree, 'Shared instructions every member reads before speaking…').props.onChangeText('Unsaved notice')
+    tree = harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
+    assert.equal(textContents(tree).includes('r1 name error'), false, 'r1 error must not leak into r2 ErrorNote')
+
+    await flushMicrotasks()
+    tree = harness.render('GroupSettings', { route: { params: { roomId: 'r2' } }, navigation: nav.navigation })
+    assert.equal(textContents(tree).includes('r1 unmount notice error'), false, 'r1 unmount failure must not populate r2 ErrorNote')
+    assert.deepEqual(harness.alerts, [['Not saved', 'r1 unmount notice error']], 'r1 unmount failure routes to Alert instead of r2 ErrorNote')
+    harness.unmount()
+  }
+})
+
+test('saving an unrelated Field clears an active non-field ErrorNote and resets lastFail', async () => {
+  const nav = createNavigation()
+  let teamState = botTeam({ duty: { on: true, text: 'Old duty' } })
+  const harness = createHarness(teamState, (name, body) => {
+    if (name === 'update-bot' && body.private !== undefined) return Promise.reject(new Error('Private failed'))
+    if (name === 'update-bot' && body.name === 'Alice2') {
+      teamState = botTeam({ name: 'Alice2', duty: { on: true, text: 'Old duty' } })
+      harness.setTeam(teamState)
+    }
+    return Promise.resolve({})
+  })
+  let tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+  // Trigger a non-field write failure (Private switch).
+  const privateSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Private'))
+  assert.ok(privateSwitch)
+  privateSwitch.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+  assert.ok(textContents(tree).includes('Private failed'))
+
+  // Save an unrelated Field (Name) successfully -> ErrorNote clears and lastFail is reset.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Alice2')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+  assert.equal(textContents(tree).includes('Private failed'), false, 'ErrorNote should clear when unrelated Field saves')
+  harness.unmount()
+})
+
+test('canceled unlock on an earlier duty toggle does not drop duty text after a later toggle succeeds', async () => {
+  const toggle1Gate = deferred<unknown>()
+  const toggle2Gate = deferred<unknown>()
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  let teamState = botTeam({ duty: { on: false, text: '' } })
+  const harness = createHarness(teamState, (name, body) => {
+    calls.push({ name, body })
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (name === 'update-bot' && duty?.on === true && duty.text === undefined) {
+      teamState = botTeam({ duty: { on: true, text: '' } })
+      harness.setTeam(teamState)
+      return toggle1Gate.promise
+    }
+    if (name === 'update-bot' && duty?.on === false && duty.text === undefined) {
+      teamState = botTeam({ duty: { on: false, text: '' } })
+      harness.setTeam(teamState)
+      return toggle2Gate.promise
+    }
+    return Promise.resolve({})
+  })
+  let tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+  // 1. Toggle ON (gen=1, pending1) -> duty text Field mounts optimistically.
+  const dutySwitch = () => collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  dutySwitch()!.props.onPress()
+  tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+  // 2. Type duty text without blurring, then toggle OFF (gen=2, pending2) while pending1 is in flight.
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('Check nightly builds')
+  dutySwitch()!.props.onPress()
+  // Re-render unmounts duty text Field -> unmount commit awaits both pending toggles.
+  tree = harness.render('BotEdit', { route: { params: { botId: 'b1' } }, navigation: nav.navigation })
+
+  // 3. Earlier toggle (gen=1) cancels unlock, newer toggle (gen=2) succeeds.
+  toggle1Gate.reject(Object.assign(new Error('Unlock canceled'), { code: 'unlock/canceled' }))
+  toggle2Gate.resolve({})
+  await flushMicrotasks()
+
+  const textWrites = calls.filter(c => c.name === 'update-bot' && (c.body.duty as { text?: string } | undefined)?.text === 'Check nightly builds')
+  assert.equal(textWrites.length, 1, 'duty text must still be saved when the latest toggle succeeded')
+  assert.deepEqual(JSON.parse(JSON.stringify(textWrites[0].body)), { id: 'b1', duty: { text: 'Check nightly builds', on: false } })
+  harness.unmount()
+})
+
+test('second Field edited during an in-flight beforeRemove flush is flushed on the second back event', async () => {
+  const roleGate = deferred<unknown>()
+  const nameGate = deferred<unknown>()
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), (name, body) => {
+    calls.push({ name, body })
+    if (name === 'update-bot' && body.role === 'Ops') return roleGate.promise
+    if (name === 'update-bot' && body.name === 'Alice2') return nameGate.promise
+    return Promise.resolve({})
+  })
+  const props = { route: { key: 'BotEdit-1', params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // 1. Edit Field A (Label) and tap Back #1 -> starts flushing Label.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  const back1 = nav.navigation.goBack()
+  assert.equal(back1.prevented, true)
+  assert.equal(calls.length, 1)
+
+  // 2. While Label is still in flight, edit Field B (Name) and tap Back #2.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Alice2')
+  const back2 = nav.navigation.goBack()
+  assert.equal(back2.prevented, true)
+
+  // 3. Field A resolves -> Field B is automatically flushed next without needing a third Back.
+  roleGate.resolve({})
+  await flushMicrotasks()
+  assert.equal(calls.length, 2, 'Field B must be flushed automatically after Field A settles')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1].body)), { id: 'b1', name: 'Alice2' })
+  assert.equal(nav.isRemoved(), false, 'must wait for Field B flush before leaving')
+
+  // 4. Field B resolves -> leaves cleanly.
+  nameGate.resolve({})
+  await flushMicrotasks()
+  assert.equal(nav.dispatched.length, 1)
+  assert.equal(nav.isRemoved(), true)
+  harness.unmount()
+})
+
 
 

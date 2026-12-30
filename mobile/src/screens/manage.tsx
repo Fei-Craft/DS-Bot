@@ -87,6 +87,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     wasFocused: boolean
     navGen: number
     navState: string | null
+    recheck: boolean
   } | null>(null)
   const bypassRef = useRef(false)
 
@@ -198,6 +199,29 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
       if (!isFocused() && (state.wasFocused || isBackAction(state.action))) return
       leave(() => navigation.dispatch(state.action))
     }
+    const runFlush = (
+      state: { action: unknown; wasFocused: boolean; navGen: number; navState: string | null; recheck: boolean },
+      toFlush: FieldEntry[],
+    ) => {
+      void Promise.all(toFlush.map(entry => entry.flush())).then(results => {
+        if (!active) {
+          if (flushingRef.current === state) flushingRef.current = null
+          return
+        }
+        const remaining = [...entries].filter(entry => entry.isDirty())
+        const nextToFlush = state.recheck ? remaining.filter(entry => !entry.canLeave()) : []
+        if (state.recheck && nextToFlush.length > 0 && results.every(Boolean)) {
+          state.recheck = false
+          runFlush(state, nextToFlush)
+          return
+        }
+        if (flushingRef.current === state) flushingRef.current = null
+        syncPreventRemove()
+        if (results.every(Boolean) && remaining.every(entry => entry.canLeave())) {
+          dispatchLeave(state)
+        }
+      })
+    }
     const unsubscribe = addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
       const dirty = [...entries].filter(entry => entry.isDirty())
@@ -208,23 +232,16 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         flushingRef.current.wasFocused = isFocused()
         flushingRef.current.navGen = navGen
         flushingRef.current.navState = stateSignature()
+        flushingRef.current.recheck = true
         return
       }
       const toFlush = dirty.filter(entry => !entry.canLeave())
       if (toFlush.length === 0) return
       event.preventDefault()
-      const state = { action: event.data.action, wasFocused: isFocused(), navGen, navState: stateSignature() }
+      const state = { action: event.data.action, wasFocused: isFocused(), navGen, navState: stateSignature(), recheck: false }
       flushingRef.current = state
       syncPreventRemove()
-      void Promise.all(toFlush.map(entry => entry.flush())).then(results => {
-        if (flushingRef.current === state) flushingRef.current = null
-        if (!active) return
-        syncPreventRemove()
-        const remaining = [...entries].filter(entry => entry.isDirty())
-        if (results.every(Boolean) && remaining.every(entry => entry.canLeave())) {
-          dispatchLeave(state)
-        }
-      })
+      runFlush(state, toFlush)
     })
     return () => {
       active = false
@@ -239,20 +256,29 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   return { registry: registryRef.current, leave, hasFailedFields, failedFieldError }
 }
 
-function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldError?: () => string | null) {
+function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldError?: () => string | null, entityKey?: string) {
   const { call } = useTeam()
-  const [error, setError] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<{ entity: string | undefined; text: string } | null>(null)
+  const error = errorState !== null && errorState.entity === entityKey ? errorState.text : null
   const [busy, setBusy] = useState(false)
   const inflight = useRef(false)
   const failGen = useRef(0)
   const writeGen = useRef(0)
   const lastFail = useRef<{ gen: number; keys: string; fromField: boolean } | null>(null)
   const lastSuccessGen = useRef(new Map<string, number>())
+  const activeEntity = useRef(entityKey)
+  if (activeEntity.current !== entityKey) {
+    activeEntity.current = entityKey
+    failGen.current = 0
+    lastFail.current = null
+    lastSuccessGen.current = new Map()
+  }
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
-  const reportError = (reason: string) => {
-    const visible = here.current && (typeof navigation?.isFocused !== 'function' || navigation.isFocused())
-    if (here.current) setError(reason)
+  const reportError = (reason: string, forEntity: string | undefined) => {
+    const sameEntity = forEntity === activeEntity.current
+    const visible = here.current && sameEntity && (typeof navigation?.isFocused !== 'function' || navigation.isFocused())
+    if (here.current && sameEntity) setErrorState({ entity: forEntity, text: reason })
     if (!visible) {
       if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
       else Alert.alert(t('Not saved'), reason)
@@ -261,24 +287,28 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
   // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
   // nothing left to close: what `done` would leave is by then another page.
   const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false, keepError = false): Promise<true | 'canceled' | { error: string }> => {
+    const forEntity = entityKey
     const startFailGen = failGen.current
     const myGen = ++writeGen.current
     const keys = `${name}:${Object.keys(body).sort().join(',')}`
     const slot = `${fromField ? 'f' : 'c'}:${keys}`
     try {
       const value = await call(name, body)
+      if (forEntity !== activeEntity.current) return true
       if (myGen > (lastSuccessGen.current.get(slot) ?? 0)) lastSuccessGen.current.set(slot, myGen)
       const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
       const preserveError = keepError && lastFail.current?.fromField === false
       if (!preserveError && (failGen.current === startFailGen || supersededSameWrite)) {
-        if (!hasFailedFields?.()) setError(null)
-        else if (lastFail.current?.fromField === fromField) {
+        if (!hasFailedFields?.()) {
+          setErrorState(null)
+          lastFail.current = null
+        } else if (lastFail.current?.fromField === fromField) {
           const remaining = failedFieldError?.()
           if (remaining !== null && remaining !== undefined) {
-            setError(remaining)
+            setErrorState({ entity: forEntity, text: remaining })
             lastFail.current = { gen: lastFail.current.gen, keys: '', fromField: true }
           } else if (!fromField) {
-            setError(null)
+            setErrorState(null)
             lastFail.current = null
           }
         }
@@ -289,19 +319,28 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return 'canceled'
       const reason = t((failure as Error)?.message ?? String(failure))
+      if (forEntity !== activeEntity.current) {
+        reportError(reason, forEntity)
+        return { error: reason }
+      }
       if (myGen < (lastSuccessGen.current.get(slot) ?? 0)) return { error: reason }
       failGen.current += 1
       lastFail.current = { gen: myGen, keys, fromField }
-      reportError(reason)
+      reportError(reason, forEntity)
       return { error: reason }
     }
   }
   const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> =>
     (await submit(name, body, done)) === true
   const fail = (message: string, fromField = false) => {
+    const forEntity = entityKey
+    if (forEntity !== activeEntity.current) {
+      reportError(message, forEntity)
+      return
+    }
     failGen.current += 1
     lastFail.current = { gen: ++writeGen.current, keys: '', fromField }
-    reportError(message)
+    reportError(message, forEntity)
   }
   // For a write that leaves the screen when it lands: a second tap while the first is
   // in flight would write twice and go back twice. A failure frees it to be tried again.
@@ -311,13 +350,18 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldE
     setBusy(true)
     try { return await run(...args) } finally { inflight.current = false; setBusy(false) }
   }
-  const clear = () => setError(null)
+  const clear = () => {
+    setErrorState(null)
+    lastFail.current = null
+  }
   const clearFieldError = () => {
     if (!lastFail.current?.fromField) return
-    if (!hasFailedFields?.()) setError(null)
-    else {
+    if (!hasFailedFields?.()) {
+      setErrorState(null)
+      lastFail.current = null
+    } else {
       const remaining = failedFieldError?.()
-      if (remaining !== null && remaining !== undefined) setError(remaining)
+      if (remaining !== null && remaining !== undefined) setErrorState({ entity: entityKey, text: remaining })
     }
   }
   return { run, submit, once, error, clear, clearFieldError, busy, fail }
@@ -560,8 +604,9 @@ export function BotEdit({ route, navigation }: any) {
   const { team } = useTeam()
   const bot = botOf(team, route.params?.botId ?? '')
   const { registry: fields, leave, hasFailedFields, failedFieldError } = useFieldFlush(navigation, route, bot?.id ?? '')
-  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError)
-  const [photoError, setPhotoError] = useState('')
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError, bot?.id ?? '')
+  const [photoErrorState, setPhotoErrorState] = useState<{ entity: string; text: string } | null>(null)
+  const photoError = photoErrorState !== null && photoErrorState.entity === (bot?.id ?? '') ? photoErrorState.text : ''
   const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
   // What is still being typed goes with the Bot, not after it.
   const deletingId = useRef<string | null>(null)
@@ -571,7 +616,7 @@ export function BotEdit({ route, navigation }: any) {
   const confirmedDutyOn = useRef(false)
   const dutyToggleGen = useRef(0)
   const dutyToggleConfirmedGen = useRef(0)
-  const dutyTogglePending = useRef<Set<Promise<'ok' | 'canceled' | 'failed' | 'skipped'>>>(new Set())
+  const dutyTogglePending = useRef<Set<Promise<{ gen: number; status: 'ok' | 'canceled' | 'failed' | 'skipped' }>>>(new Set())
   const nextBotId = bot?.id ?? ''
   if (entityIdRef.current !== nextBotId) {
     entityIdRef.current = nextBotId
@@ -625,11 +670,17 @@ export function BotEdit({ route, navigation }: any) {
     })
   }
   const upload = async () => {
-    setPhotoError('')
+    const forBotId = bot.id
+    setPhotoErrorState(null)
     try {
       const image = await pickPhoto()
+      if (entityIdRef.current !== forBotId) return
       if (image !== null) save({ avatar: { ...bot.avatar, image } })
-    } catch (err) { setPhotoError(err instanceof Error ? err.message : String(err)) }
+    } catch (err) {
+      if (entityIdRef.current === forBotId) {
+        setPhotoErrorState({ entity: forBotId, text: err instanceof Error ? err.message : String(err) })
+      }
+    }
   }
   const look = lookOf(bot)
   const shape = look.shape
@@ -668,9 +719,9 @@ export function BotEdit({ route, navigation }: any) {
             const gen = ++dutyToggleGen.current
             const forBotId = bot.id
             dutyOn.current = on
-            let pending!: Promise<'ok' | 'canceled' | 'failed' | 'skipped'>
+            let pending!: Promise<{ gen: number; status: 'ok' | 'canceled' | 'failed' | 'skipped' }>
             pending = saveDutyToggle(on).then(status => {
-              if (entityIdRef.current !== forBotId) return status
+              if (entityIdRef.current !== forBotId) return { gen, status }
               if (status === 'ok' && gen > dutyToggleConfirmedGen.current) {
                 dutyToggleConfirmedGen.current = gen
                 confirmedDutyOn.current = on
@@ -679,22 +730,28 @@ export function BotEdit({ route, navigation }: any) {
               if (dutyTogglePending.current.size === 0) {
                 dutyOn.current = confirmedDutyOn.current
               }
-              return status
+              return { gen, status }
             })
             dutyTogglePending.current.add(pending)
           }} />
           {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={async text => {
             const forBotId = bot.id
-            let toggleFailed = false
-            let toggleCanceled = false
+            if (entityIdRef.current !== forBotId) return 'skipped' as const
+            let latestGen = 0
+            let latestStatus: 'ok' | 'canceled' | 'failed' | 'skipped' | null = null
             while (dutyTogglePending.current.size > 0) {
               const results = await Promise.all([...dutyTogglePending.current])
               if (entityIdRef.current !== forBotId) return 'skipped' as const
-              if (results.some(status => status === 'canceled')) toggleCanceled = true
-              if (results.some(status => status === 'failed')) toggleFailed = true
+              for (const result of results) {
+                if (result.gen >= latestGen) {
+                  latestGen = result.gen
+                  latestStatus = result.status
+                }
+              }
             }
-            if (deletingId.current === forBotId || gone.current) return 'skipped' as const
-            if (toggleCanceled) return 'canceled' as const
+            if (entityIdRef.current !== forBotId || deletingId.current === forBotId || gone.current) return 'skipped' as const
+            if (latestStatus === 'canceled') return 'canceled' as const
+            const toggleFailed = latestStatus === 'failed'
             if (toggleFailed && !dutyOn.current) return false
             return await saveField({ duty: { text, on: dutyOn.current } }, toggleFailed || !dutyOn.current)
           }} /> : null}
@@ -852,13 +909,16 @@ export function GroupSettings({ route, navigation }: any) {
   const { team, hello } = useTeam()
   const room = roomOf(team, route.params?.roomId ?? '')
   const { registry: fields, leave, hasFailedFields, failedFieldError } = useFieldFlush(navigation, route, room?.id ?? '')
-  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError)
-  const [photoError, setPhotoError] = useState('')
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError, room?.id ?? '')
+  const [photoErrorState, setPhotoErrorState] = useState<{ entity: string; text: string } | null>(null)
+  const photoError = photoErrorState !== null && photoErrorState.entity === (room?.id ?? '') ? photoErrorState.text : ''
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
   const deletingId = useRef<string | null>(null)
+  const entityIdRef = useRef(room?.id ?? '')
+  entityIdRef.current = room?.id ?? ''
   const gone = useRef(false)
   gone.current = room === undefined
   if (room === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
@@ -901,12 +961,16 @@ export function GroupSettings({ route, navigation }: any) {
   }
   const upload = async () => {
     if (!canSetAvatar) return
-    setPhotoError('')
+    const forRoomId = room.id
+    setPhotoErrorState(null)
     try {
       const image = await pickPhoto()
+      if (entityIdRef.current !== forRoomId) return
       if (image !== null) update({ avatar: { image } })
     } catch (failure) {
-      setPhotoError(failure instanceof Error ? failure.message : String(failure))
+      if (entityIdRef.current === forRoomId) {
+        setPhotoErrorState({ entity: forRoomId, text: failure instanceof Error ? failure.message : String(failure) })
+      }
     }
   }
   const mode = room.admin !== undefined && bots.some(b => b.id === room.admin) ? (room.mode ?? 'admin') : 'everyone'
