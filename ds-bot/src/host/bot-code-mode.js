@@ -15,6 +15,7 @@ import {
   projectMessagesFromScriptRuns,
 } from './code-mode/projection.js'
 import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { serviceOf } from './services.js'
 import { estimateTokens } from './text.js'
 import { isHiddenPeerTurnFor } from './steer.js'
@@ -785,7 +786,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const incoming = options?.messages
     const isReusableCompaction = isPrefixReusableCompaction(options)
     if (
-      rt.isCacheAffinityRewritten?.(options)
+      isProviderGateRewritten(options)
+      || rt.isCacheAffinityRewritten?.(options)
       || options?.sessionId === undefined
       || (!isReusableCompaction && (options?.purpose !== undefined || rt.ownRequest?.(options)))
       || !Array.isArray(incoming)

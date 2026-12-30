@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { serviceOf, unwrapService } from './services.js'
 import { isIssuedCacheKey, stableCacheKey } from './cache-key.js'
 import { isPrefixReusableCompaction } from './cache-prefix.js'
+import { isProviderGateRewritten, providerGateOriginalOf } from './provider-gate.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
@@ -523,8 +524,19 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // secrets) observe the real child sessionId first, while `usage` stays the last
   // `llm/stream` listener and still journals the real child via `originalSessionId`.
   const affinityOriginal = new WeakMap()
-  const isCacheAffinityRewritten = options => options !== null && typeof options === 'object' && affinityOriginal.has(options)
-  const originalSessionId = options => (options !== null && typeof options === 'object' ? affinityOriginal.get(options) : undefined)
+  const isCacheAffinityRewritten = (options) => {
+    if (options === null || typeof options !== 'object') return false
+    if (affinityOriginal.has(options)) return true
+    const unwrapped = providerGateOriginalOf(options)
+    return unwrapped !== undefined && affinityOriginal.has(unwrapped)
+  }
+  const originalSessionId = (options) => {
+    if (options === null || typeof options !== 'object') return undefined
+    const direct = affinityOriginal.get(options)
+    if (direct !== undefined) return direct
+    const unwrapped = providerGateOriginalOf(options)
+    return unwrapped !== undefined ? affinityOriginal.get(unwrapped) : undefined
+  }
   // Cordis waterfall listeners cannot pass a replacement request to `next()`, while
   // dsh-agent-loop freezes the request it built. A frozen request therefore re-enters
   // `llm/stream` through DSH's official public re-entry pattern, exactly like the tool
@@ -567,7 +579,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     })()
   }
   rt.ctx.on?.('llm/stream', function cacheAffinitySession(options, next) {
-    if (affinityOriginal.has(options)) return next()
+    if (affinityOriginal.has(options) || isProviderGateRewritten(options)) return next()
     const incomingEffort = options?.reasoningEffort
     const stripOff = enabled
       && options?.provider === CHATGPT_PROVIDER
