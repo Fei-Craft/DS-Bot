@@ -59,7 +59,7 @@ test('the phone breakpoint makes a card full width and its options tappable', ()
   // A switch keeps its own height: 44px would stretch its track into an oval.
   assert.match(phone, /\.bt-q \.bt-q-opt,\.bt-q button:not\(\[role=switch\]\),\.dv-seg\.dv-view-seg button\{min-height:44px\}/)
   // Icon buttons are not stretched into tall pills; the tap area grows around them.
-  assert.match(phone, /\.bt-q button:is\(\.bt-q-x,\.dv-view-more\)\{position:relative;min-height:0\}/)
+  assert.match(phone, /\.bt-q button:is\(\.bt-q-x,\.dv-view-more,\.bt-wk-open,\.bt-from\)\{position:relative;min-height:0\}/)
   // 8px of the row's gap and these 12px hold the 8px and 12px the two tap areas reach out.
   assert.match(phone, /\.bt-q-head:has\(>\.bt-q-x\) \.dv-view-tools\{margin-right:12px\}/)
   assert.match(phone, /\.bt-q \.bt-q-x::after\{inset:-12px\}/)
