@@ -2851,7 +2851,9 @@ export function SessionTranscript({
   const visibleTurnTailsRef = useRef(visibleTurnTails)
   visibleTurnTailsRef.current = visibleTurnTails
   const earliestSeq = Number.isFinite(log?.events?.[0]?.seq) ? log.events[0].seq : null
-  const classicView = classic && { sessionId, headSeq: earliestSeq, rows: displayCommitted, showThinking, virtualActive }
+  const classicView = classic && {
+    sessionId, headSeq: earliestSeq, rows: displayCommitted, showThinking, virtualActive, liveRows: classicLive?.rows,
+  }
   const holdPendingRestoreTop = restorePendingRef.current && activeMetrics.scrollTop > 0
     && (scrollerRef?.current?.scrollTop ?? 0) === 0
   // Only the row index and offset are needed to choose the next window.
