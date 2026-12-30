@@ -296,7 +296,7 @@ export function install(rt) {
       }
       if (applied !== undefined) request.applied = applied
     } catch (error) {
-      if (request.seq !== mine) {
+      if (request.seq === mine) {
         // A change that fails halfway leaves Sessions on the preset it asked for: the
         // preset goes back on every one of them, including when the Bot had none before,
         // where it is the default that Bot ran on. Rolling only the field back would tell
