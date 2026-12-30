@@ -119,3 +119,32 @@ test('direct protected file access remains blocked outside home', async (t) => {
   await assert.rejects(run('bash', `cat "${H}/${F}"`, outside), REFUSED_RE)
   await assert.rejects(run('pwsh', `Get-Content "${H}/${F}"`, outside), REFUSED_RE)
 })
+
+test('MF1: bash brace sequence ranges for api, mcp and telemetry files remain blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  await assert.rejects(run('bash', 'cat a{o..p}i-tokens.json', H), REFUSED_RE)
+  await assert.rejects(run('bash', 'cat mcp.{i..j}son', H), REFUSED_RE)
+  await assert.rejects(run('bash', 'cat telemetry.{i..j}son', H), REFUSED_RE)
+})
+
+test('MF1: relative parent brace ranges for tokens, secrets and secret-refs stay blocked', async (t) => {
+  const { H, run } = makeGuard(t)
+  const team = join(H, 'team')
+  const secretRefs = join(H, 'secret-refs')
+  mkdirSync(team, { recursive: true })
+  mkdirSync(secretRefs, { recursive: true })
+  writeFileSync(join(H, 'secrets.json'), '{}')
+  writeFileSync(join(secretRefs, 'x'), '{}')
+  await assert.rejects(run('bash', 'cat ../{a..b}pi-tokens.json', team), REFUSED_RE)
+  await assert.rejects(run('bash', 'cat ../{r..t}ecrets.json', team), REFUSED_RE)
+  await assert.rejects(run('bash', 'cat ../{r..t}ecret-refs/x', team), REFUSED_RE)
+})
+
+test('MF1: nested brace ranges stay glob-matched while benign ranges outside home stay allowed', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const team = join(H, 'team')
+  mkdirSync(team, { recursive: true })
+  await assert.rejects(run('bash', 'cat a{{o..p}}i-tokens.json', H), REFUSED_RE)
+  await assert.rejects(run('bash', 'cat ../{{a..b}}pi-tokens.json', team), REFUSED_RE)
+  await assert.doesNotReject(run('bash', 'echo {1..3}', outside))
+})
