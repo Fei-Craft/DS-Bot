@@ -6,7 +6,7 @@ cd "$ROOT"
 
 # Fast-exit when nothing is staged (ignoring intent-to-add entries).
 # Capture outside `if` so a non-zero `git diff` exit aborts under `set -eu`.
-STAGED_FILES="$(git -c core.quotepath=false diff --cached --name-only --ita-invisible-in-index)"
+STAGED_FILES="$(git -c core.quotepath=false diff --cached --name-only --no-color --no-ext-diff --no-textconv --ita-invisible-in-index)"
 if [ -z "$STAGED_FILES" ]; then
   exit 0
 fi
@@ -74,6 +74,6 @@ node --input-type=module -e '
     process.stdout.write(rec.slice(tab + 1) + "\0");
   }
 ' "$SYMLINKS_FILE" > "$PATHS_FILE"
-git checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
+git -c core.autocrlf=false checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
 
 node scripts/scan.mjs "$SCAN_DIR" --symlinks-file "$SYMLINKS_FILE"

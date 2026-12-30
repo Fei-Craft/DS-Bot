@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { checkBuffer, shouldExclude } from '../../scripts/check-format.mjs'
+import { checkBuffer, getStagedEntries, parseStagedRawDiff, shouldExclude } from '../../scripts/check-format.mjs'
 
 const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const REAL_SCANNER = join(REPO, 'scripts', 'scan.mjs')
@@ -560,11 +560,70 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   }
 })
 
+test('check-format full-tree mode skips tracked Git 120000 symlinks under core.symlinks=false', () => {
+  const repo = createHookTestRepo()
+  gitOk(repo, ['config', 'core.symlinks', 'false'])
+  const blobSha = gitOk(repo, ['hash-object', '-w', '--stdin'], 'README.md').trim()
+  gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${blobSha},link-stub.txt`])
+  // Simulate Windows core.symlinks=false checkout: a regular file containing the target path with no final newline.
+  writeFileSync(join(repo, 'link-stub.txt'), 'README.md', 'utf8')
+  gitOk(repo, ['commit', '--no-verify', '-m', 'add tracked symlink'])
+
+  const res = spawnSync(process.execPath, ['scripts/check-format.mjs'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: gitEnv(),
+  })
+  assert.equal(res.status, 0, `full-tree check-format must skip 120000 symlinks even under core.symlinks=false: ${res.stderr}\n${res.stdout}`)
+})
+
+test('getStagedEntries resists color/ext-diff config and parseStagedRawDiff fails closed on unexpected records', () => {
+  assert.throws(
+    () => parseStagedRawDiff('\x1b[32m:000000 100644 0000000 abcdef1 A\0a.txt\0'),
+    /unexpected git diff --raw record/,
+  )
+  assert.throws(
+    () => parseStagedRawDiff(':000000 100644\0a.txt\0'),
+    /malformed git diff --raw header/,
+  )
+  assert.throws(
+    () => parseStagedRawDiff(':000000 100644 0000000 abcdef1 A\0'),
+    /missing path/,
+  )
+
+  const repo = createHookTestRepo()
+  gitOk(repo, ['config', 'color.ui', 'always'])
+  gitOk(repo, ['config', 'color.diff', 'always'])
+  gitOk(repo, ['config', 'diff.external', '/nonexistent/ext-diff'])
+  gitOk(repo, ['config', 'core.abbrev', '4'])
+  writeFileSync(join(repo, 'staged-color.js'), 'export const x = 1\n', 'utf8')
+  gitOk(repo, ['add', 'staged-color.js'])
+
+  const entries = getStagedEntries(repo)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].path, 'staged-color.js')
+  assert.ok(entries[0].sha.length >= 40, `expected full blob OID, got ${entries[0].sha}`)
+})
+
+test('pre-commit exports staged files with LF under core.autocrlf=true for end-of-line scan anchors', () => {
+  const repo = createHookTestRepo()
+  gitOk(repo, ['config', 'core.autocrlf', 'true'])
+  writeFileSync(join(repo, '.scan-extra'), 'LOCAL_ANCHOR_SECRET$\n', 'utf8')
+  writeFileSync(join(repo, 'anchored.txt'), 'token = LOCAL_ANCHOR_SECRET\n', 'utf8')
+  gitOk(repo, ['add', 'anchored.txt'])
+
+  const res = runGit(repo, ['commit', '-m', 'anchored secret under autocrlf'])
+  assert.notEqual(res.status, 0, `pre-commit must block anchored .scan-extra match under core.autocrlf=true: ${res.stdout}\n${res.stderr}`)
+  assert.match(res.stdout + res.stderr, /extra-pattern/)
+})
+
 test('check.sh, pre-commit, and test.yml include format, build-link, trap, and scan checks', () => {
   const preCommit = readFileSync(REAL_PRE_COMMIT, 'utf8')
   assert.match(preCommit, /trap 'rm -rf "\$WORK"' EXIT/)
   assert.match(preCommit, /trap 'rm -rf "\$WORK"; exit 130' INT/)
   assert.match(preCommit, /trap 'rm -rf "\$WORK"; exit 143' TERM/)
+  assert.match(preCommit, /--no-color --no-ext-diff --no-textconv/)
+  assert.match(preCommit, /git -c core\.autocrlf=false checkout-index/)
 
   const checkSh = readFileSync(join(REPO, 'ds-bot', 'dev', 'check.sh'), 'utf8')
   assert.match(checkSh, /node scripts\/build-link\.mjs --check/)

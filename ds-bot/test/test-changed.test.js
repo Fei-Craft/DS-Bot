@@ -254,6 +254,8 @@ describe('test-changed dependency graph and selection', () => {
       'test/style-debt.test.js': '',
       'test/ci-workflows.test.js': '',
       'test/release-milestone.test.js': '',
+      'test/format-hooks.test.js': '',
+      'test/scan-script.test.js': '',
       'test/read-theme.test.js': "readFileSync(new URL('../src/client/theme.js', import.meta.url))\n",
       'src/client/theme.js': 'export const theme = 1\n',
     })
@@ -269,6 +271,12 @@ describe('test-changed dependency graph and selection', () => {
       assert.deepEqual(workflow.tests, ['test/ci-workflows.test.js'])
       const releaseMilestone = selectAffectedTests([{ path: 'scripts/check-release-milestone.mjs' }], { pluginRoot: root })
       assert.deepEqual(releaseMilestone.tests, ['test/ci-workflows.test.js', 'test/release-milestone.test.js'])
+      for (const hookPath of ['.githooks/pre-commit', 'scripts/setup-hooks.mjs', 'scripts/check-format.mjs']) {
+        const res = selectAffectedTests([{ path: hookPath }], { pluginRoot: root })
+        assert.deepEqual(res.tests, ['test/format-hooks.test.js'], `${hookPath} must map to test/format-hooks.test.js`)
+      }
+      const scanScript = selectAffectedTests([{ path: 'scripts/scan.mjs' }], { pluginRoot: root })
+      assert.deepEqual(scanScript.tests, ['test/format-hooks.test.js', 'test/scan-script.test.js'])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

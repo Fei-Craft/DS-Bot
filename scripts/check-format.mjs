@@ -147,12 +147,8 @@ function gitRoot(cwd) {
   return resolve(res)
 }
 
-export function getStagedEntries(root, { includeSymlinks = false } = {}) {
-  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--ita-invisible-in-index', '--diff-filter=ACMRT'], {
-    cwd: root,
-    maxBuffer: 64 * 1024 * 1024,
-  })
-  const parts = out.toString('utf8').split('\0')
+export function parseStagedRawDiff(raw, { includeSymlinks = false } = {}) {
+  const parts = raw.split('\0')
   const entries = []
   let i = 0
   while (i < parts.length) {
@@ -162,11 +158,13 @@ export function getStagedEntries(root, { includeSymlinks = false } = {}) {
       continue
     }
     if (!header.startsWith(':')) {
-      i += 1
-      continue
+      throw new Error(`check-format: unexpected git diff --raw record: ${JSON.stringify(header)}`)
     }
     // Format: :oldMode newMode oldSha newSha status
     const fields = header.slice(1).split(' ')
+    if (fields.length < 5) {
+      throw new Error(`check-format: malformed git diff --raw header: ${JSON.stringify(header)}`)
+    }
     const newMode = fields[1]
     const newSha = fields[3]
     const status = fields[4] || ''
@@ -174,19 +172,44 @@ export function getStagedEntries(root, { includeSymlinks = false } = {}) {
     const allowed = newMode !== '160000' && (!isSymlink || includeSymlinks)
     if (status.startsWith('R') || status.startsWith('C')) {
       const destPath = parts[i + 2]
+      if (!destPath) {
+        throw new Error(`check-format: missing destination path for git diff --raw header: ${JSON.stringify(header)}`)
+      }
       i += 3
-      if (destPath && allowed) {
+      if (allowed) {
         entries.push({ path: destPath, sha: newSha, symlink: isSymlink })
       }
     } else {
       const filePath = parts[i + 1]
+      if (!filePath) {
+        throw new Error(`check-format: missing path for git diff --raw header: ${JSON.stringify(header)}`)
+      }
       i += 2
-      if (filePath && allowed) {
+      if (allowed) {
         entries.push({ path: filePath, sha: newSha, symlink: isSymlink })
       }
     }
   }
   return entries
+}
+
+export function getStagedEntries(root, { includeSymlinks = false } = {}) {
+  const out = execFileSync('git', [
+    'diff',
+    '--cached',
+    '--raw',
+    '-z',
+    '--no-abbrev',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--ita-invisible-in-index',
+    '--diff-filter=ACMRT',
+  ], {
+    cwd: root,
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  return parseStagedRawDiff(out.toString('utf8'), { includeSymlinks })
 }
 
 function isAutoCrlfEnabled(root) {
@@ -203,18 +226,25 @@ function isAutoCrlfEnabled(root) {
 }
 
 function getTrackedEntries(root) {
-  const out = execFileSync('git', ['ls-files', '--eol', '-z'], {
+  const out = execFileSync('git', ['ls-files', '--stage', '--eol', '-z'], {
     cwd: root,
     maxBuffer: 64 * 1024 * 1024,
   })
   const entries = []
+  const seen = new Set()
   for (const record of out.toString('utf8').split('\0')) {
     if (!record) continue
-    const tabIdx = record.indexOf('\t')
-    if (tabIdx === -1) continue
-    const meta = record.slice(0, tabIdx)
-    const path = record.slice(tabIdx + 1)
-    if (!path) continue
+    const firstTab = record.indexOf('\t')
+    if (firstTab === -1) continue
+    const secondTab = record.indexOf('\t', firstTab + 1)
+    if (secondTab === -1) continue
+    const stageInfo = record.slice(0, firstTab)
+    const mode = stageInfo.slice(0, stageInfo.indexOf(' '))
+    if (mode === '120000' || mode === '160000') continue
+    const meta = record.slice(firstTab + 1, secondTab)
+    const path = record.slice(secondTab + 1)
+    if (!path || seen.has(path)) continue
+    seen.add(path)
     const indexEol = /\bi\/(\S+)/.exec(meta)?.[1] || ''
     const attrIdx = meta.indexOf('attr/')
     const attrs = attrIdx !== -1 ? meta.slice(attrIdx + 5).trim() : ''
