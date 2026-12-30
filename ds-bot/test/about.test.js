@@ -52,6 +52,7 @@ function page(update) {
   const buttons = find(row?.children ?? [], node => (node.type === 'button' ? [node] : []))
   return {
     hint: row?.props?.hint,
+    hasRow: Boolean(row),
     buttons: buttons.map(node => ({ text: node.children[0], className: node.props.className, click: () => node.props.onClick() })),
     autoSwitch: autoSwitch ? { on: autoSwitch.props.on, toggle: next => autoSwitch.props.onChange(next) } : null,
     channelSelect: channelSelect
@@ -138,10 +139,10 @@ test('update channel dropdown calls setOwnAppUpdateChannel and stays hidden outs
   assert.equal(webView.channelSelect, null)
 })
 
-test('without an app update state the row keeps today\'s text and no button', () => {
+test('without an app update state there is no empty DS Bot row', () => {
   for (const ownApp of [undefined, null, 'checking', {}]) {
     const view = page({ source: 'app', ownApp })
-    assert.equal(view.hint, 'Updates come with the DS Bot app.')
+    assert.equal(view.hasRow, false)
     assert.deepEqual(view.buttons, [])
   }
 })
@@ -433,4 +434,76 @@ test('VersionRollbackDialog catches synchronous loadVersions errors and ignores 
   closingGo.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(selected, [], 'cancelled rollback must not start during 160ms closing linger')
+})
+
+test('Official notices toggle and Announcements row wire to roster.announcements', () => {
+  const find = (node, pick) => (Array.isArray(node) ? node.flatMap(one => find(one, pick))
+    : node && typeof node === 'object' ? [...pick(node), ...find(node.children, pick)] : [])
+  const calls = []
+  const actions = {
+    repoStars: async () => null,
+    openAnnouncements: () => calls.push('openAnnouncements'),
+    setAnnouncementsEnabled: next => calls.push(['setAnnouncementsEnabled', next]),
+  }
+  const tree = AboutPage({
+    useUpdate: s => s({}),
+    roster: { announcements: { enabled: true, disabledByEnv: null, pending: [{ id: 'n1' }] } },
+    actions,
+    run: p => p,
+    Section: 'section',
+    Row: 'row',
+    Switch: 'switch',
+  })
+  const [toggleRow] = find(tree, n => (n.props?.label === 'Official notices' ? [n] : []))
+  const [toggle] = find(toggleRow?.children ?? [], n => (n.type === 'switch' ? [n] : []))
+  assert.equal(toggle?.props?.on, true)
+  assert.equal(toggle?.props?.disabled, false)
+  toggle.props.onChange(false)
+
+  const [anRow] = find(tree, n => (n.props?.label === 'Announcements' ? [n] : []))
+  const [openBtn] = find(anRow?.children ?? [], n => (n.type === 'button' ? [n] : []))
+  assert.equal(openBtn?.children?.[0], 'Open (1)')
+  openBtn.props.onClick()
+  assert.deepEqual(calls, [['setAnnouncementsEnabled', false], 'openAnnouncements'])
+
+  const envTree = AboutPage({
+    useUpdate: s => s({}),
+    roster: { announcements: { enabled: true, disabledByEnv: 'DS_BOT_ANNOUNCEMENTS_DISABLED', pending: [] } },
+    actions,
+    run: p => p,
+    Section: 'section',
+    Row: 'row',
+    Switch: 'switch',
+  })
+  const [envRow] = find(envTree, n => (n.props?.label === 'Official notices' ? [n] : []))
+  const [envToggle] = find(envRow?.children ?? [], n => (n.type === 'switch' ? [n] : []))
+  assert.equal(envRow?.props?.hint, 'Turned off by DS_BOT_ANNOUNCEMENTS_DISABLED.')
+  assert.equal(envToggle?.props?.on, false)
+  assert.equal(envToggle?.props?.disabled, true)
+})
+
+test('ownAppRow surfaces structured failure reasons for check, download, and rollback phases', () => {
+  const cases = [
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'rate-limit' }, 'Could not check for updates: GitHub rate limit reached. Try again later.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'proxy' }, 'Could not check for updates: proxy connection failed. Check your proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'timeout' }, 'Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'network' }, 'Could not check for updates: could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'http' }, 'Could not check for updates: GitHub returned an error. Try again later.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'unknown-future-kind' }, 'Could not check for updates.'],
+    [{ phase: 'failed', failedStage: 'download' }, 'Could not download the update.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'verify' }, 'Could not verify the downloaded update.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'proxy' }, 'Could not download the update: proxy connection failed. Check your proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'timeout' }, 'Could not download the update: connection timed out. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'network' }, 'Could not download the update: could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'rate-limit' }, 'Could not download the update: GitHub rate limit reached. Try again later.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'http' }, 'Could not download the update: GitHub returned an error. Try again later.'],
+    [{ phase: 'failed', action: 'rollback', version: '0.4.14', errorKind: 'network' }, 'Could not roll back to 0.4.14: Could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', action: 'rollback', version: '0.4.14', errorKind: 'verify' }, 'Could not roll back to 0.4.14: Package verification failed.'],
+    [{ phase: 'failed', action: 'rollback', errorKind: 'timeout' }, 'Could not roll back: Connection to GitHub timed out. Check your network or proxy settings.'],
+  ]
+  for (const [ownApp, expectedHint] of cases) {
+    const row = ownAppRow(ownApp)
+    assert.equal(row?.hint, expectedHint)
+    assert.equal(row?.button, 'check')
+  }
 })

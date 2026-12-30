@@ -23,17 +23,20 @@ import { replaceFile, replaceFileSync } from './files.js'
 import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { AGENT_PRESET_UNUSABLE, AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode, TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { cleanText } from './diagnostics.js'
+import { restHoursOf } from '../shared/rest-hours.js'
 import { DEFAULT_BYTES_PER_TOKEN, DEFAULT_MIN_WORK_RESERVE_BYTES, DEFAULT_WORK_RESERVE_RATIO, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource, isSnapshotContextSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
 import {
+  DEFAULT_WARM_CACHE_WINDOW_MS,
   assessPruneCacheImpact,
   calibratedRetainTokens,
   isSessionPrefixWarm,
@@ -47,16 +50,18 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, RETURN_SYSTEM, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, returnRequest, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
-import { onAgentRequestFailure, serviceOf } from './services.js'
+import { onAgentRequestFailure, readSessionEventsPage, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { isRefusedViewResult, savedView } from '../shared/view-in-place.js'
 import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
@@ -520,6 +525,11 @@ export function install(rt) {
   const STEWARD_MAX_TOKENS = 4_096
   const STEWARD_TIMEOUT_MS = 120_000
   const STEWARD_LINES = 40
+  // The user is waiting for this answer, so it gets less time than the steward's.
+  const RETURN_TIMEOUT_MS = 20_000
+  // Late enough that the conversation has really gone quiet, early enough that the note
+  // is still written on a prefix the provider has cached.
+  const REST_NOTE_DELAY_MS = config.restNoteDelayMs ?? Math.floor(DEFAULT_WARM_CACHE_WINDOW_MS * 0.8)
   const FOLDER_RETRY_MS = 300_000
   const PAUSE_NOTE = 'DS Bot paused your turn for a context check. Go on with it now from where you stopped.'
 
@@ -640,6 +650,41 @@ export function install(rt) {
     if (source?.kind === 'skill-catalog' && source?.update !== true && source?.archived !== true) return 'skill-catalog'
     return undefined
   }
+  const messageSize = message => ctx.get?.('tokenMeter')?.estimateMessage?.(message) ?? fallbackMessageTokens(message)
+  // What a fresh part would leave behind.
+  // Resident context snapshots (own/group memory, runtime/time context) are re-injected
+  // verbatim on Part N+1 turn 1, so only the latest snapshot per kind stays fixed while
+  // genuine conversation history and superseded snapshots are replaceable.
+  function replaceableTokens(session, messages, measured) {
+    let replaceableHistory = 0
+    if (measured?.nodes === undefined) {
+      const latestResidentIndex = new Map()
+      for (let i = 0; i < messages.length; i += 1) {
+        const key = snapshotResidentKeyOf(messages[i]?.source)
+        if (key !== undefined) latestResidentIndex.set(key, i)
+      }
+      const residentIndices = new Set(latestResidentIndex.values())
+      for (let i = 0; i < messages.length; i += 1) {
+        if (messages[i]?.role === 'system' || residentIndices.has(i)) continue
+        replaceableHistory += messageSize(messages[i])
+      }
+    } else {
+      const latestResidentSeq = new Map()
+      for (const node of measured.nodes) {
+        const event = session.eventAt?.(node.seq)
+        if (event?.type !== 'user/message') continue
+        const key = snapshotResidentKeyOf(event.data?.source ?? event.data?.message?.source)
+        if (key !== undefined) latestResidentSeq.set(key, node.seq)
+      }
+      const residentSeqs = new Set(latestResidentSeq.values())
+      for (const node of measured.nodes) {
+        const event = session.eventAt?.(node.seq)
+        if (event?.type === 'system/message' || residentSeqs.has(node.seq)) continue
+        replaceableHistory += node.tokens
+      }
+    }
+    return replaceableHistory
+  }
   // Replacing a handoff must shrink the request, not just create another Session.
   async function canMakeRoom(agent, carry = [], { activeTurn = false } = {}) {
     const session = agent.session
@@ -675,39 +720,9 @@ export function install(rt) {
       resume: activeTurn,
       overflow: true,
     })
-    const meter = ctx.get?.('tokenMeter')
-    const size = message => meter?.estimateMessage?.(message) ?? fallbackMessageTokens(message)
+    const size = messageSize
     const measured = measureOf(session)
-    // Resident context snapshots (own/group memory, runtime/time context) are re-injected
-    // verbatim on Part N+1 turn 1, so only the latest snapshot per kind stays fixed while
-    // genuine conversation history and superseded snapshots are replaceable.
-    let replaceableHistory = 0
-    if (measured?.nodes === undefined) {
-      const latestResidentIndex = new Map()
-      for (let i = 0; i < messages.length; i += 1) {
-        const key = snapshotResidentKeyOf(messages[i]?.source)
-        if (key !== undefined) latestResidentIndex.set(key, i)
-      }
-      const residentIndices = new Set(latestResidentIndex.values())
-      for (let i = 0; i < messages.length; i += 1) {
-        if (messages[i]?.role === 'system' || residentIndices.has(i)) continue
-        replaceableHistory += size(messages[i])
-      }
-    } else {
-      const latestResidentSeq = new Map()
-      for (const node of measured.nodes) {
-        const event = session.eventAt?.(node.seq)
-        if (event?.type !== 'user/message') continue
-        const key = snapshotResidentKeyOf(event.data?.source ?? event.data?.message?.source)
-        if (key !== undefined) latestResidentSeq.set(key, node.seq)
-      }
-      const residentSeqs = new Set(latestResidentSeq.values())
-      for (const node of measured.nodes) {
-        const event = session.eventAt?.(node.seq)
-        if (event?.type === 'system/message' || residentSeqs.has(node.seq)) continue
-        replaceableHistory += node.tokens
-      }
-    }
+    const replaceableHistory = replaceableTokens(session, messages, measured)
     const pending = [...carry, ...held].reduce((total, message) => total + size(message), 0)
     const handoffOnly = size({ role: 'user', content: [{ type: 'text', text }] })
     const replacement = handoffOnly + pending
@@ -1064,6 +1079,23 @@ export function install(rt) {
         return original.summarize.call(this, input, agent, signal)
       }
     }
+    // DSH 0.4.0's BasicCompactionEngine appends up to 32k tokens of `<recent-messages>`
+    // after `</compacted-summary>` whenever `options.quoteTokens > 0`. Bot checkpoints
+    // already embed DS Bot's own recent exchanges & tool activity (idle compaction) or
+    // preserve a real verbatim tail past `range.end` (in-turn compaction), so suppress
+    // the duplicate DSH quote for Bot sessions while leaving Classic sessions untouched.
+    if (typeof engine.compactRange === 'function') {
+      original.compactRange = engine.compactRange
+      engine.compactRange = function compactRangeForBots(start, end, target, options, signal) {
+        if (isBotTarget(target)) {
+          const merged = options !== null && typeof options === 'object'
+            ? { ...options, quoteTokens: 0 }
+            : { quoteTokens: 0 }
+          return original.compactRange.call(this, start, end, target, merged, signal)
+        }
+        return original.compactRange.call(this, start, end, target, options, signal)
+      }
+    }
     adoptedEngines.add(engine)
   }
   // Cards that were closed, or already waited, before their time was saved get it from the log
@@ -1300,31 +1332,270 @@ export function install(rt) {
     let answers = []
     let pendingTail = []
     let pendingUsers = []
+    let turnSteps = []
+    let explicitTurns = false
+    let turnPhase = 'in-turn'
+    let unseenEntries = []
     let pastSince = 0
     let lookbackExceeded = false
-    const hasBuffered = () => pendingUsers.length > 0 || pendingTail.length > 0 || answers.length > 0
+    const hasBuffered = () => unseenEntries.length > 0 || pendingUsers.length > 0 || turnSteps.length > 0 || pendingTail.length > 0 || answers.length > 0
+    const hasVerifiedTurnOpener = () => {
+      if (pendingUsers.length > 0) {
+        const kept = pendingUsers.filter(item => item.keepAnswers !== false)
+        return kept.length > 0 && kept.every(item => !item.botLine)
+      }
+      if (answers.length === 0 && turnSteps.length > 0) {
+        const oldest = turnSteps[turnSteps.length - 1]
+        if (oldest.relayOpener === true) return false
+        const kept = oldest.users.filter(item => item.keepAnswers !== false)
+        return kept.length > 0 && kept.every(item => !item.botLine)
+      }
+      return false
+    }
     const markExternal = items => items.map(item => (item.external === true ? item : { ...item, external: true }))
     // Flush a turn cluster: consecutive user prompts together with their direct
-    // assistant replies and any follow-up `who: 'bot'` relay/reminder turns before
-    // the next user turn. If any prompt in the cluster came from an external channel
-    // (`im:` or `api:`) or a bounded lookback/page cap truncated before proving no
-    // external prompt opened the cluster, tag replies and relays external while
-    // keeping verified owner lines.
+    // assistant replies, any intra-turn multi-step steer/reply pairs, and any follow-up
+    // `who: 'bot'` relay/reminder turns before the next user turn. Taint propagates
+    // strictly forward in time (from earlier prompts/steps to later replies and relays)
+    // while keeping verified owner lines.
     function* flushCluster(forceExternal = false) {
-      if (pendingUsers.length === 0) return
-      const tainted = forceExternal || pendingUsers.some(item => item.external)
+      if (pendingUsers.length === 0 && turnSteps.length === 0) return
+      let tainted = forceExternal || pendingUsers.some(item => item.external)
+      const baseTainted = tainted
+      const stepTaints = Array.from({ length: turnSteps.length })
+      for (let i = turnSteps.length - 1; i >= 0; i -= 1) {
+        if (turnSteps[i].external) tainted = true
+        stepTaints[i] = tainted
+      }
       if (pendingTail.length > 0) {
         yield* (tainted ? markExternal(pendingTail) : pendingTail)
       }
-      if (answers.length > 0) {
-        yield* (tainted ? markExternal(answers) : answers)
+      for (let i = 0; i < turnSteps.length; i += 1) {
+        const step = turnSteps[i]
+        const stepTainted = stepTaints[i]
+        if (step.keepAnswers && step.answers.length > 0) {
+          yield* (stepTainted ? markExternal(step.answers) : step.answers)
+        }
+        for (const item of step.users) {
+          if (item.line !== undefined) {
+            yield (stepTainted && item.botLine ? { ...item.line, external: true } : item.line)
+          }
+        }
+      }
+      const keep = pendingUsers.length > 0 ? pendingUsers[0].keepAnswers : true
+      if (keep && answers.length > 0) {
+        yield* (baseTainted ? markExternal(answers) : answers)
       }
       for (const item of pendingUsers) {
-        if (item.line !== undefined) yield item.line
+        if (item.line !== undefined) {
+          yield (baseTainted && item.botLine ? { ...item.line, external: true } : item.line)
+        }
       }
       answers = []
       pendingTail = []
       pendingUsers = []
+      turnSteps = []
+    }
+    function* processEntry(event, entry, atOrBeforeSince) {
+      if (entry.answer) {
+        if (pendingUsers.length > 0) {
+          if (explicitTurns && turnPhase === 'in-turn') {
+            turnSteps.push({
+              answers,
+              users: pendingUsers,
+              keepAnswers: pendingUsers[0].keepAnswers,
+              external: pendingUsers.some(item => item.external),
+              relayOpener: false,
+            })
+            answers = []
+            pendingUsers = []
+          } else if (hasVerifiedTurnOpener()) {
+            yield* flushCluster()
+            if (explicitTurns) turnPhase = 'in-turn'
+            if (atOrBeforeSince) return true
+          } else {
+            turnSteps.push({
+              answers,
+              users: pendingUsers,
+              keepAnswers: pendingUsers[0].keepAnswers,
+              external: pendingUsers.some(item => item.external),
+              relayOpener: true,
+            })
+            answers = []
+            pendingUsers = []
+            if (explicitTurns) turnPhase = 'in-turn'
+          }
+        } else if (turnSteps.length > 0 && (!explicitTurns || turnPhase !== 'in-turn')) {
+          if (hasVerifiedTurnOpener()) {
+            yield* flushCluster()
+            if (explicitTurns) turnPhase = 'in-turn'
+            if (atOrBeforeSince) return true
+          } else if (explicitTurns) {
+            turnPhase = 'in-turn'
+          }
+        } else if (explicitTurns && turnPhase === 'pre-turn') {
+          turnPhase = 'in-turn'
+        }
+        answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
+        return false
+      }
+      const source = event.data?.source
+      const rpcId = typeof source?.rpcId === 'string' ? source.rpcId : ''
+      const hasExternalRpcId = rpcId.startsWith('im:') || rpcId.startsWith('api:')
+      const externalTrust = source?.trust === 'external'
+        || source?.trust === 'external_untrusted'
+        || (source?.role === 'event' && (source?.trust !== 'internal' || source?.via !== undefined || source?.imOrigin !== undefined || hasExternalRpcId))
+        || (source?.silent === true && (source?.contextId !== undefined || source?.contextClaimId !== undefined) && (source?.trust !== 'internal' || source?.via !== undefined || source?.imOrigin !== undefined || hasExternalRpcId))
+      const hasExternalOrigin = source?.via !== undefined || source?.imOrigin !== undefined || entry.via !== undefined || hasExternalRpcId
+      const externalUser = entry.who === 'user' && (hasExternalOrigin || externalTrust)
+      const externalRelay = entry.who === 'bot' && (hasExternalOrigin || externalTrust)
+      const internalEvent = entry.who === 'bot'
+        && entry.keepAnswers
+        && source?.role === 'event'
+        && source?.trust === 'internal'
+        && source?.silent !== true
+        && source?.via === undefined
+        && source?.imOrigin === undefined
+        && !hasExternalRpcId
+      const external = externalUser || externalRelay
+      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
+      const line = entry.text !== ''
+        ? {
+            text: entry.who === 'user' ? userText(entry) : entry.text,
+            time: event.time,
+            seq: event.seq,
+            who: entry.who,
+            ...(external ? { external: true } : {}),
+            ...(attachments > 0 ? { attachments } : {}),
+          }
+        : (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user'
+            ? { text: userAttachmentText(entry), time: event.time, seq: event.seq, who: 'user', ...(external ? { external: true } : {}), attachments }
+            : undefined)
+      if ((entry.who === 'user' && entry.keepAnswers) || internalEvent) {
+        pendingUsers.push({ external: externalUser, keepAnswers: true, line, botLine: internalEvent })
+        return false
+      }
+      if (explicitTurns && !external) {
+        if (entry.who === 'bot' && entry.keepAnswers) {
+          if (pendingUsers.length > 0 || turnSteps.length > 0) {
+            turnSteps.push({
+              answers,
+              users: [...pendingUsers, ...(line !== undefined ? [{ external: false, keepAnswers: true, line, botLine: true }] : [])],
+              keepAnswers: pendingUsers.length > 0 ? pendingUsers[0].keepAnswers : true,
+              external: pendingUsers.some(item => item.external),
+              relayOpener: true,
+            })
+            answers = []
+            pendingUsers = []
+            return false
+          }
+          pendingTail.push(...answers)
+          answers = []
+          if (line !== undefined) pendingTail.push(line)
+          if (pendingTail.length >= maxLookback) {
+            yield* markExternal(pendingTail)
+            pendingTail = []
+            if (atOrBeforeSince) return true
+          }
+          return false
+        }
+        if (!entry.keepAnswers) {
+          const hadEarlierStep = turnSteps.length > 0
+          if (pendingUsers.length > 0) {
+            turnSteps.push({
+              answers,
+              users: pendingUsers,
+              keepAnswers: pendingUsers[0].keepAnswers,
+              external: pendingUsers.some(item => item.external),
+              relayOpener: false,
+            })
+            pendingUsers = []
+          }
+          answers = []
+          if (entry.who !== 'user') {
+            const needsRelayOpener = hadEarlierStep || (turnSteps.length > 0 && event.data?.source?.role !== 'goal')
+            if (needsRelayOpener) {
+              turnSteps.push({
+                answers: [],
+                users: line !== undefined ? [{ external: false, keepAnswers: false, line, botLine: true }] : [],
+                keepAnswers: false,
+                external: false,
+                relayOpener: true,
+              })
+            } else if (line !== undefined) {
+              if (turnSteps.length > 0) {
+                turnSteps[turnSteps.length - 1].users.push({ external: false, keepAnswers: false, line, botLine: true })
+              } else {
+                pendingTail.push(line)
+                if (pendingTail.length >= maxLookback) {
+                  yield* markExternal(pendingTail)
+                  pendingTail = []
+                  if (atOrBeforeSince) return true
+                }
+              }
+            }
+          } else if (line !== undefined) {
+            if (turnSteps.length > 0) {
+              turnSteps[turnSteps.length - 1].users.push({ external: false, keepAnswers: false, line, botLine: false })
+            } else {
+              yield line
+              if (atOrBeforeSince && !hasBuffered()) return true
+            }
+          }
+          return false
+        }
+      }
+      if (pendingUsers.length > 0 || turnSteps.length > 0) {
+        yield* flushCluster(external)
+        if (atOrBeforeSince) return true
+      }
+      if (entry.who === 'bot' && entry.keepAnswers) {
+        if (externalRelay) {
+          if (pendingTail.length > 0) {
+            yield* markExternal(pendingTail)
+            pendingTail = []
+          }
+          if (answers.length > 0) {
+            yield* markExternal(answers)
+            answers = []
+          }
+          if (line !== undefined) yield line
+          if (atOrBeforeSince) return true
+          return false
+        }
+        pendingTail.push(...answers)
+        answers = []
+        if (line !== undefined) pendingTail.push(line)
+        if (pendingTail.length >= maxLookback) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+          if (atOrBeforeSince) return true
+        }
+        return false
+      }
+      if (entry.who === 'bot' && !entry.keepAnswers) {
+        // Skipped non-external bot messages (`role: 'goal'`, `handoff: true`, `[Group chat...`)
+        // must NOT flush `pendingTail` as clean before reaching the initiating user/external
+        // boundary behind them.
+        if (external && pendingTail.length > 0) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+        }
+        answers = []
+        if (line !== undefined) yield line
+        if (atOrBeforeSince && !hasBuffered()) return true
+        return false
+      }
+      if (pendingTail.length > 0) {
+        yield* (external ? markExternal(pendingTail) : pendingTail)
+        pendingTail = []
+      }
+      const kept = entry.keepAnswers ? (external ? markExternal(answers) : answers) : []
+      answers = []
+      yield* kept
+      if (line !== undefined) yield line
+      if (atOrBeforeSince) return true
+      return false
     }
     for await (const event of rt.eventsBackwards(sessionId, signal, pages, scan, bound)) {
       if (bound !== undefined && Number.isInteger(event?.seq) && event.seq > bound) continue
@@ -1341,71 +1612,57 @@ export function install(rt) {
         || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
         scan.hasImages = true
       }
+      if (event.type === 'turn/end' || event.type === 'turn/start') {
+        if (!explicitTurns) {
+          explicitTurns = true
+          turnPhase = 'in-turn'
+          if (unseenEntries.length > 0) {
+            const buffered = unseenEntries
+            unseenEntries = []
+            let stoppedEarly = false
+            for (const item of buffered) {
+              if (yield* processEntry(item.event, item.entry, item.atOrBeforeSince)) {
+                stoppedEarly = true
+                break
+              }
+            }
+            if (stoppedEarly) break
+          }
+        }
+        if (event.type === 'turn/end') {
+          if (hasVerifiedTurnOpener()) {
+            yield* flushCluster()
+            if (atOrBeforeSince) break
+          }
+          turnPhase = 'in-turn'
+          continue
+        }
+        turnPhase = 'pre-turn'
+        continue
+      }
       const raw = historyEntry(event, group)
       const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
       if (entry === undefined) continue
-      if (entry.answer) {
-        if (pendingUsers.length > 0) {
-          yield* flushCluster()
-          if (atOrBeforeSince) break
-        }
-        answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
+      if (!explicitTurns) {
+        unseenEntries.push({ event, entry, atOrBeforeSince })
         continue
       }
-      const rpcId = typeof event.data?.source?.rpcId === 'string' ? event.data.source.rpcId : ''
-      const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:'))
-      const externalRelay = entry.who === 'bot' && event.data?.source?.imOrigin !== undefined
-      const external = externalUser || externalRelay
-      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
-      const line = entry.text !== ''
-        ? {
-            text: entry.who === 'user' ? userText(entry) : entry.text,
-            time: event.time,
-            seq: event.seq,
-            who: entry.who,
-            ...(external ? { external: true } : {}),
-            ...(attachments > 0 ? { attachments } : {}),
-          }
-        : (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user'
-            ? { text: userAttachmentText(entry), time: event.time, seq: event.seq, who: 'user', ...(external ? { external: true } : {}), attachments }
-            : undefined)
-      if (entry.who === 'user' && entry.keepAnswers) {
-        pendingUsers.push({ external: externalUser, keepAnswers: true, line })
-        continue
-      }
-      if (pendingUsers.length > 0) {
-        yield* flushCluster()
-        if (atOrBeforeSince) break
-      }
-      if (entry.who === 'bot' && entry.keepAnswers) {
-        if (externalRelay) {
-          pendingTail = markExternal(pendingTail)
-          pendingTail.push(...markExternal(answers))
-        } else {
-          pendingTail.push(...answers)
-        }
-        answers = []
-        if (line !== undefined) pendingTail.push(line)
-        if (pendingTail.length >= maxLookback) {
-          yield* markExternal(pendingTail)
-          pendingTail = []
-          if (atOrBeforeSince) break
-        }
-        continue
-      }
-      if (pendingTail.length > 0) {
-        yield* pendingTail
-        pendingTail = []
-        if (atOrBeforeSince) break
-      }
-      const kept = entry.keepAnswers ? (external ? markExternal(answers) : answers) : []
-      answers = []
-      yield* kept
-      if (line !== undefined) yield line
-      if (atOrBeforeSince) break
+      if (yield* processEntry(event, entry, atOrBeforeSince)) break
     }
     const failClosed = lookbackExceeded || (scan.capped === true && scan.complete !== true)
-    if (pendingUsers.length > 0) yield* flushCluster(failClosed)
+    if (!explicitTurns && unseenEntries.length > 0) {
+      // Always fail closed whenever a truncated or lookback-exceeded scan ends without any
+      // turn boundary, so a long Watch turn containing >=2 mid-turn steers or card replies
+      // never drops `external: true` on tainted assistant replies.
+      explicitTurns = failClosed
+      turnPhase = 'in-turn'
+      const buffered = unseenEntries
+      unseenEntries = []
+      for (const item of buffered) {
+        if (yield* processEntry(item.event, item.entry, item.atOrBeforeSince)) break
+      }
+    }
+    if (pendingUsers.length > 0 || turnSteps.length > 0) yield* flushCluster(failClosed)
     if (pendingTail.length > 0) yield* (failClosed ? markExternal(pendingTail) : pendingTail)
     if (answers.length > 0 && failClosed) {
       for (const item of answers) {
@@ -1451,21 +1708,33 @@ export function install(rt) {
     let listed = 0
     let unlisted = 0
     let complete = true
+    // The newest message that does not go over word for word; a note must reach past it.
+    let leftOut
+    let oldest
+    const kept = []
     const read = {}
     const stamp = line => (group ? `[${clock(line.time)}]` : `[part ${number} #${line.seq} · ${clock(line.time)}]`)
+    const entryOf = (line, text) => {
+      const entry = `${stamp(line)} ${text}`
+      if (text === line.text) kept.push({ seq: line.seq, entry })
+      else leftOut ??= line.seq
+      return entry
+    }
     const recentClipHint = line => (group ? 'the full text is in the saved record' : `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
     try {
       for await (const line of partLines(sessionId, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES, read })) {
+        oldest = line.seq
         if (activeTurn && initiating === undefined) {
           if (line.who === 'you') {
             const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
             if (text !== line.text) clipped = true
             const cost = estimateTokens(text)
             if (!full && (trailing.length === 0 || used + cost <= budget)) {
-              trailing.push(`${stamp(line)} ${text}`)
+              trailing.push(entryOf(line, text))
               used += cost
             } else {
               full = true
+              leftOut ??= line.seq
             }
             continue
           }
@@ -1475,7 +1744,7 @@ export function install(rt) {
           // or letting applyHandoffBudget evict it behind interim assistant output).
           const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
           if (text !== line.text) clipped = true
-          initiating = `${stamp(line)} ${text}`
+          initiating = entryOf(line, text)
           used += estimateTokens(text)
           continue
         }
@@ -1488,16 +1757,17 @@ export function install(rt) {
             if (text !== line.text) clipped = true
             const cost = estimateTokens(text)
             if (!full && used + cost <= budget) {
-              olderRecent.push(`${stamp(line)} ${text}`)
+              olderRecent.push(entryOf(line, text))
               used += cost
             } else {
               full = true
+              leftOut ??= line.seq
             }
             continue
           }
           const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
           if (text !== line.text) clipped = true
-          olderRecent.push(`${stamp(line)} ${text}`)
+          olderRecent.push(entryOf(line, text))
           used += estimateTokens(text)
           idleExchangePaired = true
           continue
@@ -1507,13 +1777,14 @@ export function install(rt) {
           if (text !== line.text) clipped = true
           const cost = estimateTokens(text)
           if ((!activeTurn && olderRecent.length === 0) || used + cost <= budget) {
-            olderRecent.push(`${stamp(line)} ${text}`)
+            olderRecent.push(entryOf(line, text))
             used += cost
             if (!activeTurn && olderRecent.length === 1 && line.who === 'you') idleReplyCollected = true
             continue
           }
           full = true
         }
+        leftOut ??= line.seq
         if (group) break
         if (line.who === 'you') continue
         const text = clip(line.text, LIST_LINE_MAX, `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
@@ -1534,6 +1805,8 @@ export function install(rt) {
     const tools = await recentToolActivity(sessionId, { maxTokens: Math.min(TOOL_TRAIL_TOKENS, Math.max(0, Math.floor(budget / 4))) })
     // `whole`: every message of the part is in `recent` without clipping or drops.
     complete &&= read.complete === true
+    // What was not read is older than the oldest message that was.
+    if (!complete) leftOut ??= (oldest ?? Infinity) - 1
     const trailingChrono = trailing.reverse()
     const olderChrono = olderRecent.reverse()
     const recent = initiating !== undefined ? [...olderChrono, initiating, ...trailingChrono] : [...olderChrono, ...trailingChrono]
@@ -1542,6 +1815,8 @@ export function install(rt) {
     const afterCurrentTurn = initiating !== undefined ? trailingChrono : []
     return {
       recent,
+      leftOut,
+      kept,
       earlier: earlier.reverse(),
       tools,
       unlisted,
@@ -1582,6 +1857,7 @@ export function install(rt) {
   ].join('\n')
   const HANDOFF_PROMPT = handoffPrompt('Your conversation is long')
   const FOLDER_PROMPT = handoffPrompt('Your working folder changed')
+  const REST_PROMPT = handoffPrompt('Your conversation has gone quiet')
   const NOTE_RETRY_SHORTER = 'Your last note was cut off at the output limit, so it was not used. Write the whole note again, shorter: at most about 800 words, with minimal internal thinking/reasoning and terse bullets only. Keep every heading; drop detail before you drop facts.'
   const CHECKPOINT_RETRY_SHORTER = 'Your last checkpoint summary was cut off at the output limit. Write it again, much shorter (at most about 500 words): keep thinking minimal, skip prose, use terse bullets only, and keep exact identifiers, decisions, and remaining work.'
   const CHECKPOINT_PARTIAL_MIN = 200
@@ -2117,13 +2393,13 @@ export function install(rt) {
   // A note is written on the Session's own route — the provider the user chose for this
   // conversation. No other route is tried, so the conversation never leaves that
   // provider. Anything unusable is dropped, never used as a note.
-  async function writeNote(agent, signal, { folder = false, withoutTools = false } = {}) {
+  async function writeNote(agent, signal, { folder = false, rested = false, withoutTools = false } = {}) {
     const session = agent.session
     const header = session.requestHeader()
     const route = header?.config
     if (!route?.provider || !route?.model) throw new Error('the Session has not called a model yet')
     const messages = session.deriveMessages()
-    const base = folder ? FOLDER_PROMPT : HANDOFF_PROMPT
+    const base = folder ? FOLDER_PROMPT : rested ? REST_PROMPT : HANDOFF_PROMPT
     const written = await noteThrough(session, header, messages, route, base, signal, { withoutTools })
     if (written.note !== undefined) return { note: rt.redactGroupVault?.(session.id, written.note) ?? written.note, attempts: written.attempts }
     throw new Error(`no usable note in ${NOTE_ATTEMPTS} attempts on ${route.provider}/${route.model}; the last one: ${written.problem}`)
@@ -2261,7 +2537,7 @@ export function install(rt) {
     return {
       summary: [{ type: 'text', text: redact(text) }],
       rawOutput: rt.redactGroupVault?.(agent.id, written?.rawOutput) ?? written?.rawOutput ?? [{ type: 'text', text: NO_SUMMARY }],
-      llmStreamCall: written !== undefined,
+      ...(written !== undefined ? { llmStreamCall: true } : {}),
       provider: written?.provider ?? route.provider,
       model: written?.model ?? route.model,
       ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -2582,14 +2858,8 @@ export function install(rt) {
     return false
   }
 
-  // The steward's call: the latest messages of this part, and nothing of the Bot's
-  // own prefix, so it stays small. Undefined when its answer names no action.
-  async function askSteward(agent, { midTurn }) {
-    const session = agent.session
-    const local = localPart(session)
-    const own = session.requestHeader()?.config
-    if (!own?.provider || !own?.model) return undefined
-    const group = placeOf(agent.id)?.roomId !== undefined
+  // The latest messages of this part, newest first, as the steward reads them.
+  async function stewardLines(agent, group) {
     const lines = []
     // Scan up to HISTORY_SCAN_PAGES so a long tool-heavy turn still reaches the user's
     // request, while normal turns stop on page 1 as soon as STEWARD_LINES are collected.
@@ -2597,6 +2867,16 @@ export function install(rt) {
       lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
       if (lines.length >= STEWARD_LINES) break
     }
+    return lines
+  }
+
+  // The steward's call: the latest messages of this part, and nothing of the Bot's
+  // own prefix, so it stays small. Undefined when its answer names no action.
+  async function askSteward(agent, { midTurn }) {
+    const session = agent.session
+    const local = localPart(session)
+    const group = placeOf(agent.id)?.roomId !== undefined
+    const lines = await stewardLines(agent, group)
     // A CLI's own compactions are this part's checkpoints.
     const derived = local ? [] : session.deriveMessages()
     const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(derived)
@@ -2604,21 +2884,34 @@ export function install(rt) {
     const toolSummary = typeof rt.eventsBackwards === 'function'
       ? await recentToolActivity(agent.id, { maxCalls: 6, maxTokens: 450, pages: 1 }).catch(() => [])
       : []
-    const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
+    return askStewardModel(agent, {
+      system: STEWARD_SYSTEM,
+      request: stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary }),
+      actions: ['switch', 'compact'],
+    })
+  }
+
+  // One small question to the auxiliary model, else the Bot's own. `signal` ends the
+  // whole call, both attempts included.
+  async function askStewardModel(agent, { system, request, actions, budgetMs = STEWARD_TIMEOUT_MS, signal }) {
+    const session = agent.session
+    const own = session.requestHeader()?.config
+    if (!own?.provider || !own?.model) return undefined
+    const within = ms => (signal === undefined ? AbortSignal.timeout(ms) : AbortSignal.any([signal, AbortSignal.timeout(ms)]))
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
-    if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
+    if (localPart(session)) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system, prompt: request, signal: within(budgetMs) })), actions)
     const auxParsed = splitRef(state.prefs?.auxiliaryModel)
     const auxAllowed = Boolean(auxParsed?.model)
       && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
       && (auxParsed.provider === own.provider || stewardAllowsCrossProvider(agent))
-    const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
+    const askStewardOn = async (route, timeoutMs = budgetMs) => {
       const askOnce = async (plan) => {
         const { effort, limit } = plan
         const callOptions = {
           provider: route.provider,
           model: route.model,
           ...(effort === undefined ? {} : { reasoningEffort: effort }),
-          system: STEWARD_SYSTEM,
+          system,
           messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
           maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
           sessionId: session.id,
@@ -2626,14 +2919,14 @@ export function install(rt) {
           // checkpoint itself, so gateways that refuse 'compaction' still answer it,
           // while its usage stays in the "Compaction and handoff" bucket through the tag.
           purpose: 'steward',
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: within(timeoutMs),
         }
         const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
         const finish = assembler.finish
         if (finish.kind === 'error' || finish.kind === 'aborted') {
           throw finishFailureError(finish)
         }
-        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
+        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')), actions)
       }
       const firstPlan = await notePlan(route, { skipOff: false })
       try {
@@ -2649,7 +2942,7 @@ export function install(rt) {
     if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
       // Cap the optional auxiliary attempt to half the steward budget so a hung
       // auxiliary provider never doubles total steward latency before fallback.
-      const auxTimeoutMs = Math.min(STEWARD_TIMEOUT_MS, Math.max(5_000, Math.floor(STEWARD_TIMEOUT_MS / 2)))
+      const auxTimeoutMs = Math.min(budgetMs, Math.max(5_000, Math.floor(budgetMs / 2)))
       try {
         const decision = await askStewardOn(auxParsed, auxTimeoutMs)
         if (decision !== undefined) return decision
@@ -2665,6 +2958,17 @@ export function install(rt) {
   // them before asking the steward avoids an LLM call when the answer is already
   // known, and `hasLiveActivity` prevents an idle switch from stopping running
   // shell jobs or subagents via archiveSession({ stopActivity: true }).
+  const isWedgedWaitingWork = (work, existingDb) => {
+    if (work.status !== 'waiting') return false
+    if (work.kind !== 'room_work' && work.kind !== 'foreground') return false
+    if (typeof existingDb.listWaits !== 'function') return false
+    const hasOpenWaits = existingDb.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
+    const hasPendingChildren = work.kind === 'room_work' && rt.hasPendingRoomChildWork?.(work.workId) === true
+    const hasDispatched = Array.isArray(work.meta?.dispatchedSessions) && work.meta.dispatchedSessions.length > 0
+    const hasUnread = typeof existingDb.listInbox === 'function'
+      && existingDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
+    return !hasOpenWaits && !hasPendingChildren && !hasDispatched && !hasUnread
+  }
   function activeWorkSignals(agent) {
     const id = agent.id
     const reasons = []
@@ -2728,15 +3032,10 @@ export function install(rt) {
         }
         if (!reasons.includes('waiting-work') && works.some((work) => {
           if (work.status !== 'waiting') return false
-          // A `room_work` parked in `waiting` with zero open waits, zero pending child relays,
-          // and zero unread inbox rows is wedged rather than live and must not block part rollover/recovery.
-          if (work.kind === 'room_work' && typeof existingDb.listWaits === 'function') {
-            const hasOpenWaits = existingDb.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
-            const hasPendingChildren = rt.hasPendingRoomChildWork?.(work.workId) === true
-            const hasUnread = typeof existingDb.listInbox === 'function'
-              && existingDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
-            if (!hasOpenWaits && !hasPendingChildren && !hasUnread) return false
-          }
+          // A work parked in `waiting` with zero open waits, zero pending child relays,
+          // zero dispatched sessions, and zero unread inbox rows is wedged rather than
+          // live and must not block part rollover/recovery.
+          if (isWedgedWaitingWork(work, existingDb)) return false
           return true
         })) {
           reasons.push('waiting-work')
@@ -3052,7 +3351,45 @@ export function install(rt) {
         }
       } else {
         const idleSignal = AbortSignal.any([idleAbort.signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
-        result = await engine.compactNow(agent, idleSignal)
+        // DSH 0.4.0's BasicCompactionEngine.compactNow() hardcodes retainTokens=0, compacting
+        // even the latest Bot reply off the live surface. When a substantive prefix exists
+        // before the final reply, compact that prefix inside agent.runMaintenance so the
+        // latest reply stays verbatim on surface (preserving DS Bot's checkpoint tail semantics).
+        const idleRange = typeof engine.compactRange === 'function' && typeof agent.runMaintenance === 'function'
+          ? selectRetainedRange(agent.session, measureOf(agent.session), 1)
+          : null
+        if (idleRange !== null) {
+          try {
+            result = await agent.runMaintenance(async (agentSignal) => {
+              const opSignal = AbortSignal.any([agentSignal, idleSignal])
+              opSignal.throwIfAborted()
+              compactingRanges.set(sessionId, idleRange)
+              try {
+                const budgets = typeof engine.routedBudgets === 'function' ? engine.routedBudgets(agent.session) : {}
+                return await engine.compactRange(idleRange.start, idleRange.end, agent, {
+                  owner: null,
+                  stability: 'selected-span',
+                  ...budgets,
+                  quoteTokens: 0,
+                  flush: async () => {
+                    await ctx.get?.('sessions')?.flush?.(agent.session)
+                  },
+                }, opSignal)
+              } finally {
+                compactingRanges.delete(sessionId)
+              }
+            })
+          } catch (idleErr) {
+            if (idleAbort?.signal.aborted || idleErr?.code === 'busy' || idleErr?.code === 'cancelled'
+              || idleErr?.name === 'AbortError'
+              || /already has active work/i.test(String(idleErr?.message ?? ''))) {
+              return undefined
+            }
+            throw idleErr
+          }
+        } else {
+          result = await engine.compactNow(agent, idleSignal)
+        }
       }
       if (result === null) return false
     } catch (error) {
@@ -3137,10 +3474,17 @@ export function install(rt) {
     return rt.readSegmentNote?.(segment)
   }
 
-  // The note a part opened with, as the fresh part shows it. A note DS Bot put
-  // together without the model carries the last note the model wrote.
-  function noteText(segment) {
-    const note = segmentNoteOf(segment)
+  const segmentNoteOfAsync = async (segment, options) => {
+    if (segment === undefined || segment === null) return undefined
+    if (Number.isInteger(segment.throughSeq)) return undefined
+    if (typeof segment.note === 'string') return segment.note
+    if (typeof rt.readSegmentNoteAsync === 'function') {
+      return await rt.readSegmentNoteAsync(segment, options)
+    }
+    return rt.readSegmentNote?.(segment)
+  }
+
+  function formatNoteText(segment, note) {
     if (segment?.fallback === undefined) return note
     if (segment.fallback === 'whole') {
       const head = '(No new note: every message of the part was carried over word for word.'
@@ -3154,6 +3498,7 @@ export function install(rt) {
               : segment.fallback === 'engine' ? 'what you run on changed'
                 : segment.fallback === 'trimmed' ? 'the handoff had to be trimmed to fit the model\'s window'
                 : segment.fallback === 'manual' ? 'a fresh conversation was started'
+                  : segment.fallback === 'rested' ? 'the conversation had been quiet for a long while'
                   : 'the model did not write a usable note'
     const head = `(DS Bot put this note together without the model, because ${why}.`
     return note === undefined
@@ -3161,10 +3506,20 @@ export function install(rt) {
       : `${head} It is the note written at the end of part ${segment.noteFrom}, carried over unchanged; anything newer is in the messages below, and read_own_chat finds the rest.)\n\n${note}`
   }
 
+  // The note a part opened with, as the fresh part shows it. A note DS Bot put
+  // together without the model carries the last note the model wrote.
+  function noteText(segment) {
+    return formatNoteText(segment, segmentNoteOf(segment))
+  }
+
+  async function noteTextAsync(segment, options) {
+    return formatNoteText(segment, await segmentNoteOfAsync(segment, options))
+  }
+
   const handoffHeading = number => `[Handoff · part ${number}]`
   const namesReceivingPart = (content, number) => textOf(content).startsWith(`${handoffHeading(number)}\n`)
 
-  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset }) {
+  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset, rested = false }) {
     const where = room === undefined ? 'your own chat with the user'
       : self ? `the group chat "${room.name}"` : `your conversation in the group chat "${room.name}"`
     const lookup = room === undefined
@@ -3179,6 +3534,7 @@ export function install(rt) {
               : cutoff ? 'the previous part kept being cut off at the output limit'
                 : folder !== undefined ? `${self ? 'the group\'s' : 'your'} working folder changed to ${folder}`
                   : preset ? 'your agent preset changed'
+                    : rested ? 'the conversation had been quiet for a long while and something new came in'
                     : 'the previous part grew long'
     const { recent, earlier, tools = [], unlisted, complete } = lines
     const omitted = [
@@ -3193,6 +3549,7 @@ export function install(rt) {
       ...(engine !== undefined ? [`You now run on ${engine}. Your memory, instructions, team and folder stay yours, but your own tools and how they work may differ from the ones in the messages below: look at what you have before you repeat a step.`] : []),
       ...(folder !== undefined ? [`You now work in ${folder}: commands and file tools start there. Relative paths in the messages below meant the previous folder.`] : []),
       ...(failed !== undefined || lines.hasImages === true ? ['Images from the previous part are not in this conversation; if one matters, ask the user to send it again.'] : []),
+      ...(rested && segment?.fallback === undefined ? ['The note was written when the conversation went quiet. Anything newer is in the messages below, and read_own_chat finds the rest.'] : []),
       '',
       '## Handoff note',
       noteText(segment) ?? '(none)',
@@ -3518,7 +3875,7 @@ export function install(rt) {
     const priorWaking = committed.slice(since).filter(message => message?.role === 'user' && isWakingSource(message.source))
     return priorWaking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)
   }
-  const isContextSwitchJob = job => !job?.folder && !job?.engine && !job?.preset && !job?.manualClean && !job?.contentBlocked && !job?.runtimeLost && !job?.toolHistoryRepair
+  const isContextSwitchJob = job => !job?.folder && !job?.engine && !job?.preset && !job?.rested && !job?.manualClean && !job?.contentBlocked && !job?.runtimeLost && !job?.toolHistoryRepair
   const isAgentIdle = agent => agent.status === 'idle' && rt.live?.get(agent.id)?.turn === undefined
 
   // Collects per-message transfer identities already pending in the target inbox,
@@ -3718,11 +4075,14 @@ export function install(rt) {
     for (const message of [...messages].reverse()) {
       const key = transferKeyOf(message)
       const exchangeId = message.source?.exchangeId
-      const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+      const pending = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
       if (pending.some(queued => (key !== undefined && transferKeyOf(queued) === key)
         || (message.source?.transferId === undefined && queued.source?.transferId === undefined
           && exchangeId !== undefined && queued.source?.exchangeId === exchangeId))) continue
-      agent.inbox.prepend(inboxTargetOf(message), message)
+      const target = inboxTargetOf(message)
+      if (typeof agent.inbox?.prepend === 'function') agent.inbox.prepend(target, message)
+      else if (typeof agent.inbox?.splice === 'function') agent.inbox.splice(target, 0, 0, [message])
+      else if (typeof agent.send === 'function') agent.send(message, target, false)
     }
   }
 
@@ -3855,11 +4215,12 @@ export function install(rt) {
     if (owner == null || isCleanupOnlySwitching(owner) || owner.stalled !== true) return false
     return threadTargetOf(sessionId, owner) === sessionId
   }
+  const forwardedIdlessRefs = new WeakSet()
   const hasHeldPartSwitchingSource = (target) => {
     if (typeof target !== 'string' || target === '') return false
     for (const [sid, owner] of Object.entries(state.switching ?? {})) {
-      if (owner == null || sid === target || owner.missing || owner.contentBlocked || isCleanupOnlySwitching(owner)) continue
-      if (threadTargetOf(sid, owner) === target) return true
+      if (owner == null || sid === target || owner.missing || isCleanupOnlySwitching(owner)) continue
+      if (threadTargetOf(sid, owner) === target && (owner.contentBlocked !== true || mayHoldNewInput(sid, owner))) return true
     }
     return false
   }
@@ -4206,7 +4567,7 @@ export function install(rt) {
     }
     const budgetSession = sourceSession ?? fresh.session
     const targetWindow = await targetWindowTokensOf(bot, budgetSession, lines)
-    let budgeted = applyHandoffBudget(carried, {
+    const fit = () => applyHandoffBudget(carried, {
       session: budgetSession,
       targetWindowTokens: targetWindow,
       noteBody: noteText(segment) ?? '',
@@ -4215,30 +4576,30 @@ export function install(rt) {
       maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
       pinCurrentTurn: !hasRuntimeLostUnread,
     })
+    const storedSegment = () => (bot === undefined
+      ? [room?.parts]
+      : room !== undefined
+        ? [room.segments?.[bot.id]]
+        : [threadOfPart(bot, targetId)?.segments, bot.segments])
+      .map(list => list?.find(entry => entry?.sessionId === segment.sessionId))
+      .find(stored => stored !== undefined)
+    let budgeted = fit()
+    // How far a note reaches belongs to the part it closes, which in a stack of unfinished
+    // switches need not be the newest.
+    const { restSeq } = (segment.sessionId === oldSessionId ? owner : entries.find(entry => entry.sessionId === segment.sessionId)?.owner)?.handoffMeta ?? {}
+    if (Number.isInteger(restSeq) && segment.fallback === undefined && !noteReaches(restSeq, budgeted)) {
+      const at = parts.findIndex(part => part?.sessionId === segment.sessionId)
+      const previous = parts.slice(0, Math.max(0, at)).findLast(part => part?.endedAt !== undefined && !Number.isInteger(part.throughSeq))
+      const note = segmentNoteOf(previous)
+      await dropRestNote([segment, storedSegment()].filter(Boolean), note ? { note, noteFrom: previous.noteFrom ?? previous.number } : {})
+      budgeted = fit()
+    }
     if (segment.fallback === 'whole' && budgeted.whole !== true) {
       segment.fallback = 'trimmed'
-      const segmentLists = bot === undefined
-        ? [room?.parts]
-        : room !== undefined
-          ? [room.segments?.[bot.id]]
-          : [threadOfPart(bot, targetId)?.segments, bot.segments]
-      for (const list of segmentLists) {
-        const stored = list?.find(entry => entry?.sessionId === segment.sessionId)
-        if (stored !== undefined) {
-          stored.fallback = 'trimmed'
-          break
-        }
-      }
+      const stored = storedSegment()
+      if (stored !== undefined) stored.fallback = 'trimmed'
       await rt.save()
-      budgeted = applyHandoffBudget(carried, {
-        session: budgetSession,
-        targetWindowTokens: targetWindow,
-        noteBody: noteText(segment) ?? '',
-        carry: recoveredUnread,
-        held: recoveredHeld,
-        maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
-        pinCurrentTurn: !hasRuntimeLostUnread,
-      })
+      budgeted = fit()
     }
     const text = handoffPackage({
       room: effectiveRoom,
@@ -4256,6 +4617,7 @@ export function install(rt) {
       folder,
       engine,
       preset: meta.preset === true,
+      rested: meta.rested === true,
     })
     freshParts.set(targetId, estimateTokens(text))
     const recoveredJob = {
@@ -4314,6 +4676,7 @@ export function install(rt) {
       let folder = newestMeta.folder === true
       let engine = newestMeta.engine === true
       let preset = newestMeta.preset === true
+      let rested = newestMeta.rested === true
       let bare = newestMeta.bare === true
       let failed = newestMeta.failed
       let whose
@@ -4334,6 +4697,7 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
+        if (meta.rested === true) rested = true
         if (meta.whose !== undefined) whose = meta.whose
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
@@ -4360,6 +4724,7 @@ export function install(rt) {
         folder,
         engine,
         preset,
+        rested,
         bare,
         ...(whose !== undefined ? { whose } : {}),
         ...(failed !== undefined ? { failed } : {}),
@@ -4373,6 +4738,118 @@ export function install(rt) {
 
   const heldBackRuns = new Map()
   const activeHeldSources = new Set()
+  const activePastForwards = new Map()
+  const deferredPastForwardRetries = new Map()
+  const hasActivePastForwards = (sessionId) => (activePastForwards.get(sessionId)?.size ?? 0) > 0
+  const noteDeferredPastForward = (sessionId, { retryStalled = false } = {}) => {
+    const prev = deferredPastForwardRetries.get(sessionId)
+    deferredPastForwardRetries.set(sessionId, { retryStalled: prev?.retryStalled === true || retryStalled === true })
+  }
+  const kickHeldBackForSession = (sessionId, { retryStalled = false } = {}) => {
+    if (retryStalled) noteDeferredPastForward(sessionId, { retryStalled: true })
+    queueMicrotask(() => {
+      if (heldBackInactive() || switches.has(sessionId)) return
+      const sw = state.switching?.[sessionId]
+      if (sw === undefined) {
+        deferredPastForwardRetries.delete(sessionId)
+        return
+      }
+      if (hasActivePastForwards(sessionId)) {
+        noteDeferredPastForward(sessionId, { retryStalled })
+        return
+      }
+      const deferred = deferredPastForwardRetries.get(sessionId)
+      deferredPastForwardRetries.delete(sessionId)
+      const key = heldBackKeyOf(sessionId, sw)
+      void heldBack({ keys: new Set([key]), retryStalled: retryStalled || deferred?.retryStalled === true }).catch(error => {
+        if (!unloaded(error)) rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error)
+      })
+    })
+  }
+  const beginPastForward = (sessionId) => {
+    const token = Symbol('pastForward')
+    let set = activePastForwards.get(sessionId)
+    if (set === undefined) {
+      set = new Set()
+      activePastForwards.set(sessionId, set)
+    }
+    set.add(token)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      set.delete(token)
+      if (set.size === 0) {
+        activePastForwards.delete(sessionId)
+        if (state.switching?.[sessionId] !== undefined && deferredPastForwardRetries.has(sessionId)) {
+          kickHeldBackForSession(sessionId)
+        } else {
+          deferredPastForwardRetries.delete(sessionId)
+        }
+      }
+    }
+  }
+  const isForwardableInboxMessage = message => (
+    message?.source?.kind !== 'working-directory'
+    && !isScheduleChangeNotice(message)
+  )
+  // A provider content block quarantines what the part held when the switch began
+  // (`blockedInboxIds`, saved with the switch). Input that came later is not part of the
+  // block and moves on. Without a saved list or an id the two cannot be told apart, so
+  // the message stays behind.
+  const isQuarantinedInput = (owner, message) => owner?.contentBlocked === true
+    && (!Array.isArray(owner.blockedInboxIds) || message?.id === undefined || owner.blockedInboxIds.includes(message.id))
+  // Originals already handed on from a part that is not loaded: they stay in its saved
+  // inbox, so the switch remembers their ids and a cleanup retry never sends them again.
+  const isMovedInput = (owner, message) => message?.id !== undefined && owner?.movedInboxIds?.includes(message.id) === true
+  const noteMovedInput = (owner, messages) => {
+    const ids = messages.map(m => m?.id).filter(id => id !== undefined)
+    if (ids.length > 0) owner.movedInboxIds = [...new Set([...(owner.movedInboxIds ?? []), ...ids])]
+  }
+  const pendingForwardableInbox = (agent, owner) => {
+    if (!agent?.inbox) return []
+    return [...(agent.inbox.nextStep ?? []), ...(agent.inbox.nextTurn ?? [])]
+      .filter(message => isForwardableInboxMessage(message) && !isQuarantinedInput(owner, message) && !isMovedInput(owner, message))
+  }
+  // Whether a content-blocked part may still hold input that is not part of the block. One
+  // that is not loaded cannot be read here: `hasHeldPartDelivery` reads its saved inbox.
+  const mayHoldNewInput = (sessionId, owner) => {
+    if (!Array.isArray(owner.blockedInboxIds)) return false
+    const live = ctx.get?.('agents')?.get?.(sessionId)
+    return live === undefined || pendingForwardableInbox(live, owner).length > 0
+  }
+  const readBlockedPartInbox = async (sessionId) => {
+    if (typeof rt.readSessionInbox !== 'function') return undefined
+    const timeoutMs = Math.max(1, Number(partActivationOptions().activationTimeoutMs) || 30_000)
+    let timer
+    let inbox
+    try {
+      inbox = await Promise.race([
+        rt.readSessionInbox(sessionId, { allowHydration: false }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(
+            new Error(`Cold inbox read for ${sessionId} did not finish within ${timeoutMs}ms`),
+            { code: 'session/activation-timeout', sessionId, timeoutMs },
+          )), timeoutMs)
+        }),
+      ])
+    } catch (error) {
+      if (isSessionArchiveTerminal(sessionId, error)) return undefined
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+    if ((inbox?.live === true && inbox.agent !== undefined) || inbox?.inboxPresent === true || isSessionAlreadyArchived(sessionId)) return inbox
+    const stat = ctx.get?.('sessionPersistence')?.stat
+    if (typeof stat !== 'function') return undefined
+    const found = await ctx.get('sessionPersistence').stat(sessionId).catch((error) => {
+      if (isMissingStatError(error) || error?.name === 'SessionPersistenceNotFoundError') return undefined
+      throw error
+    })
+    if (found === undefined || found === null) return undefined
+    // An inbox that exists but cannot be read may hold new input: keep the part.
+    throw new Error(`Input kept in part ${sessionId} could not be read`)
+  }
   async function hasHeldPartDelivery(target, work) {
     if (!work.activeDeliveryKey) return 'absent'
     const timeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
@@ -4402,7 +4879,12 @@ export function install(rt) {
     }
     let unknown = false
     for (const [sid, owner] of Object.entries(state.switching ?? {})) {
-      if (sid === target || owner.missing || owner.contentBlocked || isCleanupOnlySwitching(owner) || threadTargetOf(sid, owner) !== target) continue
+      if (sid === target || owner.missing || isCleanupOnlySwitching(owner) || threadTargetOf(sid, owner) !== target) continue
+      if (owner.contentBlocked === true && !mayHoldNewInput(sid, owner)) continue
+      // Blocked input stays behind and moved input is already on `target`: neither is held.
+      const holds = msg => matches(msg) && !isQuarantinedInput(owner, msg) && !isMovedInput(owner, msg)
+      // Waking a stalled or content-blocked part would run what stopped it again.
+      const keepAsleep = owner.stalled === true || owner.contentBlocked === true
       if (owner.handoffPending === true) {
         const meta = owner.handoffMeta
         if (matchesSource(meta?.info)) return 'found'
@@ -4419,7 +4901,7 @@ export function install(rt) {
       if (typeof rt.readSessionInbox === 'function') {
         let inbox
         try {
-          inbox = await readColdInbox(sid, stalled ? { allowHydration: false } : undefined)
+          inbox = await readColdInbox(sid, keepAsleep ? { allowHydration: false } : undefined)
         } catch {
           unknown = true
           continue
@@ -4428,21 +4910,21 @@ export function install(rt) {
           unknown = true
           continue
         }
-        if ([...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].some(matches)) return 'found'
+        if ([...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].some(holds)) return 'found'
         coldVerified = inbox.inboxPresent === true
         if (coldVerified) {
           if (stalled && owner.runtimeLost === true) unknown = true
           continue
         }
       }
-      if (stalled) {
+      if (keepAsleep) {
         const liveAgent = ctx.get?.('agents')?.get?.(sid)
         if (liveAgent !== undefined) {
-          if ([...(liveAgent.inbox?.nextStep ?? []), ...(liveAgent.inbox?.nextTurn ?? [])].some(matches)) return 'found'
+          if ([...(liveAgent.inbox?.nextStep ?? []), ...(liveAgent.inbox?.nextTurn ?? [])].some(holds)) return 'found'
           if (owner.runtimeLost === true) unknown = true
           continue
         }
-        // Never activate/wake a cold stalled source session or silently report it absent.
+        // Never activate/wake a cold stalled or content-blocked source session or silently report it absent.
         unknown = true
         continue
       }
@@ -4453,7 +4935,7 @@ export function install(rt) {
         unknown = true
         continue
       }
-      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(matches)) return 'found'
+      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(holds)) return 'found'
     }
     return unknown ? 'unknown' : 'absent'
   }
@@ -4745,6 +5227,7 @@ export function install(rt) {
                 rt.releaseSession?.(sessionId, { reason: 'part-switched' })
               }
               switchFailures.delete(sessionId)
+              deferredPastForwardRetries.delete(sessionId)
               delete state.switching[sessionId]
               clearPrecommitFailure(owner.botId, sessionId)
               clearPartSwitchBlock(owner)
@@ -4755,6 +5238,104 @@ export function install(rt) {
               await rt.save().catch(() => {})
             }
           } else {
+            const hasLiveCleanupTarget = typeof cleanupTarget === 'string' && cleanupTarget !== '' && cleanupTarget !== sessionId
+            const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+            const skipArchiveOnlyInbox = !hasLiveCleanupTarget
+              || owner.missing === true
+              || owner.sourceCorrupt === true
+            if (hasActivePastForwards(sessionId)) {
+              noteDeferredPastForward(sessionId, { retryStalled })
+              retryNeeded = true
+              continue
+            }
+            if (!skipArchiveOnlyInbox) {
+              let hasPending = pendingForwardableInbox(liveAgent, owner).length > 0
+              if (!hasPending && liveAgent === undefined && typeof rt.readSessionInbox === 'function') {
+                const timeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
+                let timer
+                let coldInbox
+                let coldTerminal = false
+                try {
+                  coldInbox = await Promise.race([
+                    rt.readSessionInbox(sessionId, { allowHydration: false }),
+                    new Promise((_, reject) => {
+                      timer = setTimeout(() => reject(Object.assign(
+                        new Error(`Retiring part ${sessionId} cold inbox check timed out after ${timeoutMs}ms`),
+                        { code: 'session/activation-timeout', sessionId, timeoutMs },
+                      )), timeoutMs)
+                    }),
+                  ])
+                } catch (coldError) {
+                  if (isSessionArchiveTerminal(sessionId, coldError)) {
+                    coldTerminal = true
+                  } else {
+                    throw coldError
+                  }
+                } finally {
+                  if (timer !== undefined) clearTimeout(timer)
+                }
+                if (!coldTerminal) {
+                  if (coldInbox !== undefined && ((coldInbox.live === true && coldInbox.agent !== undefined) || coldInbox.inboxPresent === true)) {
+                    const coldItems = [
+                      ...(Array.isArray(coldInbox.nextStep) ? coldInbox.nextStep : []),
+                      ...(Array.isArray(coldInbox.nextTurn) ? coldInbox.nextTurn : []),
+                    ]
+                    hasPending = coldItems.some(m => isForwardableInboxMessage(m) && !isQuarantinedInput(owner, m) && !isMovedInput(owner, m))
+                  } else if (!isSessionAlreadyArchived(sessionId)) {
+                    let confirmedMissing = false
+                    const persistence = ctx.get?.('sessionPersistence')
+                    const query = ctx.get?.('sessionQuery')
+                    if (typeof persistence?.stat === 'function') {
+                      try {
+                        const st = await persistence.stat(sessionId)
+                        if (st === undefined || st === null) confirmedMissing = true
+                      } catch (statErr) {
+                        if (isMissingStatError(statErr) || statErr?.name === 'SessionPersistenceNotFoundError') {
+                          confirmedMissing = true
+                        }
+                      }
+                    } else if (typeof query?.observeSession === 'function') {
+                      try {
+                        const obs = await query.observeSession(sessionId, { projectionMode: 'none' })
+                        closeProbeQuietly(obs)
+                      } catch (obsErr) {
+                        if (isSessionArchiveTerminal(sessionId, obsErr)) confirmedMissing = true
+                      }
+                    } else if (typeof ctx.workspaceRegistry?.sessionIds?.has === 'function') {
+                      if (!ctx.workspaceRegistry.sessionIds.has(sessionId)) confirmedMissing = true
+                    } else if (coldInbox === undefined) {
+                      confirmedMissing = true
+                    }
+                    if (!confirmedMissing) {
+                      throw new Error(`Retiring part ${sessionId} cold inbox could not be verified before archival`)
+                    }
+                  }
+                }
+              }
+              // Re-check for any pastOwners pre-step forward that started while the cold
+              // inbox check above was suspended, then check live inbox synchronously with
+              // zero awaits before archiveSession.
+              if (hasActivePastForwards(sessionId)) {
+                noteDeferredPastForward(sessionId, { retryStalled })
+                retryNeeded = true
+                continue
+              }
+              if (!hasPending) {
+                hasPending = pendingForwardableInbox(ctx.get?.('agents')?.get?.(sessionId), owner).length > 0
+              }
+              if (hasPending && hasLiveCleanupTarget) {
+                delete owner.archiveOnly
+                delete owner.stalled
+                delete owner.stalledAt
+                delete owner.attempts
+                owner.since = Date.now()
+                switchFailures.delete(sessionId)
+                retryNeeded = true
+                driftedSameKey = true
+                await rt.save().catch(() => {})
+                continue
+              }
+            }
             try {
               await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
             } catch (archiveError) {
@@ -4763,6 +5344,7 @@ export function install(rt) {
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
             switchFailures.delete(sessionId)
+            deferredPastForwardRetries.delete(sessionId)
             delete state.switching[sessionId]
             clearPrecommitFailure(owner.botId, sessionId)
             await rt.save()
@@ -4912,6 +5494,7 @@ export function install(rt) {
             rt.releaseSession?.(sessionId, { reason: 'part-switched' })
           }
           switchFailures.delete(sessionId)
+          deferredPastForwardRetries.delete(sessionId)
           delete state.switching[sessionId]
           clearPrecommitFailure(owner.botId, sessionId)
           clearPartSwitchBlock(owner)
@@ -4964,11 +5547,25 @@ export function install(rt) {
           if (activeHeldSources.has(entry.sessionId)) retryNeeded = true
           continue
         }
-        if (entry.owner.missing === true || entry.owner.contentBlocked === true || entry.owner.sourceCorrupt === true) {
+        if (entry.owner.missing === true || entry.owner.sourceCorrupt === true) {
           entry.held = []
           continue
         }
         try {
+          if (entry.owner.contentBlocked === true) {
+            // Read without waking the part: waking it would run the blocked input again.
+            const live = ctx.get?.('agents')?.get?.(entry.sessionId)
+            const cold = live === undefined ? await readBlockedPartInbox(entry.sessionId) : undefined
+            const source = live ?? cold?.agent
+            if (switches.has(entry.sessionId)) {
+              entry.active = true
+              blockedIdx = i
+              continue
+            }
+            if (source !== undefined) entry.agent = source
+            entry.held = pendingForwardableInbox(source ?? { inbox: cold }, entry.owner).filter(m => !forwardedIdlessRefs.has(m))
+            continue
+          }
           const agent = await rt.resolveAgent(entry.sessionId, partActivationOptions())
           if (switches.has(entry.sessionId)) {
             entry.active = true
@@ -4980,7 +5577,9 @@ export function install(rt) {
             continue
           }
           entry.agent = agent
-          entry.held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+          const rawAgentInbox = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+          entry.hasUnremovableIdless = rawAgentInbox.some(m => forwardedIdlessRefs.has(m))
+          entry.held = rawAgentInbox.filter(m => !forwardedIdlessRefs.has(m))
         } catch (error) {
           // Only a matching successor receipt can move recovery past an unreadable source.
           if (entry.owner.handoffPending === true
@@ -5026,7 +5625,9 @@ export function install(rt) {
                   continue
                 }
                 entry.agent = coldInbox.agent
-                entry.held = [...coldInbox.nextStep, ...coldInbox.nextTurn]
+                const rawColdLiveInbox = [...coldInbox.nextStep, ...coldInbox.nextTurn]
+                entry.hasUnremovableIdless = rawColdLiveInbox.some(m => forwardedIdlessRefs.has(m))
+                entry.held = rawColdLiveInbox.filter(m => !forwardedIdlessRefs.has(m))
                 continue
               }
               if (coldInbox.inboxPresent === true) {
@@ -5149,6 +5750,7 @@ export function install(rt) {
 
       const locked = ready
       for (const entry of locked) activeHeldSources.add(entry.sessionId)
+      const idlessEntryFailures = new Map()
       try {
         // Re-arm tool-history recovery on `target` before delivering handoffs or held
         // input so a retry after new-part init failure or host restart keeps the 1-attempt
@@ -5270,10 +5872,70 @@ export function install(rt) {
         // Target admission is now durable on disk: remove acknowledged originals at once
         // so a later switch of `target` before reminder/archive cleanup cannot replay
         // prompts `target` already answered.
-        for (const { agent, held, owner } of ready) {
+        // A missing or archived source is settled below and needs no record.
+        let notedMoved = false
+        for (const { agent, held, owner, sourceMissing, sourceArchived } of ready) {
           if (agent !== undefined) removeForMove(agent, held)
-          delete owner.toolHistoryRepair
-          delete owner.toolHistoryMinReleaseTurn
+          else if (held.length > 0 && sourceMissing !== true && sourceArchived !== true) {
+            noteMovedInput(owner, held)
+            notedMoved = true
+          }
+        }
+        if (notedMoved) await rt.save()
+        // Drain any messages that arrived in a live retiring part's inbox while
+        // `forward()` above was in flight before releasing the source locks.
+        let targetLateDrainBlocked = false
+        for (const entry of ready) {
+          if (entry.agent === undefined) continue
+          const drainedHeldIds = new Set(entry.held.map(m => m?.id).filter(Boolean))
+          const drainedHeldRefs = new Set(entry.held)
+          entry.drainedHeldIds = drainedHeldIds
+          entry.drainedHeldRefs = drainedHeldRefs
+          const remainingAfterHeld = pendingForwardableInbox(entry.agent, entry.owner)
+          let hadUnremovableIdless = entry.hasUnremovableIdless === true
+          for (const m of entry.held) {
+            if (m?.id === undefined && isForwardableInboxMessage(m) && remainingAfterHeld.includes(m)) {
+              forwardedIdlessRefs.add(m)
+              hadUnremovableIdless = true
+            }
+          }
+          if (hadUnremovableIdless) {
+            idlessEntryFailures.set(entry.sessionId, new Error(`Retiring part ${entry.sessionId} still holds an unremovable id-less inbox message`))
+          }
+          for (;;) {
+            const late = pendingForwardableInbox(entry.agent, entry.owner)
+              .filter(m => !drainedHeldRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || !drainedHeldIds.has(m.id)))
+            if (late.length === 0) break
+            const liveTarget = threadTargetOf(entry.sessionId, entry.owner)
+            if (switches.has(target) || (!retryStalled && isSamePartStalledSwitch(target))) {
+              targetLateDrainBlocked = true
+              if (switches.has(target)) retryNeeded = true
+              break
+            }
+            if (liveTarget !== target || (!retryStalled && isSamePartStalledSwitch(liveTarget))) {
+              if (liveTarget !== target) retryNeeded = true
+              break
+            }
+            const lateOrigins = new Map(late.map(m => [m, entry.sessionId]))
+            if (isToolHistoryRepair) registerToolHistoryRecoveryMessages(target, late)
+            await forward(entry.owner, late, target, { recordToolHistoryRecovery: isToolHistoryRepair, heldOrigins: lateOrigins })
+            if (late.some(msg => !isSilentRelay(msg) && isWakingSource(msg.source))) {
+              wokeSessions.add(target)
+            }
+            removeForMove(entry.agent, late)
+            for (const m of late) {
+              drainedHeldRefs.add(m)
+              if (m?.id !== undefined) drainedHeldIds.add(m.id)
+            }
+            const remainingAfterLate = pendingForwardableInbox(entry.agent, entry.owner)
+            const unremovableLate = late.filter(m => m?.id === undefined && remainingAfterLate.includes(m))
+            if (unremovableLate.length > 0) {
+              for (const m of unremovableLate) forwardedIdlessRefs.add(m)
+              idlessEntryFailures.set(entry.sessionId, new Error(`Retiring part ${entry.sessionId} still holds an unremovable id-less inbox message`))
+              break
+            }
+          }
+          if (targetLateDrainBlocked) break
         }
       } catch (error) {
         if (unloaded(error)) return { driftedKeys, driftedSameKey, wokeSessions }
@@ -5290,7 +5952,7 @@ export function install(rt) {
         for (const entry of locked) activeHeldSources.delete(entry.sessionId)
       }
 
-      for (const { sessionId, owner, sourceMissing, sourceArchived } of ready) {
+      for (const { sessionId, owner, agent, sourceMissing, sourceArchived, drainedHeldIds, drainedHeldRefs } of ready) {
         try {
           // If the destination switched, started switching, or stalled on a same-part
           // switch while handoff/forward ran, defer silent-note/schedule migration and
@@ -5324,10 +5986,16 @@ export function install(rt) {
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'part-switched' })
             switchFailures.delete(sessionId)
+            deferredPastForwardRetries.delete(sessionId)
             delete state.switching[sessionId]
             clearPrecommitFailure(owner.botId, sessionId)
             clearPartSwitchBlock(owner)
             await rt.save()
+            continue
+          }
+          if (hasActivePastForwards(sessionId)) {
+            noteDeferredPastForward(sessionId, { retryStalled })
+            retryNeeded = true
             continue
           }
           if (owner.contentBlocked !== true) await rt.moveSilentNotes?.(sessionId, target, { awaitFlush: true, rethrow: true })
@@ -5338,6 +6006,52 @@ export function install(rt) {
             stopActivity: true,
             resolveTarget: () => threadTargetOf(sessionId, owner),
           })
+          // Only the archive waits for an input that cannot be removed; notes and tasks do not.
+          const idlessErr = idlessEntryFailures.get(sessionId)
+          if (idlessErr !== undefined) throw idlessErr
+          // Defer archival without blocking if a pastOwners pre-step forward is still
+          // in flight or late forwardable input arrived/was restored during schedule
+          // migration, so stopActivity never aborts and drops it.
+          if (hasActivePastForwards(sessionId)) {
+            noteDeferredPastForward(sessionId, { retryStalled })
+            retryNeeded = true
+            continue
+          }
+          const liveNow = ctx.get?.('agents')?.get?.(sessionId)
+          const postScheduleAgent = liveNow ?? agent
+          if (owner.sourceCorrupt !== true) {
+            const remainingInbox = liveNow !== undefined && agent !== undefined && liveNow !== agent
+              ? [...new Set([...pendingForwardableInbox(liveNow, owner), ...pendingForwardableInbox(agent, owner)])]
+              : pendingForwardableInbox(postScheduleAgent, owner)
+            if (remainingInbox.length > 0) {
+              if (remainingInbox.some(m => m?.id === undefined && (drainedHeldRefs?.has(m) || forwardedIdlessRefs.has(m)))) {
+                const { stalled } = recordSwitchingFailure(
+                  sessionId,
+                  owner,
+                  new Error(`Retiring part ${sessionId} still holds an unremovable id-less inbox message`),
+                  { surfaceOnStall: true, currentSessionId: target },
+                )
+                if (!stalled) retryNeeded = true
+                await rt.save().catch(() => {})
+                continue
+              }
+              if (retryStalled && isSwitchingStalled(owner)) {
+                delete owner.stalled
+                switchFailures.delete(sessionId)
+              }
+              await rt.save().catch(() => {})
+              retryNeeded = true
+              if (remainingInbox.some(m => (m?.id !== undefined ? !(drainedHeldIds?.has(m.id)) : !(drainedHeldRefs?.has(m) || forwardedIdlessRefs.has(m))))) {
+                driftedSameKey = true
+              }
+              continue
+            }
+          }
+          // Clear toolHistoryRepair markers only once this entry has zero pending inbox
+          // items and is ready to archive, so a restart before deferred late-input retry
+          // never loses tool-history recovery metadata.
+          delete owner.toolHistoryRepair
+          delete owner.toolHistoryMinReleaseTurn
           // All handoffs, held inputs, silent notes, and schedules are now safely on `target`;
           // if only archival fails below, downgrade the marker to `archiveOnly` so it never
           // blocks coordination recovery or falsely reports a conversation rollover stall.
@@ -5363,6 +6077,7 @@ export function install(rt) {
             throw archiveError
           }
           switchFailures.delete(sessionId)
+          deferredPastForwardRetries.delete(sessionId)
           delete state.switching[sessionId]
           clearPrecommitFailure(owner.botId, sessionId)
           clearPartSwitchBlock(owner)
@@ -5605,7 +6320,7 @@ export function install(rt) {
     }
   }
 
-  function startSwitch(agent, { retryPause, idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { retryPause, idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, rested = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly() || pendingPauseFlushOf(agent.id) !== undefined) return false
     if (precommitPauseOf(agent.id) !== retryPause) return false
@@ -5620,6 +6335,9 @@ export function install(rt) {
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
+    const blockedInboxIds = contentBlocked
+      ? [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...carry].map(m => m?.id).filter(id => id !== undefined)
+      : undefined
     let blockedRoomSeq
     let blockedRoomCursor
     if (contentBlocked && place.roomId !== undefined) {
@@ -5640,10 +6358,11 @@ export function install(rt) {
     }
     // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
     const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedInboxIds, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, rested, hard, cutoff, since: Date.now() }
     // Consume only the pause we inspected, after all guards and with no await before taking the switch.
     if (retryPause !== undefined) clearAutoSwitchChain(agent.id, { retryPrecommit: true })
     switches.set(agent.id, job)
+    cancelRestNote(agent.id)
     const done = runSwitch(agent, job)
       .catch(error => {
         job.error = error
@@ -5699,6 +6418,7 @@ export function install(rt) {
           if (!job.originSent && !retainedOrigin) rt.dropImOrigin?.(job.resumeOrigin)
           // A move that had to put input back keeps the part marked for the restart/retry pass.
           if (job.kept !== true) {
+            deferredPastForwardRetries.delete(agent.id)
             delete state.switching[agent.id]
             clearPrecommitFailure(job.botId, agent.id)
             clearPartSwitchBlock(job)
@@ -5715,6 +6435,13 @@ export function install(rt) {
             if (job.handoffCleared === true || savedMeta) await rt.save().catch(() => {})
             if (job.schedulePending !== true && job.unloaded !== true) {
               scheduleHeldBackRetry()
+              if ((job.keptForPastForward === true || job.keptForPostSwitchInbox === true) && job.error === undefined && state.switching[agent.id] !== undefined) {
+                if (hasActivePastForwards(agent.id)) {
+                  noteDeferredPastForward(agent.id)
+                } else {
+                  kickHeldBackForSession(agent.id)
+                }
+              }
             }
           }
           forgetSessionParts(agent.id)
@@ -5730,7 +6457,7 @@ export function install(rt) {
         }
         if (folder) folderRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
         if (job.engine) engineRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
-        if (!job.noteFailed && !job.overflow && !job.hard) partBase.set(agent.id, sizeOf(agent.session) ?? 0)
+        if (!job.noteFailed && !job.overflow && !job.hard && !job.rested) partBase.set(agent.id, sizeOf(agent.session) ?? 0)
         const preCommitError = job.error !== undefined && job.unloaded !== true && job.noteFailed !== true ? job.error : undefined
         let preCommitExhausted = false
         if (preCommitError !== undefined) {
@@ -6004,7 +6731,7 @@ export function install(rt) {
       botId: job.botId,
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
       ...(prevFreshId !== undefined && !journalPreviousFresh ? { freshId: prevFreshId } : {}),
-      ...(job.contentBlocked ? { contentBlocked: true } : {}),
+      ...(job.contentBlocked ? { contentBlocked: true, blockedInboxIds: job.blockedInboxIds } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
       since: resetBudget ? Date.now() : (prevSince ?? job.since),
       ...(resetBudget ? { attempts: 0 } : (prevAttempts !== undefined ? { attempts: prevAttempts } : {})),
@@ -6024,11 +6751,15 @@ export function install(rt) {
       }
     }
     if (job.moved && job.kept !== true) {
-      if (state.switching[agent.id] !== undefined) {
-        delete state.switching[agent.id].toolHistoryRepair
-        delete state.switching[agent.id].toolHistoryMinReleaseTurn
-      }
       rt.renewMemory(agent.id)
+      const pastOwnerMeta = {
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+      }
+      // Register before close/moveSchedules so late pre-step input routes via pastOwners,
+      // and re-apply before archiveSession so any intervening rt.save() -> indexSessions()
+      // cannot clear it (#732).
+      rt.pastOwners?.set?.(agent.id, pastOwnerMeta)
       await rt.closeLocalAgentSession?.(agent.id)?.catch(error => rt.warn('ds-bot: the local agent of earlier part %s did not stop: %s', agent.id, error))
       let finishMove
       try {
@@ -6043,31 +6774,34 @@ export function install(rt) {
         }
         throw error
       }
-      // #732: register the outgoing part's owner before archiving it. indexSessions
-      // rebuilds pastOwners from the state's segments alone, so any save between the
-      // move commit and the archive could otherwise leave a lookup without an owner
-      // for the archived part — exactly the window an external gateway hits when it
-      // resolves the old Session after seeing it archived.
-      rt.pastOwners?.set?.(agent.id, {
-        ...(job.botId !== undefined ? { botId: job.botId } : {}),
-        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
-      })
-      await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
-        .then(() => {
-          finishMove?.()
-          rt.forgetLocalAgentSession?.(agent.id)
-          rt.releaseSession?.(agent.id, { reason: 'part-switched' })
-        })
-        .catch(error => {
-          if (isSessionArchiveTerminal(agent.id, error)) {
+      rt.pastOwners?.set?.(agent.id, pastOwnerMeta)
+      const postSwitchInbox = pendingForwardableInbox(agent, job)
+      const deferredForPastForward = hasActivePastForwards(agent.id)
+      if (job.kept === true || deferredForPastForward || postSwitchInbox.length > 0) {
+        job.kept = true
+        if (deferredForPastForward) {
+          job.keptForPastForward = true
+          noteDeferredPastForward(agent.id)
+        }
+        if (postSwitchInbox.length > 0) job.keptForPostSwitchInbox = true
+      } else {
+        await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
+          .then(() => {
             finishMove?.()
             rt.forgetLocalAgentSession?.(agent.id)
             rt.releaseSession?.(agent.id, { reason: 'part-switched' })
-            return
-          }
-          job.kept = true
-          rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
-        })
+          })
+          .catch(error => {
+            if (isSessionArchiveTerminal(agent.id, error)) {
+              finishMove?.()
+              rt.forgetLocalAgentSession?.(agent.id)
+              rt.releaseSession?.(agent.id, { reason: 'part-switched' })
+              return
+            }
+            job.kept = true
+            rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
+          })
+      }
       // #732: the part switch itself succeeded once the fresh part exists and carries
       // the input — even when archiving the old part failed transiently (the kept-part
       // retry archives it later), which is exactly the degraded path where external
@@ -6086,6 +6820,7 @@ export function install(rt) {
           : job.engine ? 'engine'
           : job.cutoff ? 'cutoff'
           : job.preset ? 'preset'
+          : job.rested ? 'rested'
           : job.failed !== undefined ? 'failure'
           : job.hard ? 'context-full' : 'switch'
         try {
@@ -6255,7 +6990,7 @@ export function install(rt) {
     const previous = parts.slice(0, -1).findLast(part => part?.endedAt !== undefined && !Number.isInteger(part.throughSeq)) ?? parts.at(-2)
     const previousNote = job.contentBlocked || job.manualClean ? undefined : segmentNoteOf(previous)
     const earlierNote = previousNote ? { note: previousNote, noteFrom: previous.noteFrom ?? previous.number } : {}
-    let carried = job.folder ? await readLines() : undefined
+    let carried = job.folder || job.rested ? await readLines() : undefined
     // Apply the destination byte budget before deciding whether a folder change
     // can skip writing a summary note: if instructions, queued input, or work
     // reserve trim or drop any message, a summary note is still required.
@@ -6283,7 +7018,15 @@ export function install(rt) {
     // A tool-history repair rotation starts with tool blocks stripped into plain text so
     // the handoff note succeeds even when the session contains orphan tool_use blocks.
     const tryToolRepairNote = job.toolHistoryRepair === true && !local && !job.bare && bot !== undefined
-    if (tryToolRepairNote || (!job.bare && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && bot !== undefined)) {
+    if (job.rested) {
+      // The user is waiting and the prefix is long cold: only a note written beforehand
+      // is used. Without one, the messages themselves go over.
+      const ready = await rt.readRestNote?.(agent.id)
+      if (ready !== undefined && noteReaches(ready.seq, carried)) {
+        written = { note: ready.note }
+        job.restSeq = ready.seq
+      }
+    } else if (tryToolRepairNote || (!job.bare && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && bot !== undefined)) {
       try {
         const timeoutMs = tryToolRepairNote ? TOOL_REPAIR_NOTE_TIMEOUT_MS : NOTE_TIMEOUT_MS
         const noteSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
@@ -6300,7 +7043,7 @@ export function install(rt) {
     // ever reached the CLI (busy/pending call/process exit/resume failed) also stays
     // with the same backoff instead of tearing down an active or suspended turn; only
     // a prompt that actually reached the CLI moves on with the deterministic package.
-    const stayOnNoteFailure = !job.hard && !job.engine && !job.runtimeLost && (!local || failure?.reachedCli === false)
+    const stayOnNoteFailure = !job.hard && !job.engine && !job.rested && !job.runtimeLost && (!local || failure?.reachedCli === false)
     if (written === undefined && stayOnNoteFailure) {
       const count = (noteFailures.get(agent.id)?.count ?? 0) + 1
       const wait = NOTE_COOLDOWN_MS[Math.min(count, NOTE_COOLDOWN_MS.length) - 1]
@@ -6314,7 +7057,7 @@ export function install(rt) {
       : job.engine ? 'engine'
       : job.toolHistoryRepair === true ? 'tool-history'
       : job.runtimeLost === true ? 'runtime-lost'
-      : whole ? 'whole' : job.failed !== undefined ? 'failure' : job.overflow ? 'overflow' : job.cutoff === true ? 'cutoff' : job.preset ? 'preset' : 'failed'
+      : whole ? 'whole' : job.failed !== undefined ? 'failure' : job.overflow ? 'overflow' : job.cutoff === true ? 'cutoff' : job.preset ? 'preset' : job.rested ? 'rested' : 'failed'
     const noteBody = written !== undefined ? written.note : earlierNote.note
     const noteFrom = written !== undefined ? undefined : earlierNote.noteFrom
     carried ??= await readLines()
@@ -6434,6 +7177,8 @@ export function install(rt) {
         folder: job.folder === true,
         engine: job.engine === true,
         preset: job.preset === true,
+        rested: job.rested === true,
+        ...(job.restSeq !== undefined ? { restSeq: job.restSeq } : {}),
         ...(job.whose !== undefined ? { whose: job.whose } : {}),
         ...(sanitizedInfo !== undefined ? { info: sanitizedInfo } : {}),
         ...(resume && job.joined?.length ? { joined: job.joined } : {}),
@@ -6799,7 +7544,10 @@ export function install(rt) {
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     }
     if (job.contentBlocked) {
-      rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
+      const claimed = job.carry.splice(0)
+      rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...claimed].filter(m => isQuarantinedInput(job, m)))
+      // New input a turn claimed meanwhile goes back to the inbox, which `heldBack` hands on.
+      restore(agent, claimed.filter(m => !isQuarantinedInput(job, m)))
       ctx.logger.info('ds-bot: %s started a clean part after a provider content block', name)
       return
     }
@@ -6833,7 +7581,7 @@ export function install(rt) {
           ? unreadRequestsForRuntimeLost(session, agent.id, job, { markOriginSent: false })
           : []
         const budgetCarry = budgetUnread.length > 0 ? [...budgetUnread, ...job.carry] : job.carry
-        budgeted = applyHandoffBudget(carried, {
+        const fit = () => applyHandoffBudget(carried, {
           session,
           targetWindowTokens: targetWindow,
           noteBody: noteText(segment) ?? '',
@@ -6842,22 +7590,20 @@ export function install(rt) {
           maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
           pinCurrentTurn: !hasRuntimeLostUnread,
         })
+        budgeted = fit()
+        // What is coming along may leave no room for messages the note has not seen.
+        if (job.restSeq !== undefined && !noteReaches(job.restSeq, budgeted)) {
+          await dropRestNote([segment], earlierNote)
+          budgeted = fit()
+        }
         // Keep the persisted fallback and rendered note text honest if concurrent
         // input or a model change tightened the final budget after the whole check.
         if (segment.fallback === 'whole' && budgeted.whole !== true) {
           segment.fallback = 'trimmed'
           await rt.save()
-          budgeted = applyHandoffBudget(carried, {
-            session,
-            targetWindowTokens: targetWindow,
-            noteBody: noteText(segment) ?? '',
-            carry: budgetCarry,
-            held,
-            maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
-            pinCurrentTurn: !hasRuntimeLostUnread,
-          })
+          budgeted = fit()
         }
-        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
+        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset, rested: job.rested })
         freshParts.set(freshId, estimateTokens(text))
         const handoffSrc = handoffSource(job, handoffResume, { from: agent.id, omitOrigin: hasRuntimeLostUnread })
         const matchesHandoff = (m) => m?.source?.handoff === true
@@ -6907,23 +7653,56 @@ export function install(rt) {
       }
       throw error
     }
+    const drainedIds = new Set(held.map(m => m?.id).filter(Boolean))
+    const drainedRefs = new Set(held)
     removeForMove(agent, held)
     job.carriedIds.clear()
-    // Input the old part claimed while the rest moved goes on after it.
-    for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
+    const remainingAfterMoveOnHeld = pendingForwardableInbox(agent)
+    const unremovableMoveOnHeld = held.filter(m => m?.id === undefined && isForwardableInboxMessage(m) && remainingAfterMoveOnHeld.includes(m))
+    if (unremovableMoveOnHeld.length > 0) {
+      for (const m of unremovableMoveOnHeld) forwardedIdlessRefs.add(m)
+      job.kept = true
+    }
+    // Drain both job.carry and late messages that arrived in agent.inbox during the
+    // async handoff/forward window above before runMaintenance() releases the old part
+    // (otherwise the old driver can claim them right as archiveSession aborts it).
+    for (;;) {
+      const rawQueued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        .filter(m => !drainedRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || !drainedIds.has(m.id)))
+      const skippedQueued = rawQueued.filter(m => !isForwardableInboxMessage(m))
+      if (skippedQueued.length > 0) removeForMove(agent, skippedQueued)
+      const queued = rawQueued.filter(isForwardableInboxMessage)
+      const queuedIds = new Set(queued.map(m => m?.id).filter(Boolean))
+      const carried = job.carry.splice(0)
+        .filter(m => !drainedRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || (!drainedIds.has(m.id) && !queuedIds.has(m.id))))
+      const late = [...carried, ...queued]
+      if (late.length === 0) break
       const lateTarget = threadTargetOf(agent.id, job)
       if (job.toolHistoryRepair === true) registerToolHistoryRecoveryMessages(lateTarget, late)
       await forward(job, late, lateTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).catch((error) => {
         job.kept = true
-        try { restore(agent, late) } catch {}
+        // `queued` stays in `agent.inbox` until forward succeeds; restore `carried` plus any newly joined `job.carry`.
+        try { restore(agent, [...carried, ...job.carry.splice(0)]) } catch {}
         throw error
       })
+      removeForMove(agent, queued)
+      for (const message of late) {
+        drainedRefs.add(message)
+        if (message?.id !== undefined) drainedIds.add(message.id)
+      }
+      const remainingAfterLate = pendingForwardableInbox(agent)
+      const unremovableMoveOnLate = queued.filter(m => m?.id === undefined && remainingAfterLate.includes(m))
+      if (unremovableMoveOnLate.length > 0) {
+        for (const m of unremovableMoveOnLate) forwardedIdlessRefs.add(m)
+        job.kept = true
+        break
+      }
     }
     if (job.manualClean) {
       ctx.logger.info('ds-bot: %s%s started a clean part on request (part %d at %d tokens)%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, folder === undefined ? '' : `; now works in ${folder}`)
     } else {
       ctx.logger.info('ds-bot: %s%s moved on to part %d at %d tokens (check line %d, hard line %d); %s; %d latest and %d earlier messages carried%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, lines?.check ?? -1, lines?.hard ?? -1,
-        written !== undefined ? `note written in ${written.attempts} attempt(s)` : `note put together by DS Bot (${segment.fallback}${noteBody !== undefined ? `, carries part ${noted.noteFrom}'s` : ', nothing to carry'})`,
+        segment.fallback === undefined && written !== undefined ? (job.rested ? 'note written ahead' : `note written in ${written.attempts} attempt(s)`) : `note put together by DS Bot (${segment.fallback}${segment.noteFrom !== undefined ? `, carries part ${segment.noteFrom}'s` : ', nothing to carry'})`,
         budgeted.recent.length, budgeted.earlier.length, folder === undefined ? '' : `; now works in ${folder}`)
     }
   }
@@ -6989,76 +7768,116 @@ export function install(rt) {
   ctx.on('agent/pre-step', async (payload, next) => {
     // A Worker owns a separate model and folder. It cannot rotate the Bot's DM.
     if (rt.workerOwners?.has(payload.agent?.id)) return next()
-    await rt.load()
-    const { agent } = payload
-    // A raw user-authored prompt must never be consumed by a background task: the
-    // bot-tasks consumption guard (#2231) captures or parks it first and strips it
-    // from the step's messages, so nothing below can forward, park, or carry it as
-    // ordinary step input. Runs here because this prepended hook is the outermost
-    // pre-step middleware.
-    if (rt.guardTaskInputPreStep !== undefined
-      && Array.isArray(payload.messages) && payload.messages.length > 0) {
-      const guard = await rt.guardTaskInputPreStep(payload)
-      if (guard === 'reject') return { kind: 'reject' }
-    }
-    if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
-      return { kind: 'reject' }
-    }
-    const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
-    const route = splitRef(local)?.provider
-    if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
-      throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
-    }
-    const past = rt.pastOwners.get(agent.id)
-    if (past !== undefined && !rt.isBotSession(agent.id)) {
-      const target = threadTargetOf(agent.id, past)
-      if (target !== undefined && target !== agent.id) {
-        const switchingOwner = state.switching[agent.id]
-        const switchingRepair = switchingOwner !== undefined && (
-          switchingOwner.toolHistoryRepair === true
-          || switchingOwner.handoffMeta?.toolHistoryRepair === true
-          || toolHistoryRecovered.has(target)
-        )
-        if (switchingRepair) {
-          if (switchingOwner.toolHistoryRepair === true || switchingOwner.handoffMeta?.toolHistoryRepair === true || !toolHistoryRecovered.has(target)) {
-            armToolHistoryRecovery(target, {
-              minReleaseTurn: minReleaseTurnForSwitchingOwner(switchingOwner, target),
-              messages: payload.messages,
-            })
-          } else {
-            registerToolHistoryRecoveryMessages(target, payload.messages)
-          }
-        }
-        let forwarded = 0
-        await forward(past, payload.messages, target, {
-          recordToolHistoryRecovery: switchingRepair,
-          onForwarded: count => { forwarded = count },
-        }).catch(async error => {
-          restore(agent, payload.messages.slice(forwarded))
-          const job = switches.get(agent.id)
-          if (job !== undefined) job.kept = true
-          state.switching[agent.id] ??= { ...past, since: Date.now() }
-          const sw = state.switching[agent.id]
-          if (!Number.isFinite(sw.since)) sw.since = Date.now()
-          if (!unloaded(error)) {
-            sw.lastError = formatSwitchError(error)
-            if (typeof error?.code === 'string' && error.code !== '') sw.lastErrorCode = error.code
-          }
-          scheduleHeldBackRetry()
-          if (!unloaded(error)) rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
-          try {
-            await ctx.sessions.flush(agent.session)
-          } catch (flushError) {
-            if (!unloaded(flushError)) rt.warn('ds-bot: flushing parked input on part %s failed: %s', agent.id, flushError)
-          }
-          try {
-            await rt.save()
-          } catch (saveError) {
-            if (!unloaded(saveError)) rt.warn('ds-bot: saving the retry for part %s failed: %s', agent.id, saveError)
-          }
-        })
+    // Register synchronously before the first `await` when the session is retiring or
+    // unloaded so `waitForPastForwards` cannot observe an empty map while `agent/pre-step`
+    // is suspended in `rt.load()` or `guardTaskInputPreStep()` with already-claimed input.
+    const preStepId = payload.agent?.id
+    const trackRetiring = typeof preStepId === 'string' && preStepId !== '' && (
+      rt.hasLoaded?.() === false
+      || rt.pastOwners?.has(preStepId) === true
+      || state.switching?.[preStepId] !== undefined
+      || switches.has(preStepId)
+    )
+    const releasePastForward = trackRetiring ? beginPastForward(preStepId) : undefined
+    let agent
+    try {
+      await rt.load()
+      agent = payload.agent
+      // A raw user-authored prompt must never be consumed by a background task: the
+      // bot-tasks consumption guard (#2231) captures or parks it first and strips it
+      // from the step's messages, so nothing below can forward, park, or carry it as
+      // ordinary step input. Runs here because this prepended hook is the outermost
+      // pre-step middleware.
+      if (rt.guardTaskInputPreStep !== undefined
+        && Array.isArray(payload.messages) && payload.messages.length > 0) {
+        const guard = await rt.guardTaskInputPreStep(payload)
+        if (guard === 'reject') return { kind: 'reject' }
       }
-      return takeOverStep(agent, payload)
+      if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
+        return { kind: 'reject' }
+      }
+      const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
+      const route = splitRef(local)?.provider
+      if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
+        throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
+      }
+      const past = rt.pastOwners.get(agent.id)
+      if (past !== undefined && !rt.isBotSession(agent.id)) {
+        const innerRelease = releasePastForward === undefined ? beginPastForward(agent.id) : undefined
+        try {
+          const target = threadTargetOf(agent.id, past)
+          if (target !== undefined && target !== agent.id) {
+            const switchingOwner = state.switching[agent.id]
+            const quarantined = (payload.messages ?? []).filter(m => isQuarantinedInput(switchingOwner, m))
+            if (quarantined.length > 0) rt.stopBlockedPartRuns?.(quarantined)
+            const forwardable = (payload.messages ?? []).filter(m => !forwardedIdlessRefs.has(m) && !quarantined.includes(m) && !isMovedInput(switchingOwner, m))
+            if (forwardable.length === 0) {
+              return takeOverStep(agent, payload)
+            }
+            const switchingRepair = switchingOwner !== undefined && (
+              switchingOwner.toolHistoryRepair === true
+              || switchingOwner.handoffMeta?.toolHistoryRepair === true
+              || toolHistoryRecovered.has(target)
+            )
+            if (switchingRepair) {
+              if (switchingOwner.toolHistoryRepair === true || switchingOwner.handoffMeta?.toolHistoryRepair === true || !toolHistoryRecovered.has(target)) {
+                armToolHistoryRecovery(target, {
+                  minReleaseTurn: minReleaseTurnForSwitchingOwner(switchingOwner, target),
+                  messages: forwardable,
+                })
+              } else {
+                registerToolHistoryRecoveryMessages(target, forwardable)
+              }
+            }
+            let forwarded = 0
+            await forward(past, forwardable, target, {
+              recordToolHistoryRecovery: switchingRepair,
+              onForwarded: count => { forwarded = count },
+            }).catch(async error => {
+              restore(agent, forwardable.slice(forwarded))
+              const job = switches.get(agent.id)
+              state.switching[agent.id] ??= { ...past, since: Date.now() }
+              const sw = state.switching[agent.id]
+              if (job !== undefined) job.kept = true
+              const resetBudget = sw.archiveOnly === true
+                || sw.orphanOnly === true
+                || sw.stalled === true
+              delete sw.archiveOnly
+              delete sw.orphanOnly
+              if (resetBudget) {
+                delete sw.stalled
+                delete sw.stalledAt
+                delete sw.attempts
+                sw.since = Date.now()
+                switchFailures.delete(agent.id)
+              } else if (!Number.isFinite(sw.since)) {
+                sw.since = Date.now()
+              }
+              if (!unloaded(error)) {
+                sw.lastError = formatSwitchError(error)
+                if (typeof error?.code === 'string' && error.code !== '') sw.lastErrorCode = error.code
+              }
+              scheduleHeldBackRetry()
+              if (!unloaded(error)) rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
+              try {
+                await ctx.sessions.flush(agent.session)
+              } catch (flushError) {
+                if (!unloaded(flushError)) rt.warn('ds-bot: flushing parked input on part %s failed: %s', agent.id, flushError)
+              }
+              try {
+                await rt.save()
+              } catch (saveError) {
+                if (!unloaded(saveError)) rt.warn('ds-bot: saving the retry for part %s failed: %s', agent.id, saveError)
+              }
+            })
+          }
+        } finally {
+          innerRelease?.()
+        }
+        return takeOverStep(agent, payload)
+      }
+    } finally {
+      releasePastForward?.()
     }
     const place = placeOf(agent.id)
     if (place === undefined) return next()
@@ -7114,6 +7933,7 @@ export function install(rt) {
     // part's initial system/tools/memory surface; let it finish cleanly so checkContext
     // can calibrate partBase against the full committed surface instead of re-switching.
     if (bareHandoffStep) return next()
+    if (!readOnly() && !isStalledSwitchingEntry(agent.id) && await returnsWithNewWork(agent, payload)) return switchBeforeStep(agent, payload, { rested: true })
     // A local agent CLI condenses on its own inside a running turn, and DS Bot cannot
     // step in between its model calls: a part on one is checked when its turn ends.
     if (localPart(agent.session)) return next()
@@ -7817,6 +8637,167 @@ export function install(rt) {
     return startSwitch(agent, { hard: afterRoom.effectiveHard, ...(overflow ? { overflow: true } : {}), idle: true }) !== false
   }
 
+  // Coming back after a long quiet (#122). The provider's cache of the part is long gone
+  // by then, so going on in it reads all of it again, for a message that may have
+  // nothing to do with it. Time only raises the question; the message decides.
+  const restHours = () => restHoursOf(state.prefs)
+  // Parts that came back with a message that did not say yet what it is about.
+  /** @type {Map<string, number>} the part, and when it had gone quiet */
+  const restUndecided = new Map()
+  /** @type {Map<string, { controller: AbortController, timer: ReturnType<typeof setTimeout> }>} */
+  const restNotes = new Map()
+
+  // A fresh part pays off when it leaves more behind than the most it carries over.
+  async function restMakesRoom(session) {
+    const lines = await contextLines(session).catch(() => undefined)
+    const carried = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
+    // A CLI holds less than the record once it has condensed, and more after reading files
+    // the record never saw. While it has not said how much, nothing is known to be saved.
+    const history = localPart(session)
+      ? sizeOf(session) ?? 0
+      : replaceableTokens(session, session.deriveMessages(), measureOf(session))
+    return { carried, pays: history > 2 * (carried + LIST_TOKENS + TOOL_TRAIL_TOKENS) }
+  }
+
+  // Someone asks for something: not a reply, a report or an answer to a card, which
+  // belong to work that is already under way here.
+  const asksAnew = (sessionId, message) => {
+    const kind = message?.source?.kind
+    return kind === 'user' || kind === 'schedule' || isFreshUserGroupRelay(sessionId, message)
+  }
+
+  async function returnsWithNewWork(agent, payload) {
+    const id = agent.id
+    const hours = restHours()
+    if (!(hours > 0)) restUndecided.delete(id)
+    if (payload.step !== 1 || !(hours > 0)) return false
+    // After a greeting, the quiet before it still counts, not the seconds since the reply.
+    const quietSince = restUndecided.get(id) ?? lastTurnEnd(agent)?.time ?? NaN
+    const quietMs = Date.now() - quietSince
+    if (!restUndecided.has(id) && !(quietMs >= hours * 3_600_000)) return false
+    if (rt.liveOf(id).carried === true || rt.taskOwners?.has(id) === true) return false
+    const opened = (payload.messages ?? []).filter(message => isWakingSource(message?.source))
+    if (opened.length === 0) return false
+    restUndecided.delete(id)
+    if (!opened.every(message => asksAnew(id, message))) return false
+    const { reasons } = activeWorkSignals(agent)
+    if (reasons.length > 0 || isUnworkedHandoffPart(agent.session) || !(await restMakesRoom(agent.session)).pays) return false
+    try {
+      const group = placeOf(id)?.roomId !== undefined
+      const lines = await stewardLines(agent, group)
+      // Nothing readable to hold the message against.
+      if (lines.length === 0) return false
+      // The steward may be another provider's model: a group's hidden values stay hidden.
+      const shown = text => (group ? rt.redactGroupVault?.(id, text) ?? text : text)
+      const action = await askStewardModel(agent, {
+        system: RETURN_SYSTEM,
+        request: returnRequest({
+          lines,
+          message: opened.map(message => shown(textOf(message.content)) || (countMessageAttachments([message]) > 0 ? '[attachment]' : '')).join('\n\n'),
+          quietHours: quietMs / 3_600_000,
+          group,
+          openThreads: localPart(agent.session) ? [] : extractOpenThreads(agent.session.deriveMessages()).map(shown),
+        }),
+        actions: ['same', 'new', 'unclear'],
+        budgetMs: RETURN_TIMEOUT_MS,
+        signal: AbortSignal.any([AbortSignal.timeout(RETURN_TIMEOUT_MS), ...(payload.signal === undefined ? [] : [payload.signal])]),
+      })
+      ctx.logger.info('ds-bot: %s came back after %d h with a message the steward calls %s', id, Math.round(quietMs / 3_600_000), action ?? 'nothing usable')
+      // Work may have started here while the steward was reading, or a switch may no longer
+      // be wanted or possible.
+      if (!(restHours() > 0) || readOnly() || isStalledSwitchingEntry(id) || payload.signal?.aborted === true || activeWorkSignals(agent).reasons.length > 0) return false
+      if (action === 'unclear') restUndecided.set(id, quietSince)
+      return action === 'new'
+    } catch (error) {
+      if (payload.signal?.aborted !== true) rt.warn('ds-bot: could not tell whether %s came back with something new; it goes on in the same part: %s', id, error)
+      return false
+    }
+  }
+
+  function cancelRestNote(sessionId) {
+    const entry = restNotes.get(sessionId)
+    if (entry === undefined) return
+    restNotes.delete(sessionId)
+    clearTimeout(entry.timer)
+    entry.controller.abort(new Error('the conversation went on'))
+  }
+
+  // Once a conversation goes quiet, its note is written while the provider still has the
+  // prefix cached, and kept for the day the user comes back with something else.
+  function planRestNote(agent) {
+    cancelRestNote(agent.id)
+    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
+    // A local agent CLI can only write a note as a turn of its own conversation.
+    if (!(restHours() > 0) || placeOf(agent.id)?.botId === undefined || rt.taskOwners?.has(agent.id) === true || localPart(agent.session)) return
+    const controller = new AbortController()
+    const entry = { controller, timer: setTimeout(() => {
+      void writeAhead(agent, controller.signal)
+        .catch((error) => {
+          if (!controller.signal.aborted && !unloaded(error)) rt.warn('ds-bot: no handoff note written ahead for %s: %s', agent.id, error)
+        })
+        .finally(() => { if (restNotes.get(agent.id) === entry) restNotes.delete(agent.id) })
+    }, REST_NOTE_DELAY_MS) }
+    entry.timer.unref?.()
+    restNotes.set(agent.id, entry)
+  }
+
+  async function writeAhead(agent, signal) {
+    const { id, session } = agent
+    const inUse = () => {
+      const place = placeOf(id)
+      return place !== undefined && currentOf(place) === id && !switches.has(id)
+    }
+    if (readOnly() || !(restHours() > 0) || !inUse() || !isAgentIdle(agent) || isUnworkedHandoffPart(session) || activeWorkSignals(agent).hasLiveActivity || checking.has(id) || condensing.has(id)) return
+    if (!(rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)) return
+    const { carried, pays } = await restMakesRoom(session)
+    if (!pays) return
+    // Half of what goes over, so that the message that ends the quiet still has room and
+    // does not push out one the note has not seen.
+    const kept = await rt.readRestNote?.(id)
+    if (signal.aborted || !inUse()) return
+    if (kept !== undefined) {
+      const { roomId, botId } = placeOf(id)
+      const lines = await handoffLines(id, { budget: Math.floor(carried / 2), group: roomId !== undefined, number: partsOf(botId, roomId).length })
+      if (noteReaches(kept.seq, lines)) return
+    }
+    if (signal.aborted) return
+    const { seq } = session
+    const { note } = await writeNote(agent, AbortSignal.any([signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)]), { rested: true })
+    if (!signal.aborted && restHours() > 0 && !readOnly() && inUse()) await rt.writeRestNote?.(id, { seq, note })
+  }
+
+  // A note written earlier in the part closes it only when every message after the note
+  // goes over word for word. The record tells, whatever was condensed in the meantime;
+  // `lines` may already be cut to the new part's budget.
+  const noteReaches = (seq, lines) => (lines.leftOut === undefined || lines.leftOut < seq)
+    && (lines.kept ?? []).every(line => line.seq < seq || lines.recent.includes(line.entry))
+
+  // The old part is closed by a note that turned out not to reach: the note of the part
+  // before it takes its place, as when none was written ahead. The state says so before the
+  // file changes: a stop in between must not leave the earlier note looking like the new one.
+  async function dropRestNote(segments, { note, noteFrom }) {
+    const { sessionId } = segments[0]
+    for (const segment of segments) {
+      delete segment.hasNote
+      delete segment.note
+      Object.assign(segment, { fallback: 'rested' }, note === undefined ? {} : { noteFrom, note })
+    }
+    await rt.save()
+    if (note === undefined || await rt.writeSegmentNote?.(sessionId, note) !== true) {
+      await rt.deleteSegmentNotes?.([sessionId])
+      return
+    }
+    for (const segment of segments) {
+      delete segment.note
+      segment.hasNote = true
+    }
+    await rt.save()
+  }
+
+  ctx.effect?.(() => () => {
+    for (const id of [...restNotes.keys()]) cancelRestNote(id)
+  }, 'ds-bot: notes written ahead')
+
   // At the end of a turn past the check line, the steward decides once. Either way
   // the part ends up below the line, and nothing is decided again until it grows
   // past it.
@@ -7956,7 +8937,9 @@ export function install(rt) {
         if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
         if (condensed === undefined) return
-        if (condensed !== false) {
+        const remaining = tokensOf(agent.session)
+        const madeRoom = remaining !== undefined && remaining < tokens && remaining < lines.hard
+        if (condensed !== false || (!outcome.overflow && madeRoom && !activeWorkSignals(agent).hasLiveActivity)) {
           roomRetry.delete(agent.id)
           autoSwitchChains.delete(agent.id)
           return
@@ -8090,6 +9073,7 @@ export function install(rt) {
       clearTimeout(heldRetryTimer)
       heldRetryTimer = undefined
       handoffClaimedTargets.clear()
+      deferredPastForwardRetries.clear()
       return disposeChatTails()
     }
   }, 'ds-bot: hand on input kept in earlier parts')
@@ -8098,18 +9082,36 @@ export function install(rt) {
   // Session's activity (plain archive) or stops it (stopActivity) inside the archive,
   // so an unarchive started here queues behind that archive and undoes it. The team's
   // own archives drop the Session from its owner first.
-  const keepCurrent = ({ sessionId }) => {
-    if (readOnly() || !(rt.isBotSession(sessionId) || rt.roomOwners.has(sessionId))) return
-    void ctx.workspaceRegistry.unarchiveSession(sessionId)
-      .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
+  // DSH 0.4.0 changed `workspace/session-stop` from `{ sessionId }` to `{ sessionIds }`
+  // and also dispatches it before permanent `deleteSession()` (without archiving).
+  // Only unarchive Sessions that are actually archived (or being archived via activity).
+  const isArchivedInRegistry = (id) => {
+    const archived = ctx.workspaceRegistry?.archivedSessionIds
+    if (typeof archived?.has === 'function') return archived.has(id)
+    if (Array.isArray(archived)) return archived.includes(id)
+    return false
   }
-  ctx.on('workspace/session-stop', keepCurrent)
+  const keepCurrent = (request = {}, { requireArchived = false } = {}) => {
+    if (readOnly()) return
+    const ids = Array.isArray(request?.sessionIds)
+      ? request.sessionIds
+      : (typeof request?.sessionId === 'string' && request.sessionId !== '' ? [request.sessionId] : [])
+    for (const sessionId of ids) {
+      if (!(rt.isBotSession(sessionId) || rt.roomOwners.has(sessionId))) continue
+      if (requireArchived && !isArchivedInRegistry(sessionId)) continue
+      void ctx.workspaceRegistry.unarchiveSession(sessionId)
+        .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
+    }
+  }
+  ctx.on('workspace/session-stop', request => keepCurrent(request, { requireArchived: true }))
   ctx.on('workspace/session-activity', (request, next) => {
     if (rt.isCheckingIdleActivity?.(request?.sessionId) !== true) keepCurrent(request)
     return next()
   })
 
   ctx.on('agent/status', ({ agent, status }) => {
+    if (status === 'idle') planRestNote(agent)
+    else cancelRestNote(agent.id)
     if (status === 'idle') {
       inFlightRouteEpoch.delete(agent.id)
       rt.retireSettledTasksAfterIdle?.(agent.id)
@@ -8156,10 +9158,10 @@ export function install(rt) {
   // in the part's history. When nothing is left to do, that turn's reply is a fixed
   // line instead of a model call.
   ctx.on('llm/stream', (options, next) => {
-    if (options.sessionId !== undefined && options.purpose === undefined && !rt.ownRequest?.(options) && options.provider && options.model) {
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
+    if (options.provider && options.model) {
       rememberInFlightRoute(options.sessionId, options)
     }
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
     const messages = options.messages ?? []
     const since = messages.findLastIndex(message => message.role === 'assistant' || message.role === 'tool') + 1
     const opened = messages.slice(since).filter(message => message.role === 'user' && isWakingSource(message.source))
@@ -8442,7 +9444,11 @@ export function install(rt) {
           // the result event's seq, which the chat keys a post's anchor by.
           const item = { time: time ?? reply.time ?? event.time }
           if (turn !== undefined) item.turn = turn
-          if (reply.kind === 'user') items.push({ kind: 'user', text: safeText(reply.text), ...(reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }), ...(reply.via ? { via: reply.via } : {}), ...item })
+          if (reply.kind === 'user') {
+            const raw = String(reply.text ?? '')
+            const text = safeText(stripLiveVoiceHeader(raw))
+            items.push({ kind: 'user', text, ...(reply.mentionRefs === undefined || text !== raw ? {} : { mentionRefs: reply.mentionRefs }), ...(reply.via ? { via: reply.via } : {}), ...item })
+          }
           else if (reply.kind === undefined) {
             const messageId = Number.isInteger(reply.roomSeq) ? `line:${reply.roomSeq}` : undefined
             const messageIds = roomSeqs.length > 1 ? roomSeqs.map(seq => `line:${seq}`) : undefined
@@ -8488,7 +9494,7 @@ export function install(rt) {
         const requestId = typeof source.rpcId === 'string' ? source.rpcId.trim() : ''
         const mentionRefs = rt.sessionMentionRefs?.(partId, event.seq)
         const raw = textOf(content)
-        const text = safeText(raw)
+        const text = safeText(stripLiveVoiceHeader(raw))
         stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : requestId !== '' ? { requestId } : {}), time: event.time })
       } else if (source?.kind === REPLY_KIND) {
         const text = textOf(event.data.content)
@@ -8598,6 +9604,7 @@ export function install(rt) {
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer', 'own-time', 'come-back'].includes(source.role)) {
         // What the Bot did not find worth a word leaves no line either.
         if ((source.role === 'own-time' || source.role === 'come-back') && hidden.has(event.data?.turn ?? turn)) continue
+        if (isWorkerResultSource(source)) continue
         stamp(event, { kind: 'event', role: source.role, ...(typeof source.note === 'string' ? { text: safeText(source.note) } : {}), botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
         // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
@@ -8640,7 +9647,7 @@ export function install(rt) {
 
   async function turnBefore(sessionId, beforeSeq, signal) {
     while (Number.isInteger(beforeSeq)) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         beforeSeq,
         maxMessages: EARLIER_PAGE,
@@ -8671,7 +9678,7 @@ export function install(rt) {
     if (boundThroughSeq !== undefined && boundThroughSeq < 0) {
       return { items: [], cursor: index > 0 ? { part: index - 1 } : null }
     }
-    const page = await ctx.sessionController.page({
+    const page = await readSessionEventsPage(ctx.sessionController, {
       address: { kind: 'session', sessionId: part.sessionId },
       ...(throughSeq !== undefined ? { throughSeq } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
@@ -9058,7 +10065,7 @@ export function install(rt) {
     if (botId === undefined) return undefined
     return rt.chatOf?.(botId) === sessionId ? botId : undefined
   }
-  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
+  const previewText = item => String((item.kind === 'user' ? stripLiveVoiceHeader(item.text || '') : (item.text || '')) || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
   const nonNegativeNumber = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -9715,7 +10722,7 @@ export function install(rt) {
         hasMoreRemaining = false
         latestTurn = await projectionLatestTurn(sessionId)
         for (let pages = 0; pages < 10; pages += 1) {
-          const page = await ctx.sessionController.page({
+          const page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
             maxMessages: EARLIER_PAGE,
@@ -10379,6 +11386,7 @@ export function install(rt) {
   // again later, so persisted context generation state and switch/backoff evidence stay.
   const releaseVolatilePartRuntime = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    cancelRestNote(sessionId)
     rt.forgetCacheAffinity?.(sessionId)
     inFlightRouteEpoch.delete(sessionId)
     handoffClaimedTargets.delete(sessionId)
@@ -10403,6 +11411,9 @@ export function install(rt) {
       rt.forgetLocalAgentSession?.(sessionId)
     }
     rt.forgetChatIndexSession?.(sessionId)
+    cancelRestNote(sessionId)
+    restUndecided.delete(sessionId)
+    void rt.deleteRestNote?.(sessionId)
     condensedUnmeasured.delete(sessionId)
     inFlightRouteEpoch.delete(sessionId)
     handoffClaimedTargets.delete(sessionId)
@@ -10583,10 +11594,32 @@ export function install(rt) {
     }
     if (place.roomId !== undefined) {
       await rt.reconcileWedgedRoomWorks?.(place.roomId, bot.id)?.catch?.(() => {})
+    } else {
+      await reconcileWedgedForegroundWork(bot.id).catch(error => rt.warn('ds-bot: reconciling wedged foreground work for %s after a part switch failed: %s', bot.id, error?.message ?? error))
     }
     if (hadStalledSwitch) rt.reconcileScheduler?.({ reason: 'part_switched' })
     const nextId = place.roomId === undefined ? (threadCurrentOfPart(bot, targetId) ?? rt.chatOf(bot.id)) : rt.roomOf(place.roomId)?.sessions?.[bot.id]
     return { sessionId: nextId }
+  }
+
+  // A 1:1 foreground work left in `waiting` with no open waits, dispatched sessions,
+  // or unread inbox rows is wedged; yield it back to idle after a part switch so it
+  // never blocks later turns or manual `/new-part`.
+  async function reconcileWedgedForegroundWork(botId) {
+    const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (!existingDb || existingDb.readonly || existingDb.isClosed?.() || typeof existingDb.getForegroundWork !== 'function') return 0
+    const work = existingDb.getForegroundWork(botId)
+    if (work === undefined || !isWedgedWaitingWork(work, existingDb)) return 0
+    const cardSessions = [work.sessionId, rt.chatOf?.(botId)].filter(sessionId => typeof sessionId === 'string' && sessionId !== '')
+    const hasPendingCard = table => cardSessions.some(sessionId => (typeof rt.own === 'function' ? rt.own(table, sessionId) : table?.[sessionId]) !== undefined)
+    const hasLiveActivity = cardSessions.some(sessionId => (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
+      || rt.hasSubagents?.(sessionId) === true
+      || rt.waitsForApproval?.(sessionId) === true)
+    if (hasPendingCard(state.questions) || hasPendingCard(state.views) || hasLiveActivity
+      || rt.hasDispatchedSessions?.(work.sessionId, work.workId) === true) return 0
+    if (typeof existingDb.unstarveWaitingWork !== 'function') return 0
+    existingDb.unstarveWaitingWork(work.workId, { reason: 'wedged_foreground_recovered' })
+    return 1
   }
 
   // Starts clean parts for idle members in a group chat (`/new-part` or `/new-part @Bot`),
@@ -11251,7 +12284,7 @@ export function install(rt) {
     const live = rt.live?.get(sessionId)
     return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
   }
-  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, isPrecommitPaused, retirePartSwitchOrphans, clearToolHistoryRecovery })
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, isPrecommitPaused, retirePartSwitchOrphans, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {
