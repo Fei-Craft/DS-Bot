@@ -231,11 +231,11 @@ function detachedScriptSummary(turn, scriptOutcome, clean) {
   return { outputs, errors, logPaths }
 }
 
-function mergeSummaryWithScriptOutput(baseSummary, scriptOutput, limit = 1200) {
+function mergeSummaryWithScriptOutput(baseSummary, scriptOutput, { limit = 1200, dedupe = true } = {}) {
   if (!scriptOutput) return baseSummary
   const labeled = `Background script output:\n${scriptOutput}`
   if (!baseSummary) return labeled.slice(0, limit)
-  if (baseSummary.includes(scriptOutput)) return baseSummary
+  if (dedupe && baseSummary.includes(scriptOutput)) return baseSummary
   const combined = `${baseSummary}\n\n${labeled}`
   if (combined.length <= limit) return combined
   // Preserve the post-turn script output even when the earlier progress summary was long.
@@ -269,7 +269,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job, script
   const scriptOutputText = scriptInfo?.outputs.join('\n\n') ?? ''
   const summary = hasWorkerConclusion
     ? mergeSummaryWithScriptOutput(baseSummary, scriptOutputText)
-    : mergeSummaryWithScriptOutput('No result was returned. Check the execution before continuing.', scriptOutputText)
+    : mergeSummaryWithScriptOutput('No result was returned. Check the execution before continuing.', scriptOutputText, { dedupe: false })
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()

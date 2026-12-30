@@ -1939,21 +1939,25 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
   assert.deepEqual([...detachedScriptsOf(workerTurn(collectedEvents, 'r-collected'))], [])
 
   // 1b. Answer-only Worker with NO visible answer or report whose detached script prints text
-  //     must remain `needs_verification` with `reported: false` (never masquerade as Worker conclusion).
-  const silentEvents = makeTurnEvents('r-silent', 'call-silent')
-  const silentTurn = workerTurn(silentEvents, 'r-silent')
-  const silentOutcome = cid => (cid === 'call-silent' ? { status: 'completed', output: 'Downloaded the input' } : undefined)
-  const silentJob = workerJobOutcome(silentTurn, silentEvents, silentOutcome)
-  assert.equal(silentJob, undefined)
-  const silentReceipt = workerReceipt(silentTurn, undefined, v => v, { answerOnly: true, job: silentJob, scriptOutcome: silentOutcome })
-  assert.equal(silentReceipt.status, 'needs_verification', 'script output alone cannot mark answer-only work completed')
-  assert.equal(silentReceipt.reported, false, 'script output alone must not mark Worker self-reported')
-  assert.match(silentReceipt.summary, /No result was returned/)
-  assert.match(silentReceipt.summary, /Background script output:\nDownloaded the input/)
+  //     (even text that is a substring of the fallback warning, like "No result")
+  //     must remain `needs_verification` with `reported: false` AND still include the labeled output.
+  for (const text of ['Downloaded the input', 'No result']) {
+    const silentEvents = makeTurnEvents('r-silent', 'call-silent')
+    const silentTurn = workerTurn(silentEvents, 'r-silent')
+    const silentOutcome = cid => (cid === 'call-silent' ? { status: 'completed', output: text } : undefined)
+    const silentJob = workerJobOutcome(silentTurn, silentEvents, silentOutcome)
+    assert.equal(silentJob, undefined)
+    const silentReceipt = workerReceipt(silentTurn, undefined, v => v, { answerOnly: true, job: silentJob, scriptOutcome: silentOutcome })
+    assert.equal(silentReceipt.status, 'needs_verification', 'script output alone cannot mark answer-only work completed')
+    assert.equal(silentReceipt.reported, false, 'script output alone must not mark Worker self-reported')
+    assert.match(silentReceipt.summary, /No result was returned/)
+    assert.ok(silentReceipt.summary.includes(`Background script output:\n${text}`), `expected labeled script output for "${text}", got: ${silentReceipt.summary}`)
+  }
 
   // 1c. Decision request (`worker_ask_router`) + long detached script error (>1200 chars):
   //     decision context stays intact at the start of both persisted `report.gap` and `compactResult(w).gap`,
-  //     while diagnostics stay in bounded `report.scriptError` / `compactResult(w).script_error`.
+  //     while diagnostics stay in bounded `report.scriptError` / `compactResult(w).script_error`,
+  //     and group receipts (`receiptText`) surface BOTH the decision context and the script error without duplicating non-waiting errors.
   const askEvents = makeTurnEvents('r-ask', 'call-ask')
   const askTurn = workerTurn(askEvents, 'r-ask')
   const hugeError = `Upstream timeout: ${'E'.repeat(1500)}`
@@ -1976,6 +1980,35 @@ test('detached Code Mode script holds Worker open past turn/end, stops on stopWo
   const compactAsk = compactResult({ id: 'wrk-ask', title: 'Lookup', revision: 1, status: 'blocked', report: askReceipt })
   assert.match(compactAsk.gap, /^Cached dataset is from yesterday/, 'decision context must survive compact Router receipt')
   assert.match(compactAsk.script_error, /^Upstream timeout:/, 'compact Router receipt preserves bounded script diagnostics separately')
+  {
+    const groupCtx = new Context()
+    const groupDb = openCoordinationDb({ path: ':memory:' })
+    const groupPosts = []
+    try {
+      const room = { id: 'r-ask', members: [bot.id] }
+      const groupRt = runtime(groupCtx, groupDb, {
+        roomOf: id => (id === room.id ? room : undefined),
+        postWorkerReceipt: async (_room, _bot, _runId, text) => { groupPosts.push(text) },
+      })
+      const { worker: askWorker } = groupDb.workers.accept({ ...brief, title: 'Lookup', roomId: room.id }, 'group-ask')
+      groupDb.workers.settle(askWorker, askReceipt, assert.fail)
+      const failReceipt = workerReceipt(askTurn, undefined, v => v, { job: askJob, scriptOutcome: askOutcome })
+      const { worker: failWorker } = groupDb.workers.accept({ ...brief, title: 'Batch', roomId: room.id }, 'group-fail')
+      groupDb.workers.settle(failWorker, failReceipt, assert.fail)
+      await groupRt.recoverWorkers()
+      assert.equal(groupPosts.length, 2)
+      const askPost = groupPosts.find(text => text.includes('Use cached dataset?'))
+      assert.ok(askPost, 'group question receipt should be posted')
+      assert.match(askPost, /Cached dataset is from yesterday/)
+      assert.match(askPost, /Background script error: Upstream timeout:/)
+      const failPost = groupPosts.find(text => text.includes('Batch (failed)'))
+      assert.ok(failPost, 'non-waiting failed group receipt should be posted')
+      assert.equal(failPost.includes('Background script error:'), false, 'non-waiting receipt already includes script error in gap')
+    } finally {
+      await groupCtx.fiber.dispose()
+      groupDb.close()
+    }
+  }
 
   // 2. Live integration with real ScriptRunManager: post-turn failure, post-turn success, and Stop cancellation.
   for (const mode of ['fail', 'succeed', 'stop']) {

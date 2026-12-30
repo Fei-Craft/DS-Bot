@@ -42,7 +42,10 @@ const RECEIPT_STATES = {
 const receiptText = w => {
   const state = RECEIPT_STATES[w.status]
   const result = compactResult(w)
-  return [state ? `${result.title} (${state})` : result.title, result.summary, result.gap, result.artifacts, result.worker_check].filter(Boolean).join('\n')
+  const scriptErrorLine = result.script_error && (waitingWorker(w) || !result.gap?.includes(result.script_error))
+    ? `Background script error: ${result.script_error}`
+    : undefined
+  return [state ? `${result.title} (${state})` : result.title, result.summary, result.gap, scriptErrorLine, result.artifacts, result.worker_check].filter(Boolean).join('\n')
 }
 const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
