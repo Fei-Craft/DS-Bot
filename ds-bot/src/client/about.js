@@ -507,7 +507,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
       },
       h('span', { className: 'bt-star-main' }, h('span', { className: 'bt-star-icon' }, h(StarLineIcon)), 'Star'),
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
-    h(Section, { key: 'about' },
+    h(Section, { key: 'about', tour: 'about-updates' },
       hasBotRow
         ? h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update), settingId: 'about-updates' }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null)
         : null,
@@ -559,7 +559,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
             onChange: next => run(actions.setAnnouncementsEnabled(next)),
           }))
         : null,
-      onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
+      onStartTour ? h(Row, { label: t('Settings guide'), tour: 'about-guide', settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
       repo ? h(Row, { label: t('Source code') }, h('a', linkProps(repo), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
         ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
@@ -594,9 +594,9 @@ export const ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
+.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:var(--bt-tap-scale-transition),border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
-.bt-star:active{transform:scale(.96)}
+.bt-star:active{scale:var(--bt-press)}
 .bt-star-main{display:inline-flex;align-items:center;gap:6px;padding:0 12px 0 10px;background:var(--bt-hover);font-weight:500}
 .bt-star-icon{display:inline-flex;color:var(--bt-ink-2);transition:color .15s ease}
 .bt-star-icon path{transition:fill .15s ease}
