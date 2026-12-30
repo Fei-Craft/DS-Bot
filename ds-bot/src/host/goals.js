@@ -572,17 +572,16 @@ export function install(rt) {
     const goalId = capturedGoalId ?? room.goal?.id
     const isStaleGoalRelay = () => (
       !isLiveRoom(room)
-      || (goal !== 'draft'
-        && ((rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
-          || room.goal?.id !== goalId
-          || room.goal?.status !== 'active'))
+      || (rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
+      || room.goal?.id !== goalId
+      || room.goal?.status !== (goal === 'draft' ? 'drafting' : 'active')
     )
     if (isStaleGoalRelay()) return
     if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
     try {
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       if (isStaleGoalRelay()) {
-        rt.roomRelayTaken?.(room.id, exchangeId)
+        if (goal !== 'draft') rt.roomRelayTaken?.(room.id, exchangeId)
         return
       }
       agent.followup(createUserMessage({
@@ -728,13 +727,17 @@ export function install(rt) {
   // Minimal test doubles whose rt.save ignores stage/beforeCommit/commit still
   // commit cleanly after rt.save({ required: true, ... }) resolves while never
   // mutating room on error or stale/deleted room.
-  async function commitGoalTransaction(room, mutate, { abortIfStale = false, expectedStopGen, guard } = {}) {
+  async function commitGoalTransaction(room, mutate, { abortIfStale = false, expectedStopGen, guard, extraFingerprint } = {}) {
     const maxAttempts = abortIfStale ? 1 : MAX_GOAL_TX_ATTEMPTS
     const isStopGenStale = () => (
       Number.isInteger(expectedStopGen)
       && (rt.roomStopGenOf?.(room.id) ?? 0) !== expectedStopGen
     )
     const isGuardRejected = () => typeof guard === 'function' && guard() !== true
+    const fullFingerprint = () => {
+      const base = goalTxFingerprint(room)
+      return typeof extraFingerprint === 'function' ? `${base}|${extraFingerprint()}` : base
+    }
     const stoppedConcurrentlyOutcome = () => ({ error: 'The goal was stopped concurrently. Try again.', code: 'bot/stale' })
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -758,7 +761,7 @@ export function install(rt) {
 
       const attemptGoalRef = room.goal
       const attemptPastRef = room.pastGoals
-      const attemptFingerprint = goalTxFingerprint(room)
+      const attemptFingerprint = fullFingerprint()
       const initialShadow = shadowRoomForGoal(room)
       let currentOutcome = mutate(initialShadow)
       if (currentOutcome?.error !== undefined || currentOutcome?.skip === true) {
@@ -787,7 +790,7 @@ export function install(rt) {
       const matchesExpected = (goalRef, pastRef, fingerprint) => (
         room.goal === goalRef
         && room.pastGoals === pastRef
-        && goalTxFingerprint(room) === fingerprint
+        && fullFingerprint() === fingerprint
       )
 
       const stage = () => {
@@ -825,7 +828,7 @@ export function install(rt) {
         }
         stagedGoalRef = room.goal
         stagedPastRef = room.pastGoals
-        stagedFingerprint = goalTxFingerprint(room)
+        stagedFingerprint = fullFingerprint()
 
         const hadGoal = Object.hasOwn(room, 'goal')
         const prevGoal = room.goal
@@ -1007,7 +1010,7 @@ export function install(rt) {
           return { error: 'This group already has a goal. Stop it first.' }
         }
         return draftGoal(shadow, { brief: input, by: 'user' })
-      })
+      }, { expectedStopGen: entryStopGen })
       if (!tx.committed) {
         return tx.outcome?.error !== undefined ? tx.outcome : { error: 'The goal has changed. Look again.', code: 'bot/stale' }
       }
@@ -1373,12 +1376,27 @@ export function install(rt) {
     if (goal?.status !== 'active') return undefined
     if (Number.isInteger(expectedRevision) && goal.revision !== expectedRevision) return undefined
     const canonicalId = room.id
-    if (goal.idle === true) return persistGoalPark(canonicalId, goal)
+    const settleAfterPark = (saved) => {
+      if (saved === undefined) {
+        void Promise.resolve(rt.settleRoomReports?.(canonicalId)).catch(() => {})
+        return
+      }
+      void saved.then(() => {
+        if (rt.roomOf(canonicalId)?.goal?.idle === true) {
+          return Promise.resolve(rt.settleRoomReports?.(canonicalId)).catch(() => {})
+        }
+      }, () => {})
+    }
+    if (goal.idle === true) {
+      const saved = persistGoalPark(canonicalId, goal)
+      if (saved !== undefined) settleAfterPark(saved)
+      return saved
+    }
     goal.idle = true
     goal.revision += 1
     goal.updatedAt = Date.now()
     const saved = persistGoalPark(canonicalId, goal)
-    void rt.settleRoomReports?.(canonicalId).catch(() => {})
+    settleAfterPark(saved)
     return saved
   }
 
@@ -1521,6 +1539,7 @@ export function install(rt) {
           : `Use post_to_group with intent "request" to send the tasks to "${curRoom.name}". Include @Name in that tool's message for each member who should act.`
 
         const mutate = (shadow) => {
+          if (rt.botOf(self) === undefined) return { error: 'Only Bots on the team can use group_goal.' }
           const liveAdmin = shadow.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(shadow, bot.id))
           if (!rt.isMain(self) && !rt.isAdminOf(shadow, self)) {
             return {
@@ -1560,10 +1579,17 @@ export function install(rt) {
           }
         }
 
-        const entryStopGen = ['start', 'resume', 'revise', 'pass', 'rework', 'task'].includes(action)
+        const entryStopGen = ['start', 'resume', 'revise', 'pass', 'rework', 'task', 'complete'].includes(action)
           ? (rt.roomStopGenOf?.(curRoom.id) ?? 0)
           : undefined
-        const tx = await commitGoalTransaction(curRoom, mutate, entryStopGen === undefined ? undefined : { expectedStopGen: entryStopGen })
+        const extraFingerprint = () => JSON.stringify({
+          alive: rt.botOf(self) !== undefined,
+          main: Boolean(rt.isMain(self)),
+        })
+        const tx = await commitGoalTransaction(curRoom, mutate, {
+          ...(entryStopGen === undefined ? {} : { expectedStopGen: entryStopGen }),
+          extraFingerprint,
+        })
         if (!tx.committed) {
           if (tx.outcome?.code === 'bot/read-only') {
             throw Object.assign(new Error(tx.outcome.error), { code: 'bot/read-only' })

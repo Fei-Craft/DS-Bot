@@ -2111,3 +2111,189 @@ test('goalDrive relay-failure fallback does not park when goal revision advanced
     assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
   }
 })
+
+test('group_goal aborts and refuses when non-member Main Bot loses Main status or is deleted during writeFile or before stage', async (t) => {
+  // Set up Ops with admin 'b' and members ['b', 'c']; Main Bot 'a' is NOT a member and calls from own chat.
+  const setupNonMemberMain = async (goal = makeActiveGoal()) => {
+    const h = makeRealHost(t, goal)
+    await h.rt.load()
+    const room = h.rt.roomOf('r1')
+    room.members = ['b', 'c']
+    room.admin = 'b'
+    delete room.sessions.a
+    await h.rt.save({ required: true })
+    return h
+  }
+
+  // 1) Main Bot status revoked during writeFile -> beforeCommit aborts replaceFile, retry refuses with zero side effects.
+  {
+    const h = await setupNonMemberMain()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    let stopCalls = 0
+    const origStop = h.rt.stopRoomWork
+    h.rt.stopRoomWork = async (...a) => { stopCalls += 1; return origStop?.(...a) }
+
+    const restore = h.injectInWriteFileWindow(() => {
+      h.rt.state.mainBotIds = []
+    })
+    const reply = await h.tool({ group: 'Ops', action: 'stop', reason: 'halt' }, 'a')
+    assert.equal(restore(), 1)
+    assert.match(reply, /Only Writer, the admin of "Ops", or a Main Bot changes its goal/i)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'active', 'revoked Main Bot must not commit stop')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(stopCalls, 0, 'revoked Main Bot must not invoke stopRoomWork')
+    assert.equal(h.rt.roomOf('r1').log.length, 0)
+    assert.equal(h.agentOf('a').calls.length, 0)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 2) Non-member Main Bot deleted during writeFile -> beforeCommit aborts replaceFile, retry refuses on liveness.
+  {
+    const h = await setupNonMemberMain()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    let stopCalls = 0
+    const origStop = h.rt.stopRoomWork
+    h.rt.stopRoomWork = async (...a) => { stopCalls += 1; return origStop?.(...a) }
+
+    const restore = h.injectInWriteFileWindow(() => {
+      delete h.rt.state.bots.a
+      h.rt.state.mainBotIds = []
+    })
+    const reply = await h.tool({ group: 'Ops', action: 'stop', reason: 'halt' }, 'a')
+    assert.equal(restore(), 1)
+    assert.match(reply, /Only Bots on the team can use group_goal/i)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'active', 'deleted Main Bot must not commit stop')
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(stopCalls, 0)
+    assert.equal(h.rt.roomOf('r1').log.length, 0)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 3) Main Bot status revoked while waiting in store.js queue BEFORE stage() -> stage() recomputes and refuses cleanly.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal() })
+    h.room.members = ['b', 'c']
+    h.room.admin = 'b'
+    let mainStatus = true
+    h.rt.isMain = id => id === 'a' && mainStatus
+    let entered
+    const enteredReady = new Promise(resolve => { entered = resolve })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    h.setSaveImpl(async (opts) => {
+      entered()
+      await gate
+      const revert = opts.stage?.()
+      revert?.()
+      opts.beforeCommit?.()
+      opts.commit?.()
+    })
+
+    const op = h.runTool({ group: 'Ops', action: 'pause' }, 'a')
+    await enteredReady
+    mainStatus = false
+    release()
+
+    const reply = await op
+    assert.match(reply, /Only Writer, the admin of "Ops", or a Main Bot changes its goal/i)
+    assert.equal(h.room.goal.status, 'active')
+    h.assertNoSideEffects('revoked Main Bot before stage')
+  }
+})
+
+test('draft relay staleness guard, goalUserStopped deferred settleRoomReports, and group_goal complete stopGen guard', async (t) => {
+  // 1a) isStaleGoalRelay skips stale 'draft' relay when goal is cleared/stopped or stopGen advances during resolveAgent.
+  for (const reason of ['cleared', 'stopped']) {
+    const h = makeUnitHarness()
+    let stopGen = 0
+    h.rt.roomStopGenOf = () => stopGen
+    const origResolve = h.rt.resolveAgent
+    h.rt.resolveAgent = async (sid) => {
+      if (reason === 'cleared') delete h.room.goal
+      else stopGen += 1
+      return origResolve(sid)
+    }
+    const res = await h.rt.goalDraft('r1', 'Draft that goes stale')
+    assert.deepEqual(res, {})
+    assert.equal(h.calls.relay.length, 0, `stale draft relay (${reason}) must not enqueue [Goal request]`)
+  }
+
+  // 1b) goalDraft aborts in beforeCommit if stopRoomWork advances roomStopGen mid-writeFile.
+  {
+    const h = makeRealHost(t, undefined)
+    await h.rt.load()
+    const diskBefore = readFileSync(join(h.home, 'state.json'), 'utf8')
+    let stopPromise
+    const restore = h.injectInWriteFileWindow(() => {
+      stopPromise = h.rt.stopRoomWork('r1')
+    })
+
+    const res = await h.rt.goalDraft('r1', 'Draft stopped mid-save')
+    assert.equal(restore(), 1)
+    await stopPromise
+    assert.equal(res.code, 'bot/stale')
+    assert.match(String(res.error ?? ''), /stopped concurrently/i)
+    assert.equal(h.rt.roomOf('r1').goal, undefined)
+    assert.equal(readFileSync(join(h.home, 'state.json'), 'utf8'), diskBefore)
+    assert.equal(h.agentOf('r1').calls.length, 0)
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+
+  // 2) goalUserStopped defers settleRoomReports until persistGoalPark resolves, and skips it on failed save.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal() })
+    let releaseSave
+    let rejectSave
+    let attempt = 0
+    h.setSaveImpl(() => new Promise((resolve, reject) => {
+      attempt += 1
+      releaseSave = resolve
+      rejectSave = reject
+    }))
+
+    // First attempt fails -> settleRoomReports must NOT run before rejection or after rejection.
+    const p1 = h.rt.goalUserStopped('r1')
+    assert.ok(p1 !== undefined)
+    assert.equal(h.calls.settleRoomReports.length, 0, 'must not settle room reports synchronously before park save resolves')
+    rejectSave(Object.assign(new Error('disk error'), { code: 'EIO' }))
+    await assert.rejects(() => p1, { code: 'EIO' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.calls.settleRoomReports.length, 0, 'failed park save must not settle room reports')
+
+    // Retry succeeds -> settleRoomReports fires only AFTER save resolves.
+    const p2 = h.rt.goalUserStopped('r1')
+    assert.ok(p2 !== undefined)
+    assert.equal(attempt, 2)
+    assert.equal(h.calls.settleRoomReports.length, 0, 'retry must also wait for park save before settling')
+    releaseSave()
+    await p2
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(h.calls.settleRoomReports, ['r1'])
+  }
+
+  // 3) group_goal complete aborts in beforeCommit when stopRoomWork advances roomStopGen mid-writeFile.
+  {
+    const allPassedGoal = makeActiveGoal({
+      current: 2,
+      stages: makeActiveGoal().stages.map(s => ({ ...s, status: 'passed', tasks: s.tasks.map(tk => ({ ...tk, status: 'done' })) })),
+    })
+    const h = makeRealHost(t, allPassedGoal)
+    await h.rt.load()
+    let stopPromise
+    const restore = h.injectInWriteFileWindow(() => {
+      stopPromise = h.rt.stopRoomWork('r1')
+    })
+
+    const reply = await h.tool({ action: 'complete', evidence: 'all checks green', summary: 'shipped' }, 'ga')
+    assert.equal(restore(), 1)
+    await stopPromise
+    assert.match(reply, /stopped concurrently/i)
+    assert.equal(h.rt.roomOf('r1').goal.status, 'active', 'aborted complete must not mark goal complete')
+    assert.equal(h.rt.roomOf('r1').goal.idle, true, 'user stop park must survive aborted complete')
+    assert.equal(h.readDiskState().rooms.r1.goal.status, 'active')
+    assert.equal(h.readDiskState().rooms.r1.goal.idle, true)
+    assert.equal(h.rt.roomOf('r1').log.length, 0)
+    assert.equal(h.agentOf('a').calls.length, 0, 'aborted complete must not notify Main Bot')
+    assert.equal(h.warnings.some(msg => msg.includes('state write failed')), false)
+  }
+})
