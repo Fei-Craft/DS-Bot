@@ -472,6 +472,43 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
   assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
 
+  // Empty-string core.hooksPath (which disables hooks in Git) in worktree/local/global scopes
+  // must be refused without --force without mutating --local, and fixed with --force.
+  gitOk(repo, ['config', '--local', '--unset', 'core.hooksPath'])
+  gitOk(repo, ['config', '--worktree', 'core.hooksPath', ''])
+  const refuseEmptyWorktree = runNode(repo, ['scripts/setup-hooks.mjs'])
+  assert.notEqual(refuseEmptyWorktree.status, 0, 'setup-hooks must refuse empty worktree core.hooksPath without --force')
+  assert.match(refuseEmptyWorktree.stderr, /--force/)
+  assert.notEqual(runGit(repo, ['config', '--local', '--get', 'core.hooksPath']).status, 0, 'empty worktree refusal must not mutate --local core.hooksPath')
+
+  const forceEmptyWorktree = runNode(repo, ['scripts/setup-hooks.mjs', '--force'])
+  assert.equal(forceEmptyWorktree.status, 0, `setup-hooks --force on empty worktree failed: ${forceEmptyWorktree.stderr}\n${forceEmptyWorktree.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
+  assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
+  assert.notEqual(runGit(repo, ['config', '--local', '--get', 'core.hooksPath']).status, 0, 'fixing worktree core.hooksPath must not mutate unset --local')
+
+  // Empty-string global core.hooksPath -> refused without --force without mutating --local, overridden with --force.
+  gitOk(repo, ['config', '--worktree', '--unset', 'core.hooksPath'])
+  const emptyGlobalCfg = join(globalCfgDir, 'gitconfig-empty')
+  writeFileSync(emptyGlobalCfg, '[core]\n  hooksPath =\n')
+  const envWithEmptyGlobal = { ...gitEnv(), GIT_CONFIG_GLOBAL: emptyGlobalCfg }
+  const refuseEmptyGlobal = spawnSync(process.execPath, ['scripts/setup-hooks.mjs'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envWithEmptyGlobal,
+  })
+  assert.notEqual(refuseEmptyGlobal.status, 0, 'setup-hooks must refuse empty global core.hooksPath without --force')
+  assert.match(refuseEmptyGlobal.stderr, /--force/)
+  assert.notEqual(runGit(repo, ['config', '--local', '--get', 'core.hooksPath']).status, 0, 'empty global refusal must not mutate --local core.hooksPath')
+
+  const forceEmptyGlobal = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envWithEmptyGlobal,
+  })
+  assert.equal(forceEmptyGlobal.status, 0, `setup-hooks --force on empty global failed: ${forceEmptyGlobal.stderr}\n${forceEmptyGlobal.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.githooks')
+
   // Higher-precedence env override that cannot be cleared by git config -> fails closed non-zero
   // both with and without --force, never suggests --force, and never mutates local/worktree config.
   gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-before-env'])

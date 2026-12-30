@@ -1788,7 +1788,7 @@ test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values 
   cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
   cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 400, `query auth cleanText must finish in linear time (<400ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })
 
 test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {

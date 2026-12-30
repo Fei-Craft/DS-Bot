@@ -369,4 +369,29 @@ test('scan.mjs --symlinks-file flags forbidden symlink paths without requiring s
   }
   assert.ok(mustFixIds(findings, 'LICENSE').includes('license'), 'symlink LICENSE in --symlinks-file must not satisfy required regular LICENSE')
   assert.deepEqual(mustFixIds(findings, 'scripts/run'), [], 'benign symlink path must not trigger findings')
+
+  // Missing argument value or nonexistent --symlinks-file must fail closed with exit code 2.
+  const missingArg = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file'],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(missingArg.status, 2, 'missing --symlinks-file value must exit 2')
+  assert.match(missingArg.stderr, /--symlinks-file/)
+
+  const flagAsArg = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', '--all'],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(flagAsArg.status, 2, 'flag passed as --symlinks-file value must exit 2')
+  assert.match(flagAsArg.stderr, /--symlinks-file/)
+
+  const nonexistent = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', join(work, 'does-not-exist.z')],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(nonexistent.status, 2, 'nonexistent --symlinks-file must exit 2')
+  assert.match(nonexistent.stderr, /--symlinks-file/)
 })

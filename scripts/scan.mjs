@@ -38,7 +38,21 @@ if (!root) {
   process.exit(2)
 }
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
-const symlinksFile = args.includes('--symlinks-file') ? args[args.indexOf('--symlinks-file') + 1] : null
+const symlinksFileIdx = args.indexOf('--symlinks-file')
+let rawSymlinks = null
+if (symlinksFileIdx !== -1) {
+  const symlinksFile = args[symlinksFileIdx + 1]
+  if (!symlinksFile || symlinksFile.startsWith('--')) {
+    console.error('scan.mjs: --symlinks-file requires a file path')
+    process.exit(2)
+  }
+  try {
+    rawSymlinks = readFileSync(symlinksFile, 'utf8')
+  } catch (err) {
+    console.error(`scan.mjs: failed to read --symlinks-file "${symlinksFile}": ${err.message}`)
+    process.exit(2)
+  }
+}
 const showAll = args.includes('--all')
 
 const scanExtraAllowed = isAllowedLocalScanExtra(root)
@@ -92,10 +106,9 @@ const FORBIDDEN_FILES = [
 const findings = []
 const walkedEntries = walk(root)
   .map(({ path, symlink }) => ({ file: relative(root, path).split('\\').join('/'), symlink }))
-if (symlinksFile && existsSync(symlinksFile)) {
+if (rawSymlinks !== null) {
   const seen = new Set(walkedEntries.map(e => e.file))
-  const rawLinks = readFileSync(symlinksFile, 'utf8')
-  for (const raw of rawLinks.split('\0')) {
+  for (const raw of rawSymlinks.split('\0')) {
     if (!raw) continue
     const file = raw.split('\\').join('/')
     if (seen.has(file)) continue
