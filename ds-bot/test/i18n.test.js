@@ -783,3 +783,47 @@ test('plugin slot availability host errors and Use Bot Browser translate across 
     off()
   }
 })
+
+test('every SettingsTour step copy string translates across all 7 non-English locales', async () => {
+  await loadAllLocales()
+  const { parse } = await import('acorn')
+  const src = readFileSync(new URL('../src/client/settings-tour.js', import.meta.url), 'utf8')
+  const ast = parse(src, { ecmaVersion: 2024, sourceType: 'module' })
+  const keys = new Set()
+  const add = value => { if (typeof value === 'string' && value.trim() !== '') keys.add(value) }
+  for (const m of src.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'))
+  const stepFields = new Set(['title', 'cue', 'points', 'examples'])
+  const collectStrings = (node) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Literal' && typeof node.value === 'string') add(node.value)
+    else if (node.type === 'ArrayExpression') node.elements.forEach(collectStrings)
+    else if (node.type === 'ConditionalExpression') { collectStrings(node.consequent); collectStrings(node.alternate) }
+  }
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Property' && node.key?.type === 'Identifier' && stepFields.has(node.key.name)) collectStrings(node.value)
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(walk)
+      else if (v && typeof v.type === 'string') walk(v)
+    }
+  }
+  walk(ast)
+  assert.ok(keys.size > 200, `expected >200 SettingsTour i18n keys (got ${keys.size})`)
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'de', 'es', 'fr']) {
+    const dict = DICTIONARY[loc] ?? {}
+    const missing = [...keys].filter(key => !Object.hasOwn(dict, key))
+    assert.deepEqual(missing, [], `${loc} missing SettingsTour translations`)
+    for (const key of keys) {
+      const value = dict[key]
+      assert.equal(typeof value, 'string', `${loc} non-string value for ${key}`)
+      assert.ok(value.trim().length > 0, `${loc} empty value for ${key}`)
+      for (const placeholder of key.match(/\{[a-zA-Z0-9_]+\}/g) ?? []) {
+        assert.ok(value.includes(placeholder), `${loc} dropped placeholder ${placeholder} in ${key}`)
+      }
+      if (loc === 'zh-TW') {
+        const simplifiedResidual = value.match(/[严习净厂抢拥挥携监积绍职脱觉赋遥驱筛]/g)
+        assert.equal(simplifiedResidual, null, `zh-TW tour string still contains simplified char(s) ${JSON.stringify(simplifiedResidual)} in "${value}"`)
+      }
+    }
+  }
+})
