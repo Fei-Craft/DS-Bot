@@ -410,7 +410,7 @@ test('no Bot shows a Sessions list or New session control, including local-agent
 // A second instance of the drawer bundle whose React runs effects at once and keeps
 // one state slot, so the status line can resolve its host read and render.
 
-test('the Bot status line needs the runStats action and then draws turns, speed, cache and context', () => {
+test('the Bot status line needs the runStats action and then draws speed, cache and context without turns', () => {
   runStatsState = undefined
   const bot = { id: 'a', name: 'Chief', sessionId: 'a' }
   // Without the action the line stays away instead of drawing itself empty.
@@ -428,7 +428,7 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   const node = RunStats({ bot, part: 'a', running: false, actions })
   assert.equal(asked, 'a')
   const line = textOf(node)
-  assert.match(line, /12 turns/)
+  assert.doesNotMatch(line, /12 turns/)
   assert.match(line, /38 tok\/s/)
   assert.match(line, /Cache hit 90%/)
   assert.match(line, /Context 41%/)
