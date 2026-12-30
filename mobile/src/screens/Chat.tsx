@@ -694,7 +694,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             att.uploadId = undefined
             att.pool = undefined
             att.stagedBytes = undefined
-            if (inflightAbort?.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
+            const errCode = (err as { code?: unknown } | null | undefined)?.code
+            const isDeterministicRejection = errCode === 'bot/refused' || errCode === 'bot/invalid' || errCode === 'bot/forbidden'
+            if (isDeterministicRejection || inflightAbort?.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
               releaseOutboxAttachments([att])
               throw err
             }

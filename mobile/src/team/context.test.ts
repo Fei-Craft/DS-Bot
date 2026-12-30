@@ -42,6 +42,7 @@ interface RenderRuntime {
   index: number
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
   cloudSession: { issuer?: string; token?: string; user?: { id: string } | null } | null
+  dshSession: { serverUrl?: string; account?: string | null } | null
   cloudAuthListeners: Set<() => void>
   dshAuthListeners: Set<() => void>
   storage: Map<string, string>
@@ -80,6 +81,7 @@ function createRuntime(useTeamLinkImpl: RenderRuntime['useTeamLink']): RenderRun
     index: 0,
     pendingEffects: [],
     cloudSession: { token: 'ok' },
+    dshSession: null,
     cloudAuthListeners: new Set(),
     dshAuthListeners: new Set(),
     storage: new Map(),
@@ -273,6 +275,13 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: `
+            export const DEFAULT_DSH_SERVER = 'https://dsh.r2049.cn'
+            export const isDshComputer = (computer) => {
+              if (!computer) return false
+              if (computer.protocol === 'dsh-remote') return true
+              return typeof computer.server === 'string' && /^https?:\\/\\//i.test(computer.server.trim())
+            }
+            export const loadDshSession = async () => globalThis.__teamCtxTest.dshSession ?? null
             export const onDshAuthChange = (fn) => {
               globalThis.__teamCtxTest.dshAuthListeners.add(fn)
               return () => { globalThis.__teamCtxTest.dshAuthListeners.delete(fn) }
@@ -1493,6 +1502,127 @@ test('TeamProvider account switch wipes all hosts and outbox immediately without
   } finally {
     unsubA()
     unsubB()
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
+test('TeamProvider tracks DSH account identity, aborts DSH host uploads on passive expiry, and wipes all drafts/outbox on DSH account switch', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const dshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: 'host-dsh-switch',
+    hostKey: 'k-dsh',
+    name: 'DSH Mac',
+  }
+  const chatDsh = `${dshHost.hostDeviceId}:bot:chief`
+  const chatOther = 'host-other-dsh:bot:chief'
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = null
+  runtime.dshSession = { serverUrl: 'https://dsh.r2049.cn', account: 'alice@example.com' }
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: dshHost, identity, children: null })
+  commitEffects(runtime)
+  await new Promise<void>(resolve => setTimeout(resolve, 15))
+  assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|alice@example.com')
+  assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
+
+  const fileDsh = makeItem('dsh-file-1')
+  const fileOther = makeItem('other-file-1')
+  const unsubDsh = subscribeDraftAttachments(chatDsh, () => {})
+  const unsubOther = subscribeDraftAttachments(chatOther, () => {})
+  enqueueDraftAttachments(chatDsh, [fileDsh], {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-dsh-1', kind: 'file', size: 512 }),
+  })
+  enqueueDraftAttachments(chatOther, [fileOther], {
+    call: async () => { throw new Error('offline') },
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-other-1', kind: 'file', size: 512 }),
+    abortFn: async () => { throw new Error('offline') },
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 15))
+  draftsForChat(chatDsh).set('question:s1:q1/custom', 'dsh draft')
+  draftsForChat(chatOther).set('question:s2:q2/custom', 'other draft')
+  keepDraftText(chatDsh, 'dsh text')
+  keepDraftText(chatOther, 'other text')
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    // 1. Passive DSH expiry: aborts remote staged upload on DSH host, preserves local drafts/outbox,
+    // and does NOT contaminate cloud-auth tracking.
+    runtime.dshSession = null
+    const abortedOnExpiry: string[] = []
+    await latestHooks?.onBeforeClose?.(dshHost.hostDeviceId, async (endpoint, payload) => {
+      if (endpoint === 'stage-upload-abort') {
+        const id = (payload as { id?: string } | undefined)?.id
+        if (id) abortedOnExpiry.push(id)
+      }
+      return {}
+    }, 'cloud-auth', { usesCloudAuth: false, authSource: 'dsh' })
+    assert.deepEqual(abortedOnExpiry, ['staged-dsh-1'])
+    assert.equal(clearOutboxCalls, 0)
+    assert.equal(draftTextOf(chatDsh), 'dsh text')
+    assert.equal(fileDsh.cleaned, false)
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
+
+    // 2. Signing into a different DSH account wipes all hosts' drafts, text, attachments, and outbox.
+    runtime.dshSession = { serverUrl: 'https://dsh.r2049.cn', account: 'bob@example.com' }
+    await latestHooks?.onBeforeClose?.(dshHost.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: false, authSource: 'dsh' })
+    assert.equal(clearOutboxCalls, 1)
+    assert.equal(draftAttachmentsOf(chatDsh).length, 0)
+    assert.equal(draftAttachmentsOf(chatOther).length, 0)
+    assert.equal(fileDsh.cleaned, true)
+    assert.equal(fileOther.cleaned, true)
+    assert.equal(hasChatDrafts(chatDsh), false)
+    assert.equal(hasChatDrafts(chatOther), false)
+    assert.equal(draftTextOf(chatDsh), '')
+    assert.equal(draftTextOf(chatOther), '')
+    assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|bob@example.com')
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
+  } finally {
+    unsubDsh()
+    unsubOther()
     unsubClear()
     unmountRuntime(runtime)
     resetCloudAccountTrackingFn()

@@ -635,6 +635,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const client = activeClient
       if (client === undefined) {
         if (connecting) {
+          const authSource = reconnectAfterConnect
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
@@ -643,6 +644,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           pendingReconnect = false
           reconnectAfterConnect = undefined
           bgDisconnected = true
+          if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
         }
         return
       }
@@ -785,6 +787,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setLinked(false)
           setSupportsBinary(false)
           if (reasonRejected) {
+            const authSource = reconnectAfterConnect
             setError(errorText(reason))
             setAuthError(null)
             pendingReconnect = false
@@ -792,9 +795,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             clearTimeout(timer)
             setTeam(null)
             hooksRef.current?.onDisconnected?.()
+            if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
             return
           }
           if (reasonConfigBlocked) {
+            const authSource = reconnectAfterConnect
             setError(errorText(reason))
             setAuthError(null)
             configBlocked = true
@@ -802,6 +807,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             reconnectAfterConnect = undefined
             clearTimeout(timer)
             hooksRef.current?.onDisconnected?.()
+            if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
             return
           }
           if (reasonAuth || reasonCapacity) {

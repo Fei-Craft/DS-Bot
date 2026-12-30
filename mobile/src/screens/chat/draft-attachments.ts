@@ -153,6 +153,7 @@ const entries = new Map<string, AttachmentChatEntry>()
 // the send is discarded, or the host is cleared.
 const inflightOutbox = new Map<DraftAttachment, InflightOutboxEntry>()
 const pendingHostAborts = new Map<string, PendingHostAbort[]>()
+const hostQuotaDegradedUntil = new Map<string, number>()
 const inflightHostAborts = new Set<InflightHostAbort>()
 const inflightAbortPromises = new Map<string, Set<Promise<void>>>()
 const liveHostCalls = new Map<string, AttachmentCall>()
@@ -344,8 +345,16 @@ function enqueuePendingAbort(
     list.push(incoming)
     while (list.length > MAX_PENDING_HOST_ABORTS) {
       const dropIndex = list.findIndex(entry => !hasActiveQuota(entry))
-      if (dropIndex >= 0) list.splice(dropIndex, 1)
-      else list.shift()
+      if (dropIndex >= 0) {
+        list.splice(dropIndex, 1)
+      } else {
+        const dropped = list.shift()
+        if (dropped !== undefined && hasActiveQuota(dropped)) {
+          const droppedUntil = dropped.quota?.expiresAt ?? dropped.expiresAt
+          const prevUntil = hostQuotaDegradedUntil.get(hostId) ?? 0
+          if (droppedUntil > prevUntil) hostQuotaDegradedUntil.set(hostId, droppedUntil)
+        }
+      }
     }
   } else {
     if (existing.uploadId === undefined && target.uploadId !== undefined) existing.uploadId = target.uploadId
@@ -683,9 +692,20 @@ export function pendingHostAbortCount(hostId: string): number {
   return active.length
 }
 
+function isHostQuotaDegraded(hostId: string, now = Date.now()): boolean {
+  const until = hostQuotaDegradedUntil.get(hostId)
+  if (until === undefined) return false
+  if (until <= now || pendingHostAbortCount(hostId) === 0) {
+    hostQuotaDegradedUntil.delete(hostId)
+    return false
+  }
+  return true
+}
+
 export function clearPendingHostAborts(hostId?: string): void {
   if (hostId === undefined) {
     pendingHostAborts.clear()
+    hostQuotaDegradedUntil.clear()
     inflightHostAborts.clear()
     inflightAbortPromises.clear()
     confirmedHostAborts.clear()
@@ -695,6 +715,7 @@ export function clearPendingHostAborts(hostId?: string): void {
     }
   } else {
     pendingHostAborts.delete(hostId)
+    hostQuotaDegradedUntil.delete(hostId)
     inflightAbortPromises.delete(hostId)
     confirmedHostAborts.delete(hostId)
     liveHostCalls.delete(hostId)
@@ -1377,6 +1398,17 @@ export function trackOutboxAttachments(
 
   // Check non-evictable occupancy (active chat drafts + in-flight outbox + incoming delta)
   // before evicting any inactive chats so a rejected send never discards another chat's drafts.
+  const hasIncomingDelta = deltaCountByKind.file > 0
+    || deltaCountByKind.image > 0
+    || deltaBytesByPool.memory > 0
+    || deltaBytesByPool.disk > 0
+  if (hasIncomingDelta && isHostQuotaDegraded(hostId)) {
+    triggerPendingAbortFlush(hostId, transport?.call)
+    return {
+      ok: false,
+      error: translate('Too much attachment data is currently sending. Try again in a moment.'),
+    }
+  }
   const activeEntry = entries.get(chatKey)
   const activeList = activeEntry?.attachments ?? EMPTY
   const activeCanChunk = activeEntry?.transport.canChunkUpload ?? (transport?.canChunkUpload ?? true)
@@ -1523,6 +1555,16 @@ export function enqueueDraftAttachments(
   }
 
   const hostId = hostIdOfChatKey(chatKey)
+
+  if (isHostQuotaDegraded(hostId)) {
+    triggerPendingAbortFlush(hostId, options.call)
+    for (const kind of ['file', 'image'] as const) {
+      for (const item of candidatesByKind[kind]) item.cleanup?.()
+      candidatesByKind[kind] = []
+    }
+    firstError ??= translate('Too much attachment data is currently sending. Try again in a moment.')
+    return { accepted: [], error: firstError }
+  }
 
   // Step 1: Check non-evictable per-kind 20-entry caps (active chat + in-flight outbox)
   // before evicting any inactive chats so a rejected batch never discards another chat's drafts.
@@ -1692,6 +1734,12 @@ export function retryDraftAttachment(
   }
 
   const hostId = chatEntry.hostId
+  if (isHostQuotaDegraded(hostId)) {
+    triggerPendingAbortFlush(hostId, chatEntry.transport.call)
+    const error = translate('Too much attachment data is currently sending. Try again in a moment.')
+    patchAttachment(chatKey, id, { error })
+    return { ok: false, error }
+  }
   const kind = target.item.kind
   const nextPool = quotaPoolOf(target.item, canChunkUpload)
   const nextStagedBytes = stagedBytesOf(target.item, canChunkUpload)

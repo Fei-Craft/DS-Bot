@@ -7,7 +7,7 @@ import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
 import { isOfficialRelayUrl } from './cloud-auth-core.ts'
-import { onDshAuthChange } from './dsh-auth.ts'
+import { DEFAULT_DSH_SERVER, isDshComputer, loadDshSession, onDshAuthChange } from './dsh-auth.ts'
 import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushAndAwaitHostAborts, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
@@ -45,6 +45,7 @@ const Ctx = createContext<TeamCtx>({ team: null, online: false, error: null, cal
 export const useTeam = () => useContext(Ctx)
 
 const LAST_CLOUD_ACCOUNT_KEY = 'dsbot.lastCloudAccount'
+const LAST_DSH_ACCOUNT_KEY = 'dsbot.lastDshAccount'
 const UNKNOWN_CLOUD_ACCOUNT = '__unknown__'
 const LOCAL_STORE = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
 
@@ -57,6 +58,14 @@ let cloudAuthExpiredOrUnknown = false
 let lastCloudAccountHydrated = false
 let hydrateLastCloudAccountPromise: Promise<void> | undefined
 
+// Independently track the last signed-in DSH official-relay account (`serverUrl|account`)
+// so DSH auth events never contaminate cloud-auth tracking, passive DSH expiry aborts
+// remote staged uploads on DSH hosts, and switching DSH accounts wipes all drafts/outbox.
+let lastDshAccountKey: string | undefined
+let dshAuthExpiredOrUnknown = false
+let lastDshAccountHydrated = false
+let hydrateLastDshAccountPromise: Promise<void> | undefined
+
 function cloudAccountKey(session: { issuer?: string; user?: { id?: string | null } | null } | null): string | undefined {
   if (session === null) return undefined
   const uid = typeof session.user?.id === 'string' && session.user.id.trim() !== '' ? session.user.id.trim() : undefined
@@ -67,8 +76,22 @@ function cloudAccountKey(session: { issuer?: string; user?: { id?: string | null
   return `${issuer}|${uid}`
 }
 
+function dshAccountKey(session: { serverUrl?: string; account?: string | null } | null): string | undefined {
+  if (session === null) return undefined
+  const account = typeof session.account === 'string' && session.account.trim() !== '' ? session.account.trim() : undefined
+  if (account === undefined) return undefined
+  const server = typeof session.serverUrl === 'string' && session.serverUrl.trim() !== ''
+    ? session.serverUrl.trim().replace(/\/+$/, '')
+    : ''
+  return `${server}|${account}`
+}
+
 function persistLastCloudAccount(value: string): void {
   void SecureStore.setItemAsync(LAST_CLOUD_ACCOUNT_KEY, value, LOCAL_STORE).catch(() => {})
+}
+
+function persistLastDshAccount(value: string): void {
+  void SecureStore.setItemAsync(LAST_DSH_ACCOUNT_KEY, value, LOCAL_STORE).catch(() => {})
 }
 
 async function hydrateLastCloudAccount(): Promise<void> {
@@ -93,15 +116,43 @@ async function hydrateLastCloudAccount(): Promise<void> {
   await hydrateLastCloudAccountPromise
 }
 
+async function hydrateLastDshAccount(): Promise<void> {
+  if (lastDshAccountHydrated) return
+  if (hydrateLastDshAccountPromise === undefined) {
+    hydrateLastDshAccountPromise = SecureStore.getItemAsync(LAST_DSH_ACCOUNT_KEY, LOCAL_STORE)
+      .then(stored => {
+        lastDshAccountHydrated = true
+        if (stored === UNKNOWN_CLOUD_ACCOUNT) {
+          dshAuthExpiredOrUnknown = true
+        } else if (typeof stored === 'string' && stored !== '' && lastDshAccountKey === undefined) {
+          lastDshAccountKey = stored
+        }
+      })
+      .catch(() => {
+        lastDshAccountHydrated = true
+      })
+      .finally(() => {
+        hydrateLastDshAccountPromise = undefined
+      })
+  }
+  await hydrateLastDshAccountPromise
+}
+
 export function resetCloudAccountTrackingForTests(): void {
   lastCloudAccountKey = undefined
   cloudAuthExpiredOrUnknown = false
   lastCloudAccountHydrated = false
   hydrateLastCloudAccountPromise = undefined
+  lastDshAccountKey = undefined
+  dshAuthExpiredOrUnknown = false
+  lastDshAccountHydrated = false
+  hydrateLastDshAccountPromise = undefined
 }
 
 export function TeamProvider({ computer, identity, children }: { computer: SavedComputer; identity: PhoneIdentity; children: ReactNode }) {
   const keepAliveBg = useRef(false)
+  const isDshHost = isDshComputer(computer)
+  const dshServer = isDshHost ? computer.server : DEFAULT_DSH_SERVER
   useEffect(() => {
     void hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
       if (session === null) return
@@ -117,6 +168,21 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       }
     }).catch(() => {})
   }, [])
+  useEffect(() => {
+    void hydrateLastDshAccount().then(() => loadDshSession(dshServer)).then(session => {
+      if (session === null) return
+      const key = dshAccountKey(session)
+      if (key !== undefined) {
+        if (lastDshAccountKey === undefined) {
+          lastDshAccountKey = key
+          persistLastDshAccount(key)
+        }
+      } else {
+        dshAuthExpiredOrUnknown = true
+        if (lastDshAccountKey === undefined) persistLastDshAccount(UNKNOWN_CLOUD_ACCOUNT)
+      }
+    }).catch(() => {})
+  }, [dshServer])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const sync = () => void readPrefs().then(prefs => {
@@ -153,8 +219,49 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
         if (info?.authSource === 'dsh') {
-          if (rawCall !== undefined) return flushPendingHostAborts(hostId, rawCall)
-          return
+          return hydrateLastDshAccount().then(() => loadDshSession(dshServer)).then(session => {
+            if (session === null) {
+              // Passive DSH expiry (or sign-out): record expiry while keeping any previously
+              // persisted DSH account key intact. Only abort remote staged uploads on DSH hosts,
+              // leaving local drafts and outbox rows intact for passive expiry; explicit DSH
+              // sign-out in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
+              dshAuthExpiredOrUnknown = true
+              if (lastDshAccountKey === undefined) persistLastDshAccount(UNKNOWN_CLOUD_ACCOUNT)
+              if (!isDshHost) {
+                if (rawCall !== undefined) return flushPendingHostAborts(hostId, rawCall)
+                return
+              }
+              if (rawCall !== undefined) {
+                return abortHostStagedAttachments(hostId, rawCall)
+                  .then(() => flushPendingHostAborts(hostId, rawCall))
+              }
+              return abortHostStagedAttachments(hostId)
+            }
+            const nextAccountKey = dshAccountKey(session)
+            const shouldWipeAll = (
+              (lastDshAccountKey !== undefined && nextAccountKey !== undefined && nextAccountKey !== lastDshAccountKey)
+              || (nextAccountKey === undefined && (lastDshAccountKey !== undefined || dshAuthExpiredOrUnknown))
+              || (lastDshAccountKey === undefined && dshAuthExpiredOrUnknown)
+            )
+            if (nextAccountKey !== undefined) {
+              lastDshAccountKey = nextAccountKey
+              dshAuthExpiredOrUnknown = false
+              persistLastDshAccount(nextAccountKey)
+            } else {
+              lastDshAccountKey = undefined
+              dshAuthExpiredOrUnknown = true
+              persistLastDshAccount(UNKNOWN_CLOUD_ACCOUNT)
+            }
+            if (!shouldWipeAll) return
+            clearAllChatDrafts()
+            clearAllDraftText()
+            if (rawCall !== undefined) {
+              const clearAllPromise = clearAllDraftAttachments(rawCall, undefined, { clearOutbox: true, callHostId: hostId })
+              const flushPromise = flushAndAwaitHostAborts(hostId, rawCall)
+              return Promise.allSettled([clearAllPromise, flushPromise]).then(() => {})
+            }
+            return clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+          }).catch(() => {})
         }
         return hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
           if (session === null) {
@@ -218,7 +325,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     onCursor: (boot, seq) => {
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
-  }), [computer.hostDeviceId, computer.name, computer.server])
+  }), [computer.hostDeviceId, computer.name, computer.server, dshServer, isDshHost])
   const link = useTeamLink(computer, identity, hooks)
   // Fallback cleanup for offline host switches/unmounts when useTeamLink had no open
   // client to pass to `onBeforeClose`. Registered AFTER useTeamLink so `useTeamLink`'s

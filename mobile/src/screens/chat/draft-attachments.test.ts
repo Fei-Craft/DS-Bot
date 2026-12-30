@@ -1164,7 +1164,8 @@ test('pruneExpiredOutbox releases entries past 30-min TTL and abortOutboxAttachm
 test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failure abort, bot/stale retry, and post-send cleanup', () => {
   const src = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   assert.match(src, /const startGen = hostTeardownGeneration\(hostId\)/)
-  assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\)/)
+  assert.match(src, /const isDeterministicRejection = errCode === 'bot\/refused' \|\| errCode === 'bot\/invalid' \|\| errCode === 'bot\/forbidden'/)
+  assert.match(src, /if \(isDeterministicRejection \|\| inflightAbort\?\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\)/)
   assert.match(src, /let tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok && hasPendingOrInflightHostAborts\(hostId\)\)[\s\S]*?await flushAndAwaitHostAborts\(hostId, call\)[\s\S]*?if \(!tracked\.ok\)/)
   assert.match(src, /abortStaged: \(target\) => abortOutboxStagedTarget\(hostId, att, target, call, canChunkUpload\)/)
   assert.match(src, /if \(tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)/)
@@ -1179,12 +1180,15 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
 
   const pairSrc = readFileSync(new URL('../Pair.tsx', import.meta.url), 'utf8')
   assert.match(pairSrc, /await signOutCloudAuth\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
+  assert.match(pairSrc, /await signOutDshAuth\(dshServerRef\.current\)[\s\S]*?clearAllChatDrafts\(\)[\s\S]*?clearAllDraftText\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
   assert.match(pairSrc, /clearAllDraftText\(\)/)
   assert.match(pairSrc, /if \(busyRef\.current\) return[\s\S]*?await signOutCloudAuth\(\)[\s\S]*?catch \(failure\)/)
   assert.match(pairSrc, /disabled=\{busy\}\s*onPress=\{\(\) => void handleSignOut\(\)\}/)
+  assert.match(pairSrc, /disabled=\{busy\}\s*onPress=\{\(\) => void handleDshSignOut\(\)\}/)
 
   const accountSrc = readFileSync(new URL('../Account.tsx', import.meta.url), 'utf8')
   assert.match(accountSrc, /await signOutCloudAuth\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
+  assert.match(accountSrc, /await signOutDshAuth\(dshServer\)[\s\S]*?clearAllChatDrafts\(\)[\s\S]*?clearAllDraftText\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
   assert.match(accountSrc, /clearAllDraftText\(\)/)
 })
 
@@ -2356,6 +2360,65 @@ test('Composer.enqueueItems checks hostTeardownGeneration instead of mountedRef 
     /if \(error !== null && mountedRef\.current\) setPickError\(error\)/,
     'enqueueItems must guard setPickError with mountedRef.current when Composer unmounted during abort flush',
   )
+})
+
+test('pendingHostAborts overflowing 64 quota-bearing entries conservatively blocks new uploads until drained', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+
+  const hostId = 'host-overflow-degraded'
+  const chatKey = `${hostId}:bot:chief`
+  const unsub = subscribeDraftAttachments(chatKey, () => {})
+  try {
+    // Seed 1 image + 64 files (65 total quota-bearing pending aborts) so the oldest image entry is shifted out.
+    const firstImg = makeItem('ov-img-0', { kind: 'image', size: 1024 })
+    await abortOutboxStagedTarget(hostId, { item: firstImg, status: 'ready', progress: 1, handle: { stagedId: 'st-ov-img-0' } }, { id: 'st-ov-img-0' }, undefined, true)
+    for (let i = 0; i < 64; i += 1) {
+      const f = makeItem(`ov-file-${i}`, { kind: 'file', size: 1024 })
+      await abortOutboxStagedTarget(hostId, { item: f, status: 'ready', progress: 1, handle: { stagedId: `st-ov-file-${i}` } }, { id: `st-ov-file-${i}` }, undefined, true)
+    }
+    assert.equal(pendingHostAbortCount(hostId), 64)
+
+    // Even though the shifted-out entry was the only image, host quota is degraded so new image uploads are blocked.
+    const blockedImg = makeItem('ov-img-blocked', { kind: 'image', size: 1024 })
+    const blocked = enqueueDraftAttachments(chatKey, [blockedImg], {
+      call: async () => { throw new Error('offline') },
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+      uploadFn: async () => ({ id: 'should-not-upload', kind: 'image', size: 1024 }),
+      abortFn: async () => {},
+    })
+    assert.equal(blocked.accepted.length, 0)
+    assert.ok(blocked.error !== null)
+    assert.equal(blockedImg.cleaned, true)
+
+    // Once pendingHostAborts flushes and drains, degraded state clears and uploads succeed again.
+    await flushPendingHostAborts(hostId, async () => ({}))
+    assert.equal(pendingHostAbortCount(hostId), 0)
+
+    const allowedImg = makeItem('ov-img-ok', { kind: 'image', size: 1024 })
+    const allowed = enqueueDraftAttachments(chatKey, [allowedImg], {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+      uploadFn: async () => ({ id: 'st-ov-recovered', kind: 'image', size: 1024 }),
+      abortFn: async () => {},
+    })
+    assert.equal(allowed.accepted.length, 1)
+    assert.equal(allowed.error, null)
+    await new Promise<void>(resolve => setTimeout(resolve, 15))
+    assert.equal(draftAttachmentsOf(chatKey)[0]?.stagedId, 'st-ov-recovered')
+  } finally {
+    unsub()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+  }
 })
 
 

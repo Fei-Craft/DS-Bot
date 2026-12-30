@@ -141,6 +141,9 @@ export function Account({ navigation }: { navigation?: any }) {
     setError(null)
     try {
       await signOutDshAuth(dshServer)
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
     } catch (failure) {
       setError(errorText(failure))
     } finally {

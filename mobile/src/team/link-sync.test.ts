@@ -2781,3 +2781,118 @@ test('useTeamLink forwards authSource to onBeforeClose and upgrades dsh to cloud
     { reason: 'cloud-auth', authSource: 'dsh' },
   ])
 })
+
+test('useTeamLink runs deferred cloud-auth onBeforeClose when background timer aborts an in-flight dial', async (t) => {
+  const host = { server: 'https://relay.dsbot.app', hostDeviceId: 'host-bg-abort', hostKey: 'kbg', name: 'BG Host' }
+  let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+  let rejectOpen: ((err: Error) => void) | undefined
+  const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; authSource?: string }> = []
+
+  const origSetTimeout = globalThis.setTimeout
+  let bgCallback: (() => void) | undefined
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (ms === bgDisconnectMs) {
+      bgCallback = () => fn(...args)
+      return 999999 as any
+    }
+    return origSetTimeout(fn, ms, ...args)
+  }
+  const origClearTimeout = globalThis.clearTimeout
+  ;(globalThis as any).clearTimeout = (id: any) => {
+    if (id === 999999) { bgCallback = undefined; return }
+    origClearTimeout(id)
+  }
+
+  const h = mountUseTeamLink({
+    async onOpen(_attempt, signal) {
+      await new Promise<void>((_resolve, reject) => {
+        rejectOpen = reject
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+        authListener = listener
+        return () => { authListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { authSource?: string }) {
+        received.push({ hostId, hasRawCall: rawCall !== undefined, reason, authSource: info?.authSource })
+      },
+    },
+  })
+  t.after(() => {
+    ;(globalThis as any).setTimeout = origSetTimeout
+    ;(globalThis as any).clearTimeout = origClearTimeout
+    rejectOpen?.(new Error('cleanup'))
+    h.cleanup()
+  })
+
+  h.render(host)
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.ok(authListener, 'auth listener should be registered')
+
+  h.appState('background')
+  assert.ok(bgCallback, 'background disconnect timer should be scheduled')
+
+  // Cloud auth changes while mid-dial (connecting === true, activeClient === undefined)
+  authListener('cloud')
+  assert.equal(received.length, 0, 'should defer onBeforeClose while mid-dial')
+
+  // Background grace timer fires and aborts the in-flight dial
+  bgCallback()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+
+  assert.deepEqual(received, [
+    { hostId: 'host-bg-abort', hasRawCall: false, reason: 'cloud-auth', authSource: 'cloud' },
+  ])
+})
+
+test('useTeamLink runs deferred cloud-auth onBeforeClose when client.onClose fires NOT_PAIRED or ANDROID_RELAY_TLS_REQUIRED during hello', async (t) => {
+  for (const code of ['NOT_PAIRED', 'ANDROID_RELAY_TLS_REQUIRED'] as const) {
+    const host = { server: 'https://relay.dsbot.app', hostDeviceId: `host-hello-${code}`, hostKey: 'kh', name: 'Hello Host' }
+    let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+    let rejectHello: ((err: Error) => void) | undefined
+    const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; authSource?: string }> = []
+
+    const h = mountUseTeamLink({
+      async onHelloCall() {
+        return new Promise((_resolve, reject) => {
+          rejectHello = reject
+        })
+      },
+      async onStateCall() {
+        return { revision: 1, bots: [] } as TeamState
+      },
+      linkHooks: {
+        subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+          authListener = listener
+          return () => { authListener = undefined }
+        },
+        onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { authSource?: string }) {
+          received.push({ hostId, hasRawCall: rawCall !== undefined, reason, authSource: info?.authSource })
+        },
+      },
+    })
+    t.after(() => h.cleanup())
+
+    h.render(host)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(authListener && rejectHello, `should be mid-hello for ${code}`)
+
+    // Cloud auth changes while hello is still pending (connecting === true, activeClient open)
+    authListener('cloud')
+    assert.equal(received.length, 0)
+
+    // Socket closes with terminal reason BEFORE hello rejects
+    h.dropLink(Object.assign(new Error(code), { code }))
+    rejectHello(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    assert.deepEqual(received, [
+      { hostId: `host-hello-${code}`, hasRawCall: false, reason: 'cloud-auth', authSource: 'cloud' },
+    ])
+  }
+})

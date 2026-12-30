@@ -272,6 +272,24 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
     }
   }, [pair])
 
+  const handleDshSignOut = useCallback(async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await signOutDshAuth(dshServerRef.current)
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [])
+
   const handleSignOut = useCallback(async () => {
     if (busyRef.current) return
     busyRef.current = true
@@ -336,7 +354,12 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} numberOfLines={1}>
                   {dshSession.account}
                 </Text>
-                <Pressable accessibilityRole="button" onPress={() => void signOutDshAuth(dshServer)} style={[styles.cloudBtn, { backgroundColor: p.main }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void handleDshSignOut()}
+                  style={[styles.cloudBtn, { backgroundColor: p.main, opacity: busy ? 0.5 : 1 }]}
+                >
                   <Text style={[typeScale.small, { color: p.ink }]}>{t('Sign out')}</Text>
                 </Pressable>
               </View>
