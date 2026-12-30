@@ -672,6 +672,9 @@ function stableChatRowBaseKey(row) {
   const segId = safeKeyPart(row.sessionId)
   const seg = segId !== '' ? `${segId}:` : ''
   const kind = safeKeyPart(row.kind) || 'row'
+  // A sent message keeps its row from the moment it is drawn until the group has it.
+  const requestId = row.kind === 'user' ? safeKeyPart(row.requestId) : ''
+  if (requestId !== '') return `${seg}user:rpc:${requestId}`
   const id = safeKeyPart(row.id)
   if (id !== '') return `${seg}${kind}:id:${id}`
   switch (row.kind) {

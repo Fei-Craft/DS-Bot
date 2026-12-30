@@ -758,6 +758,20 @@ test('desktop window claims user-questions/request, handles timed attachWait, pl
   await Promise.all([disposeCheck, disposeTimedCheck])
 })
 
+test('queued rows say when their chat is moving to a new part', async (t) => {
+  const h = makeHarness({
+    ownWindow: true,
+    inboxBySession: {
+      'classic-1': [{ id: 'q-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'r-1' } }],
+    },
+  })
+  t.after(h.stop)
+  const row = async () => (await h.call('state', {})).body.value.sessionQueues['classic-1'][0]
+  assert.equal('moving' in await row(), false)
+  h.rt.isSwitchingPart = id => id === 'classic-1'
+  assert.equal((await row()).moving, true)
+})
+
 test('remote state strips userQuestions and sessionQueues across channel, phone, and remote browser paths', async (t) => {
   const h = makeHarness({
     ownWindow: true,
