@@ -1452,7 +1452,10 @@ function handleIpc() {
   powerMonitor.on('resume', onResume)
   powerMonitor.on('unlock-screen', onUnlockScreen)
   const onBeforeQuitCapture = () => {
-    if (shell.isQuitting()) screenCapture.dispose()
+    if (shell.isQuitting()) {
+      screenCapture.clearPendingRestore()
+      screenCapture.cancelActive({ restore: false })
+    }
   }
   app.on('before-quit', onBeforeQuitCapture)
   app.once('will-quit', () => {

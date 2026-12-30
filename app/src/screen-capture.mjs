@@ -146,14 +146,22 @@ export function createScreenCapture({
   const senderEntryOf = (event) => {
     if (!active || !event?.sender) return null
     return active.overlays.find((entry) => {
-      const wc = entry.win?.webContents
+      if (!entry.win || entry.win.isDestroyed?.()) return false
+      const wc = entry.win.webContents
       return Boolean(wc && event.sender === wc && event.senderFrame && event.senderFrame === wc.mainFrame)
     }) ?? null
   }
 
   // Register overlay IPC channels once for the lifetime of the controller,
   // authorizing every message strictly against the active overlay windows.
-  ipcMain?.on?.('ds-bot:screen-capture:ready', (event) => {
+  const ipcListeners = []
+  const onIpc = (channel, listener) => {
+    if (typeof ipcMain?.on !== 'function') return
+    ipcMain.on(channel, listener)
+    ipcListeners.push([channel, listener])
+  }
+
+  onIpc('ds-bot:screen-capture:ready', (event) => {
     const entry = senderEntryOf(event)
     if (!entry || entry.initialized) return
     try {
@@ -181,21 +189,21 @@ export function createScreenCapture({
     }
   })
 
-  ipcMain?.on?.('ds-bot:screen-capture:preview-ready', (event) => {
+  onIpc('ds-bot:screen-capture:preview-ready', (event) => {
     const entry = senderEntryOf(event)
     if (!entry || !active || !entry.initialized || entry.previewReady) return
     entry.previewReady = true
     active.showEntry?.(entry)
   })
 
-  ipcMain?.on?.('ds-bot:screen-capture:error', (event, reason) => {
+  onIpc('ds-bot:screen-capture:error', (event, reason) => {
     if (!senderEntryOf(event)) return
     const code = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 64) : 'overlay-preview-failed'
     log.warn?.(`DS Bot: screen capture overlay reported error: ${code}`)
     active?.finish({ ok: false, error: code })
   })
 
-  ipcMain?.on?.('ds-bot:screen-capture:active-display', (event) => {
+  onIpc('ds-bot:screen-capture:active-display', (event) => {
     const senderEntry = senderEntryOf(event)
     if (!senderEntry || !active) return
     for (const entry of active.overlays) {
@@ -206,12 +214,12 @@ export function createScreenCapture({
     }
   })
 
-  ipcMain?.on?.('ds-bot:screen-capture:cancel', (event) => {
+  onIpc('ds-bot:screen-capture:cancel', (event) => {
     if (!senderEntryOf(event)) return
     active?.finish({ ok: false, canceled: true })
   })
 
-  ipcMain?.on?.('ds-bot:screen-capture:confirm', (event, payload) => {
+  onIpc('ds-bot:screen-capture:confirm', (event, payload) => {
     const entry = senderEntryOf(event)
     if (!entry || !active || !entry.initialized || !entry.previewReady) return
     try {
@@ -983,6 +991,15 @@ export function createScreenCapture({
     clearPendingRestore,
     dispose() {
       disposed = true
+      for (const [channel, listener] of ipcListeners.splice(0)) {
+        try {
+          if (typeof ipcMain?.removeListener === 'function') {
+            ipcMain.removeListener(channel, listener)
+          } else {
+            ipcMain?.off?.(channel, listener)
+          }
+        } catch {}
+      }
       clearPendingRestore()
       clearDeferredFullScreenRestore()
       active?.finish({ ok: false, canceled: true }, { restore: false })

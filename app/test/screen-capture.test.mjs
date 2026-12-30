@@ -228,6 +228,9 @@ function makeFakeEnv({
 
   const ipcMain = {
     on: (channel, fn) => { ipcListeners.set(channel, fn) },
+    removeListener: (channel, fn) => {
+      if (ipcListeners.get(channel) === fn) ipcListeners.delete(channel)
+    },
   }
 
   const controller = createScreenCapture({
@@ -2302,5 +2305,108 @@ test('shouldRestoreWindow guard prevents finish({ restore: true }), delayed leav
   trayHidden3 = true
   assert.equal(env3.controller.restorePending(), false)
   assert.equal(env3.mainWin.shows, 0)
+})
+
+test('senderEntryOf skips destroyed overlay windows without accessing webContents', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: 1280, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+  ]
+  const env = makeFakeEnv({ displays, platform: 'darwin' })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  const [win1, win2] = env.windows
+  // Simulate Electron throwing "Object has been destroyed" if webContents is accessed on a destroyed BrowserWindow
+  win1.destroyed = true
+  Object.defineProperty(win1, 'webContents', {
+    get() { throw new Error('Object has been destroyed') },
+    configurable: true,
+  })
+
+  // IPC from the surviving overlay must not throw while iterating past win1
+  assert.doesNotThrow(() => {
+    env.ipcListeners.get('ds-bot:screen-capture:ready')({
+      sender: win2.webContents,
+      senderFrame: win2.webContents.mainFrame,
+    })
+    env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+      sender: win2.webContents,
+      senderFrame: win2.webContents.mainFrame,
+    })
+    env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+      sender: win2.webContents,
+      senderFrame: win2.webContents.mainFrame,
+    })
+  })
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('dispose() detaches all six ipcMain.on overlay listeners idempotently (removeListener and off fallback)', () => {
+  // 1. Standard ipcMain with removeListener
+  const env = makeFakeEnv({ platform: 'darwin' })
+  assert.equal(env.ipcListeners.size, 6, 'controller must register all six overlay IPC listeners')
+  env.controller.dispose()
+  assert.equal(env.ipcListeners.size, 0, 'dispose() must detach all six overlay IPC listeners')
+  // Calling dispose() again must be a safe no-op
+  assert.doesNotThrow(() => env.controller.dispose())
+
+  // 2. ipcMain implementing only off() (no removeListener)
+  const offRemoved = []
+  const offMap = new Map()
+  const controller = createScreenCapture({
+    BrowserWindow: class {},
+    desktopCapturer: { getSources: async () => [] },
+    screen: { getAllDisplays: () => [], getPrimaryDisplay: () => null },
+    ipcMain: {
+      on: (ch, fn) => { offMap.set(ch, fn) },
+      off: (ch, fn) => {
+        offRemoved.push(ch)
+        if (offMap.get(ch) === fn) offMap.delete(ch)
+      },
+    },
+    getMainWindow: () => null,
+    platform: 'linux',
+    log: { warn: () => {} },
+  })
+  assert.equal(offMap.size, 6)
+  controller.dispose()
+  assert.equal(offMap.size, 0)
+  assert.equal(offRemoved.length, 6)
+  controller.dispose()
+  assert.equal(offRemoved.length, 6, 'second dispose() must not re-invoke off()')
+})
+
+test('before-quit cancelActive({ restore: false }) tears down overlays without permanently disposing if quit is canceled', async () => {
+  let quitting = false
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    isQuitting: () => quitting,
+  })
+  const firstPromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.windows.length, 1)
+  assert.equal(env.mainWin.hides, 1)
+
+  // Simulate before-quit while shell.isQuitting() is true: cancelActive({ restore: false }) + clearPendingRestore()
+  quitting = true
+  env.controller.clearPendingRestore()
+  env.controller.cancelActive({ restore: false })
+  assert.deepEqual(await firstPromise, { ok: false, canceled: true })
+  assert.equal(env.windows[0].destroyed, true)
+  assert.equal(env.mainWin.shows, 0, 'before-quit cancel must not re-show main window')
+
+  // While quitting is still true, capture() refuses to start
+  assert.deepEqual(await env.controller.capture(), { ok: false, canceled: true })
+
+  // If quit is later prevented and shell.cancelQuit() resets quitting=false, capture() still works
+  quitting = false
+  env.mainWin.visible = true
+  const secondPromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.controller.isActive(), true, 'capture must remain usable after a canceled before-quit')
+  assert.equal(env.windows.length, 2)
+  env.controller.cancelActive()
+  assert.deepEqual(await secondPromise, { ok: false, canceled: true })
 })
 
