@@ -275,14 +275,15 @@ export function install(rt) {
     // The preset for one Session is read once its agent resolves: undefined once a
     // newer request exists, so a superseded request writes no more Sessions — every
     // Session the Bot has ends at the value the newest request actually applied.
+    const current = () => requests.get(bot.id) === request && request.seq === mine && rt.botOf(bot.id) === bot
     const applyTo = (sessionId, room = roomOfSession(sessionId)) => {
       const groupRequest = groupRequests.get(sessionId)
-      return setPreset(sessionId, () => request.seq === mine
+      return setPreset(sessionId, () => current()
         && (!room || (!room.permission && roomRequests.get(room.id) === groupRequest)) ? bot.permission : undefined, true)
     }
     const groups = async (warnFail) => {
       for (const sessionId of groupSessions()) {
-        if (request.seq !== mine) break
+        if (!current()) break
         if (roomOfSession(sessionId)?.permission) continue
         await applyTo(sessionId).catch(warnFail)
       }
@@ -290,12 +291,12 @@ export function install(rt) {
     try {
       let applied
       for (const sessionId of own()) {
-        if (request.seq !== mine) break
+        if (!current()) break
         applied = await applyTo(sessionId)
       }
       if (applied !== undefined) request.applied = applied
     } catch (error) {
-      if (request.seq === mine) {
+      if (current()) {
         // A change that fails halfway leaves Sessions on the preset it asked for: the
         // preset goes back on every one of them, including when the Bot had none before,
         // where it is the default that Bot ran on. Rolling only the field back would tell
@@ -306,13 +307,13 @@ export function install(rt) {
         const warnFail = error => rt.warn('ds-bot: permission for %s not restored: %s', bot.name, error)
         // Read through the staleness check, like applyTo: a newer request that applies to
         // a Session while this rollback waits on it must not be written over afterwards.
-        const restoreTo = (sessionId) => setPreset(sessionId, () => (request.seq === mine ? roomOfSession(sessionId)?.permission ?? fallback : undefined))
+        const restoreTo = (sessionId) => setPreset(sessionId, () => (current() ? roomOfSession(sessionId)?.permission ?? fallback : undefined))
         for (const sessionId of own()) {
-          if (request.seq !== mine) break
+          if (!current()) break
           await restoreTo(sessionId).catch(warnFail)
         }
         for (const sessionId of groupSessions()) {
-          if (request.seq !== mine) break
+          if (!current()) break
           if (roomOfSession(sessionId)?.permission) continue
           await restoreTo(sessionId).catch(warnFail)
         }
@@ -341,11 +342,11 @@ export function install(rt) {
     // permission request. Check again after each asynchronous Session lookup.
     const current = () => roomRequests.get(room.id) === request && rt.roomOf(room.id) === room
     const requestedFor = (botId, seq) => {
-      if (!current() || (room.permission === undefined && requests.get(botId)?.seq !== seq)) return
+      if (!current() || (room.permission === undefined && (requests.get(botId)?.seq ?? 0) !== seq)) return
       const bot = rt.botOf(botId)
       if (bot) return room.permission ?? bot.permission ?? service.catalog().defaultPreset
     }
-    const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq }))
+    const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq ?? 0 }))
     for (const { id: botId, sessionId, seq } of members) {
       if (!current()) break
       const bot = rt.botOf(botId)
@@ -358,7 +359,7 @@ export function install(rt) {
       if (!current()) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
-      const seq = requests.get(botId)?.seq
+      const seq = requests.get(botId)?.seq ?? 0
       for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
         if (!current()) break
         if (task.roomId !== room.id) continue

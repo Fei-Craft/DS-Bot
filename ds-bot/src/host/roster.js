@@ -1196,14 +1196,22 @@ export function install(rt) {
     }
     let permission
     let permissionRestarts
+    const checkWorkModeUnchanged = () => {
+      if (patch.workMode !== undefined && !changeMode && patch.workMode !== (bot.workMode ?? 'direct')) {
+        throw new Error('Work mode changed while editing the Bot. Try again.')
+      }
+    }
     async function refreshBot() {
       await rt.refresh?.()
       const current = currentBot()
-      if (current === bot) return true
-      bot = current
-      checkAccess()
-      modelEdit = await prepareModelEdit()
-      return false
+      if (current !== bot) {
+        if (changeMode) throw new Error('Bot changed during work mode switch')
+        bot = current
+        checkAccess()
+        modelEdit = await prepareModelEdit()
+      }
+      checkWorkModeUnchanged()
+      return current === bot
     }
     let saved
     try {
@@ -1241,6 +1249,7 @@ export function install(rt) {
           if (currentBot() !== bot || (renamedSession && renamedSession.id !== rt.chatOf(id)) || (plan && !plan.valid())) throw retry
           checkAccess()
           checkName()
+          checkWorkModeUnchanged()
           modelEdit.checkRouterModel()
           verifyPrivacy?.()
         }

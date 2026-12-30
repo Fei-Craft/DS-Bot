@@ -4425,3 +4425,46 @@ test('set-all-work-mode serializes concurrent runs, supersedes stale loops, and 
   assert.equal(abortedByLock.error.code, 'bot/read-only')
   assert.match(abortedByLock.error.message, /open elsewhere/)
 })
+
+for (const confirmed of [false, true]) {
+  test(`issue #3496 R5 a reload cannot transfer a ${confirmed ? 'confirmed switch' : 'same-mode edit'} to a different mode or Session`, async t => {
+    const { rt, reload, savedBot } = await permissionEditHost(t)
+    const original = rt.botOf('b')
+    if (!confirmed) original.workMode = 'router'
+    const rotations = []
+    rt.switchWorkModeParts = async bot => { rotations.push(bot) }
+    const refresh = rt.refresh
+    rt.refresh = async () => {
+      rt.refresh = refresh
+      await reload()
+    }
+    const patch = confirmed ? { workMode: 'router', changeWorkMode: true } : { workMode: 'router', role: 'Edited' }
+    await assert.rejects(rt.updateBot('b', patch), /work mode/i)
+    assert.notEqual(rt.botOf('b'), original)
+    assert.deepEqual(rotations, confirmed ? [original] : [])
+    assert.equal(rt.botOf('b').workMode, undefined)
+    assert.equal(savedBot().workMode, undefined)
+    assert.notEqual(savedBot().role, 'Edited')
+  })
+}
+
+for (const [change, patch, mutate, reason] of [
+  ['work mode changed', { workMode: 'direct', role: 'Edited' }, state => { state.bots.b.workMode = 'router' }, /work mode/i],
+]) {
+  test(`issue #3496 R5 rechecks a staged edit before commit: ${change}`, async t => {
+    const { rt, savedBot } = await permissionEditHost(t)
+    rt.state.sections = [{ id: 'ops', name: 'Ops' }]
+    const save = rt.save
+    rt.save = options => save({ ...options, beforeCommit() {
+      mutate(rt.state)
+      options.beforeCommit()
+    } })
+    await assert.rejects(rt.updateBot('b', patch), reason)
+    assert.equal(rt.botOf('b').sectionId, undefined)
+    assert.equal(savedBot().sectionId, undefined)
+    assert.notEqual(savedBot().role, 'Edited')
+    if (change === 'name taken') assert.equal(rt.state.sections.length, 2)
+    if (change === 'work mode changed') assert.equal(rt.botOf('b').workMode, 'router')
+  })
+}
+
