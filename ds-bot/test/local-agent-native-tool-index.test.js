@@ -2198,3 +2198,51 @@ test('#3821 ACP cancellation also covers approvals already queued by the adapter
   await settle()
   assert.deepEqual(rows.map(r => r.output), ['Cancelled before completion'])
 })
+
+test('#3821 native replay masks every indexed field and strips private tool metadata', async t => {
+  const marker = 'privateFixture'
+  const { read, file, home, save } = await nativeHistory(t, { redactSecrets: redactor([{ name: 'OLD_TEST', value: marker }]) })
+  save({ seq: 1, callId: 'current' })
+  for (const name of ['Build', 'request_secret', 'read_own_chat']) {
+    const row = { seq: 2, name, callId: 'cli-' + name, args: 'arg ' + marker, files: 'path/' + marker, text: 'done ' + marker }
+    writeFileSync(file, JSON.stringify(row) + '\n', { flag: 'a' })
+  }
+  await read({ view: 'tools' })
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+  try {
+    const rows = db.prepare('SELECT name, args, files, text FROM tool_outputs WHERE seq = 2').all()
+    assert.equal(rows.length, 3)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM tool_lines WHERE tool_lines MATCH ?').get(marker).n, 0)
+    assert.doesNotMatch(JSON.stringify(rows), /privateFixture/)
+    for (const row of rows) {
+      if (row.name === 'request_secret') assert.equal(row.args, '')
+      else assert.match(row.args, /^arg /)
+      if (row.name === 'Build') assert.match(row.files, /^path\//)
+      else assert.equal(row.files, '')
+      assert.match(row.text, /^done /)
+    }
+  } finally { db.close() }
+})
+
+test('#3821 Claude records real top-level and nested results until interrupt settlement', async t => {
+  const { home, save, read, file } = await nativeHistory(t)
+  const engine = new ClaudeEngine('local-claude-code', { id: 'claude-code', name: 'Claude Code', kind: 'claude', cmd: process.execPath, args: ['-e', 'process.stdin.resume()'] }, {
+    findExecutable: () => process.execPath, onToolRecord: (_, rec) => save({ ...rec, seq: 2 }),
+  })
+  t.after(() => engine.close())
+  const session = await engine.open('native-history', { cwd: home, system: 'test' })
+  session.running = true
+  session.pendingPrompts = 1
+  const send = (type, content, parent_tool_use_id) => session.onLine(JSON.stringify({ type, parent_tool_use_id, message: { content } }))
+  send('assistant', [{ type: 'tool_use', name: 'Bash', id: 'run' }, { type: 'tool_use', name: 'Read', id: 'pending' }])
+  send('assistant', [{ type: 'tool_use', name: 'Read', id: 'nested' }], 'parent')
+  session.cancel()
+  send('user', [{ type: 'tool_result', tool_use_id: 'run', content: 'finished' }])
+  send('user', [{ type: 'tool_result', tool_use_id: 'nested', content: 'missing file', is_error: true }], 'parent')
+  session.onLine(JSON.stringify({ type: 'result', is_error: true }))
+  assert.match(await read({ call_id: 'cli-run' }), /finished/)
+  assert.match(await read({ call_id: 'cli-nested' }), /missing file/)
+  assert.match(await read({ call_id: 'cli-pending' }), /Cancelled before completion/)
+  assert.doesNotMatch(await read({ view: 'tools', only_errors: true }), /cli-run/)
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 3)
+})

@@ -1019,15 +1019,16 @@ export function install(rt) {
           const seq = Number.isInteger(item.seq) && item.seq >= 0 ? item.seq : 0
           if (callId === null || name === '') continue
           if (Number.isInteger(throughSeq) && seq > throughSeq) continue
+          const isVault = vaultTool(item.name) || vaultTool(name)
           parsed.push({
             callId,
             seq,
             time: typeof item.time === 'number' && Number.isFinite(item.time) ? Math.trunc(item.time) : 0,
             name,
             ok: item.ok === 0 || item.ok === false ? 0 : 1,
-            args: typeof item.args === 'string' ? item.args : '',
-            files: typeof item.files === 'string' ? item.files : '',
-            text: typeof item.text === 'string' ? item.text : '',
+            args: !isVault && typeof item.args === 'string' ? redact(item.args) : '',
+            files: !isVault && item.name !== ARCHIVE_LOOKUP_TOOL && name !== ARCHIVE_LOOKUP_TOOL && typeof item.files === 'string' ? redact(item.files) : '',
+            text: typeof item.text === 'string' ? redact(item.text) : '',
           })
         } catch {}
       }

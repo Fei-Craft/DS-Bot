@@ -1306,7 +1306,6 @@ class ClaudeSession {
     this.cancelResultTimer()
     if (this.pendingPrompts <= this.cancelledPrompts) return
     this.cancelledPrompts = this.pendingPrompts
-    this.flushPendingNativeTools('Cancelled before completion')
     this.pendingCancel ??= Promise.withResolvers()
     for (const event of this.events.splice(0)) {
       if (event?.type === 'permission') event.reply?.(null)
