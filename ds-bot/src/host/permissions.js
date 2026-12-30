@@ -283,7 +283,7 @@ export function install(rt) {
     }
     const groups = async (warnFail) => {
       for (const sessionId of groupSessions()) {
-        if (!current()) break
+        if (request.seq !== mine) break
         if (roomOfSession(sessionId)?.permission) continue
         await applyTo(sessionId).catch(warnFail)
       }
@@ -291,7 +291,7 @@ export function install(rt) {
     try {
       let applied
       for (const sessionId of own()) {
-        if (!current()) break
+        if (request.seq !== mine) break
         applied = await applyTo(sessionId)
       }
       if (applied !== undefined) request.applied = applied
@@ -309,11 +309,11 @@ export function install(rt) {
         // a Session while this rollback waits on it must not be written over afterwards.
         const restoreTo = (sessionId) => setPreset(sessionId, () => (current() ? roomOfSession(sessionId)?.permission ?? fallback : undefined))
         for (const sessionId of own()) {
-          if (!current()) break
+          if (request.seq !== mine) break
           await restoreTo(sessionId).catch(warnFail)
         }
         for (const sessionId of groupSessions()) {
-          if (!current()) break
+          if (request.seq !== mine) break
           if (roomOfSession(sessionId)?.permission) continue
           await restoreTo(sessionId).catch(warnFail)
         }
@@ -348,7 +348,7 @@ export function install(rt) {
     }
     const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq ?? 0 }))
     for (const { id: botId, sessionId, seq } of members) {
-      if (!current()) break
+      if (request.seq !== mine) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       // A member without a preset of its own goes back to the default its Session started on.
@@ -356,12 +356,12 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', bot.name, room.name, error))
     }
     for (const botId of room.members ?? []) {
-      if (!current()) break
+      if (request.seq !== mine) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       const seq = requests.get(botId)?.seq ?? 0
       for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
-        if (!current()) break
+        if (request.seq !== mine) break
         if (task.roomId !== room.id) continue
         const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
         const requestedPreset = requested === 'review' ? 'workspace-write' : requested
