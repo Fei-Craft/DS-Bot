@@ -19,6 +19,7 @@ import {
 } from './approval-review.js'
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
+import { workerLook } from './worker-look.js'
 import { hostShutdownSignal } from './resume.js'
 import { installAutoReviewNormalizer } from './auto-review-json.js'
 
@@ -191,7 +192,7 @@ export function install(rt) {
       ...(ownerSessionId !== undefined && ownerSessionId !== entry.sessionId ? { ownerSessionId } : {}),
       ...(worker ? {
         ownerSessionId: worker.roomId ? rt.roomOf(worker.roomId)?.sessions?.[worker.botId] : rt.chatOf(worker.botId),
-        workerId: worker.id, workerTitle: worker.title,
+        workerId: worker.id, workerTitle: worker.title, workerLook: workerLook(worker, rt.botOf(worker.botId)),
       } : {}),
       ...(liveRoomId !== undefined ? { roomId: liveRoomId } : {}),
       ...(liveTask ? { taskId: liveTask.taskId, ...(liveTitle ? { taskTitle: liveTitle } : {}) } : {}),

@@ -2313,3 +2313,22 @@ test('ReleaseNotesCardCarousel guards zero-size reflect rects and cleans up drag
   assert.equal(face(), 'alpha-channel')
   assert.equal('dragging' in carousel.dataset, false)
 }))
+
+test('release-notes holographic preview defines --bt-mark-ink for monochrome connector marks and truncates swatch labels as a block container', () => {
+  const cardsSrc = readFileSync(join(pluginDir, 'src', 'client', 'release-notes-cards.js'), 'utf8')
+  const marksSrc = readFileSync(join(pluginDir, 'src', 'client', 'connector-marks.js'), 'utf8')
+  const themeCardSrc = readFileSync(join(pluginDir, 'src', 'client', 'theme-card.js'), 'utf8')
+  assert.match(cardsSrc, /\.bt-rn-catalog\{[^}]*--bt-mark-ink:var\(--bt-ink\)/, 'extensions-hub preview catalog must define --bt-mark-ink for Notion/GitHub marks')
+  assert.match(themeCardSrc, /\.bt-look-tname\{[^}]*display:flex/, 'ThemeCard base CSS uses display:flex on .bt-look-tname')
+  assert.match(
+    cardsSrc,
+    /\.bt-rn-surface \.bt-look-tname\{[^}]*display:block;[^}]*overflow:hidden;text-overflow:ellipsis;white-space:nowrap/,
+    'compact 5-column theme swatch labels must override display:flex to display:block so text-overflow:ellipsis takes effect',
+  )
+  // Every --bt-mark-ink reference in connector-marks.js must include a non-empty --bt-ink fallback.
+  const inkRefs = marksSrc.match(/var\(--bt-mark-ink[^)]*\)/g) ?? []
+  assert.ok(inkRefs.length >= 1, 'connector-marks.js should define monochrome mark ink via --bt-mark-ink')
+  for (const ref of inkRefs) {
+    assert.match(ref, /^var\(--bt-mark-ink,\s*var\(--bt-ink/, `connector mark ink "${ref}" must include a non-empty --bt-ink fallback`)
+  }
+})
