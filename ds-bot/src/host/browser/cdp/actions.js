@@ -554,15 +554,35 @@ export class ActionDispatcher {
     const loadedLoaders = new Set()
     const errorPageLoaders = new Set()
     const noContentLoaders = new Set()
-    const abortedLoaders = new Set()
+    const abortedLoaders = new Map()
     const failedLoaders = new Map()
+    let abortGraceTimer = null
+    const clearAbortGrace = () => {
+      if (abortGraceTimer !== null) {
+        clearTimeout(abortGraceTimer)
+        abortGraceTimer = null
+      }
+    }
+    const scheduleAbortReject = (lid, errText) => {
+      if (settled || sawDownload || abortGraceTimer !== null) return
+      abortGraceTimer = setTimeout(() => {
+        abortGraceTimer = null
+        if (settled || sawDownload) return
+        if (expectedLoaderId !== lid || sawTargetCommit) return
+        const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
+        navErr.errorText = errText
+        settleReject(navErr)
+      }, 500)
+      abortGraceTimer.unref?.()
+    }
 
     const settleForLoader = (lid) => {
       if (!lid) return
-      if (loadedLoaders.has(lid)) settleResolve('loaded')
-      else if (errorPageLoaders.has(lid)) settleResolve('error-page')
-      else if (noContentLoaders.has(lid)) settleResolve('no-content')
+      if (loadedLoaders.has(lid)) { clearAbortGrace(); settleResolve('loaded') }
+      else if (errorPageLoaders.has(lid)) { clearAbortGrace(); settleResolve('error-page') }
+      else if (noContentLoaders.has(lid)) { clearAbortGrace(); settleResolve('no-content') }
       else if (!sawDownload && failedLoaders.has(lid)) {
+        clearAbortGrace()
         const errText = failedLoaders.get(lid)
         const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
         navErr.errorText = errText
@@ -589,9 +609,11 @@ export class ActionDispatcher {
         if (expectedLoaderId !== null && lid !== expectedLoaderId && abortedLoaders.has(expectedLoaderId)) {
           // Competing main-frame navigation superseded our pre-commit aborted navigation;
           // adopt its loaderId so navigate() settles when the redirected document loads.
+          clearAbortGrace()
           expectedLoaderId = lid
         }
         if (expectedLoaderId !== null && lid === expectedLoaderId) {
+          clearAbortGrace()
           sawTargetCommit = true
         }
       }
@@ -609,6 +631,7 @@ export class ActionDispatcher {
       const dlTarget = evt?.targetId ?? this.#gateway.targetIdForFrame?.(evt?.frameId) ?? null
       if (dlTarget === targetId) {
         sawDownload = true
+        clearAbortGrace()
         settleResolve('download')
       }
     }
@@ -630,19 +653,27 @@ export class ActionDispatcher {
       if (evt.targetId !== targetId || !sid || evt.sessionId !== sid) return
       if (evt.type !== 'Document' || sawDownload) return
       const lid = evt.loaderId || evt.requestId || null
-      if (!lid || evt.canceled === true) return
-      const errText = evt.errorText || 'net::ERR_FAILED'
-      if (errText === 'net::ERR_ABORTED') {
-        abortedLoaders.add(lid)
-        if (expectedLoaderId !== null && lid === expectedLoaderId && lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
-          expectedLoaderId = lastCommittedLoaderId
-          sawTargetCommit = true
-          settleForLoader(expectedLoaderId)
+      if (!lid) return
+      const errText = evt.errorText || (evt.canceled === true ? 'net::ERR_ABORTED' : 'net::ERR_FAILED')
+      if (errText === 'net::ERR_ABORTED' || evt.canceled === true) {
+        abortedLoaders.set(lid, errText)
+        if (expectedLoaderId !== null && lid === expectedLoaderId) {
+          if (lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+            clearAbortGrace()
+            expectedLoaderId = lastCommittedLoaderId
+            sawTargetCommit = true
+            settleForLoader(expectedLoaderId)
+          } else {
+            // Brief grace window for Chromium's Browser.downloadWillBegin or a superseding
+            // main-frame commit before failing fast instead of stalling for timeoutMs.
+            scheduleAbortReject(lid, errText)
+          }
         }
         return
       }
       failedLoaders.set(lid, errText)
       if (expectedLoaderId !== null && lid === expectedLoaderId) {
+        clearAbortGrace()
         const navErr = new Error(`Navigation to ${url} failed: ${errText}`)
         navErr.errorText = errText
         settleReject(navErr)
@@ -688,8 +719,12 @@ export class ActionDispatcher {
         return nav
       }
       expectedLoaderId = nav.loaderId
-      if (abortedLoaders.has(expectedLoaderId) && lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
-        expectedLoaderId = lastCommittedLoaderId
+      if (abortedLoaders.has(expectedLoaderId)) {
+        if (lastCommittedLoaderId && lastCommittedLoaderId !== expectedLoaderId) {
+          expectedLoaderId = lastCommittedLoaderId
+        } else if (!sawDownload && !committedLoaders.has(expectedLoaderId)) {
+          scheduleAbortReject(expectedLoaderId, abortedLoaders.get(expectedLoaderId))
+        }
       }
       if (committedLoaders.has(expectedLoaderId)) sawTargetCommit = true
       settleForLoader(expectedLoaderId)
@@ -708,6 +743,7 @@ export class ActionDispatcher {
       await this.#gateway.refreshFrameTree(targetId).catch(() => {})
       return nav
     } finally {
+      clearAbortGrace()
       if (timer !== null) clearTimeout(timer)
       this.#gateway.off(targetEvent, onLoaded)
       this.#gateway.off('frameNavigated', onNavigated)

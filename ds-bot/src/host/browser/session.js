@@ -1017,10 +1017,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (!closed && activeDownloads && (target ? activeDownloads.pages.has(target) : activeDownloads.pages.size > 0)) {
       activeDownloads.items.push({ download, page: target ?? activePage() })
       activeDownloads.notify?.()
-    } else if (holdBy === 'user' || (isNative && holdBy === 'bot')) {
-      // User has taken over or been handed control of the native browser window (standalone,
-      // system-browser, or desktop-pane connect mode); move their manual download out of the
-      // temporary staging dir to its real suggested filename before close deletes staging.
+    } else if (holdBy === 'user') {
+      // User has explicitly taken over the native browser window (standalone, system-browser,
+      // or desktop-pane connect mode); move their manual download out of the temporary staging
+      // dir to its real suggested filename before close deletes staging. Bot-initiated handoffs
+      // (`holdBy === 'bot'`) fall through to cancel so unsolicited/prompt-injected downloads
+      // cannot bypass download approval and write into the Bot's workspace.
       if (isNative && (!browser || browser.isNativeExternal)) {
         void (async () => {
           try {

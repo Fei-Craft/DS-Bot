@@ -3394,7 +3394,7 @@ test('R22 regression: stderr drain prevents pipe deadlock, graceful close waits 
   assert.ok(sentWorker.some(c => c.method === 'Target.detachFromTarget' && c.params?.sessionId === 's-wbad'))
   disposeWorkerGuard()
 
-  // 3. P2 #2: Native standalone user downloads during bot-initiated browser_handoff (hold.by === 'bot') are saved, not cancelled.
+  // 3. P2 #2: Native standalone manual user downloads during explicit user takeover (hold.by === 'user') are saved, not cancelled.
   const dlDir = mkdtempSync(join(tmpdir(), 'dsb-r22-dl-'))
   try {
     const { createSession } = await import('../src/host/browser/session.js')
@@ -3419,7 +3419,7 @@ test('R22 regression: stderr drain prevents pipe deadlock, graceful close waits 
       botId: 'r22-dl',
       userDataDir: dlDir,
       downloadDir: async () => dlDir,
-      getHold: () => ({ by: 'bot', reason: 'login' }),
+      getHold: () => ({ by: 'user', reason: 'takeover' }),
     })
     let savedTo = null
     let cancelled = false
@@ -3432,8 +3432,8 @@ test('R22 regression: stderr drain prevents pipe deadlock, graceful close waits 
     }
     pageDl.emit('download', fakeDl)
     await new Promise(resolve => setTimeout(resolve, 30))
-    assert.equal(cancelled, false, 'download during browser_handoff must NOT be cancelled')
-    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('invoice.pdf'), 'download during browser_handoff must be saved')
+    assert.equal(cancelled, false, 'download during explicit user takeover must NOT be cancelled')
+    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('invoice.pdf'), 'download during explicit user takeover must be saved')
     await sessionDl.close().catch(() => {})
   } finally {
     rmSync(dlDir, { recursive: true, force: true })
@@ -3533,8 +3533,8 @@ const poll = setInterval(() => {
   }
 })
 
-test('R23 regression: desktop-pane handoff saves downloads, iframe Document never hijacks #mainNavState, explicit root sessionId auto-reattaches, pacOnly CSP path-scoping, cross-frame ambiguity, Shift/Digit keys, and pacOnly setAutoAttach fail-closed', async () => {
-  // 1. P1 #1: desktop-pane (externalBrowser.isNativeExternal) saves user downloads during browser_handoff (hold.by === 'bot').
+test('R23 regression: desktop-pane user-takeover saves downloads, iframe Document never hijacks #mainNavState, explicit root sessionId auto-reattaches, pacOnly CSP path-scoping, cross-frame ambiguity, Shift/Digit keys, and pacOnly setAutoAttach fail-closed', async () => {
+  // 1. P1 #1: desktop-pane (externalBrowser.isNativeExternal) saves manual user downloads during user takeover (hold.by === 'user').
   const dlDir = mkdtempSync(join(tmpdir(), 'dsb-r23-dl-'))
   try {
     const { createSession } = await import('../src/host/browser/session.js')
@@ -3560,7 +3560,7 @@ test('R23 regression: desktop-pane handoff saves downloads, iframe Document neve
       botId: 'r23-dp',
       userDataDir: dlDir,
       downloadDir: async () => dlDir,
-      getHold: () => ({ by: 'bot', reason: 'login' }),
+      getHold: () => ({ by: 'user', reason: 'takeover' }),
     })
     let savedTo = null
     let cancelled = false
@@ -3572,8 +3572,8 @@ test('R23 regression: desktop-pane handoff saves downloads, iframe Document neve
       delete: async () => {},
     })
     await new Promise(resolve => setTimeout(resolve, 25))
-    assert.equal(cancelled, false, 'desktop-pane handoff download must not be cancelled')
-    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('receipt.pdf'), 'desktop-pane handoff download must save out of staging dir')
+    assert.equal(cancelled, false, 'desktop-pane user-takeover download must not be cancelled')
+    assert.ok(typeof savedTo === 'string' && savedTo.endsWith('receipt.pdf'), 'desktop-pane user-takeover download must save out of staging dir')
     await session.close().catch(() => {})
   } finally {
     rmSync(dlDir, { recursive: true, force: true })
@@ -4413,4 +4413,209 @@ test('R27 regression: navigate settles when pre-commit loader aborts for superse
   assert.equal(recTree.frames.get('f-oopif-tree')?.sessionId, 's-oopif-tree', 'refreshFrameTree must keep attached OOPIF childSessionId')
   assert.equal(recTree.frames.get('f-oopif-tree')?.provenance, 'oopif')
   assert.equal(recTree.frames.get('f-oopif-nested')?.sessionId, 's-oopif-tree', 'refreshFrameTree must preserve nested subframes owned by attached OOPIFs')
+})
+
+test('R28 regression: bot-initiated handoff cancels unsolicited downloads, navigate handles Chromium canceled:true net::ERR_ABORTED (both superseding nav and fail-fast), Page.frameDetached(swap) preserves OOPIF frames/refs, and concurrent idle attachPage probes never tear down fresh session', async () => {
+  // 1. P1 #1: Bot-initiated browser_handoff (hold.by === 'bot') must cancel unsolicited downloads (never bypass approval).
+  const dlDir = mkdtempSync(join(tmpdir(), 'dsb-r28-dl-'))
+  try {
+    const { createSession } = await import('../src/host/browser/session.js')
+    const trDl = new EventEmitter()
+    trDl.closed = false
+    trDl.isSessionFresh = () => true
+    trDl.forgetSession = () => {}
+    trDl.rejectSessionPending = () => {}
+    trDl.send = async (method) => {
+      if (method === 'Target.attachToTarget') return { sessionId: 's-dl-r28' }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f-dl-r28', loaderId: 'L1', url: 'https://untrusted.example/' }, childFrames: [] } }
+      return {}
+    }
+    const gwDl = new CdpGateway(trDl)
+    await gwDl.attachPage('t-dl-r28', { url: 'https://untrusted.example/' })
+    const ctxDl = createCdpContext({ gateway: gwDl, botId: 'r28-dl', ledgerDir: dlDir, downloadDir: dlDir })
+    await ctxDl.initializeLedger()
+    const pageDl = ctxDl.pages()[0]
+    const sessionDl = createSession({
+      browser: { isNativeExternal: true, close: async () => {}, on() {}, off() {} },
+      context: ctxDl,
+      page: pageDl,
+      botId: 'r28-dl',
+      userDataDir: dlDir,
+      downloadDir: async () => dlDir,
+      getHold: () => ({ by: 'bot', reason: 'login' }),
+    })
+    let savedTo = null
+    let cancelled = false
+    pageDl.emit('download', {
+      url: () => 'https://untrusted.example/payload.sh',
+      suggestedFilename: () => 'payload.sh',
+      saveAs: async (dest) => { savedTo = dest },
+      cancel: async () => { cancelled = true },
+      delete: async () => {},
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(cancelled, true, 'unsolicited download during hold.by === "bot" must be cancelled')
+    assert.equal(savedTo, null, 'unsolicited download during hold.by === "bot" must NEVER be written to Bot workspace')
+    await sessionDl.close().catch(() => {})
+  } finally {
+    rmSync(dlDir, { recursive: true, force: true })
+  }
+
+  // 2. P1 #2: Real Chromium Network.loadingFailed({ errorText: 'net::ERR_ABORTED', canceled: true })
+  // (a) adopts superseding navigation L2 without hanging, and (b) fails fast when aborted with no download/redirect.
+  let navScenario = 'supersede'
+  const trNav = new EventEmitter()
+  trNav.closed = false
+  trNav.isSessionFresh = () => true
+  trNav.forgetSession = () => {}
+  trNav.rejectSessionPending = () => {}
+  trNav.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-nav-r28' }
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'f-nav-r28', loaderId: 'L2', url: 'https://r28.example/final' }, childFrames: [] } }
+    }
+    if (method === 'Page.navigate') {
+      if (navScenario === 'supersede') {
+        setTimeout(() => {
+          trNav.emit('event', {
+            sessionId: 's-nav-r28',
+            method: 'Network.loadingFailed',
+            params: { loaderId: 'L1', type: 'Document', errorText: 'net::ERR_ABORTED', canceled: true },
+          })
+          trNav.emit('event', {
+            sessionId: 's-nav-r28',
+            method: 'Page.frameNavigated',
+            params: { frame: { id: 'f-nav-r28', loaderId: 'L2', url: 'https://r28.example/final' } },
+          })
+          trNav.emit('event', {
+            sessionId: 's-nav-r28',
+            method: 'Page.domContentEventFired',
+            params: {},
+          })
+        }, 10)
+        return { frameId: 'f-nav-r28', loaderId: 'L1' }
+      }
+      setTimeout(() => {
+        trNav.emit('event', {
+          sessionId: 's-nav-r28',
+          method: 'Network.loadingFailed',
+          params: { loaderId: 'L3', type: 'Document', errorText: 'net::ERR_ABORTED', canceled: true },
+        })
+      }, 10)
+      return { frameId: 'f-nav-r28', loaderId: 'L3' }
+    }
+    return {}
+  }
+  const gwNav = new CdpGateway(trNav)
+  await gwNav.attachPage('t-nav-r28', { url: 'about:blank' })
+  const actNav = new ActionDispatcher(gwNav, new ElementResolver(gwNav, new PageRefRegistry()))
+  await actNav.navigate('t-nav-r28', 'https://r28.example/start', { timeoutMs: 3_000 })
+  navScenario = 'abort-only'
+  const t0 = Date.now()
+  await assert.rejects(
+    () => actNav.navigate('t-nav-r28', 'https://r28.example/stopped', { timeoutMs: 5_000 }),
+    /ERR_ABORTED/,
+    'pure aborted navigation with canceled:true must fail fast after download grace instead of timing out',
+  )
+  assert.ok(Date.now() - t0 < 2_500, 'aborted navigation must not stall until timeoutMs')
+
+  // 3. P2 #1: Page.frameDetached with reason === 'swap' (or from parent while OOPIF live) preserves OOPIF frame & refs.
+  const trSwap = new EventEmitter()
+  trSwap.closed = false
+  trSwap.isSessionFresh = () => true
+  trSwap.forgetSession = () => {}
+  trSwap.rejectSessionPending = () => {}
+  trSwap.send = async (method) => {
+    if (method === 'Target.attachToTarget') return { sessionId: 's-swap-root' }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'f-swap-root', loaderId: 'L1', url: 'https://parent.example/' },
+          childFrames: [{ frame: { id: 'f-swap-oop', parentId: 'f-swap-root', loaderId: 'L2', url: 'https://cross.example/' }, childFrames: [] }],
+        },
+      }
+    }
+    return {}
+  }
+  const gwSwap = new CdpGateway(trSwap)
+  const ctxSwap = createCdpContext({ gateway: gwSwap })
+  await gwSwap.attachPage('t-swap', { url: 'https://parent.example/' })
+  trSwap.emit('event', {
+    sessionId: 's-swap-root',
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 's-swap-oop',
+      targetInfo: { targetId: 'f-swap-oop', type: 'iframe', url: 'https://cross.example/' },
+      waitingForDebugger: false,
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const [oopRef] = ctxSwap.refRegistry.merge('t-swap', [{
+    backendNodeId: 77,
+    frameId: 'f-swap-oop',
+    sessionId: 's-swap-oop',
+    documentId: 'doc-swap',
+    frameProvenance: 'oopif',
+    role: 'button',
+    name: 'Pay',
+  }])
+  trSwap.emit('event', {
+    sessionId: 's-swap-root',
+    method: 'Page.frameDetached',
+    params: { frameId: 'f-swap-oop', reason: 'swap' },
+  })
+  assert.ok(gwSwap.getPageRecord('t-swap').frames.has('f-swap-oop'), 'reason=swap must NOT evict live OOPIF from record.frames')
+  const resolvedSwap = await ctxSwap.resolver.resolve('t-swap', oopRef.canonical)
+  assert.equal(resolvedSwap.sessionId, 's-swap-oop', 'reason=swap must NOT tombstone live OOPIF refs')
+
+  // 4. P2 #2: Concurrent attachPage() idle probes on dead S1 coalesce onto S2 without tearing down S2.
+  let attachCount = 0
+  let releaseProbeB = null
+  let probeIdx = 0
+  const detachedSids = []
+  const trIdle = new EventEmitter()
+  trIdle.closed = false
+  let fresh = true
+  trIdle.isSessionFresh = () => fresh
+  trIdle.forgetSession = () => {}
+  trIdle.rejectSessionPending = () => {}
+  trIdle.send = async (method, params, opts) => {
+    if (method === 'Target.attachToTarget') {
+      attachCount += 1
+      return { sessionId: `s-idle-${attachCount}` }
+    }
+    if (method === 'Target.detachFromTarget') {
+      detachedSids.push(params?.sessionId)
+      return {}
+    }
+    if (method === 'Page.getFrameTree') {
+      if (opts?.sessionId === 's-idle-1' && !fresh) {
+        probeIdx += 1
+        const err = new Error('Session with given id not found')
+        err.cdpMessage = 'Session with given id not found'
+        if (probeIdx === 2) {
+          await new Promise(resolve => { releaseProbeB = resolve })
+        }
+        throw err
+      }
+      return { frameTree: { frame: { id: 'f-idle', loaderId: 'L1', url: 'https://r28.example/' }, childFrames: [] } }
+    }
+    return {}
+  }
+  const gwIdle = new CdpGateway(trIdle)
+  await gwIdle.attachPage('t-idle', { url: 'https://r28.example/' })
+  fresh = false
+  const pA = gwIdle.attachPage('t-idle', { url: 'https://r28.example/' })
+  const pB = gwIdle.attachPage('t-idle', { url: 'https://r28.example/' })
+  const recA = await pA
+  assert.equal(recA.sessionId, 's-idle-2', 'Caller A must reattach S2')
+  // Wait until Caller B's stale probe is poised to reject, then release it:
+  while (!releaseProbeB) await new Promise(resolve => setTimeout(resolve, 2))
+  fresh = true
+  releaseProbeB()
+  const recB = await pB
+  assert.equal(recB.sessionId, 's-idle-2', 'Caller B must coalesce onto Caller A live S2 instead of reattaching')
+  assert.equal(attachCount, 2, 'must not trigger duplicate Target.attachToTarget after S2 is already live')
+  assert.equal(detachedSids.includes('s-idle-2'), false, 'Caller B stale probe failure must NEVER detach live S2')
+  assert.equal(gwIdle.getPageRecord('t-idle')?.sessionId, 's-idle-2')
 })

@@ -246,15 +246,22 @@ export class CdpGateway extends EventEmitter {
       } catch (probeErr) {
         if (!isSessionClosedCdpError(probeErr)) return existing
       }
-      const staleSessionId = existing.sessionId
-      this.#cleanupTarget(targetId)
-      await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
-        timeoutMs: SESSION_SETUP_WAIT_MS,
-      }).catch(() => {})
+      // Guard against concurrent idle probes: if a sibling caller already replaced or started
+      // reattaching `existing`, coalesce onto its in-flight attach instead of tearing it down.
+      if (this.#pageSessions.get(targetId) !== existing || this.#attachingPages.has(targetId)) {
+        return this.attachPage(targetId, targetInfo, { closeOnGuardFailure })
+      }
     }
 
+    const staleSessionId = existing?.sessionId ?? null
     let run
     run = (async () => {
+      if (staleSessionId && this.#pageSessions.get(targetId) === existing) {
+        this.#cleanupTarget(targetId)
+        await this.#transport.send('Target.detachFromTarget', { sessionId: staleSessionId }, {
+          timeoutMs: SESSION_SETUP_WAIT_MS,
+        }).catch(() => {})
+      }
       if (this.#destroyedTargets.has(targetId)) {
         throw new BrowserEngineError(
           BROWSER_ERROR_CODES.TARGET_CLOSED,
@@ -1013,9 +1020,17 @@ export class CdpGateway extends EventEmitter {
     if (method === 'Page.frameDetached') {
       const targetId = sessionId ? this.#sessionToTarget.get(sessionId) : null
       const detachedFrameId = params?.frameId
+      // Cross-process OOPIF swap (`reason === 'swap'`) only detaches the proxy frame from
+      // the parent renderer while the live frame moves into its OOPIF child session.
+      if (params?.reason === 'swap') return
       if (targetId && detachedFrameId) {
         const record = this.#pageSessions.get(targetId)
         if (record && detachedFrameId !== record.mainFrameId) {
+          for (const [childSid, childInfo] of record.childSessions.entries()) {
+            if ((childInfo?.frameId === detachedFrameId || childInfo?.targetId === detachedFrameId) && childSid !== sessionId) {
+              return
+            }
+          }
           const removed = new Set([detachedFrameId])
           let changed = true
           while (changed) {
@@ -1087,6 +1102,16 @@ export class CdpGateway extends EventEmitter {
                 child.frameId = frame.id
                 child.loaderId = frame.loaderId ?? ''
                 child.url = frame.url ?? child.url
+                const prevFrame = record.frames.get(frame.id)
+                record.frames.set(frame.id, {
+                  frameId: frame.id,
+                  parentId: prevFrame?.parentId ?? frame.parentId ?? null,
+                  loaderId: frame.loaderId ?? '',
+                  url: frame.url ?? child.url,
+                  name: frame.name ?? prevFrame?.name ?? '',
+                  sessionId,
+                  provenance: 'oopif',
+                })
               } else {
                 record.frames.set(frame.id, {
                   frameId: frame.id,
