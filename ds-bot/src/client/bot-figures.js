@@ -31,15 +31,14 @@ function percentText(part, whole) {
   return '99.99'
 }
 
-// One Session's figures from DSH's sessionStats, tokenUsage and contextPressure views, as
-// its status bar counts them: turns, output tokens over decode time, cache reads over
-// every prompt-side token, and the context in use. Figures with nothing to count yet are left out.
+// One Session's figures from DSH's sessionStats, tokenUsage and contextPressure views:
+// streamed decode speed, cache reads over every prompt-side token, and the context in
+// use. Figures with nothing to count yet are left out.
 export function runStatsOf(values) {
   const stats = values?.sessionStats
   const usage = values?.tokenUsage
   const pressure = values?.contextPressure
   const shown = []
-  if (stats?.turns > 0) shown.push({ key: 'turns', text: stats.turns === 1 ? t('1 turn') : t('{count} turns', { count: stats.turns }) })
   if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
     const speed = stats.decodeTokens / (stats.decodeMs / 1000)
     shown.push({ key: 'speed', text: t('{speed} tok/s', { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) })
