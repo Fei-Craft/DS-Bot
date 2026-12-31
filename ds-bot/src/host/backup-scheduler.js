@@ -161,6 +161,7 @@ export function createBackupScheduler({
   writeSecret = async () => {},
   deleteSecret = async () => {},
   isSecretsLocked = () => false,
+  readDecryptedSecrets = null,
   isReadOnly = () => false,
   assertWriteLease = null,
   ownLockToken = () => null,
@@ -245,15 +246,23 @@ export function createBackupScheduler({
     }
   }
 
+  function assertConfigWriteLease() {
+    if (isReadOnly()) {
+      throw Object.assign(new Error('Cannot write backup-config.json in read-only mode'), { code: 'bot/read-only' })
+    }
+    assertWriteLease?.('backup-config')
+  }
+
   function persistConfig(snapshot = config) {
     const run = persistQueue.catch(() => {}).then(async () => {
+      assertConfigWriteLease()
       await mkdir(home, { recursive: true })
       // Never write remote passwords or S3 keys into backup-config.json.
       const safe = normalizeConfig(snapshot, home)
       const temp = `${configPath}.${process.pid}.${randomUUID()}.tmp`
       try {
         await writeFileFlushed(temp, `${JSON.stringify(safe, null, 2)}\n`, 'utf8')
-        await replaceFile(temp, configPath)
+        await replaceFile(temp, configPath, assertConfigWriteLease)
       } catch (err) {
         await rm(temp, { force: true }).catch(() => {})
         throw err
@@ -438,6 +447,7 @@ export function createBackupScheduler({
           await deleteSecret(op.name)
         }
       }
+      assertConfigWriteLease()
       await persistConfig(nextConfig)
     } catch (err) {
       for (let i = mutatedSecrets.length - 1; i >= 0; i -= 1) {
@@ -554,6 +564,7 @@ export function createBackupScheduler({
         includeSessions: effectiveConfig.includeSessions,
         includeSecrets: includeSecretsEffective,
         passphrase: normalizedPassphrase,
+        readDecryptedSecrets,
         ownLockToken: ownLockToken(),
         readOnly: isReadOnly(),
         keepTempFile: true,
@@ -644,7 +655,12 @@ export function createBackupScheduler({
           history: nextHistory,
         }, home)
         if (!isReadOnly()) {
-          await persistConfig(nextConfig).catch(error => warn('ds-bot: could not save backup history: %s', error))
+          try {
+            assertConfigWriteLease()
+            await persistConfig(nextConfig)
+          } catch (error) {
+            warn('ds-bot: could not save backup history: %s', error)
+          }
         }
         config = nextConfig
       })
@@ -957,6 +973,7 @@ export function install(rt) {
       }
     },
     isSecretsLocked: () => rt.secretStoreStatus?.()?.locked === true,
+    readDecryptedSecrets: () => rt.exportDecryptedSecrets?.() ?? null,
     isReadOnly: () => rt.readOnly?.() !== undefined
       || (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() === undefined),
     assertWriteLease: (context) => {

@@ -150,7 +150,7 @@ function makeStatusResponse(overrides = {}) {
   }
 }
 
-test('BackupPage: non-credential controls submit only changed fields and queued password save samples latest draft in lockstep with sentVersions', async (t) => {
+test('BackupPage: non-credential controls submit only changed fields and queued remote Save samples latest draft in lockstep with sentVersions', async (t) => {
   await withDom(t, async (win) => {
     let currentStatus = makeStatusResponse()
     const configCalls = []
@@ -182,31 +182,33 @@ test('BackupPage: non-credential controls submit only changed fields and queued 
       })
 
       const passInput = () => rootEl.querySelector('input[aria-label="Password"]')
-      const autoSwitch = () => rootEl.querySelector('button[role="switch"][aria-label="Auto backup"]')
+      const secretsSwitch = () => rootEl.querySelector('button[role="switch"][aria-label="Include encrypted secrets"]')
+      const saveBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Save')
       assert.ok(passInput(), 'WebDAV password input should render')
-      assert.ok(autoSwitch(), 'Auto backup switch should render')
+      assert.ok(secretsSwitch(), 'Include encrypted secrets switch should render')
+      assert.ok(saveBtn(), 'Save button should render for remote targets')
 
-      // 1. User types password "pw-old" without blurring yet, then toggles Auto backup (Task 1).
+      // 1. User types password "pw-old" without saving yet, then toggles Include encrypted secrets (Task 1).
       await act(async () => {
         getReactProps(passInput()).onChange({ target: { value: 'pw-old' } })
       })
       assert.equal(passInput().value, 'pw-old')
 
       await act(async () => {
-        getReactProps(autoSwitch()).onClick()
+        getReactProps(secretsSwitch()).onClick()
       })
 
       assert.equal(configCalls.length, 1, 'Task 1 should be dispatched')
       assert.deepEqual(
         configCalls[0].payload,
-        { schedule: { enabled: true } },
+        { includeSecrets: true },
         'Non-credential switch should only send its changed field and must not include webdavPassword',
       )
 
-      // 2. While Task 1 is still in flight, user blurs Password (queuing Task 2),
+      // 2. While Task 1 is still in flight, user clicks Save (queuing Task 2),
       //    then immediately edits Password to "pw-new" before Task 1 completes.
       await act(async () => {
-        getReactProps(passInput()).onBlur()
+        getReactProps(saveBtn()).onClick()
       })
       await act(async () => {
         getReactProps(passInput()).onChange({ target: { value: 'pw-new' } })
@@ -217,14 +219,14 @@ test('BackupPage: non-credential controls submit only changed fields and queued 
       // 3. Complete Task 1 -> Task 2 starts and must sample "pw-new" (NOT stale "pw-old").
       await act(async () => {
         configCalls[0].deferred.resolve(makeStatusResponse({
-          config: { schedule: { enabled: true, interval: 'daily', retention: 10 } },
+          config: { includeSecrets: true },
         }))
       })
       assert.equal(configCalls.length, 2, 'Task 2 should start after Task 1 settles')
-      assert.deepEqual(
-        configCalls[1].payload,
-        { webdavPassword: 'pw-new' },
-        'Queued password save must sample latest password at execution time in lockstep with sentVersions',
+      assert.equal(
+        configCalls[1].payload.webdavPassword,
+        'pw-new',
+        'Queued remote Save must sample latest password at execution time in lockstep with sentVersions',
       )
       assert.equal(passInput().value, 'pw-new', 'Password must remain until Task 2 resolves')
 
@@ -237,22 +239,22 @@ test('BackupPage: non-credential controls submit only changed fields and queued 
       // 5. Task 2 completes -> because version advanced during Task 2, "pw-newer" must NOT be cleared.
       await act(async () => {
         configCalls[1].deferred.resolve(makeStatusResponse({
-          config: { schedule: { enabled: true, interval: 'daily', retention: 10 } },
+          config: { includeSecrets: true },
           credentials: { hasWebdavPassword: true },
         }))
       })
       assert.equal(passInput().value, 'pw-newer', 'Unsaved newer password edit must not be cleared when Task 2 resolves')
 
-      // 6. User blurs again -> Task 3 saves "pw-newer" and clears input once resolved without further edits.
+      // 6. User clicks Save again -> Task 3 saves "pw-newer" and clears input once resolved without further edits.
       await act(async () => {
-        getReactProps(passInput()).onBlur()
+        getReactProps(saveBtn()).onClick()
       })
       assert.equal(configCalls.length, 3)
-      assert.deepEqual(configCalls[2].payload, { webdavPassword: 'pw-newer' })
+      assert.equal(configCalls[2].payload.webdavPassword, 'pw-newer')
 
       await act(async () => {
         configCalls[2].deferred.resolve(makeStatusResponse({
-          config: { schedule: { enabled: true, interval: 'daily', retention: 10 } },
+          config: { includeSecrets: true },
           credentials: { hasWebdavPassword: true },
         }))
       })
@@ -263,9 +265,9 @@ test('BackupPage: non-credential controls submit only changed fields and queued 
   })
 })
 
-test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before Test connection, and readOnly disables Test connection', async (t) => {
+test('BackupPage: remote origin & S3 credentials save atomically via Save, Test connection, and Auto backup, and readOnly disables actions', async (t) => {
   await withDom(t, async (win) => {
-    const currentStatus = makeStatusResponse({
+    let currentStatus = makeStatusResponse({
       credentials: { hasWebdavPassword: true, hasS3AccessKey: true, hasS3SecretKey: true },
       config: {
         target: 'webdav',
@@ -273,6 +275,7 @@ test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before 
         s3: { endpoint: 'https://s3.provider-a.example', bucket: 'bkt', region: 'us-east-1', prefix: 'ds-bot/' },
       },
     })
+    let failTest = true
     const calls = []
     const fetchMock = async (_url, init) => {
       const body = JSON.parse(init.body)
@@ -281,9 +284,20 @@ test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before 
         return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
       }
       if (body.endpoint === 'backup-test') {
+        if (failTest) {
+          return { ok: true, status: 200, json: async () => ({ ok: false, error: 'HTTP 401 Unauthorized' }) }
+        }
         return { ok: true, status: 200, json: async () => ({ ok: true, value: { ok: true } }) }
       }
       if (body.endpoint === 'backup-config') {
+        const nextConfig = {
+          ...currentStatus.config,
+          ...(body.payload.target ? { target: body.payload.target } : {}),
+          ...(body.payload.webdav ? { webdav: { ...currentStatus.config.webdav, ...body.payload.webdav } } : {}),
+          ...(body.payload.s3 ? { s3: { ...currentStatus.config.s3, ...body.payload.s3 } } : {}),
+          ...(body.payload.schedule ? { schedule: { ...currentStatus.config.schedule, ...body.payload.schedule } } : {}),
+        }
+        currentStatus = { ...currentStatus, config: nextConfig }
         return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
       }
       throw new Error(`unexpected endpoint: ${body.endpoint}`)
@@ -294,53 +308,90 @@ test('BackupPage: editing WebDAV/S3 origin does not auto-persist on blur before 
     const root = createRoot(rootEl)
 
     try {
-      // 1. Read-only mode must disable Test connection button.
+      // 1. Read-only mode must disable both Save and Test connection buttons.
       await act(async () => {
         root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: true }))
       })
       const testBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Test connection')
+      const saveBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Save')
       assert.ok(testBtn(), 'Test connection button should render')
+      assert.ok(saveBtn(), 'Save button should render')
       assert.equal(testBtn().disabled, true, 'Test connection button must be disabled in read-only mode')
+      assert.equal(saveBtn().disabled, true, 'Save button must be disabled in read-only mode')
 
-      // 2. Writable mode: editing WebDAV URL to a new origin + blurring must NOT call backup-config before backup-test.
+      // 2. Writable mode: editing WebDAV URL to a new origin does NOT auto-persist before Test connection.
       await act(async () => {
         root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: false }))
       })
       assert.equal(testBtn().disabled, false)
+      assert.equal(saveBtn().disabled, true, 'Save button is disabled when there are no unsaved remote changes')
       const urlInput = () => rootEl.querySelector('input[aria-label="Server URL"]')
       assert.ok(urlInput())
 
       await act(async () => {
         getReactProps(urlInput()).onChange({ target: { value: 'https://dav.provider-b.example/ds-bot' } })
       })
-      await act(async () => {
-        getReactProps(urlInput()).onBlur()
-      })
+      assert.equal(saveBtn().disabled, false, 'Save button enables when remote fields are dirty')
       assert.equal(
         calls.some(c => c.endpoint === 'backup-config'),
         false,
-        'Blurring WebDAV URL after origin change must not auto-persist before Test connection',
+        'Editing WebDAV URL must not auto-persist before Test connection or Save',
       )
 
+      // Failed Test connection must NOT persist the unverified origin.
       await act(async () => {
         getReactProps(testBtn()).onClick()
       })
-      const testCalls = calls.filter(c => c.endpoint === 'backup-test')
-      assert.equal(testCalls.length, 1)
-      assert.equal(testCalls[0].payload.webdav.url, 'https://dav.provider-b.example/ds-bot')
-      assert.equal(testCalls[0].payload.webdavPassword, undefined)
-      assert.equal(calls.some(c => c.endpoint === 'backup-config'), false)
+      assert.equal(calls.filter(c => c.endpoint === 'backup-test').length, 1)
+      assert.equal(calls.some(c => c.endpoint === 'backup-config'), false, 'Failed Test connection must not call backup-config')
 
-      // 3. Same-origin path edit DOES still auto-save on blur.
+      // Successful Test connection persists the verified origin atomically before showing "Connection verified".
+      failTest = false
       await act(async () => {
-        getReactProps(urlInput()).onChange({ target: { value: 'https://dav.provider-a.example/ds-bot-v2' } })
+        getReactProps(testBtn()).onClick()
       })
+      const webdavConfigCalls = calls.filter(c => c.endpoint === 'backup-config')
+      assert.equal(webdavConfigCalls.length, 1, 'Successful Test connection should persist active WebDAV config')
+      assert.deepEqual(webdavConfigCalls[0].payload, {
+        target: 'webdav',
+        webdav: { url: 'https://dav.provider-b.example/ds-bot', username: 'alice' },
+      })
+      assert.match(rootEl.textContent, /Connection verified/)
+
+      // 3. S3 target: editing Endpoint + Access key ID + Secret access key and clicking Save sends ONE atomic RPC.
+      const s3Tab = Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'S3')
+      assert.ok(s3Tab, 'S3 tab should render')
       await act(async () => {
-        getReactProps(urlInput()).onBlur()
+        getReactProps(s3Tab).onClick()
       })
-      const configCalls = calls.filter(c => c.endpoint === 'backup-config')
-      assert.equal(configCalls.length, 1)
-      assert.deepEqual(configCalls[0].payload, { webdav: { url: 'https://dav.provider-a.example/ds-bot-v2' } })
+      const s3EndpointInput = () => rootEl.querySelector('input[aria-label="Endpoint URL"]')
+      const s3AccessInput = () => rootEl.querySelector('input[aria-label="Access key ID"]')
+      const s3SecretInput = () => rootEl.querySelector('input[aria-label="Secret access key"]')
+      assert.ok(s3EndpointInput() && s3AccessInput() && s3SecretInput())
+
+      const beforeS3Save = calls.filter(c => c.endpoint === 'backup-config').length
+      await act(async () => {
+        getReactProps(s3EndpointInput()).onChange({ target: { value: 'https://s3.provider-b.example' } })
+        getReactProps(s3AccessInput()).onChange({ target: { value: 'AKIA-NEW' } })
+        getReactProps(s3SecretInput()).onChange({ target: { value: 'SECRET-NEW' } })
+      })
+      assert.equal(
+        calls.filter(c => c.endpoint === 'backup-config').length,
+        beforeS3Save,
+        'Editing S3 endpoint and both credentials must not trigger split RPCs',
+      )
+
+      await act(async () => {
+        getReactProps(saveBtn()).onClick()
+      })
+      const afterS3Save = calls.filter(c => c.endpoint === 'backup-config')
+      assert.equal(afterS3Save.length, beforeS3Save + 1, 'Clicking Save should send a single atomic backup-config RPC')
+      assert.deepEqual(afterS3Save.at(-1).payload, {
+        target: 's3',
+        s3: { endpoint: 'https://s3.provider-b.example', bucket: 'bkt', region: 'us-east-1', prefix: 'ds-bot/' },
+        s3AccessKey: 'AKIA-NEW',
+        s3SecretKey: 'SECRET-NEW',
+      })
     } finally {
       await act(async () => { root.unmount() })
     }

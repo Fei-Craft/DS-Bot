@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readZipBuffer } from '../src/host/zip.js'
 import { serializeSessionLogBuffer } from '../src/host/session-log-repair.js'
-import { encryptSecrets } from '../src/host/secrets-crypto.js'
+import { decryptSecrets, encryptSecrets } from '../src/host/secrets-crypto.js'
 
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 
@@ -1017,6 +1017,40 @@ test('CLI backup rejects invalid --retention with exit 2 and validates remote cr
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('CLI backup --with-secrets supports separate DS_BOT_SECRETS_PASSPHRASE and archive --passphrase', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-cli-sep-pass-'))
+  try {
+    const home = join(root, 'bot')
+    const outZip = join(root, 'out.zip')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const vaultPass = 'cli-vault-pass-1234'
+    const archivePass = 'cli-archive-pass-5678'
+    writeFileSync(
+      join(home, 'secrets.json'),
+      JSON.stringify(encryptSecrets({ version: 1, secrets: [{ name: 'TOK', value: 'v-cli-sep', purpose: 'p', scope: 'all' }] }, vaultPass)),
+    )
+
+    const proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--with-secrets', '--passphrase', archivePass, '--out', outZip, '--home', home, '--dsh-home', root, '--json'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, DS_BOT_SECRETS_PASSPHRASE: vaultPass },
+      },
+    )
+    assert.equal(proc.status, 0, proc.stderr || proc.stdout)
+    const payload = JSON.parse(proc.stdout)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.includesSecrets, true)
+    const archivedSecrets = JSON.parse(readZipBuffer(readFileSync(outZip)).get('bot-home/secrets.json').toString('utf8'))
+    assert.equal(decryptSecrets(archivedSecrets, archivePass).secrets[0].value, 'v-cli-sep')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 
 

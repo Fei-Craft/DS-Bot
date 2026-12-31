@@ -650,6 +650,15 @@ export function install(rt) {
     await writing.catch(() => {})
     return await secretsLockContext.run(true, run)
   })
+  const exportDecryptedSecrets = () => {
+    if (blocked !== undefined) return null
+    if (store.mode === 'encrypted' && (store.locked || store.passphrase === null)) return null
+    return {
+      version: 1,
+      secrets: [...secrets.values()].map(s => structuredClone(s)),
+      ...(groupTombstones.length > 0 ? { groupTombstones: structuredClone(groupTombstones) } : {}),
+    }
+  }
   const reloadSecretsFromDisk = async ({ passphrase = '' } = {}) => {
     const doReload = async () => {
       await writing.catch(() => {})
@@ -2805,6 +2814,7 @@ export function install(rt) {
     cancelGroupSecretRequests,
     forgetBotSecrets,
     loadSecrets,
+    exportDecryptedSecrets,
     reloadSecretsFromDisk,
     withSecretsWriteLock,
     secretsChanged,

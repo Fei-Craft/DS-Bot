@@ -14,6 +14,10 @@ import { homeLock, pidAlive, processStartDefault } from './home-lock.js'
 import { expandHome, within } from './folders.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from './secrets-crypto.js'
 import { replaceFile, writeFileFlushed } from './files.js'
+import { bookFile } from './ledger.js'
+import { segmentNoteFile } from './store.js'
+import { resolvedViewsFile } from './resolved-views.js'
+import { sanitizeLogSegment } from './code-mode/output.js'
 import { isTailTruncationIssue, parseSessionLogBuffer } from './session-log-repair.js'
 import { createZipFile, normalizeZipPath, readZipFile, verifyZipFile } from './zip.js'
 
@@ -422,14 +426,34 @@ function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntri
 /**
  * Create a transactionally consistent standalone snapshot of a SQLite database
  * using `VACUUM INTO`, safe even when the source database is open in WAL mode.
+ * Sets a 5s busy_timeout so concurrent live writes/checkpoints do not abort
+ * backups with SQLITE_BUSY, and falls back to read-write WAL recovery when
+ * `allowRecovery` is true (offline backup with no live writer).
  */
-function snapshotSqliteDatabase(srcDbPath, snapshotPath) {
+function isSqliteReadonlyError(err) {
+  const errcode = err?.errcode
+  if (errcode === 8 || errcode === 264 || errcode === 520 || errcode === 776 || errcode === 1032) return true
+  const msg = `${err?.errstr ?? ''} ${err?.message ?? ''}`.toLowerCase()
+  return msg.includes('readonly') || msg.includes('read-only')
+}
+
+function snapshotSqliteDatabase(srcDbPath, snapshotPath, { allowRecovery = false } = {}) {
   const escaped = snapshotPath.replace(/'/g, '\'\'')
-  const db = new DatabaseSync(srcDbPath, { readOnly: true })
+  const runVacuum = (readOnly) => {
+    const db = new DatabaseSync(srcDbPath, readOnly ? { readOnly: true } : undefined)
+    try {
+      db.exec('PRAGMA busy_timeout = 5000')
+      db.exec(`VACUUM INTO '${escaped}'`)
+    } finally {
+      db.close()
+    }
+  }
   try {
-    db.exec(`VACUUM INTO '${escaped}'`)
-  } finally {
-    db.close()
+    runVacuum(true)
+  } catch (err) {
+    if (!allowRecovery || !isSqliteReadonlyError(err)) throw err
+    try { rm(snapshotPath, { force: true }).catch(() => {}) } catch {}
+    runVacuum(false)
   }
 }
 
@@ -461,6 +485,8 @@ export async function createBackupArchive({
   includeSessions = true,
   includeSecrets = false,
   passphrase = '',
+  vaultPassphrase = '',
+  readDecryptedSecrets = null,
   ownLockToken = null,
   readOnly = false,
   skipDeferralCheck = false,
@@ -546,13 +572,31 @@ export async function createBackupArchive({
       if (item.scope === 'bot-home' && item.name === 'secrets.json' && st.isFile()) {
         if (!includeSecrets) continue
         const parsed = JSON.parse(readFileSync(fullPath, 'utf8'))
-        let archivePayload
+        let plaintextPayload
         if (isEncryptedSecretsFile(parsed)) {
-          const decrypted = decryptSecrets(parsed, passphrase)
-          archivePayload = encryptSecrets(decrypted, passphrase)
+          if (typeof vaultPassphrase === 'string' && vaultPassphrase.trim() !== '') {
+            plaintextPayload = decryptSecrets(parsed, vaultPassphrase)
+          } else if (typeof readDecryptedSecrets === 'function') {
+            const supplied = await readDecryptedSecrets()
+            if (supplied && typeof supplied === 'object' && !Array.isArray(supplied)) {
+              plaintextPayload = supplied
+            } else {
+              try {
+                plaintextPayload = decryptSecrets(parsed, passphrase)
+              } catch (err) {
+                throw Object.assign(
+                  new Error('Cannot decrypt at-rest secrets.json for backup while the secrets vault is locked. Unlock Secrets first (or provide the vault passphrase) to use a separate archive passphrase.'),
+                  { code: 'bot/secrets-locked', cause: err },
+                )
+              }
+            }
+          } else {
+            plaintextPayload = decryptSecrets(parsed, passphrase)
+          }
         } else {
-          archivePayload = encryptSecrets(parsed, passphrase)
+          plaintextPayload = parsed
         }
+        const archivePayload = encryptSecrets(plaintextPayload, passphrase)
         const data = Buffer.from(`${JSON.stringify(archivePayload, null, 2)}\n`, 'utf8')
         zipEntries.push({
           name: 'bot-home/secrets.json',
@@ -566,7 +610,9 @@ export async function createBackupArchive({
 
       if (item.sqliteSidecars === true && st.isFile()) {
         const snapPath = join(tempWorkDir, `${basename(item.name)}.snapshot`)
-        snapshotSqliteDatabase(fullPath, snapPath)
+        snapshotSqliteDatabase(fullPath, snapPath, {
+          allowRecovery: ownLockToken === null && !readOnly && !skipDeferralCheck,
+        })
         await chmod(snapPath, 0o600).catch(() => {})
         tempFilesToClean.push(snapPath)
         const snapStat = statSync(snapPath)
@@ -1036,6 +1082,13 @@ export function mergeStates(localState, incomingState) {
   for (const [id, bot] of Object.entries(src.bots ?? {})) {
     if (isUnsafeObjectKey(id)) continue
     if (Object.hasOwn(base.bots, id)) {
+      const localPrivate = base.bots[id]?.private === true
+      const incomingPrivate = bot?.private === true
+      if (!localPrivate && incomingPrivate) {
+        throw new Error(
+          `Privacy conflict while merging backup: Bot "${bot?.name || id}" (${id}) is marked private in backup but collides with a non-private local Bot`,
+        )
+      }
       skippedBots.push(id)
     } else {
       base.bots[id] = structuredClone(bot)
@@ -1578,6 +1631,7 @@ async function restoreBackupArchiveUnlocked({
   let committed = false
   let preserveStageForRecovery = false
   let concurrentHomeConflict = false
+  let backupOldDir = null
   const stagedSessionGroups = new Map() // sessionId -> groupDir
 
   let report = {
@@ -1910,7 +1964,7 @@ async function restoreBackupArchiveUnlocked({
       }
 
       // Commit staged files into target directories.
-      let backupOldDir = null
+      backupOldDir = null
       let backupOldSessionsDir = null
       let hadExistingSessionsDir = false
       let attemptedReplaceSessionsMove = false
@@ -1934,6 +1988,15 @@ async function restoreBackupArchiveUnlocked({
           },
         )
       }
+
+      const mergeSkipFilter = mode === 'merge' && existingState !== null
+        ? buildMergeSkipFilter(incomingState, finalState, {
+          skippedBots: report.skippedBots,
+          skippedRooms: report.skippedRooms,
+          addedBots: report.addedBots,
+          addedRooms: report.addedRooms,
+        })
+        : null
 
       if (mode === 'replace') {
         if (hadExistingHome) {
@@ -2033,6 +2096,7 @@ async function restoreBackupArchiveUnlocked({
         try {
           await copyStagedMerge(stageBotDir, resolvedHome, {
             overwriteFiles: mergeOverwriteFiles,
+            shouldSkip: mergeSkipFilter?.shouldSkipBotHome ?? null,
             rollbackLog,
             rollbackBackupDir,
             fileMode: 0o600,
@@ -2078,6 +2142,7 @@ async function restoreBackupArchiveUnlocked({
                 const adoptFullArchiveState = existingState === null
                 await commitMergedSessions(stageSessionsDir, targetSessionsDir, {
                   adoptFullArchiveState,
+                  excludeSessionIds: mergeSkipFilter?.excludedSessionIds ?? null,
                   rollbackLog,
                   rollbackBackupDir,
                   warnings: report.warnings,
@@ -2157,8 +2222,13 @@ async function restoreBackupArchiveUnlocked({
                 message: rbErr?.message ?? String(rbErr),
               })
             }
-          } else if (!hadExistingHome && existsSync(resolvedHome)) {
-            await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+          } else if (!hadExistingHome) {
+            if (existsSync(resolvedHome)) {
+              await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+            }
+            if (backupOldDir && existsSync(backupOldDir)) {
+              await rm(backupOldDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+            }
           }
           if (replaceRollbackFailures.length > 0) {
             const summary = replaceRollbackFailures.map(f => `${f.dstPath}: ${f.message}`).join('; ')
@@ -2218,8 +2288,13 @@ async function restoreBackupArchiveUnlocked({
     if (offlineLock) {
       offlineLock.release()
     }
-    if (!hadExistingHome && !committed && !concurrentHomeConflict && existsSync(resolvedHome)) {
-      await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+    if (!hadExistingHome && !committed && !concurrentHomeConflict) {
+      if (existsSync(resolvedHome)) {
+        await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+      }
+      if (backupOldDir && existsSync(backupOldDir)) {
+        await rm(backupOldDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+      }
     }
     if (!preserveStageForRecovery) {
       await rm(stageDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
@@ -2329,8 +2404,88 @@ async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   }
 }
 
+function sanitizeScriptStoreKey(raw) {
+  return String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
+}
+
+/**
+ * Build a filter for `merge` mode (when `existingState !== null`) that excludes
+ * bot-, room-, and session-scoped staged files belonging exclusively to
+ * `skippedBots` / `skippedRooms` so colliding local entities are never polluted
+ * by unmerged archive files.
+ */
+function buildMergeSkipFilter(incomingState, finalState, {
+  skippedBots = [],
+  skippedRooms = [],
+  addedBots = [],
+  addedRooms = [],
+} = {}) {
+  const skippedBotSet = new Set(skippedBots.filter(Boolean))
+  const skippedRoomSet = new Set(skippedRooms.filter(Boolean))
+  const excludedDirs = new Set()
+  const excludedFiles = new Set()
+  const excludedPrefixes = []
+
+  for (const botId of skippedBotSet) {
+    const lowerId = botId.toLowerCase()
+    excludedDirs.add(`memory/bots/${lowerId}`)
+    excludedDirs.add(`browser-profiles/${lowerId}`)
+    excludedDirs.add(`browser-downloads/${lowerId}`)
+    excludedDirs.add(`btw/${lowerId}`)
+    excludedFiles.add(`side/${lowerId}.json`)
+    excludedFiles.add(`script-stores/${sanitizeScriptStoreKey(`bot-${botId}`).toLowerCase()}.json`)
+  }
+
+  for (const roomId of skippedRoomSet) {
+    const lowerRoom = roomId.toLowerCase()
+    excludedDirs.add(`memory/groups/${lowerRoom}`)
+    excludedFiles.add(`ledger/${bookFile(`group-${roomId}`).toLowerCase()}`)
+    excludedPrefixes.push(`script-stores/${sanitizeScriptStoreKey(`group-${roomId}`).toLowerCase()}-`)
+    const incomingRoom = incomingState?.rooms?.[roomId]
+    if (Array.isArray(incomingRoom?.members)) {
+      for (const memberId of incomingRoom.members) {
+        if (typeof memberId === 'string' && memberId !== '') {
+          excludedFiles.add(`script-stores/${sanitizeScriptStoreKey(`group-${roomId}-${memberId}`).toLowerCase()}.json`)
+        }
+      }
+    }
+  }
+
+  const skippedSessions = collectEntitySessionIds(incomingState?.bots, incomingState?.rooms, skippedBots, skippedRooms)
+  const keptSessions = collectEntitySessionIds(finalState?.bots, finalState?.rooms, addedBots, addedRooms)
+  const excludedSessionIds = new Set()
+  for (const sid of skippedSessions) {
+    if (keptSessions.has(sid)) continue
+    excludedSessionIds.add(sid)
+    excludedFiles.add(`segment-notes/${segmentNoteFile(sid).toLowerCase()}`)
+    excludedFiles.add(`resolved-views/${resolvedViewsFile(sid).toLowerCase()}`)
+    const logDir = sanitizeLogSegment(sid, 'session')
+    if (logDir && logDir !== 'session') {
+      excludedDirs.add(`script-logs/${logDir.toLowerCase()}`)
+    }
+  }
+
+  const shouldSkipBotHome = (relPath, isDir) => {
+    const lower = String(relPath).toLowerCase()
+    if (isDir) {
+      return excludedDirs.has(lower)
+    }
+    if (excludedFiles.has(lower)) return true
+    for (const dir of excludedDirs) {
+      if (lower.startsWith(`${dir}/`)) return true
+    }
+    for (const prefix of excludedPrefixes) {
+      if (lower.startsWith(prefix)) return true
+    }
+    return false
+  }
+
+  return { shouldSkipBotHome, excludedSessionIds }
+}
+
 async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
   adoptFullArchiveState = false,
+  excludeSessionIds = null,
   rollbackLog = [],
   rollbackBackupDir = '',
   warnings = [],
@@ -2356,6 +2511,9 @@ async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
     const stagedSessDirs = await readdir(srcGrpPath, { withFileTypes: true })
     for (const sess of stagedSessDirs) {
       if (!sess.isDirectory()) continue
+      if (excludeSessionIds && excludeSessionIds.has(sess.name)) {
+        continue
+      }
       const existing = existingBySession.get(sess.name)
       const srcSessPath = join(srcGrpPath, sess.name)
       const dstSessPath = join(targetSessionsDir, grp.name, sess.name)
@@ -2389,6 +2547,7 @@ async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
 async function copyStagedMerge(srcDir, dstDir, {
   overwriteAll = false,
   overwriteFiles = new Set(),
+  shouldSkip = null,
   rollbackLog = [],
   rollbackBackupDir = '',
   relBase = '',
@@ -2399,9 +2558,12 @@ async function copyStagedMerge(srcDir, dstDir, {
     const srcPath = join(srcDir, dirent.name)
     const dstPath = join(dstDir, dirent.name)
     const relPath = relBase ? `${relBase}/${dirent.name}` : dirent.name
+    if (typeof shouldSkip === 'function' && shouldSkip(relPath, dirent.isDirectory())) {
+      continue
+    }
     if (dirent.isDirectory()) {
       await mkdir(dstPath, fileMode !== null ? { recursive: true, mode: 0o700 } : { recursive: true })
-      await copyStagedMerge(srcPath, dstPath, { overwriteAll, overwriteFiles, rollbackLog, rollbackBackupDir, relBase: relPath, fileMode })
+      await copyStagedMerge(srcPath, dstPath, { overwriteAll, overwriteFiles, shouldSkip, rollbackLog, rollbackBackupDir, relBase: relPath, fileMode })
     } else if (dirent.isFile()) {
       const existed = existsSync(dstPath)
       const shouldOverwrite = overwriteAll || overwriteFiles.has(relPath) || !existed

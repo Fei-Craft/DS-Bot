@@ -322,49 +322,102 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
     }
   }
 
-  const saveConfigPatch = (patchBuilder) => {
+  const buildActiveTargetPatchFrom = (d) => {
+    if (d.target === 'webdav') {
+      return {
+        target: 'webdav',
+        webdav: { url: d.webdavUrl, username: d.webdavUser },
+        ...(d.webdavPassword ? { webdavPassword: d.webdavPassword } : {}),
+      }
+    }
+    if (d.target === 's3') {
+      return {
+        target: 's3',
+        s3: { endpoint: d.s3Endpoint, bucket: d.s3Bucket, region: d.s3Region, prefix: d.s3Prefix },
+        ...(d.s3AccessKey ? { s3AccessKey: d.s3AccessKey } : {}),
+        ...(d.s3SecretKey ? { s3SecretKey: d.s3SecretKey } : {}),
+      }
+    }
+    return {
+      target: 'local',
+      local: { dir: d.localDir },
+    }
+  }
+
+  const saveConfigPatch = (patchBuilder, { onError } = {}) => {
     setError('')
     setNotice('')
     const job = saveQueueRef.current.catch(() => {}).then(async () => {
       const sentVersions = { ...draftVersionRef.current }
       const patch = typeof patchBuilder === 'function' ? patchBuilder(draftRef.current) : patchBuilder
-      if (!patch || Object.keys(patch).length === 0) return
+      if (!patch || Object.keys(patch).length === 0) return null
       try {
         const next = await call('backup-config', patch)
         applyStatus(next, sentVersions)
         clearSavedCredentials(patch, sentVersions)
         setNotice(t('Backup settings saved.'))
+        return next
       } catch (err) {
+        onError?.(err)
         setError(err?.message ?? String(err))
+        return null
       }
     })
     saveQueueRef.current = job
     return job
   }
 
-  const urlOriginOrEmpty = (raw) => {
-    if (typeof raw !== 'string' || raw.trim() === '') return ''
-    try {
-      return new URL(raw.trim()).origin
-    } catch {
-      return ''
-    }
+  const saveIfDirty = (draftValue, savedValue, patchBuilder) => {
+    if (String(draftValue ?? '').trim() === String(savedValue ?? '').trim()) return
+    void saveConfigPatch(patchBuilder)
   }
 
-  const saveIfDirty = (draftValue, savedValue, patchBuilder, { skipOriginChange = false } = {}) => {
-    if (String(draftValue ?? '').trim() === String(savedValue ?? '').trim()) return
-    if (skipOriginChange && urlOriginOrEmpty(draftValue) !== urlOriginOrEmpty(savedValue)) return
-    void saveConfigPatch(patchBuilder)
+  const hasUnsavedRemoteChanges = target === 'webdav'
+    ? (
+      webdavUrl.trim() !== String(status?.config?.webdav?.url ?? '').trim()
+      || webdavUser.trim() !== String(status?.config?.webdav?.username ?? '').trim()
+      || webdavPassword !== ''
+    )
+    : target === 's3'
+      ? (
+        s3Endpoint.trim() !== String(status?.config?.s3?.endpoint ?? '').trim()
+        || s3Bucket.trim() !== String(status?.config?.s3?.bucket ?? '').trim()
+        || s3Region.trim() !== String(status?.config?.s3?.region ?? '').trim()
+        || s3Prefix.trim() !== String(status?.config?.s3?.prefix ?? '').trim()
+        || s3AccessKey !== ''
+        || s3SecretKey !== ''
+      )
+      : false
+
+  const onSaveRemoteConfig = async () => {
+    setBusy('save')
+    try {
+      await saveConfigPatch(d => buildActiveTargetPatchFrom(d))
+    } finally {
+      setBusy('')
+    }
   }
 
   const onTestConnection = async () => {
     setError('')
+    setNotice('')
     setTestResult('')
     setBusy('test')
     try {
       await saveQueueRef.current.catch(() => {})
       const latest = draftRef.current
       await call('backup-test', buildConfigPatchFrom(latest))
+      const saveRun = saveQueueRef.current.catch(() => {}).then(async () => {
+        const sentVersions = { ...draftVersionRef.current }
+        const current = draftRef.current
+        const patch = buildActiveTargetPatchFrom(current)
+        const next = await call('backup-config', patch)
+        applyStatus(next, sentVersions)
+        clearSavedCredentials(patch, sentVersions)
+        return next
+      })
+      saveQueueRef.current = saveRun.catch(() => {})
+      await saveRun
       setTestResult(t('Connection verified'))
     } catch (err) {
       setError(err?.message ?? String(err))
@@ -571,7 +624,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'https://dav.example.com/ds-bot',
             'aria-label': t('Server URL'),
             onChange: e => markDraft('webdavUrl', setWebdavUrl)(e.target.value),
-            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url, d => ({ webdav: { url: d.webdavUrl } }), { skipOriginChange: true }),
           })),
         h(Row, { key: 'user', label: t('Username') },
           h('input', {
@@ -582,7 +634,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'ds-bot-backup',
             'aria-label': t('Username'),
             onChange: e => markDraft('webdavUser', setWebdavUser)(e.target.value),
-            onBlur: () => saveIfDirty(webdavUser, status?.config?.webdav?.username, d => ({ webdav: { username: d.webdavUser } })),
           })),
         h(Row, { key: 'pass', label: t('Password'), hint: t('Stored in Secrets') },
           h('div', { className: 'bt-bk-field-col' },
@@ -594,17 +645,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
               placeholder: creds.hasWebdavPassword ? '••••••••••••' : t('Enter password'),
               'aria-label': t('Password'),
               onChange: e => markDraft('webdavPassword', setWebdavPassword)(e.target.value),
-              onBlur: () => {
-                if (webdavPassword) {
-                  void saveConfigPatch((d) => {
-                    if (!d.webdavPassword) return null
-                    const originChanged = urlOriginOrEmpty(d.webdavUrl) !== urlOriginOrEmpty(status?.config?.webdav?.url)
-                    return originChanged
-                      ? { webdav: { url: d.webdavUrl }, webdavPassword: d.webdavPassword }
-                      : { webdavPassword: d.webdavPassword }
-                  })
-                }
-              },
             }))),
       ] : null,
 
@@ -618,7 +658,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'https://s3.amazonaws.com',
             'aria-label': t('Endpoint URL'),
             onChange: e => markDraft('s3Endpoint', setS3Endpoint)(e.target.value),
-            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint, d => ({ s3: { endpoint: d.s3Endpoint } }), { skipOriginChange: true }),
           })),
         h(Row, { key: 'bucket', label: t('Bucket') },
           h('input', {
@@ -629,7 +668,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'my-ds-bot-backups',
             'aria-label': t('Bucket'),
             onChange: e => markDraft('s3Bucket', setS3Bucket)(e.target.value),
-            onBlur: () => saveIfDirty(s3Bucket, status?.config?.s3?.bucket, d => ({ s3: { bucket: d.s3Bucket } })),
           })),
         h(Row, { key: 'region', label: t('Region') },
           h('input', {
@@ -640,7 +678,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'us-east-1',
             'aria-label': t('Region'),
             onChange: e => markDraft('s3Region', setS3Region)(e.target.value),
-            onBlur: () => saveIfDirty(s3Region, status?.config?.s3?.region, d => ({ s3: { region: d.s3Region } })),
           })),
         h(Row, { key: 'access', label: t('Access key ID'), hint: t('Stored in Secrets') },
           h('input', {
@@ -651,17 +688,6 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: creds.hasS3AccessKey ? '••••••••••••' : t('Enter access key ID'),
             'aria-label': t('Access key ID'),
             onChange: e => markDraft('s3AccessKey', setS3AccessKey)(e.target.value),
-            onBlur: () => {
-              if (s3AccessKey) {
-                void saveConfigPatch((d) => {
-                  if (!d.s3AccessKey) return null
-                  const originChanged = urlOriginOrEmpty(d.s3Endpoint) !== urlOriginOrEmpty(status?.config?.s3?.endpoint)
-                  return originChanged
-                    ? { s3: { endpoint: d.s3Endpoint }, s3AccessKey: d.s3AccessKey }
-                    : { s3AccessKey: d.s3AccessKey }
-                })
-              }
-            },
           })),
         h(Row, { key: 'secret', label: t('Secret access key'), hint: t('Stored in Secrets') },
           h('input', {
@@ -672,22 +698,17 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: creds.hasS3SecretKey ? '••••••••••••' : t('Enter secret access key'),
             'aria-label': t('Secret access key'),
             onChange: e => markDraft('s3SecretKey', setS3SecretKey)(e.target.value),
-            onBlur: () => {
-              if (s3SecretKey) {
-                void saveConfigPatch((d) => {
-                  if (!d.s3SecretKey) return null
-                  const originChanged = urlOriginOrEmpty(d.s3Endpoint) !== urlOriginOrEmpty(status?.config?.s3?.endpoint)
-                  return originChanged
-                    ? { s3: { endpoint: d.s3Endpoint }, s3SecretKey: d.s3SecretKey }
-                    : { s3SecretKey: d.s3SecretKey }
-                })
-              }
-            },
           })),
       ] : null,
 
       h(Row, { label: t('Connection') },
         h('div', { className: 'bt-bk-test-row' },
+          target !== 'local' ? h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            disabled: readOnly || busy !== '' || !hasUnsavedRemoteChanges,
+            onClick: onSaveRemoteConfig,
+          }, t('Save')) : null,
           h('button', {
             type: 'button',
             className: 'bt-soft bt-soft-sm',
@@ -736,8 +757,24 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
           on: autoEnabled,
           disabled: readOnly,
           onChange: (next) => {
+            const prevEnabled = status?.config?.schedule?.enabled === true
             markDraft('autoEnabled', setAutoEnabled)(next)
-            void saveConfigPatch(d => ({ schedule: { enabled: d.autoEnabled } }))
+            void saveConfigPatch(
+              d => (next
+                ? buildConfigPatchFrom(d, {
+                  schedule: {
+                    enabled: true,
+                    interval: d.interval,
+                    retention: Number(d.retention),
+                  },
+                })
+                : { schedule: { enabled: false } }),
+              {
+                onError: () => {
+                  markDraft('autoEnabled', setAutoEnabled)(prevEnabled)
+                },
+              },
+            )
           },
         })),
       h(Row, { label: t('Interval') },

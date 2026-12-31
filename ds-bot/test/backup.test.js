@@ -5419,6 +5419,300 @@ test('createZipBuffer/readZipBuffer enforce explicit ZIP32 bounds and backup-sch
   }
 })
 
+test('merge restore rejects private flag conflicts on colliding Bot IDs and skips staged files of skippedBots/skippedRooms', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-merge-skip-isolation-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    mkdirSync(join(srcHome, 'memory', 'bots', 'bot-b'), { recursive: true })
+    mkdirSync(join(srcHome, 'memory', 'bots', 'bot-c'), { recursive: true })
+    mkdirSync(join(srcHome, 'memory', 'groups', 'room-r'), { recursive: true })
+    mkdirSync(join(srcHome, 'script-stores'), { recursive: true })
+    mkdirSync(join(srcHome, 'browser-profiles', 'bot-b'), { recursive: true })
+    mkdirSync(join(srcHome, 'browser-downloads', 'bot-b'), { recursive: true })
+    mkdirSync(join(srcHome, 'ledger'), { recursive: true })
+    mkdirSync(join(srcHome, 'segment-notes'), { recursive: true })
+    mkdirSync(join(srcHome, 'resolved-views'), { recursive: true })
+    mkdirSync(join(srcHome, 'script-logs', 'sess-b'), { recursive: true })
+    mkdirSync(join(srcHome, 'script-logs', 'sess-c'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-b'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-r'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-c'), { recursive: true })
+
+    // 1. Archive where bot-b is private=true while local bot-b is non-private: MUST reject merge.
+    const privateConflictState = {
+      version: 1,
+      bots: {
+        'bot-b': { id: 'bot-b', name: 'Private B', private: true, sessionId: 'sess-b' },
+        'bot-c': { id: 'bot-c', name: 'Added C', sessionId: 'sess-c' },
+      },
+      rooms: {},
+    }
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify(privateConflictState, null, 2))
+    writeFileSync(join(srcHome, 'memory', 'bots', 'bot-b', 'MEMORY.md'), 'TOP SECRET PRIVATE MEMORY')
+    writeFileSync(join(srcHome, 'memory', 'bots', 'bot-c', 'MEMORY.md'), 'PUBLIC C MEMORY')
+    writeFileSync(join(srcHome, 'script-stores', 'bot-bot-b.json'), '{"secret":"private-store"}')
+    writeFileSync(join(srcHome, 'script-stores', 'bot-bot-c.json'), '{"ok":"c-store"}')
+    writeFileSync(join(srcHome, 'browser-profiles', 'bot-b', 'prefs.json'), '{"profile":"private"}')
+    writeFileSync(join(srcHome, 'browser-downloads', 'bot-b', 'dl.txt'), 'private-dl')
+    writeFileSync(join(srcHome, 'segment-notes', 'sess-b.md'), 'private handover')
+    writeFileSync(join(srcHome, 'resolved-views', 'sess-b.json'), '{"view":"private"}')
+    writeFileSync(join(srcHome, 'script-logs', 'sess-b', 'run.log'), 'private log')
+    writeFileSync(join(srcHome, 'script-logs', 'sess-c', 'run.log'), 'c log')
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-b', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"sess-b"}\n')
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-c', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"sess-c"}\n')
+
+    const conflictArchive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-b': { id: 'bot-b', name: 'Local Public B', private: false, sessionId: 'local-sess-b' } },
+      rooms: { 'room-r': { id: 'room-r', name: 'Local Room R', members: ['bot-b'], sessions: { 'bot-b': 'local-sess-r' } } },
+    }, null, 2))
+
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: conflictArchive.buffer, home: dstHome, dshHome: dstDsh, mode: 'merge' }),
+      /Privacy conflict while merging backup/i,
+    )
+    assert.equal(existsSync(join(dstHome, 'memory', 'bots', 'bot-b', 'MEMORY.md')), false)
+    assert.equal(existsSync(join(dstHome, 'script-stores', 'bot-bot-b.json')), false)
+
+    // 2. Archive where colliding bot-b (non-private) and room-r are skipped, while bot-c is added:
+    //    staged files for skipped bot-b and room-r MUST NOT be copied into dstHome/dstDsh.
+    const samePrivacyState = {
+      version: 1,
+      bots: {
+        'bot-b': { id: 'bot-b', name: 'Archive Public B', private: false, sessionId: 'sess-b' },
+        'bot-c': { id: 'bot-c', name: 'Added C', sessionId: 'sess-c' },
+      },
+      rooms: {
+        'room-r': { id: 'room-r', name: 'Archive Room R', members: ['bot-b'], sessions: { 'bot-b': 'sess-r' } },
+      },
+    }
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify(samePrivacyState, null, 2))
+    writeFileSync(join(srcHome, 'memory', 'groups', 'room-r', 'MEMORY.md'), 'ARCHIVE ROOM MEMORY')
+    writeFileSync(join(srcHome, 'ledger', 'group-room-r.jsonl'), '{"text":"archive room"}\n')
+    writeFileSync(join(srcHome, 'script-stores', 'group-room-r-bot-b.json'), '{"room":"archive"}')
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-r', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"sess-r"}\n')
+
+    const mergeArchive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+    const res = await restoreBackupArchive({ archiveBuffer: mergeArchive.buffer, home: dstHome, dshHome: dstDsh, mode: 'merge' })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.report.addedBots, ['bot-c'])
+    assert.deepEqual(res.report.skippedBots, ['bot-b'])
+    assert.deepEqual(res.report.skippedRooms, ['room-r'])
+
+    // Added bot-c files MUST be copied:
+    assert.equal(readFileSync(join(dstHome, 'memory', 'bots', 'bot-c', 'MEMORY.md'), 'utf8'), 'PUBLIC C MEMORY')
+    assert.equal(readFileSync(join(dstHome, 'script-stores', 'bot-bot-c.json'), 'utf8'), '{"ok":"c-store"}')
+    assert.equal(existsSync(join(dstHome, 'script-logs', 'sess-c', 'run.log')), true)
+    assert.equal(existsSync(join(dstDsh, 'sessions', '_no-cwd', 'sess-c', 'session.v4.jsonl')), true)
+
+    // Skipped bot-b and room-r files MUST NOT be copied:
+    for (const leaked of [
+      join(dstHome, 'memory', 'bots', 'bot-b', 'MEMORY.md'),
+      join(dstHome, 'script-stores', 'bot-bot-b.json'),
+      join(dstHome, 'browser-profiles', 'bot-b', 'prefs.json'),
+      join(dstHome, 'browser-downloads', 'bot-b', 'dl.txt'),
+      join(dstHome, 'segment-notes', 'sess-b.md'),
+      join(dstHome, 'resolved-views', 'sess-b.json'),
+      join(dstHome, 'script-logs', 'sess-b', 'run.log'),
+      join(dstDsh, 'sessions', '_no-cwd', 'sess-b', 'session.v4.jsonl'),
+      join(dstHome, 'memory', 'groups', 'room-r', 'MEMORY.md'),
+      join(dstHome, 'ledger', 'group-room-r.jsonl'),
+      join(dstHome, 'script-stores', 'group-room-r-bot-b.json'),
+      join(dstDsh, 'sessions', '_no-cwd', 'sess-r', 'session.v4.jsonl'),
+    ]) {
+      assert.equal(existsSync(leaked), false, `skipped entity file must not be copied: ${leaked}`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('backup with encrypted at-rest secrets.json succeeds with distinct archive passphrase via vaultPassphrase and scheduler readDecryptedSecrets', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-separate-archive-pass-'))
+  try {
+    const home = join(root, 'bot')
+    const backupDir = join(root, 'backups')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    const vaultPass = 'vault-master-pass-1234'
+    const archivePass = 'portable-archive-pass-9876'
+    const plaintextSecrets = {
+      version: 1,
+      secrets: [{ name: 'API_KEY', value: 'sk-separate-pass-test', purpose: 'test', scope: 'all' }],
+    }
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify(encryptSecrets(plaintextSecrets, vaultPass), null, 2))
+
+    // 1. Direct createBackupArchive with vaultPassphrase !== passphrase
+    const direct = await createBackupArchive({
+      home,
+      dshHome: root,
+      includeSecrets: true,
+      passphrase: archivePass,
+      vaultPassphrase: vaultPass,
+    })
+    assert.equal(direct.verified, true)
+    assert.equal(direct.manifest.includesSecrets, true)
+    const directFiles = readZipBuffer(direct.buffer)
+    const directSecrets = JSON.parse(directFiles.get('bot-home/secrets.json').toString('utf8'))
+    assert.equal(isEncryptedSecretsFile(directSecrets), true)
+    const decryptedDirect = decryptSecrets(directSecrets, archivePass)
+    assert.equal(decryptedDirect.secrets[0].value, 'sk-separate-pass-test')
+    assert.throws(() => decryptSecrets(directSecrets, vaultPass))
+
+    // 2. Scheduler with unlocked vault (readDecryptedSecrets) and separate archive passphrase
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome: root,
+      readDecryptedSecrets: () => plaintextSecrets,
+      warn: () => {},
+    })
+    await scheduler.saveConfig({
+      target: 'local',
+      local: { dir: backupDir },
+      includeSecrets: true,
+    })
+    const runRes = await scheduler.runBackup({ trigger: 'manual', passphrase: archivePass })
+    assert.equal(runRes.ok, true)
+    const uploadedBuf = readFileSync(join(backupDir, runRes.entry.filename))
+    const schedSecrets = JSON.parse(readZipBuffer(uploadedBuf).get('bot-home/secrets.json').toString('utf8'))
+    assert.equal(decryptSecrets(schedSecrets, archivePass).secrets[0].value, 'sk-separate-pass-test')
+    await scheduler.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive snapshots SQLite WAL database with busy_timeout and recovers uncheckpointed offline WAL without -shm', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-wal-offline-recovery-'))
+  try {
+    const srcDir = join(root, 'live')
+    const home = join(root, 'bot')
+    mkdirSync(srcDir, { recursive: true })
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    const liveDbPath = join(srcDir, 'coordination.sqlite')
+    const db = new DatabaseSync(liveDbPath)
+    db.exec('PRAGMA journal_mode = WAL; CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT); INSERT INTO items VALUES (1, \'base\');')
+    db.close()
+
+    const db2 = new DatabaseSync(liveDbPath)
+    db2.exec('PRAGMA wal_autocheckpoint = 0; INSERT INTO items VALUES (2, \'from-wal\');')
+    // Copy .sqlite and -wal WITHOUT -shm to simulate post-crash offline WAL state
+    writeFileSync(join(home, 'coordination.sqlite'), readFileSync(liveDbPath))
+    if (existsSync(`${liveDbPath}-wal`)) {
+      writeFileSync(join(home, 'coordination.sqlite-wal'), readFileSync(`${liveDbPath}-wal`))
+    }
+    db2.close()
+    assert.equal(existsSync(join(home, 'coordination.sqlite-shm')), false)
+
+    const archive = await createBackupArchive({ home, dshHome: root, includeSessions: false })
+    assert.equal(archive.verified, true)
+    const snapBuf = readZipBuffer(archive.buffer).get('bot-home/coordination.sqlite')
+    assert.ok(snapBuf && snapBuf.length > 0)
+    const verifyPath = join(root, 'verify.sqlite')
+    writeFileSync(verifyPath, snapBuf)
+    const checkDb = new DatabaseSync(verifyPath, { readOnly: true })
+    try {
+      const rows = checkDb.prepare('SELECT id, val FROM items ORDER BY id').all()
+      assert.deepEqual(rows.map(r => ({ id: r.id, val: r.val })), [
+        { id: 1, val: 'base' },
+        { id: 2, val: 'from-wal' },
+      ])
+    } finally {
+      checkDb.close()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('failed offline replace restore on non-existent home cleans up .pre-restore sibling directory', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-fresh-replace-cleanup-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-1'), { recursive: true })
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-1', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"sess-1"}\n')
+    const archive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+
+    const targetDsh = join(root, 'target-dsh')
+    const targetHome = join(targetDsh, 'bot') // intentionally does NOT exist yet
+    mkdirSync(targetDsh, { recursive: true })
+    // Place a regular file at targetDsh/sessions so dsh-home sessions commit throws!
+    writeFileSync(join(targetDsh, 'sessions'), 'not-a-directory')
+
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: archive.buffer, home: targetHome, dshHome: targetDsh, mode: 'replace' }),
+      /not a directory/i,
+    )
+    assert.equal(existsSync(targetHome), false, 'fresh targetHome must be cleaned up on failed replace restore')
+    const leakedPreRestore = readdirSync(targetDsh).filter(name => name.includes('.pre-restore-'))
+    assert.deepEqual(leakedPreRestore, [], 'must not leak .pre-restore-* directory after failed fresh replace restore')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('backup-scheduler re-asserts write lease after awaits and inside replaceFile for backup-config.json', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-config-lease-'))
+  try {
+    const home = join(root, 'bot')
+    const backupDir = join(root, 'backups')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(home, 'backup-config.json'), JSON.stringify({ version: 1, target: 'local', local: { dir: backupDir } }, null, 2))
+
+    let leaseHeld = true
+    const storedSecrets = new Map()
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome: root,
+      readSecrets: () => ({ webdavPassword: storedSecrets.get(BACKUP_SECRET_NAMES.webdavPassword) ?? '' }),
+      writeSecret: async (name, val) => {
+        storedSecrets.set(name, val)
+        // Simulate losing write lease during async secret write!
+        leaseHeld = false
+      },
+      deleteSecret: async (name) => {
+        storedSecrets.delete(name)
+      },
+      assertWriteLease: () => {
+        if (!leaseHeld) {
+          throw Object.assign(new Error('Write lease lost'), { code: 'ELOCKLOST' })
+        }
+      },
+      warn: () => {},
+    })
+
+    await assert.rejects(
+      () => scheduler.saveConfig({
+        target: 'webdav',
+        webdav: { url: 'https://dav.example.test/backups', username: 'u' },
+        webdavPassword: 'secret-password',
+      }),
+      err => err?.code === 'ELOCKLOST',
+    )
+    // backup-config.json on disk MUST NOT have been overwritten after lease loss:
+    const onDisk = JSON.parse(readFileSync(join(home, 'backup-config.json'), 'utf8'))
+    assert.equal(onDisk.target, 'local')
+    // Mutated secret must have been rolled back:
+    assert.equal(storedSecrets.has(BACKUP_SECRET_NAMES.webdavPassword), false)
+    await scheduler.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 
 

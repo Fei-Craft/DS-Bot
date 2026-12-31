@@ -662,6 +662,8 @@ export interface HostRuntime {
   existingCoordDb: any
   /** @owner src/host/capabilities.js */
   expandCapabilities: any
+  /** @owner src/host/secrets.js */
+  exportDecryptedSecrets: any
   /** @owner src/host/extra-folders.js */
   extraDirsOf: any
   /** @owner src/host/extra-folders.js */

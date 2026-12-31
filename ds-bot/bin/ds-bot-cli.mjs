@@ -694,12 +694,22 @@ export async function main(argv) {
           }
         }
 
+        let vaultPassphrase = ''
+        if (includeSecrets) {
+          const { passphraseFromEnv } = await import('../src/host/secrets-crypto.js')
+          const envPass = passphraseFromEnv(process.env)
+          if (envPass && typeof envPass.passphrase === 'string' && envPass.passphrase.trim() !== '') {
+            vaultPassphrase = envPass.passphrase
+          }
+        }
+
         const result = await createBackupArchive({
           home,
           dshHome,
           includeSessions,
           includeSecrets,
           passphrase,
+          vaultPassphrase,
           outputPath: explicitOut,
           keepTempFile: !explicitOut,
         })
