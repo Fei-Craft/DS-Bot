@@ -7267,4 +7267,138 @@ test('set-prefs reports staged count separately from skipped when shortening ret
   }
 })
 
+test('restoreBot pendingCleanup clears session state maps and private Bot localAgents.sessions for retired workers', async (t) => {
+  const privWorkDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-w-'))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+  }, { memory: false })
+  t.after(() => host.stop())
+  t.after(() => rmSync(privWorkDir, { recursive: true, force: true }))
+  await host.rt.load()
+
+  host.rt.state.deletedBots = [
+    {
+      id: 'priv-w',
+      name: 'PrivWorker',
+      role: 'Ops',
+      instructions: '',
+      private: true,
+      workDir: privWorkDir,
+      deletedAt: Date.now() - 1000,
+      sessionIds: ['priv-w'],
+      pendingCleanup: {
+        coordWorks: true,
+      },
+    },
+    {
+      id: 'pub-w',
+      name: 'PubWorker',
+      role: 'Ops',
+      instructions: '',
+      deletedAt: Date.now() - 1000,
+      sessionIds: ['pub-w'],
+      pendingCleanup: {
+        coordWorks: true,
+      },
+    },
+  ]
+  host.rt.state.localAgents = {
+    sessions: {
+      'chief': { adapter: 'codex', sessionId: 'chief' },
+      'priv-w-worker-1': { adapter: 'codex', sessionId: 'priv-w-worker-1' },
+      'pub-w-worker-1': { adapter: 'codex', sessionId: 'pub-w-worker-1' },
+    },
+  }
+  const stateMapKeys = [
+    'questions',
+    'views',
+    'resolvedViews',
+    'closedCards',
+    'closedCardSeqs',
+    'exchangeTurns',
+    'switching',
+  ]
+  for (const key of stateMapKeys) {
+    host.rt.state[key] = {
+      ...host.rt.state[key],
+      'chief': { keep: true },
+      'priv-w-worker-1': { stale: true },
+      'pub-w-worker-1': { stale: true },
+    }
+  }
+
+  const retiredByBot = new Map([
+    ['priv-w', ['priv-w-worker-1']],
+    ['pub-w', ['pub-w-worker-1']],
+  ])
+  const prevRetireWorkers = host.rt.retireWorkers
+  host.rt.retireWorkers = async (botId) => retiredByBot.get(botId) ?? []
+
+  const forgotten = []
+  const prevForget = host.rt.forgetLocalAgentSession
+  host.rt.forgetLocalAgentSession = (sid, opts) => {
+    forgotten.push({ sid, opts })
+    if (typeof prevForget === 'function') return prevForget(sid, opts)
+    const sessions = host.rt.state.localAgents?.sessions
+    if (sessions && Object.hasOwn(sessions, sid)) {
+      delete sessions[sid]
+      return true
+    }
+    return false
+  }
+
+  try {
+    const privRes = await host.call('restore-bot', { id: 'priv-w' })
+    assert.equal(privRes.ok, true, `restore-bot priv-w failed: ${JSON.stringify(privRes.error)}`)
+    const pubRes = await host.call('restore-bot', { id: 'pub-w' })
+    assert.equal(pubRes.ok, true, `restore-bot pub-w failed: ${JSON.stringify(pubRes.error)}`)
+  } finally {
+    host.rt.retireWorkers = prevRetireWorkers
+    host.rt.forgetLocalAgentSession = prevForget
+  }
+
+  assert.deepEqual(
+    forgotten,
+    [{ sid: 'priv-w-worker-1', opts: { persist: false } }],
+    'restoreBot pendingCleanup must call forgetLocalAgentSession({ persist: false }) only for private Bot sessions',
+  )
+  assert.equal(
+    Object.hasOwn(host.rt.state.localAgents.sessions, 'priv-w-worker-1'),
+    false,
+    'private Bot retired worker localAgents.sessions entry must be removed during restoreBot pendingCleanup',
+  )
+  assert.deepEqual(
+    host.rt.state.localAgents.sessions['pub-w-worker-1'],
+    { adapter: 'codex', sessionId: 'pub-w-worker-1' },
+    'non-private Bot localAgents.sessions binding must remain intact during restoreBot pendingCleanup',
+  )
+  assert.deepEqual(
+    host.rt.state.localAgents.sessions.chief,
+    { adapter: 'codex', sessionId: 'chief' },
+    'unrelated active Bot localAgents.sessions binding must remain intact',
+  )
+  for (const key of stateMapKeys) {
+    assert.equal(
+      Object.hasOwn(host.rt.state[key], 'priv-w-worker-1'),
+      false,
+      `restoreBot pendingCleanup must clear state.${key} for private Bot retired worker`,
+    )
+    assert.equal(
+      Object.hasOwn(host.rt.state[key], 'pub-w-worker-1'),
+      false,
+      `restoreBot pendingCleanup must clear state.${key} for non-private Bot retired worker`,
+    )
+    assert.deepEqual(
+      host.rt.state[key].chief,
+      { keep: true },
+      `restoreBot pendingCleanup must preserve state.${key} for unrelated active Bot`,
+    )
+  }
+})
+
+
 

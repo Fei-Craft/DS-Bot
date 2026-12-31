@@ -3499,6 +3499,7 @@ export function install(rt) {
               else pendingCopy.rooms = remainingRooms
             }
             if (Array.isArray(pendingCopy.archiveSessions) && pendingCopy.archiveSessions.length > 0) {
+              const isPrivate = bot.private === true
               if (typeof ctx.workspaceRegistry?.archiveSession === 'function') {
                 const canUnarchivePrimary = typeof ctx.workspaceRegistry?.unarchiveSession === 'function'
                 const restoredPrimarySid = bot.sessionId ?? targetId
@@ -3508,6 +3509,9 @@ export function install(rt) {
                   if (typeof sid !== 'string' || sid === '' || collectActiveOwnedSessionIds(targetId).has(sid)) {
                     pendingChanged = true
                     continue
+                  }
+                  if (clearPendingArchiveSessionState(sid, isPrivate)) {
+                    pendingChanged = true
                   }
                   if (sid === restoredPrimarySid && !canUnarchivePrimary) {
                     pendingChanged = true
@@ -3535,6 +3539,13 @@ export function install(rt) {
                 if (remainingSessions.length === 0) delete pendingCopy.archiveSessions
                 else pendingCopy.archiveSessions = remainingSessions
               } else {
+                for (const sid of pendingCopy.archiveSessions) {
+                  assertWriteLease(lease, 'roster/restore-bot')
+                  if (typeof sid !== 'string' || sid === '' || collectActiveOwnedSessionIds(targetId).has(sid)) {
+                    continue
+                  }
+                  clearPendingArchiveSessionState(sid, isPrivate)
+                }
                 delete pendingCopy.archiveSessions
                 pendingChanged = true
               }
@@ -3863,34 +3874,8 @@ export function install(rt) {
           changed = true
           continue
         }
-        for (const map of [
-          state.questions,
-          state.views,
-          state.resolvedViews,
-          state.closedCards,
-          state.closedCardSeqs,
-          state.exchangeTurns,
-          state.switching,
-        ]) {
-          if (map !== undefined && map !== null && Object.hasOwn(map, sid)) {
-            delete map[sid]
-            changed = true
-          }
-        }
-        if (isPrivate) {
-          const localAgentSessions = state.localAgents?.sessions
-          const hadLocalAgentSession = localAgentSessions !== undefined
-            && localAgentSessions !== null
-            && typeof localAgentSessions === 'object'
-            && Object.hasOwn(localAgentSessions, sid)
-          if (typeof rt.forgetLocalAgentSession === 'function') {
-            if (rt.forgetLocalAgentSession(sid, { persist: false }) === true || hadLocalAgentSession) {
-              changed = true
-            }
-          } else if (hadLocalAgentSession) {
-            delete localAgentSessions[sid]
-            changed = true
-          }
+        if (clearPendingArchiveSessionState(sid, isPrivate)) {
+          changed = true
         }
         let archived = true
         await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
@@ -3915,6 +3900,40 @@ export function install(rt) {
       else pending.archiveSessions = remainingSessions
     }
     return { changed, empty: isPendingCleanupEmpty(pending), aborted: aborted() }
+  }
+
+  function clearPendingArchiveSessionState(sid, isPrivate) {
+    let changed = false
+    for (const map of [
+      state.questions,
+      state.views,
+      state.resolvedViews,
+      state.closedCards,
+      state.closedCardSeqs,
+      state.exchangeTurns,
+      state.switching,
+    ]) {
+      if (map !== undefined && map !== null && Object.hasOwn(map, sid)) {
+        delete map[sid]
+        changed = true
+      }
+    }
+    if (isPrivate) {
+      const localAgentSessions = state.localAgents?.sessions
+      const hadLocalAgentSession = localAgentSessions !== undefined
+        && localAgentSessions !== null
+        && typeof localAgentSessions === 'object'
+        && Object.hasOwn(localAgentSessions, sid)
+      if (typeof rt.forgetLocalAgentSession === 'function') {
+        if (rt.forgetLocalAgentSession(sid, { persist: false }) === true || hadLocalAgentSession) {
+          changed = true
+        }
+      } else if (hadLocalAgentSession) {
+        delete localAgentSessions[sid]
+        changed = true
+      }
+    }
+    return changed
   }
 
   let drainingDeleteCleanups = null
