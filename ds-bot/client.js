@@ -83940,7 +83940,7 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
   const locked = disabled || !loaded;
   const headerCount = custom.headerCount ?? Object.keys(custom.headers ?? {}).length;
   const envCount = custom.envCount ?? Object.keys(custom.env ?? {}).length;
-  const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? "");
+  const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? "").trim();
   const addressChangeWarning = !urlChanged ? null : custom.oauth === true ? t("Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.") : headerCount > 0 ? t("Changing the address clears the saved headers for the old server.") : null;
   const argsOk = isUrl || (() => {
     try {
@@ -83954,10 +83954,13 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
   const save = () => {
     if (locked || !ready) return;
     const patch = { name: nameValue.trim() };
-    if (isUrl) patch.url = targetValue.trim();
-    else {
-      patch.command = targetValue.trim();
-      patch.args = JSON.parse(argsValue || "[]");
+    if (isUrl) {
+      if (urlChanged) patch.url = targetValue.trim();
+    } else {
+      const command = targetValue.trim();
+      if (command !== (custom.command ?? "").trim()) patch.command = command;
+      const args = JSON.parse(argsValue || "[]");
+      if (JSON.stringify(args) !== JSON.stringify(custom.args ?? [])) patch.args = args;
     }
     void run2(actions.connectorUpdate(connector.id, patch), onDone);
   };

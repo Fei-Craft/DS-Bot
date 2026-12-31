@@ -214,6 +214,24 @@ export function install(rt) {
 
   // --- credentials ------------------------------------------------------
 
+  // RFC 8707 lets a protected-resource metadata `resource` name an origin or a
+  // path prefix of the MCP endpoint (e.g. Slack publishes the origin while the
+  // endpoint lives at /mcp). Compare the resource against the user-entered URL
+  // by origin plus a path-boundary prefix, never by raw string equality; a
+  // different origin is never the same upstream. (An explicit URL rewrite
+  // still sets oauthCleared and blocks any leftover token before this runs.)
+  const sameOAuthResource = (resource, url) => {
+    if (oauth.samePlace(resource, url)) return true
+    try {
+      const res = new URL(resource)
+      const endpoint = new URL(url)
+      if (res.origin !== endpoint.origin) return false
+      const resPath = res.pathname.replace(/\/+$/, '')
+      const endPath = endpoint.pathname.replace(/\/+$/, '')
+      return resPath === '' || resPath === endPath || endPath.startsWith(`${resPath}/`)
+    } catch { return false }
+  }
+
   const credentialOf = (id) => {
     const entry = entryFor(id)
     if (entry === undefined) return undefined
@@ -227,7 +245,7 @@ export function install(rt) {
       const saved = state.connectors?.[id]
       if (saved?.oauthCleared === true) return undefined
       if (saved?.custom !== undefined && saved.oauth !== undefined && typeof saved.oauth.resource === 'string'
-        && !oauth.samePlace(saved.oauth.resource, entry.custom.url)) return undefined
+        && !sameOAuthResource(saved.oauth.resource, entry.custom.url)) return undefined
       const token = rt.secretValue(tokenSecretOf(id))
       return token === undefined ? undefined : { Authorization: `Bearer ${token}` }
     }
@@ -1774,7 +1792,12 @@ export function install(rt) {
   // Scan and import read a server address the same way: only a string counts.
   // A non-string `url` (a number, object or array in a hand-edited config) must
   // not shadow a valid string `serverUrl`, and it must never be stored as-is.
-  const importUrl = (spec) => (typeof spec?.url === 'string' ? spec.url : typeof spec?.serverUrl === 'string' ? spec.serverUrl : undefined)
+  // Surrounding whitespace is trimmed here so a later edit comparing/posting
+  // the address does not mistake it for a rewrite.
+  const importUrl = (spec) => {
+    const raw = typeof spec?.url === 'string' ? spec.url : typeof spec?.serverUrl === 'string' ? spec.serverUrl : undefined
+    return raw === undefined ? undefined : raw.trim()
+  }
   const importScan = async () => {
     const found = []
     for (const file of importFiles()) {
@@ -1994,7 +2017,8 @@ export function install(rt) {
           if (await keptSecret(refreshSecretOf(entry.id))) {
             await rt.secretEndpoint('secret-delete', { name: refreshSecretOf(entry.id) }).catch(() => {})
           }
-          await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now(), oauth: undefined, tokenExpiresAt: undefined, oauthCleared: undefined })
+          await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now(), oauth: undefined, tokenExpiresAt: undefined, oauthCleared: undefined, credentialsTainted: undefined })
+          taintedCredentials.delete(entry.id)
           // A sign-in left waiting would time out over the new token, or replace it when it finishes.
           if (pendings.has(entry.id)) await endPending(entry.id, loading(entry.id, before))
         })
@@ -2208,6 +2232,15 @@ export function install(rt) {
       // flag cannot be toggled here — use disconnect + add for that.
       if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
       const id = String(body.id ?? '')
+      // Order-insensitive canonical JSON: headers/env are maps (their insertion
+      // order is not semantic), and the stored row may come from an import that
+      // wrote keys in a different order than this request. Used by unchanged /
+      // changedTransport / transportOf so a reorder is not a transport change.
+      const canonicalJson = (value) => JSON.stringify(value, (_key, val) => (
+        val !== null && typeof val === 'object' && !Array.isArray(val)
+          ? Object.fromEntries(Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+          : val
+      ))
       const cleanMap = (input, label) => {
         if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${label} must be an object`)
         const out = {}
@@ -2227,6 +2260,18 @@ export function install(rt) {
       }
       // Build the candidate custom fields against a saved entry. Pure: validates
       // the request without touching state, secrets or connection epochs.
+      // URL/command comparisons trim both sides, and map fields are compared via
+      // canonicalJson, so an imported row with whitespace or a caller echoing
+      // headers/env in another key order is not mistaken for a rewrite.
+      const normalizedCustom = (custom) => ({
+        name: custom.name,
+        ...(custom.url !== undefined ? { url: custom.url.trim() } : {}),
+        ...(custom.command !== undefined ? { command: custom.command.trim() } : {}),
+        ...(custom.args !== undefined ? { args: custom.args } : {}),
+        ...(custom.env !== undefined ? { env: custom.env } : {}),
+        ...(custom.headers !== undefined ? { headers: custom.headers } : {}),
+        ...(custom.oauth !== undefined ? { oauth: custom.oauth } : {}),
+      })
       const buildCustom = (entry) => {
         let changedTransport = false
         const custom = { ...entry.custom }
@@ -2238,12 +2283,12 @@ export function install(rt) {
           if (body.url !== undefined) {
             const url = cleanText(body.url, 'Address')
             if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
-            changedTransport ||= url !== custom.url
+            changedTransport ||= url !== (custom.url ?? '').trim()
             custom.url = url
           }
           if (body.headers !== undefined) {
             const headers = cleanMap(body.headers, 'Headers')
-            changedTransport ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
+            changedTransport ||= canonicalJson(headers) !== canonicalJson(custom.headers ?? {})
             custom.headers = headers
           }
         } else {
@@ -2252,7 +2297,7 @@ export function install(rt) {
           }
           if (body.command !== undefined) {
             const command = cleanText(body.command, 'Command')
-            changedTransport ||= command !== custom.command
+            changedTransport ||= command !== (custom.command ?? '').trim()
             custom.command = command
           }
           if (body.args !== undefined) {
@@ -2263,18 +2308,19 @@ export function install(rt) {
           }
           if (body.env !== undefined) {
             const env = cleanMap(body.env, 'Environment variables')
-            changedTransport ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
+            changedTransport ||= canonicalJson(env) !== canonicalJson(custom.env ?? {})
             custom.env = env
           }
         }
         // An address change invalidates whatever the old upstream was trusted with:
         // an OAuth/token grant pinned to server-a must never be presented to server-b.
-        const urlRewritten = custom.url !== undefined && custom.url !== entry.custom.url
+        // A whitespace-only difference is the same address, not a rewrite.
+        const urlRewritten = custom.url !== undefined && custom.url.trim() !== (entry.custom.url ?? '').trim()
         // The same holds for every header the old address was sent: when the caller
         // gives no replacement headers with the new address, drop the saved ones
         // instead of forwarding them (and their secret refs) to the new server.
         if (urlRewritten && body.headers === undefined) custom.headers = {}
-        const unchanged = JSON.stringify(custom) === JSON.stringify(entry.custom)
+        const unchanged = canonicalJson(normalizedCustom(custom)) === canonicalJson(normalizedCustom(entry.custom))
         return { custom, transportChanged: changedTransport, urlRewritten, unchanged }
       }
       // Reject unknown/catalog ids and no-op edits before updateCredentials: a
@@ -2346,12 +2392,13 @@ export function install(rt) {
           if (vaultBlocked()) throw new Error(lockedMessage)
         }
         const deletedSecrets = []
+        const prevConnector = state.connectors?.[id]
+        const secretViewOf = (name) => typeof rt.secretsView === 'function'
+          ? rt.secretsView().find(item => item?.name === name)
+          : undefined
         // Remember the metadata we are about to erase so a rollback does not
         // turn a scoped/external secret into a plaintext all-Bots one.
-        const restoreMeta = (name) => {
-          const view = typeof rt.secretsView === 'function'
-            ? rt.secretsView().find(item => item?.name === name)
-            : undefined
+        const restoreMeta = (view) => {
           if (view === undefined) return { purpose: `${entry.name} connector`, scope: [] }
           return {
             purpose: typeof view.purpose === 'string' ? view.purpose : `${entry.name} connector`,
@@ -2374,21 +2421,48 @@ export function install(rt) {
           deletedSecrets.length = 0
           return ok
         }
+        // A rollback that cannot restore every deleted secret leaves part of
+        // the old credential set gone for good (for example the vault relocked
+        // between delete and restore). Never leave the restored row looking
+        // connected: mark it for a fresh sign-in in memory and on disk, and
+        // block refresh from using a half-restored grant.
+        const markRollbackFailure = async () => {
+          rt.warn('ds-bot: connector %s rollback could not restore every deleted secret', id)
+          taintedCredentials.add(id)
+          if (prevConnector !== undefined) {
+            state.connectors = {
+              ...(state.connectors ?? {}),
+              [id]: {
+                ...prevConnector,
+                credentialsTainted: true,
+                oauthCleared: true,
+                oauth: undefined, account: undefined, client: undefined,
+                tokenExpiresAt: undefined, connectedAt: undefined,
+              },
+            }
+            await rt.save().catch(() => {})
+          }
+          statuses.set(id, { state: 'needs-sign-in', error: 'The saved credentials could not be restored. Sign in again.', owner: 'sign-in' })
+        }
         if (needsCleanup) {
           for (const name of removable) {
+            // An unresolved external (1Password) reference returns undefined
+            // from secretValue but still exists as a secretsView entry; deletion
+            // needs no resolved value, and rollback restores it by reference.
+            const view = secretViewOf(name)
             const value = rt.secretValue(name)
-            if (value === undefined) continue
-            const meta = restoreMeta(name)
+            if (view === undefined && value === undefined) continue
+            const meta = restoreMeta(view)
             try {
               await rt.secretEndpoint('secret-delete', { name })
             } catch (error) {
-              await restoreDeleted()
+              const restored = await restoreDeleted()
+              if (!restored) await markRollbackFailure()
               throw error
             }
             deletedSecrets.push({ name, value, meta })
           }
         }
-        const prevConnector = state.connectors?.[id]
         const patch = urlRewritten
           ? {
               custom,
@@ -2412,7 +2486,7 @@ export function install(rt) {
             state.connectors = { ...(state.connectors ?? {}), [id]: prevConnector }
           }
           const restored = await restoreDeleted()
-          if (!restored) rt.warn('ds-bot: connector %s rollback could not restore every deleted secret', id)
+          if (!restored) await markRollbackFailure()
           throw error
         }
         if (urlRewritten) {
@@ -2438,8 +2512,8 @@ export function install(rt) {
           // Only the transport-relevant fields decide whether this edit still
           // owns the remount: a later rename keeps it valid, a later transport
           // edit schedules its own remount instead.
-          const transportOf = (custom) => JSON.stringify({
-            url: custom.url, command: custom.command, args: custom.args, env: custom.env, headers: custom.headers,
+          const transportOf = (custom) => canonicalJson({
+            url: custom.url?.trim(), command: custom.command?.trim(), args: custom.args, env: custom.env, headers: custom.headers,
           })
           if (transportOf(live) !== transportOf(savedCustom)) return
           // Resolve any newly referenced external secrets before the remount starts

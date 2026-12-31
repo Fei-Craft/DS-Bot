@@ -1479,6 +1479,36 @@ test('the edit form waits for connector detail, shows saved header/env counts an
   assert.ok(oauthText.includes('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.'), 'OAuth warning includes re-authorization')
 })
 
+test('an imported address with surrounding whitespace is not an address change and a rename sends no url', async () => {
+  const updates = []
+  const actions = {
+    connectorDetail: () => Promise.resolve({ id: 'spaced', custom: { name: 'Spaced', url: '  https://spaced.test/mcp  ', headerCount: 2, envCount: 0 } }),
+    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  const connector = {
+    id: 'spaced', name: 'Spaced', category: 'custom', about: 'https://spaced.test/mcp',
+    auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0,
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  const loaded = flatten(concrete).join(' ')
+  assert.ok(!loaded.includes('Changing the address clears'), 'surrounding whitespace is not reported as an address change')
+  assert.ok(loaded.includes('Editing keeps this connector and its per-Bot access'), 'the generic edit hint stays visible')
+  click('Save changes')
+  await flush()
+  assert.deepEqual(structuredClone(updates), [{ id: 'spaced', patch: { name: 'Spaced' } }], 'the unchanged (whitespace-padded) url is omitted from the patch')
+})
+
 test('a failed app that was never connected signs in again in place, and an unfinished client form can be canceled', async () => {
   const calls = []
   const linear = extra => ({ id: 'linear', name: 'Linear', category: 'work', auth: { kind: 'oauth' }, ...extra })
@@ -1563,7 +1593,7 @@ test('the edit form resets when the connector changes and treats an empty detail
   assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]?.props?.value, 'Two', 'the new connector detail prefills fresh')
   click('Save changes')
   await flush()
-  assert.deepEqual(structuredClone(updates), [{ id: 'two', patch: { name: 'Two', url: 'https://two.test/mcp' } }], 'saving targets the new connector with its own fields')
+  assert.deepEqual(structuredClone(updates), [{ id: 'two', patch: { name: 'Two' } }], 'saving targets the new connector with its own fields (unchanged url is omitted)')
 
   // A detail response missing both url and command is a load error, not a blank stdio form.
   slots.length = 0

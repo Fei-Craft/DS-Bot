@@ -4,7 +4,7 @@
 // row keeps the `custom: true` boolean contract and never carries plaintext
 // headers/env. An address rewrite drops credentials pinned to the old upstream.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -675,4 +675,273 @@ test('replacing a command connector env deletes imported env secrets that are no
   const detail = await rt.connectorEndpoint('connector-detail', { id })
   assert.equal(detail.custom.envCount, 1)
   assert.equal(Object.hasOwn(detail.custom, 'env'), false, 'plaintext env never leaves the host')
+})
+
+// ---- 2026-12-31 review round (PR #3631) ----
+
+// Issue 1: a PRM resource may be only the origin (or a path prefix) of the
+// user-entered MCP endpoint URL (the Slack flow fixture does exactly this).
+// Keeping the catalogue connector's actual id is still recognized as the same
+// upstream, while a rewrite (even on the same origin) still drops the grant.
+test('a custom OAuth PRM resource that is the origin or a prefix of the endpoint attaches its token', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+
+  await rt.connectorEndpoint('connector-add', { name: 'Slack shape', url: 'https://mcp.slack.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Slack shape' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-ORIGIN', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    oauth: { resource: 'https://mcp.slack.test', authorizationServerUrl: 'https://mcp.slack.test' },
+    account: 'qa@slack',
+  }
+  await rt.save()
+  assert.equal(rt.connectorsInternals.upstreamOf(id)?.headers?.Authorization, 'Bearer AT-ORIGIN', 'an origin-only PRM resource attaches to the /mcp endpoint')
+  assert.notEqual((await ROW(rt, id)).state, 'off', 'the row is connected, not off')
+
+  // A prefix resource (with a trailing slash variation) is also the same upstream.
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: { resource: 'https://mcp.slack.test/mcp/' } }
+  await rt.save()
+  assert.equal(rt.connectorsInternals.upstreamOf(id)?.headers?.Authorization, 'Bearer AT-ORIGIN', 'a trailing-slash prefix resource matches')
+
+  // A different origin is not the same upstream, even with the same path.
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: { resource: 'https://mcp.slack.test.evil.test/mcp' } }
+  await rt.save()
+  assert.equal(rt.connectorsInternals.upstreamOf(id), undefined, 'a different origin is rejected')
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: { resource: 'https://mcp.slack.test' } }
+  await rt.save()
+
+  // An explicit same-origin path rewrite still clears the pin; a stale token
+  // must never be attached to the new endpoint.
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://mcp.slack.test/mcp-v2' })
+  assert.equal(rt.state.connectors[id].oauthCleared, true, 'a same-origin path rewrite still sets oauthCleared')
+  assert.equal(rt.secretValue(tokenName), undefined, 'the old token is deleted by the rewrite')
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-LEFTOVER', scope: [] })
+  assert.equal(rt.connectorsInternals.upstreamOf(id), undefined, 'oauthCleared blocks a leftover token after the rewrite')
+})
+
+// Issue 1 (old row rename): a retired Slack catalogue row migrated to a custom
+// connector with an origin-only PRM resource must keep working, including
+// after a rename.
+test('a migrated retired Slack row with an origin PRM resource stays connected through a rename', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'AT-SLACK', scope: [] })
+  rt.state.connectors = {
+    ...(rt.state.connectors ?? {}),
+    slack: { connectedAt: 1, account: 'qa@slack', oauth: { resource: 'https://mcp.slack.com' } },
+  }
+  await rt.save()
+  await rt.connectorsInternals.sync()
+  assert.equal(rt.state.connectors.slack?.custom?.url, 'https://mcp.slack.com/mcp', 'the retired row migrated to a custom connector')
+  assert.equal(rt.connectorsInternals.upstreamOf('slack')?.headers?.Authorization, 'Bearer AT-SLACK', 'the migrated Slack row attaches its token')
+  assert.notEqual((await ROW(rt, 'slack')).state, 'off', 'the migrated row is not reported off')
+  await rt.connectorEndpoint('connector-update', { id: 'slack', name: 'Slack renamed' })
+  assert.equal(rt.state.connectors.slack.custom.name, 'Slack renamed')
+  assert.equal(rt.connectorsInternals.upstreamOf('slack')?.headers?.Authorization, 'Bearer AT-SLACK', 'a rename keeps the migrated token attached')
+})
+
+// Issue 2: an imported address may carry surrounding whitespace. Import trims
+// it, and a rename on a legacy untrimmed row (client sending no url, or the
+// caller echoing the trimmed same URL) is not an address rewrite: headers and
+// their secrets survive.
+test('an imported whitespace URL is trimmed and a rename does not clear headers or secrets', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Spaced', url: 'https://spaced.test/mcp' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Spaced' && row.custom === true).id
+  const headerSecret = `CONNECTOR_${id.toUpperCase()}_HEAD_X_API_KEY`
+  await rt.secretEndpoint('secret-set', { name: headerSecret, value: 'HDR-KEEP', scope: [] })
+  // The shape a legacy import could leave behind: an untrimmed URL plus a
+  // secret-ref header.
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: {
+      ...rt.state.connectors[id].custom,
+      url: '  https://spaced.test/mcp  ',
+      headers: { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` },
+    },
+  }
+  await rt.save()
+  // Rename only (client omits the unchanged url): no rewrite, headers and key stay.
+  await rt.connectorEndpoint('connector-update', { id, name: 'Spaced renamed' })
+  assert.equal(rt.state.connectors[id].custom.url, '  https://spaced.test/mcp  ')
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` })
+  assert.equal(rt.secretValue(headerSecret), 'HDR-KEEP', 'the header secret survives a rename of an untrimmed legacy URL')
+  assert.notEqual(rt.state.connectors[id].oauthCleared, true)
+  // A caller echoing the trimmed same URL is also not a rewrite.
+  await rt.connectorEndpoint('connector-update', { id, name: 'Spaced renamed again', url: 'https://spaced.test/mcp' })
+  assert.equal(rt.state.connectors[id].custom.url, 'https://spaced.test/mcp')
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` })
+  assert.equal(rt.secretValue(headerSecret), 'HDR-KEEP', 'the header secret survives echoing the trimmed URL')
+  assert.equal(rt.connectorsInternals.upstreamOf(id).headers['X-Api-Key'], 'HDR-KEEP')
+})
+
+// Issue 3: headers/env are maps; submitting the same pairs in a different key
+// order is not a transport change and must not remount (or bump the epoch).
+test('reordering headers or env keys does not remount or bump the credential epoch', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Ordered', url: 'https://ordered.test/mcp', headers: { 'X-A': '1', 'X-B': '2' } })
+  const urlId = (await rt.connectorsView()).connectors.find(row => row.name === 'Ordered' && row.custom === true).id
+  const beforeUrl = rt.connectorsInternals.mounts.get(urlId)?.fp
+  const epochUrl = rt.connectorsInternals.epochOf(urlId)
+  await rt.connectorEndpoint('connector-update', { id: urlId, headers: { 'X-B': '2', 'X-A': '1' } })
+  assert.equal(rt.connectorsInternals.mounts.get(urlId)?.fp, beforeUrl, 'a pure reordered header save did not remount')
+  assert.equal(rt.connectorsInternals.epochOf(urlId), epochUrl, 'a pure reordered header save did not bump the epoch')
+  await rt.connectorEndpoint('connector-update', { id: urlId, name: 'Ordered renamed', headers: { 'X-B': '2', 'X-A': '1' } })
+  assert.equal(rt.connectorsInternals.mounts.get(urlId)?.fp, beforeUrl, 'reordered headers plus a rename did not remount')
+  assert.equal(rt.connectorsInternals.epochOf(urlId), epochUrl, 'reordered headers plus a rename did not bump the epoch')
+  assert.equal(rt.state.connectors[urlId].custom.name, 'Ordered renamed')
+  assert.deepEqual(rt.state.connectors[urlId].custom.headers, { 'X-B': '2', 'X-A': '1' })
+
+  await rt.connectorEndpoint('connector-add', { name: 'OrderedEnv', command: 'npx -y ordered', env: { FIRST: '1', SECOND: '2' } })
+  const envId = (await rt.connectorsView()).connectors.find(row => row.name === 'OrderedEnv' && row.custom === true).id
+  const beforeEnv = rt.connectorsInternals.mounts.get(envId)?.fp
+  const epochEnv = rt.connectorsInternals.epochOf(envId)
+  await rt.connectorEndpoint('connector-update', { id: envId, name: 'OrderedEnv renamed', env: { SECOND: '2', FIRST: '1' } })
+  assert.equal(rt.connectorsInternals.mounts.get(envId)?.fp, beforeEnv, 'reordered env plus a rename did not remount')
+  assert.equal(rt.connectorsInternals.epochOf(envId), epochEnv, 'reordered env plus a rename did not bump the epoch')
+  assert.equal(rt.state.connectors[envId].custom.name, 'OrderedEnv renamed')
+})
+
+// Issue 4: when the save fails and the secret rollback also fails (e.g. the
+// vault relocked), the restored row must not look connected — mark it
+// needs-sign-in / credentialsTainted and persist that, and reconnect clears it.
+test('a failed save whose secret rollback fails marks the connector for sign-in and persists the taint', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'TaintFail', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'TaintFail' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: [] })
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
+  await rt.save()
+
+  const realSave = rt.save.bind(rt)
+  let saveFailed = false
+  rt.save = async (...args) => {
+    if (!saveFailed && rt.state.connectors?.[id]?.custom?.url === 'https://server-b.test/mcp') {
+      saveFailed = true
+      throw new Error('save failed')
+    }
+    return realSave(...args)
+  }
+  const realEndpoint = rt.secretEndpoint
+  let restoreRefused = false
+  rt.secretEndpoint = async (action, body) => {
+    if (!restoreRefused && action === 'secret-set' && body?.name === tokenName && body?.value === 'AT-OLD') {
+      restoreRefused = true
+      throw new Error('vault locked again')
+    }
+    return realEndpoint(action, body)
+  }
+  t.after(() => { rt.save = realSave; rt.secretEndpoint = realEndpoint })
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    /save failed/,
+  )
+  assert.equal(restoreRefused, true, 'the rollback secret restore was refused')
+  const saved = rt.state.connectors[id]
+  assert.equal(saved.custom.url, 'https://server-a.test/mcp', 'the old address is kept')
+  assert.equal(saved.credentialsTainted, true, 'rollback failure marks credentials tainted in memory')
+  assert.equal(saved.oauthCleared, true, 'the old connected-looking oauth pin is cleared')
+  assert.equal(saved.account, undefined)
+  assert.equal(rt.connectorsInternals.upstreamOf(id), undefined, 'the failed rollback is never shown as connected')
+  assert.equal((await ROW(rt, id)).state, 'needs-sign-in', 'the row asks for a fresh sign-in')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.connectors[id].credentialsTainted, true, 'the taint is persisted on disk')
+  assert.equal(disk.connectors[id].oauthCleared, true, 'the cleared oauth state is persisted on disk')
+  assert.equal(await rt.connectorsInternals.refreshConnector(id), false, 'refresh refuses a tainted grant')
+  // A new pasted token is a complete sign-in and clears the taint.
+  rt.save = realSave
+  rt.secretEndpoint = realEndpoint
+  await rt.connectorEndpoint('connector-connect', { id, token: 'AT-NEW' })
+  assert.notEqual(rt.state.connectors[id].credentialsTainted, true, 'a new token clears credentialsTainted')
+  assert.equal(rt.connectorsInternals.upstreamOf(id)?.headers?.Authorization, 'Bearer AT-NEW')
+})
+
+// Issue 5: an unresolved external (1Password) $DSH_SECRET_* reference has no
+// resolved value but still exists as a secretsView entry. A rewrite/removal
+// must delete it anyway; a failed save restores it from the saved reference.
+test('address rewrites delete unresolved external references and rollback restores them by reference', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+
+  // Header reference on a URL connector: rewrite drops headers and the external secret.
+  await rt.connectorEndpoint('connector-add', { name: 'ExtHeader', url: 'https://server-a.test/mcp' })
+  const urlId = (await rt.connectorsView()).connectors.find(row => row.name === 'ExtHeader' && row.custom === true).id
+  const headerSecret = `CONNECTOR_${urlId.toUpperCase()}_HEAD_X_EXT`
+  await rt.secretEndpoint('secret-set', { name: headerSecret, reference: 'op://Vault/Item/field', scope: [] })
+  assert.equal(rt.secretValue(headerSecret), undefined, 'the external reference is unresolved (no cached value)')
+  assert.equal(rt.secretsView().find(item => item.name === headerSecret)?.kind, 'external')
+  rt.state.connectors[urlId] = {
+    ...rt.state.connectors[urlId],
+    custom: { ...rt.state.connectors[urlId].custom, headers: { 'X-Ext': `$DSH_SECRET_${headerSecret}` } },
+  }
+  await rt.save()
+  await rt.connectorEndpoint('connector-update', { id: urlId, url: 'https://server-b.test/mcp' })
+  assert.equal(rt.secretsView().some(item => item.name === headerSecret), false, 'the unresolved external header secret was deleted on rewrite')
+
+  // Args reference on a command connector: removing args deletes the external secret too.
+  await rt.connectorEndpoint('connector-add', { name: 'ExtArgs', command: 'npx -y extargs' })
+  const argsId = (await rt.connectorsView()).connectors.find(row => row.name === 'ExtArgs' && row.custom === true).id
+  const argSecret = `CONNECTOR_${argsId.toUpperCase()}_ARG_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: argSecret, reference: 'op://Vault/Item/arg', scope: [] })
+  assert.equal(rt.secretValue(argSecret), undefined)
+  rt.state.connectors[argsId] = {
+    ...rt.state.connectors[argsId],
+    custom: { ...rt.state.connectors[argsId].custom, args: ['--token', `$DSH_SECRET_${argSecret}`] },
+  }
+  await rt.save()
+  await rt.connectorEndpoint('connector-update', { id: argsId, args: [] })
+  assert.equal(rt.secretsView().some(item => item.name === argSecret), false, 'the unresolved external args secret was deleted when args were removed')
+
+  // Env reference on a command connector: a failed save restores the external
+  // secret from its reference (no value ever resolved).
+  await rt.connectorEndpoint('connector-add', { name: 'ExtEnv', command: 'npx -y extenv' })
+  const envId = (await rt.connectorsView()).connectors.find(row => row.name === 'ExtEnv' && row.custom === true).id
+  const envSecret = `CONNECTOR_${envId.toUpperCase()}_MY_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: envSecret, reference: 'op://Vault/Item/env', scope: ['m1'], purpose: 'External env' })
+  assert.equal(rt.secretValue(envSecret), undefined)
+  rt.state.connectors[envId] = {
+    ...rt.state.connectors[envId],
+    custom: { ...rt.state.connectors[envId].custom, env: { MY_TOKEN: `$DSH_SECRET_${envSecret}` } },
+  }
+  await rt.save()
+  const realSave = rt.save.bind(rt)
+  let failed = false
+  rt.save = async (...args) => {
+    if (!failed && rt.state.connectors?.[envId]?.custom?.env?.MY_TOKEN === undefined) {
+      failed = true
+      throw new Error('save failed')
+    }
+    return realSave(...args)
+  }
+  t.after(() => { rt.save = realSave })
+  await assert.rejects(() => rt.connectorEndpoint('connector-update', { id: envId, env: {} }), /save failed/)
+  const restored = rt.secretsView().find(item => item.name === envSecret)
+  assert.ok(restored, 'the deleted external secret was restored on rollback')
+  assert.equal(restored.kind, 'external', 'it is restored as an external reference, not plaintext')
+  assert.equal(restored.reference, 'op://Vault/Item/env')
+  assert.equal(restored.scope === 'all' ? 'all' : restored.scope.includes('m1'), true, 'the original scope survives the rollback')
 })

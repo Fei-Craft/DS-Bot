@@ -320,7 +320,9 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
   // connector-detail returns counts only (raw header/env values stay host-side).
   const headerCount = custom.headerCount ?? Object.keys(custom.headers ?? {}).length
   const envCount = custom.envCount ?? Object.keys(custom.env ?? {}).length
-  const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? '')
+  // Trim both sides: an imported address may carry surrounding whitespace, and
+  // echoing it back trimmed must not count as an address rewrite.
+  const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? '').trim()
   const addressChangeWarning = !urlChanged ? null
     : custom.oauth === true
       ? t('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.')
@@ -330,10 +332,16 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
   const save = () => {
     if (locked || !ready) return
     const patch = { name: nameValue.trim() }
-    if (isUrl) patch.url = targetValue.trim()
-    else {
-      patch.command = targetValue.trim()
-      patch.args = JSON.parse(argsValue || '[]')
+    // Send only the fields the user actually changed: an unchanged address is
+    // omitted so a renamed imported connector never looks like a URL rewrite
+    // (which would clear its saved headers and delete their secrets).
+    if (isUrl) {
+      if (urlChanged) patch.url = targetValue.trim()
+    } else {
+      const command = targetValue.trim()
+      if (command !== (custom.command ?? '').trim()) patch.command = command
+      const args = JSON.parse(argsValue || '[]')
+      if (JSON.stringify(args) !== JSON.stringify(custom.args ?? [])) patch.args = args
     }
     void run(actions.connectorUpdate(connector.id, patch), onDone)
   }

@@ -173,6 +173,7 @@ test('connector-import skips non-https non-loopback addresses and still imports 
     // A non-string url must not shadow a valid string serverUrl, and a spec with
     // no string address at all is not a remote server.
     'shadowed': { url: 42, serverUrl: 'https://shadow.example.com/mcp' },
+    'spaced': { url: '  https://spaced.example.com/mcp  ', headers: { 'X-Api-Key': 'SPACED-HEADER' } },
     'broken': { url: { nested: true }, serverUrl: ['https://array.example.com/mcp'] },
   }
   const dirs = [join(fakeHome, 'Library', 'Application Support', 'Claude'), join(fakeHome, '.config', 'Claude'), join(appData, 'Claude')]
@@ -206,12 +207,13 @@ test('connector-import skips non-https non-loopback addresses and still imports 
   for (const name of Object.keys(servers).filter(name => name !== 'broken')) assert.ok(names.includes(`claude:${name}`), `scan still lists ${name}`)
   assert.equal(names.includes('claude:broken'), false, 'a spec without any string address or command is not scanned')
   assert.equal(scanned.find(entry => entry.name === 'shadowed')?.url, 'https://shadow.example.com/mcp', 'the string serverUrl wins over a non-string url')
+  assert.equal(scanned.find(entry => entry.name === 'spaced')?.url, 'https://spaced.example.com/mcp', 'the scanned URL is trimmed')
 
   const imported = await rt.connectorEndpoint('connector-import', {
     items: Object.keys(servers).map(name => ({ source: 'claude', name })),
   })
   const createdNames = imported.created.map(id => rt.state.connectors[id]?.custom?.name).sort()
-  assert.deepEqual(createdNames, ['docs', 'jira', 'local-loop', 'shadowed'], 'https, loopback http and command servers import')
+  assert.deepEqual(createdNames, ['docs', 'jira', 'local-loop', 'shadowed', 'spaced'], 'https, loopback http and command servers import')
   assert.deepEqual(imported.skipped.map(entry => entry.name).sort(), ['evil-plain', 'evil-suffix', 'evil-userinfo'])
   for (const entry of imported.skipped) assert.match(entry.reason, /must start with https/)
   assert.equal(JSON.stringify(rt.state.connectors).includes('evil.com'), false, 'no bypass address is stored')
@@ -222,6 +224,18 @@ test('connector-import skips non-https non-loopback addresses and still imports 
   const shadowId = imported.created.find(id => rt.state.connectors[id]?.custom?.name === 'shadowed')
   assert.equal(rt.state.connectors[shadowId].custom.url, 'https://shadow.example.com/mcp')
   assert.equal(typeof rt.state.connectors[shadowId].custom.url, 'string')
+  // An imported address with surrounding whitespace is stored trimmed, and a
+  // rename afterwards keeps its imported header and HEAD_* secret.
+  const spacedId = imported.created.find(id => rt.state.connectors[id]?.custom?.name === 'spaced')
+  assert.equal(rt.state.connectors[spacedId].custom.url, 'https://spaced.example.com/mcp', 'import trims the URL')
+  const headerRef = rt.state.connectors[spacedId].custom.headers['X-Api-Key']
+  const headerSecret = String(headerRef).replace(/^\$DSH_SECRET_/, '')
+  assert.equal(rt.secretValue(headerSecret), 'SPACED-HEADER')
+  await rt.connectorEndpoint('connector-update', { id: spacedId, name: 'spaced renamed' })
+  assert.equal(rt.state.connectors[spacedId].custom.name, 'spaced renamed')
+  assert.equal(rt.state.connectors[spacedId].custom.url, 'https://spaced.example.com/mcp')
+  assert.equal(rt.state.connectors[spacedId].custom.headers['X-Api-Key'], headerRef, 'a rename keeps the imported header')
+  assert.equal(rt.secretValue(headerSecret), 'SPACED-HEADER', 'a rename keeps the imported header secret')
 })
 
 test('the gateway itself refuses a connector address that is not https or strict loopback', async (t) => {
