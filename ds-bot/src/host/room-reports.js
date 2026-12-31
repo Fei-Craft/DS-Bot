@@ -138,6 +138,12 @@ export function createRoomReports(rt, deps) {
     }
     return false
   }
+  const hasQueuedRoomRelay = (roomId, excludeExchangeId) => {
+    const map = queuedRelays.get(roomId)
+    if (map === undefined) return false
+    if (excludeExchangeId === undefined) return map.size > 0
+    return map.size > (map.has(excludeExchangeId) ? 1 : 0)
+  }
   const hasQueuedRelayForReport = (roomId, report) => {
     const map = queuedRelays.get(roomId)
     if (map === undefined) return false
@@ -1292,6 +1298,10 @@ export function createRoomReports(rt, deps) {
     const goal = room?.goal
     const relay = roomRelayTaken(source.roomId, source.exchangeId, { refundGoalCheck: isGoal && source.goal === 'nudge' })
     if (isGoal && relay === undefined) return
+    if (!isGoal && room !== undefined && relay !== undefined) {
+      void Promise.resolve(rt.goalSettled?.(room, { deferredOnly: true }))
+        .catch(error => rt.warn('ds-bot: settling a deferred goal after discarding a room relay failed: %s', error))
+    }
     if (isGoal && goal?.status === 'active' && goal.id === source.goalId && latestGoalRelay.get(goal) === relay) {
       // Leave the inbox discard batch before posting its replacement.
       setImmediate(() => {
@@ -1329,6 +1339,7 @@ export function createRoomReports(rt, deps) {
   Object.assign(rt, {
     roomHasPendingPosts,
     roomLateReplies: roomId => inFlightLate.get(roomId)?.promise,
+    hasQueuedRoomRelay,
     clearLatestGoalRelay: goal => latestGoalRelay.delete(goal),
     noteRoomRelayQueued,
     roomRelayTaken,
@@ -1353,6 +1364,7 @@ export function createRoomReports(rt, deps) {
     isCancelablePost,
     noteRoomRelayQueued,
     hasQueuedGoalCheck,
+    hasQueuedRoomRelay,
     roomRelayTaken,
     roomRelayDiscarded,
     enterLate,

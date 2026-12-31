@@ -10243,6 +10243,7 @@ export function install(rt) {
     if (room === undefined) return false
     return !isRoomTrulyIdle(room, { ignoreRoomTurn: true, ignoreIncomingTurn: true, excludeInboxEventSeq, excludeInboxRpcId })
   }
+  rt.roomHasPendingPost = roomId => (pendingRoomPosts.get(roomId) ?? 0) > 0
   rt.roomHasPendingWork = (roomId, { excludeSessionId, includeRoomCalls = false, excludeInboxEventSeq, excludeInboxRpcId, excludeInFlightLate = true } = {}) => {
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
@@ -12829,6 +12830,10 @@ export function install(rt) {
         }
         if (tracksRelay || postExtra.reportId !== undefined || snapshot !== undefined) {
           void settleRoomReports(room.id).catch(err => rt.warn('ds-bot: settling reports after withdrawn post failed: %s', err))
+        }
+        if (tracksRelay && postExtra.goal === undefined) {
+          void Promise.resolve(rt.goalSettled?.(room, { deferredOnly: true }))
+            .catch(err => rt.warn('ds-bot: settling a deferred goal after withdrawing a room relay failed: %s', err))
         }
       } else if (error && typeof error === 'object') {
         error.delivered = true

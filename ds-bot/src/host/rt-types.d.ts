@@ -868,6 +868,8 @@ export interface HostRuntime {
   hasPendingRoomChildWork: any
   /** @owner src/host/resume.js */
   hasPendingTaskReport: any
+  /** @owner src/host/room-reports.js */
+  hasQueuedRoomRelay: any
   /** @owner src/host/turns.js */
   hasRoomActivityJobs: any
   /** @owner src/host/room-reports.js */
@@ -1778,6 +1780,8 @@ export interface HostRuntime {
   roomHasImOrigin: any
   /** @owner src/host/groups.js */
   roomHasLiveWork: any
+  /** @owner src/host/groups.js */
+  roomHasPendingPost: any
   /** @owner src/host/room-reports.js */
   roomHasPendingPosts: any
   /** @owner src/host/groups.js */

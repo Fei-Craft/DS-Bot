@@ -612,7 +612,7 @@ export function install(rt) {
         if (kind !== 'draft' && rt.sessionOfRoom(room) !== targetSession) continue
         // Save and session lookup can both yield to member work. Record the
         // deferral before finally withdraws and refunds this unsent relay.
-        if (nudge && deferGoalCheckIfBusy(room, goal)) return
+        if (nudge && deferGoalCheckIfBusy(room, goal, { excludeExchangeId: exchangeId })) return
         agent.followup(createUserMessage({
           content: [{ type: 'text', text }],
           source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: kind, goalId, exchangeId, stopGen, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
@@ -775,7 +775,7 @@ export function install(rt) {
 
   const goalDrives = new WeakMap()
 
-  function deferGoalCheckIfBusy(room, goal) {
+  function deferGoalCheckIfBusy(room, goal, { excludeExchangeId } = {}) {
     const jobOwners = runningJobOwners(room)
     // A finished helper can leave the descendant list before its jobs finish.
     for (const owner of deferredGoalChecks.get(goal) ?? []) {
@@ -798,6 +798,8 @@ export function install(rt) {
       || rt.roomBatchPending?.(room.id) === true
       || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       || rt.roomHasPendingPosts?.(room.id) === true
+      || rt.roomHasPendingPost?.(room.id) === true
+      || rt.hasQueuedRoomRelay?.(room.id, excludeExchangeId) === true
       || jobOwners.size > 0
     if (!busy) return false
     // Keep subscriptions to earlier owners until their queued terminal events arrive.

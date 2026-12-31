@@ -634,6 +634,10 @@ for (const pending of ['live turn', 'subagent', 'room call', 'queued notice', 'c
         assert.equal(host.takeGoal(), undefined, 'a queued resume owns the next wake')
         host.begin('s1')
         host.finish('s1', 'resumed the work')
+        await settle(() => host.agentOf('r1').calls.some(call => call.source?.role === 'post'), 800)
+        const reply = host.takePost()
+        const replyRound = host.round('switch-wake-reply', reply)
+        await settle(() => replyRound() !== undefined)
       }
     } else if (pending === 'retry gap') {
       failRetry(new Error('retry delivery unavailable'))
@@ -902,6 +906,10 @@ test('R3 goal waits for the original part to take its rollback wake', async (t) 
   assert.equal(host.takeGoal(), undefined, 'goal waits until the woken turn finishes')
   host.begin('gb')
   host.finish('gb', 'The edit is complete')
+  await settle(() => host.agentOf('r1').calls.some(call => call.source?.role === 'post'), 800)
+  const reply = host.takePost()
+  const replyRound = host.round('rollback-reply', reply)
+  await settle(() => replyRound() !== undefined)
   await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 800)
 })
 
@@ -1696,6 +1704,10 @@ test('a member still working at round end wakes the admin when its work settles'
   await settle(async () => (await host.call('room-progress', { roomId: 'r1' })).value?.length === 0)
   host.emit('gc', 'assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } })
   host.emit('gc', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => host.agentOf('r1').calls.some(call => call.source?.role === 'post'), 800)
+  const reply = host.takePost()
+  const replyRound = host.round('member-reply', reply)
+  await settle(() => replyRound() !== undefined)
   await settle(() => host.agentOf('r1').calls.some(call => call.source?.role === 'goal'))
   const nudge = host.takeGoal()
   assert.ok(nudge !== undefined)
@@ -2864,4 +2876,103 @@ test('R5 late replies exclude the current session but release the goal only afte
   await pending
   assert.equal(released, true)
   assert.equal(rt.roomLateReplies(room.id), undefined)
+})
+
+test('#3456 queued late post defers a goal check until its relay runs', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  room.goal.nudges = 2
+  await rt.save()
+  const gate = Promise.withResolvers()
+  t.after(gate.resolve)
+  const flush = host.ctx.sessions.flush
+  let held = false
+  host.ctx.sessions.flush = async session => {
+    if (session.id === 'r1' && !held) { held = true; await gate.promise }
+    return flush(session)
+  }
+  const replying = rt.lateRoomReply('gb', { roomId: room.id }, 'Writer finished')
+  await settle(() => held, 1000)
+  await rt.goalDrive(room, passedGoalCheck)
+  assert.equal(room.goal.nudges, 1)
+  assert.notEqual(room.goal.idle, true)
+  assert.equal(host.takeGoal(), undefined)
+  gate.resolve()
+  await replying
+  await rt.goalSettled(room, { deferredOnly: true })
+  assert.equal(host.takeGoal(), undefined, 'the queued member post is not bypassed')
+  assert.notEqual(room.goal.idle, true)
+  assert.equal(room.goal.nudges, 1)
+  const post = host.takePost()
+  assert.equal(post.source.role, 'post')
+  const round = host.round('late-post-round', post)
+  await settle(() => round() !== undefined)
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+  assert.equal(host.takeGoal()?.source.goal, 'nudge')
+  assert.equal(room.goal.idle, undefined)
+})
+
+test('#3456 queued resume relay defers a goal check until its round runs', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const control = action => rt.goalControl(room.id, { action, goalId: room.goal.id })
+  await control('pause')
+  await control('resume')
+  room.goal.nudges = 1
+  await rt.save()
+  const resumed = host.takeGoal()
+  assert.equal(resumed.source.goal, 'resume')
+  await rt.goalSettled(room)
+  assert.equal(host.takeGoal(), undefined, 'queued resume relay is not bypassed by a nudge')
+  assert.equal(room.goal.nudges, 1)
+  const round = host.round('resume-relay-round', resumed)
+  await settle(() => host.agentOf('ga').calls.length === 1, 1000)
+  host.begin('ga')
+  host.finish('ga', 'back on it')
+  await settle(() => round() !== undefined)
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+  assert.equal(host.takeGoal()?.source.goal, 'nudge')
+})
+
+test('#3456 discarding a queued member relay wakes the deferred goal check', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  await rt.postToRoom(room, rt.botOf('b'), 'Writer update', { late: true, route: roomVisible() })
+  await rt.goalSettled(room)
+  assert.equal(host.takeGoal(), undefined, 'the member relay is still queued')
+  const queued = host.takePost()
+  assert.equal(queued.source.role, 'post')
+  rt.roomRelayDiscarded(queued.source, room.id)
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+  assert.equal(host.takeGoal()?.source.goal, 'nudge')
+})
+
+test('#3456 withdrawing a queued member relay wakes the deferred goal check', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const flush = host.ctx.sessions.flush
+  const gate = Promise.withResolvers()
+  let held = false
+  host.ctx.sessions.flush = async session => {
+    if (session.id === 'r1' && !held) { held = true; await gate.promise }
+    return flush(session)
+  }
+  const posting = rt.postToRoom(room, rt.botOf('b'), 'Writer update', { late: true, route: roomVisible() })
+  await settle(() => held, 1000)
+  await rt.goalSettled(room)
+  assert.equal(host.takeGoal(), undefined)
+  host.agentOf('r1').calls.length = 0
+  host.ctx.sessions.flush = flush
+  gate.reject(new Error('flush failed'))
+  await assert.rejects(posting, /flush failed/)
+  await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 1000)
+  assert.equal(host.takeGoal()?.source.goal, 'nudge')
 })
