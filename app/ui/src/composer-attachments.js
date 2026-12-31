@@ -9,6 +9,14 @@ import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { heldFailedUrls, inFlightUrls, revokeUrl } from './failed-send-bar.js'
 import { createChunkLoader } from './retryable-lazy.js'
 import { draftFilesOf, writeDraft } from './composer-draft-store.js'
+import {
+  DR_EDIT_SEQ_REF,
+  DR_HYDRATED_CHAT_REF,
+  DR_INPUT_ACTIONS,
+  DR_QUOTES_REF,
+  DR_TEXT_REF,
+  DR_VIEW_REF,
+} from './composer-tuple-indices.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -292,7 +300,7 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
 
   const startAttachmentUpload = useCallback((item) => {
     if (!item || !item.file) return undefined
-    const uploadView = rt.drafts?.[15]?.current
+    const uploadView = rt.drafts?.[DR_VIEW_REF]?.current
     const canStage = typeof actions?.uploadAttachment === 'function'
       || (item.isImage
         ? (typeof actions?.stageImage === 'function' || typeof fetch === 'function')
@@ -308,7 +316,7 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
     const isCurrentAttempt = () => (
       !controller?.signal?.aborted
       && uploadTokensRef.current.get(item.id) === attemptToken
-      && rt.drafts?.[15]?.current === uploadView
+      && rt.drafts?.[DR_VIEW_REF]?.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
     const runAttempt = async () => {
@@ -461,7 +469,7 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
     else if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
-      if (rt.drafts?.[12]) rt.drafts[12].current += 1
+      if (rt.drafts?.[DR_EDIT_SEQ_REF]) rt.drafts[DR_EDIT_SEQ_REF].current += 1
       const merged = [...(attachmentsRef.current ?? []), ...next]
       attachmentsRef.current = merged
       setAttachments(merged)
@@ -472,7 +480,7 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
   if (addFilesRef) addFilesRef.current = addFiles
 
   const removeAttachment = useCallback((id) => {
-    if (rt.drafts?.[12]) rt.drafts[12].current += 1
+    if (rt.drafts?.[DR_EDIT_SEQ_REF]) rt.drafts[DR_EDIT_SEQ_REF].current += 1
     abortUpload(id)
     setZoomedAttachment(cur => (cur?.id === id ? null : cur))
     const current = attachmentsRef.current ?? []
@@ -483,12 +491,12 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
     }
     const next = current.filter(item => item.id !== id)
     attachmentsRef.current = next
-    if (chatId && rt.drafts?.[14]?.current === chatId) {
+    if (chatId && rt.drafts?.[DR_HYDRATED_CHAT_REF]?.current === chatId) {
       writeDraft({
         chatId,
         part: sessionId,
-        text: rt.drafts[2].current,
-        quotes: rt.drafts[5].current ?? [],
+        text: rt.drafts[DR_TEXT_REF].current,
+        quotes: rt.drafts[DR_QUOTES_REF].current ?? [],
         files: draftFilesOf(next),
       })
     }
@@ -497,7 +505,7 @@ export function useComposerAttachments(rt, chat, io, addFilesRef) {
 
   const putBackPaste = useCallback((item) => {
     if (!item?.pastedText) return
-    const inputActions = rt.drafts?.[9]
+    const inputActions = rt.drafts?.[DR_INPUT_ACTIONS]
     inputActions?.insertText(item.pastedText, inputActions.captureInsertion())
     removeAttachment(item.id)
   }, [rt, removeAttachment])

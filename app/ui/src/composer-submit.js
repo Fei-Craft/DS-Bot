@@ -36,6 +36,34 @@ import {
 } from './composer-draft-store.js'
 import { attachmentLimitsOf } from './composer-attachments.js'
 import { createChunkLoader } from './retryable-lazy.js'
+import {
+  ATT_ITEMS_REF,
+  ATT_OWNED_URLS_REF,
+  ATT_SEQ_REF,
+  ATT_SET_ITEMS,
+  ATT_START_UPLOAD,
+  ATT_UPLOAD_PROMISES_REF,
+  ATT_UPLOAD_RESULTS_REF,
+  ATT_UPLOAD_TOKENS_REF,
+  CL_RESET_MENU_STATE,
+  CTX_ATT,
+  CTX_DR,
+  CTX_FS,
+  CTX_RT,
+  CTX_SET_ERROR,
+  DR_EDIT_SEQ_REF,
+  DR_HYDRATED_CHAT_REF,
+  DR_QUOTES_REF,
+  DR_SET_CARET,
+  DR_SET_QUOTES,
+  DR_SET_TEXT,
+  DR_SKIP_NEXT_SAVE_REF,
+  DR_SYNC_SAVED_QUOTES,
+  DR_TEXT_EDIT_SEQ_REF,
+  DR_TEXT_REF,
+  DR_VIEW_REF,
+  FS_PUSH,
+} from './composer-tuple-indices.js'
 
 let failedSendSeq = 0
 const loadSubmitSlash = createChunkLoader(
@@ -58,12 +86,12 @@ const ensureSubmitSlash = () => {
 }
 
 const isUntouchedLive = (rt, dr, originChatKey, submitEditSeq) => (
-  rt.mounted && rt.chatKey === originChatKey && dr[12]?.current === submitEditSeq
+  rt.mounted && rt.chatKey === originChatKey && dr[DR_EDIT_SEQ_REF]?.current === submitEditSeq
 )
 
 export async function executeNewPartStage(ctx, effectiveLine) {
   const [rt, , originChatId, , originChatKey, , , , , setError, dr] = ctx
-  const submitEditSeq = dr[12]?.current
+  const submitEditSeq = dr[DR_EDIT_SEQ_REF]?.current
   const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
   const slashKey = `${originChatKey}\0${submitEditSeq}`
   if (rt.submittingNewPart || rt.submittingSlash === slashKey) return true
@@ -111,9 +139,9 @@ function resolveSendIdentity(snap, options) {
 }
 
 function clearComposerOptimistically(ctx, snap, identity) {
-  const rt = ctx[0]
-  const dr = ctx[10]
-  const att = ctx[11]
+  const rt = ctx[CTX_RT]
+  const dr = ctx[CTX_DR]
+  const att = ctx[CTX_ATT]
   const [rawText, , stagedQuotes, value, items, , originDraftId, originChatKey, originSessionId] = snap
   const [files, previous, request, mode] = identity
   const preSubmitDraftRev = originDraftId ? readDraftRev(originDraftId) : null
@@ -122,8 +150,8 @@ function clearComposerOptimistically(ctx, snap, identity) {
     chatKey: originChatKey,
     draftScopeId: originDraftId,
     part: originSessionId,
-    view: dr[15].current,
-    editSeq: dr[13].current,
+    view: dr[DR_VIEW_REF].current,
+    editSeq: dr[DR_TEXT_EDIT_SEQ_REF].current,
     text: value,
     rawText,
     textEdited: false,
@@ -137,16 +165,16 @@ function clearComposerOptimistically(ctx, snap, identity) {
   }
   if (previous) draftSends.delete(originChatKey)
   rt.lastSubmitAt = Date.now()
-  if (dr[12]) dr[12].current += 1
-  dr[2].current = ''
-  dr[5].current = []
-  att[1].current = []
-  dr[1]('')
-  dr[3](0)
-  dr[11]([])
-  att[9]([])
+  if (dr[DR_EDIT_SEQ_REF]) dr[DR_EDIT_SEQ_REF].current += 1
+  dr[DR_TEXT_REF].current = ''
+  dr[DR_QUOTES_REF].current = []
+  att[ATT_ITEMS_REF].current = []
+  dr[DR_SET_TEXT]('')
+  dr[DR_SET_CARET](0)
+  dr[DR_SET_QUOTES]([])
+  att[ATT_SET_ITEMS]([])
   if (originDraftId) {
-    if (dr[14].current === originDraftId) dr[16].current = true
+    if (dr[DR_HYDRATED_CHAT_REF].current === originDraftId) dr[DR_SKIP_NEXT_SAVE_REF].current = true
     applyConditionalDraftUpdate({
       chatId: originDraftId,
       chatKey: originChatKey,
@@ -162,19 +190,19 @@ function clearComposerOptimistically(ctx, snap, identity) {
       expectedEditId: preSubmitLocalEditId,
       byContentQuotes: true,
       fallbackDraft: draft,
-      syncQuotes: dr[17],
+      syncQuotes: dr[DR_SYNC_SAVED_QUOTES],
     })
   } else {
-    dr[17](originChatKey, [])
+    dr[DR_SYNC_SAVED_QUOTES](originChatKey, [])
   }
   return draft
 }
 
 function isLiveRollover(ctx, originSessionId) {
-  const rt = ctx[0]
-  const dr = ctx[10]
-  const att = ctx[11]
-  if (!rt.mounted || dr[2].current !== '' || (dr[5].current?.length ?? 0) > 0 || (att[1].current?.length ?? 0) > 0) {
+  const rt = ctx[CTX_RT]
+  const dr = ctx[CTX_DR]
+  const att = ctx[CTX_ATT]
+  if (!rt.mounted || dr[DR_TEXT_REF].current !== '' || (dr[DR_QUOTES_REF].current?.length ?? 0) > 0 || (att[ATT_ITEMS_REF].current?.length ?? 0) > 0) {
     return false
   }
   const active = rt.roster?.byId?.[rt.sessionId] ?? rt.roster?.roomsById?.[rt.sessionId]
@@ -182,31 +210,31 @@ function isLiveRollover(ctx, originSessionId) {
 }
 
 function restoreToLiveRollover(ctx, snap, failedItems, draft, pendingSendMeta, errMsg) {
-  const rt = ctx[0]
-  const setError = ctx[9]
-  const dr = ctx[10]
-  const att = ctx[11]
+  const rt = ctx[CTX_RT]
+  const setError = ctx[CTX_SET_ERROR]
+  const dr = ctx[CTX_DR]
+  const att = ctx[CTX_ATT]
   const [rawText, , stagedQuotes] = snap
-  const seqRef = att[10]
-  const ownedUrlsRef = att[11]
+  const seqRef = att[ATT_SEQ_REF]
+  const ownedUrlsRef = att[ATT_OWNED_URLS_REF]
   const rekeyedItems = failedItems.map(item => ({ ...item, id: `att-${++seqRef.current}` }))
   const restoredFiles = draftFilesOf(rekeyedItems)
   for (const item of rekeyedItems) {
     if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
   }
-  dr[2].current = rawText
-  dr[5].current = stagedQuotes
-  att[1].current = rekeyedItems
-  dr[1](rawText)
-  dr[3](rawText.length)
-  dr[11](stagedQuotes)
-  att[9](rekeyedItems)
+  dr[DR_TEXT_REF].current = rawText
+  dr[DR_QUOTES_REF].current = stagedQuotes
+  att[ATT_ITEMS_REF].current = rekeyedItems
+  dr[DR_SET_TEXT](rawText)
+  dr[DR_SET_CARET](rawText.length)
+  dr[DR_SET_QUOTES](stagedQuotes)
+  att[ATT_SET_ITEMS](rekeyedItems)
   const nextChatKey = rt.chatKey
   const nextDraftId = rt.scopeId
   const nextSessionId = rt.sessionId
   let restoredRev = null
   if (nextDraftId) {
-    if (dr[14].current === nextDraftId) dr[16].current = true
+    if (dr[DR_HYDRATED_CHAT_REF].current === nextDraftId) dr[DR_SKIP_NEXT_SAVE_REF].current = true
     restoredRev = persistRestoredDraftWithPending({
       scopeId: nextDraftId,
       part: nextSessionId,
@@ -216,14 +244,14 @@ function restoreToLiveRollover(ctx, snap, failedItems, draft, pendingSendMeta, e
       pendingSend: pendingSendMeta,
     })
   }
-  dr[17](nextChatKey, stagedQuotes, { forceMemory: !nextDraftId || !isLastDraftPersisted() })
+  dr[DR_SYNC_SAVED_QUOTES](nextChatKey, stagedQuotes, { forceMemory: !nextDraftId || !isLastDraftPersisted() })
   lruSet(draftSends, nextChatKey, {
     ...draft,
     chatKey: nextChatKey,
     draftScopeId: nextDraftId,
     part: nextSessionId,
-    view: dr[15].current,
-    editSeq: dr[13].current,
+    view: dr[DR_VIEW_REF].current,
+    editSeq: dr[DR_TEXT_EDIT_SEQ_REF].current,
     textEdited: false,
     items: rekeyedItems,
     files: restoredFiles,
@@ -234,12 +262,12 @@ function restoreToLiveRollover(ctx, snap, failedItems, draft, pendingSendMeta, e
 }
 
 function handleSendFailure(ctx, snap, failure, identity, draft, sentAt) {
-  const rt = ctx[0]
-  const att = ctx[11]
-  const fs = ctx[12]
+  const rt = ctx[CTX_RT]
+  const att = ctx[CTX_ATT]
+  const fs = ctx[CTX_FS]
   const [rawText, rawValue, stagedQuotes, value, items, , originDraftId, originChatKey, originSessionId] = snap
-  const ownedUrlsRef = att[11]
-  const uploadResultsRef = att[13]
+  const ownedUrlsRef = att[ATT_OWNED_URLS_REF]
+  const uploadResultsRef = att[ATT_UPLOAD_RESULTS_REF]
   const [files, , request, mode] = identity
   const requestId = request.requestId
   const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
@@ -329,7 +357,7 @@ function handleSendFailure(ctx, snap, failure, identity, draft, sentAt) {
     time: sentAt,
   }
   const hasSerializableCopy = value.trim() !== '' || rawValue.trim() !== '' || stagedQuotes.length > 0
-  const persistedFailed = fs[5](originChatKey, failedEntry)
+  const persistedFailed = fs[FS_PUSH](originChatKey, failedEntry)
   if (!persistedFailed && hasSerializableCopy && live?.isEmpty?.()) {
     // When `ds-bot:failed-sends` cannot persist, keep the in-memory failed entry & reload
     // guard AND restore the draft into the empty composer only when no other window has
@@ -350,18 +378,18 @@ function handleSendFailure(ctx, snap, failure, identity, draft, sentAt) {
 
 export async function runComposerSubmit(ctx, options = {}) {
   const [rt, originSessionId, originChatId, originDraftId, originChatKey, disabled, isAgentChat, , onSend, setError, dr, att, , cl] = ctx
-  const rawText = dr[2].current ?? ''
+  const rawText = dr[DR_TEXT_REF].current ?? ''
   const rawValue = rawText.trim()
-  const stagedQuotes = (dr[5].current ?? []).slice()
+  const stagedQuotes = (dr[DR_QUOTES_REF].current ?? []).slice()
   const value = composeQuotedMessage(stagedQuotes, rawValue)
-  const items = (att[1].current ?? []).slice()
+  const items = (att[ATT_ITEMS_REF].current ?? []).slice()
   if ((value === '' && items.length === 0) || disabled) return
 
   const uploadingItems = items.filter(item => item.status === 'uploading')
   if (uploadingItems.length > 0) {
     for (const item of uploadingItems) {
-      if (!att[14].current.has(item.id)) {
-        att[17](item)
+      if (!att[ATT_UPLOAD_TOKENS_REF].current.has(item.id)) {
+        att[ATT_START_UPLOAD](item)
       }
     }
     setError(t('Still uploading…'))
@@ -373,12 +401,12 @@ export async function runComposerSubmit(ctx, options = {}) {
   }
 
   setError(null)
-  cl[20]()
+  cl[CL_RESET_MENU_STATE]()
   const snap = [rawText, rawValue, stagedQuotes, value, items, originChatId, originDraftId, originChatKey, originSessionId]
 
   // Stages 1-4: Slash-command interception (/side, /new-part, Bot bare slash, Classic slash)
   if (rawValue.startsWith('/')) {
-    const submitEditSeq = dr[12]?.current
+    const submitEditSeq = dr[DR_EDIT_SEQ_REF]?.current
     const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
     const slashKey = `${originChatKey}\0${submitEditSeq}`
     if (rt.submittingSlash === slashKey) return
@@ -413,7 +441,7 @@ export async function runComposerSubmit(ctx, options = {}) {
       request,
       ...(identity[4] ? { fresh: true } : {}),
       ...(identity[3] ? { mode: identity[3] } : {}),
-      pendingUploads: att[12].current,
+      pendingUploads: att[ATT_UPLOAD_PROMISES_REF].current,
       limits: attachmentLimitsOf(rt.roster),
     }
     await onSend(value, items, sendOptions)
@@ -421,8 +449,8 @@ export async function runComposerSubmit(ctx, options = {}) {
     retireFailedSendsByRequestId(originChatKey, requestId)
     // Hand previewUrl cleanup to Chat's pending-message lifecycle on success,
     // and release cached upload results for the submitted attachments.
-    const ownedUrlsRef = att[11]
-    const uploadResultsRef = att[13]
+    const ownedUrlsRef = att[ATT_OWNED_URLS_REF]
+    const uploadResultsRef = att[ATT_UPLOAD_RESULTS_REF]
     for (const item of items) {
       if (item.previewUrl) ownedUrlsRef.current.delete(item.previewUrl)
       uploadResultsRef.current.delete(item.id)

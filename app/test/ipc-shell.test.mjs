@@ -208,3 +208,14 @@ test('main.mjs handleIpc guards all 5 IPC domain registrars with registerIpcOnce
     )
   }
 })
+
+test('main.mjs mainWindowState.clear(win) clears reloadFromTray and stopReloadWatch so tray reload falls back to startWindow', () => {
+  const mainSource = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  const clearMatch = mainSource.match(/clear\(win\)\s*\{[\s\S]*?return true\s*\}/)
+  assert.ok(clearMatch, 'mainWindowState.clear(win) must exist')
+  const clearBody = clearMatch[0]
+  assert.match(clearBody, /\breloadFromTray\s*=\s*undefined\b/, 'clear(win) must reset reloadFromTray to undefined')
+  assert.match(clearBody, /\bstopReloadWatch\?\.\(\)/, 'clear(win) must stop active reload watch')
+  assert.match(clearBody, /\bstopReloadWatch\s*=\s*undefined\b/, 'clear(win) must clear stopReloadWatch reference')
+})
+

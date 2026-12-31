@@ -1369,7 +1369,9 @@ const mainWindowState = {
     showPendingRecoveryFailure = undefined
     clearRecoveryState = undefined
     prepareManualReload = undefined
+    reloadFromTray = undefined
     stopReloadWatch?.()
+    stopReloadWatch = undefined
     return true
   },
   markReady(report) {
@@ -1385,6 +1387,7 @@ const mainWindowState = {
   markRendererGone() {
     mainReady = false
     stopReloadWatch?.()
+    stopReloadWatch = undefined
   },
   setRendererRecovery(recovery) { rendererRecovery = recovery },
   setRecoveryTimer(timer) { mainRecoveryTimer = timer },

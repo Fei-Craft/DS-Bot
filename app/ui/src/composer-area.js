@@ -36,6 +36,7 @@ import {
 import { useComposerFailedSends } from './composer-failed-sends.js'
 import { useComposerClassicControls } from './composer-classic-commands.js'
 import { executeNewPartStage, runComposerSubmit } from './composer-submit.js'
+import { CL_RESET_MENU_STATE, FS_SYNC_CURRENT_CHAT } from './composer-tuple-indices.js'
 
 const isDisconnected = state => (state?.status ?? 'connected') !== 'connected'
 
@@ -241,8 +242,8 @@ export const Composer = memo(function Composer({
     rt.sessionId = sessionId
     rt.roster = roster
     rt.drafts = dr
-    rt.onSyncFailed = fs[4]
-    rt.onSwitch = cl[20]
+    rt.onSyncFailed = fs[FS_SYNC_CURRENT_CHAT]
+    rt.onSwitch = cl[CL_RESET_MENU_STATE]
     rt.execNewPart = line => executeNewPartStage(submitCtx, line)
     rt.stop = stop
     rt.isComposing = isComposing

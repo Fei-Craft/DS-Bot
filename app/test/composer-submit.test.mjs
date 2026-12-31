@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import * as acorn from 'acorn'
 import { build } from 'esbuild'
+import * as TUPLE_IDX from '../ui/src/composer-tuple-indices.js'
 
 async function loadComposerSubmitWithSlashStub() {
   const { outputFiles } = await build({
@@ -931,4 +934,192 @@ test('concurrent runSlashCommandStages calls execute Classic local commands and 
   assert.equal(b2, true)
   assert.equal(detailsRuns, 1, 'Bot bare /details must execute only once')
   assert.equal(botCtx[10][12].current, 2, 'clearUntouchedCommandDraft must increment dr[12].current')
+})
+
+test('composer-tuple-indices constants match producer return tuples and no hardcoded numeric tuple indices remain', () => {
+  const parse = (relPath) => acorn.parse(readFileSync(new URL(relPath, import.meta.url), 'utf8'), {
+    ecmaVersion: 'latest',
+    sourceType: 'module',
+  })
+
+  const extractHookReturnNames = (relPath, fnName) => {
+    const ast = parse(relPath)
+    let targetFn = null
+    for (const node of ast.body) {
+      const decl = node.type === 'ExportNamedDeclaration' ? node.declaration : node
+      if (decl?.type === 'FunctionDeclaration' && decl.id?.name === fnName) {
+        targetFn = decl
+        break
+      }
+    }
+    assert.ok(targetFn, `expected exported function ${fnName} in ${relPath}`)
+    const ret = [...targetFn.body.body].reverse().find(stmt => stmt.type === 'ReturnStatement')
+    assert.equal(ret?.argument?.type, 'ArrayExpression', `${fnName} must return an array tuple`)
+    return ret.argument.elements.map(el => el.name)
+  }
+
+  const extractSubmitCtxNames = () => {
+    const ast = parse('../ui/src/composer-area.js')
+    let composerFn = null
+    for (const node of ast.body) {
+      const decl = node.type === 'ExportNamedDeclaration' ? node.declaration : node
+      if (decl?.type === 'FunctionDeclaration' && decl.id?.name === 'Composer') {
+        composerFn = decl
+        break
+      }
+      if (decl?.type === 'VariableDeclaration') {
+        for (const d of decl.declarations) {
+          if (d.id?.name !== 'Composer') continue
+          const init = d.init
+          if (init?.type === 'CallExpression' && init.arguments?.[0]?.type === 'FunctionExpression') {
+            composerFn = init.arguments[0]
+            break
+          }
+          if (init?.type === 'FunctionExpression' || init?.type === 'ArrowFunctionExpression') {
+            composerFn = init
+            break
+          }
+        }
+      }
+      if (composerFn) break
+    }
+    assert.ok(composerFn, 'expected Composer function in composer-area.js')
+    for (const stmt of composerFn.body.body) {
+      if (stmt.type !== 'VariableDeclaration') continue
+      for (const d of stmt.declarations) {
+        if (d.id?.name === 'submitCtx' && d.init?.type === 'ArrayExpression') {
+          return d.init.elements.map(el => el.name)
+        }
+      }
+    }
+    assert.fail('expected const submitCtx = [...] in Composer')
+  }
+
+  const assertTupleContract = (names, mapping, label) => {
+    const entries = Object.entries(mapping)
+    assert.equal(names.length, entries.length, `${label} tuple length mismatch`)
+    for (const [constName, expectedIdent] of entries) {
+      const idx = TUPLE_IDX[constName]
+      assert.equal(typeof idx, 'number', `${constName} must be a numeric index constant`)
+      assert.equal(names[idx], expectedIdent, `${label}[${constName}=${idx}] must be ${expectedIdent}, got ${names[idx]}`)
+    }
+  }
+
+  assertTupleContract(extractHookReturnNames('../ui/src/composer-draft-store.js', 'useComposerDrafts'), {
+    DR_TEXT: 'text',
+    DR_SET_TEXT: 'setText',
+    DR_TEXT_REF: 'textRef',
+    DR_SET_CARET: 'setCaret',
+    DR_QUOTES: 'quotes',
+    DR_QUOTES_REF: 'quotesRef',
+    DR_NOTE_TEXT_EDIT: 'noteTextEdit',
+    DR_REMOVE_QUOTE: 'removeQuote',
+    DR_UPDATE_QUOTE_NOTE: 'updateQuoteNote',
+    DR_INPUT_ACTIONS: 'inputActions',
+    DR_CARET: 'caret',
+    DR_SET_QUOTES: 'setQuotes',
+    DR_EDIT_SEQ_REF: 'draftEditSeqRef',
+    DR_TEXT_EDIT_SEQ_REF: 'textEditSeqRef',
+    DR_HYDRATED_CHAT_REF: 'hydratedChatRef',
+    DR_VIEW_REF: 'draftViewRef',
+    DR_SKIP_NEXT_SAVE_REF: 'skipNextSaveRef',
+    DR_SYNC_SAVED_QUOTES: 'syncSavedQuotes',
+    DR_PERSIST_CURRENT_QUOTES: 'persistCurrentQuotes',
+  }, 'useComposerDrafts')
+
+  assertTupleContract(extractHookReturnNames('../ui/src/composer-attachments.js', 'useComposerAttachments'), {
+    ATT_ITEMS: 'attachments',
+    ATT_ITEMS_REF: 'attachmentsRef',
+    ATT_ZOOMED: 'zoomedAttachment',
+    ATT_SET_ZOOMED: 'setZoomedAttachment',
+    ATT_REMOVE: 'removeAttachment',
+    ATT_RETRY: 'retryAttachment',
+    ATT_PUT_BACK_PASTE: 'putBackPaste',
+    ATT_ON_FILE_PICK: 'onFilePick',
+    ATT_ON_PASTE: 'onPaste',
+    ATT_SET_ITEMS: 'setAttachments',
+    ATT_SEQ_REF: 'seqRef',
+    ATT_OWNED_URLS_REF: 'ownedUrlsRef',
+    ATT_UPLOAD_PROMISES_REF: 'uploadPromisesRef',
+    ATT_UPLOAD_RESULTS_REF: 'uploadResultsRef',
+    ATT_UPLOAD_TOKENS_REF: 'uploadTokensRef',
+    ATT_ABORT_ALL_UPLOADS: 'abortAllUploads',
+    ATT_ABORT_UPLOAD: 'abortUpload',
+    ATT_START_UPLOAD: 'startAttachmentUpload',
+    ATT_START_UPLOAD_REF: 'startAttachmentUploadRef',
+    ATT_BUILD_ENTRIES: 'buildAttachmentEntries',
+  }, 'useComposerAttachments')
+
+  assertTupleContract(extractHookReturnNames('../ui/src/composer-failed-sends.js', 'useComposerFailedSends'), {
+    FS_ITEMS: 'failedSends',
+    FS_RETRY: 'retryFailedSend',
+    FS_RESTORE: 'restoreFailedSend',
+    FS_REMOVE: 'removeFailedSend',
+    FS_SYNC_CURRENT_CHAT: 'syncFailedForCurrentChat',
+    FS_PUSH: 'pushFailedSend',
+  }, 'useComposerFailedSends')
+
+  assertTupleContract(extractHookReturnNames('../ui/src/composer-classic-commands.js', 'useComposerClassicControls'), {
+    CL_CONTROLS: 'classicControls',
+    CL_SET_CONTROLS: 'setClassicControls',
+    CL_RUN_COMMAND: 'runClassicCommand',
+    CL_OPEN_MODEL_REF: 'openModelRef',
+    CL_OPEN_PERMISSION_REF: 'openPermissionRef',
+    CL_FEEDBACK_OPEN: 'sessionFeedbackOpen',
+    CL_SET_FEEDBACK_OPEN: 'setSessionFeedbackOpen',
+    CL_FEEDBACK_BUSY: 'sessionFeedbackBusy',
+    CL_FEEDBACK_ERROR: 'sessionFeedbackError',
+    CL_SET_FEEDBACK_ERROR: 'setSessionFeedbackError',
+    CL_SUBMIT_FEEDBACK: 'submitSessionFeedback',
+    CL_COMMAND_NOTICE: 'commandNotice',
+    CL_SET_COMMAND_NOTICE: 'setCommandNotice',
+    CL_MENU_ITEMS: 'menuItems',
+    CL_CLAMPED_MENU_INDEX: 'clampedMenuIndex',
+    CL_SET_MENU_INDEX: 'setMenuIndex',
+    CL_MENU_OPEN_REF: 'menuOpenRef',
+    CL_MENU_LABEL: 'menuLabel',
+    CL_MENU_BREADCRUMB: 'menuBreadcrumb',
+    CL_CLOSE_MENU: 'closeMenu',
+    CL_RESET_MENU_STATE: 'resetMenuState',
+    CL_SELECT_MENU_ITEM: 'selectMenuItem',
+    CL_COMMANDS_REF: 'classicCommandsRef',
+    CL_COMMANDS_LOADED_FOR_REF: 'commandsLoadedForRef',
+    CL_RUNNING_COMMAND_FOR_REF: 'runningCommandForRef',
+    CL_ENSURE_COMMANDS: 'ensureClassicCommands',
+    CL_OPEN_MODEL_PICKER: 'openModelPicker',
+    CL_OPEN_PERMISSION_PICKER: 'openPermissionPicker',
+    CL_OPEN_FILE_PICKER: 'openFilePicker',
+    CL_OPEN_SESSION_FEEDBACK: 'openSessionFeedback',
+  }, 'useComposerClassicControls')
+
+  assertTupleContract(extractSubmitCtxNames(), {
+    CTX_RT: 'rt',
+    CTX_SESSION_ID: 'sessionId',
+    CTX_CHAT_ID: 'chatId',
+    CTX_DRAFT_SCOPE_ID: 'draftScopeId',
+    CTX_CHAT_KEY: 'chatKey',
+    CTX_DISABLED: 'disabled',
+    CTX_IS_AGENT_CHAT: 'isAgentChat',
+    CTX_ACTIONS: 'actions',
+    CTX_ON_SEND: 'onSend',
+    CTX_SET_ERROR: 'setError',
+    CTX_DR: 'dr',
+    CTX_ATT: 'att',
+    CTX_FS: 'fs',
+    CTX_CL: 'cl',
+  }, 'submitCtx')
+
+  for (const relPath of [
+    '../ui/src/composer-area.js',
+    '../ui/src/composer-attachments.js',
+    '../ui/src/composer-submit.js',
+    '../ui/src/composer-submit-slash.js',
+  ]) {
+    const src = readFileSync(new URL(relPath, import.meta.url), 'utf8')
+    assert.doesNotMatch(
+      src,
+      /\b(?:dr|att|fs|cl|ctx|rt\.drafts)(?:\?\.)?\[\d+\]/,
+      `${relPath} must use named constants from composer-tuple-indices.js instead of hardcoded numeric indices`,
+    )
+  }
 })
