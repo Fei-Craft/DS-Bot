@@ -145,7 +145,11 @@ export function captureScrollAnchor(node) {
     const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
     const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
     const rowSession = rowSessionWithDescendant(picked.el) || msgSession
-    const out = { kind: 'vrow', key, offset: picked.rect.top - top }
+    // Restore finds the Classic wrapper first. Measure from that same edge even
+    // when a checkpoint's margin or a time separator pushes its card down.
+    const wrapper = hasRowKey && picked.el.parentElement?.closest?.('[data-bt-classic-row]')
+    const rect = wrapper?.dataset?.btClassicRow === key ? wrapper.getBoundingClientRect() : picked.rect
+    const out = { kind: 'vrow', key, offset: rect.top - top }
     if (rowSession) out.rowSession = rowSession
     if (msgKey) out.msgKey = msgKey
     if (msgSession) out.msgSession = msgSession
