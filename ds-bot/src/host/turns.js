@@ -87,7 +87,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const asker = source.senderPart === undefined ? undefined : rt.botOf(source.senderSessionId)
   const part = back === undefined && asker !== undefined ? threadCurrentOfPart(asker, source.senderPart) : undefined
   const target = back ?? part
-  const fromId = rt.selfOf(id)
+  const fromId = rt.selfOf(id) ?? options.fromId
   const toId = source.senderSessionId
   const deletedSender = options.deletedSender === true
   const name = options.senderName ?? rt.botOf(fromId)?.name ?? 'The other Bot'
@@ -3237,11 +3237,14 @@ export function install(rt) {
       }
       queueMicrotask(() => void rt.kickScheduler?.())
     }
+    const deletedChatId = typeof deletedBot?.sessionId === 'string' && deletedBot.sessionId !== ''
+      ? deletedBot.sessionId
+      : (rt.chatOf?.(botId) ?? botId)
     const outgoing = []
     for (const source of rt.forgetBotWork?.(botId, { onOutgoing: items => outgoing.push(...items) }) ?? []) {
-      if (!waiting.has(source.exchangeId)) waiting.set(source.exchangeId, [rt.chatOf(botId), source])
+      if (!waiting.has(source.exchangeId)) waiting.set(source.exchangeId, [deletedChatId, source])
     }
-    for (const [id, source] of waiting.values()) tellSender(id, source, text, undefined, { deletedSender: true, senderName: deletedName })
+    for (const [id, source] of waiting.values()) tellSender(id, source, text, undefined, { deletedSender: true, senderName: deletedName, fromId: botId })
     if (ownedExecutions.length > 0) {
       await rt.abortWorkExecution?.({ executionSnapshots: ownedExecutions }, { reason: cancelReason, by: 'system' }).catch(() => {})
     }

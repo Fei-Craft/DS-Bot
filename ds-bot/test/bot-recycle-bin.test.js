@@ -7063,3 +7063,60 @@ test('drainPendingDeleteCleanups clears localAgents.sessions for private Bots wh
     'non-private Bot localAgents.sessions binding must remain intact while in the recycle bin',
   )
 })
+
+test('deleteBot post-commit releaseBot resolves deletedBot.sessionId and fromId for in-flight forgetBotWork entries', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      worker: {
+        id: 'worker',
+        name: 'Worker',
+        role: 'Ops',
+        instructions: '',
+        sessionId: 'worker-part-2',
+        capabilities: [],
+        packs: [],
+      },
+    },
+  }, { memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const selfOfCalls = []
+  const origSelfOf = host.rt.selfOf
+  host.rt.selfOf = (id) => {
+    selfOfCalls.push(id)
+    return origSelfOf(id)
+  }
+
+  const delivered = []
+  host.rt.deliver = async (payload) => {
+    delivered.push(payload)
+  }
+
+  host.rt.forgetBotWork = (botId) => {
+    if (botId !== 'worker') return []
+    return [{
+      exchangeId: 'ex-forget-work-1',
+      senderSessionId: 'chief',
+    }]
+  }
+
+  await host.rt.deleteBot('worker')
+
+  assert.equal(host.rt.botOf('worker'), undefined, 'deleted Bot must be removed from state.bots')
+  assert.ok(
+    selfOfCalls.includes('worker-part-2'),
+    `releaseBot must pass deletedBot.sessionId ('worker-part-2') to tellSender instead of undefined or stale botId; saw ${JSON.stringify(selfOfCalls)}`,
+  )
+  assert.equal(delivered.length, 1, 'sender must be notified that the deleted Bot could not answer')
+  assert.equal(delivered[0].fromId, 'worker', 'answerSender must resolve fromId to the deleted botId')
+  assert.equal(delivered[0].toId, 'chief')
+  assert.equal(delivered[0].replyTo, 'ex-forget-work-1')
+  assert.equal(delivered[0].allowDeletedSender, true)
+  assert.equal(delivered[0].fromName, 'Worker')
+  assert.match(delivered[0].text, /Worker was deleted before it could answer your message\./)
+})
+
