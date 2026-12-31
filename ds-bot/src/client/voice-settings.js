@@ -274,7 +274,7 @@ export function VoiceSettingsForm({
     h('style', { 'data-ds-bot': 'voice-settings' }, VOICE_SETTINGS_CSS),
 
     // 1. Microphone
-    h(Section, { key: 'mic', title: t('Microphone') },
+    h(Section, { key: 'mic', title: t('Microphone'), tour: 'voice-mic' },
       h(Row, { label: t('Input device'), settingId: 'voice-mic-device' },
         h(SelectMenu, {
           label: t('Input device'),
@@ -302,7 +302,7 @@ export function VoiceSettingsForm({
           }, micTesting ? t('Stop') : t('Test'))))),
 
     // 2. Speech recognition (ASR)
-    h(Section, { key: 'asr', title: t('Speech recognition') },
+    h(Section, { key: 'asr', title: t('Speech recognition'), tour: 'voice-asr' },
       h(Row, { label: t('Engine'), hint: asrPill ? h(Pill, asrPill) : undefined, settingId: 'voice-asr-engine' },
         h('div', { className: 'bt-voice-set-actions' },
           h(Choice, {
@@ -326,7 +326,7 @@ export function VoiceSettingsForm({
             : null))),
 
     // 3. Read aloud (TTS)
-    h(Section, { key: 'tts', title: t('Read aloud') },
+    h(Section, { key: 'tts', title: t('Read aloud'), tour: 'voice-tts' },
       h(Row, { label: t('Engine'), hint: ttsPill ? h(Pill, ttsPill) : undefined, settingId: 'voice-tts-engine' },
         h('div', { className: 'bt-voice-set-actions' },
           h(Choice, {
@@ -392,7 +392,7 @@ export function VoiceSettingsForm({
         }, previewBusy ? t('Loading…') : previewPlaying ? t('Stop') : t('Test voice')))),
 
     // 4. Live voice
-    h(Section, { key: 'live', title: t('Live voice') },
+    h(Section, { key: 'live', title: t('Live voice'), tour: 'voice-live' },
       h(Row, { label: t('Default engine'), hint: livePill ? h(Pill, livePill) : undefined, settingId: 'voice-live-engine' },
         h('div', { className: 'bt-voice-set-actions' },
           h(Choice, {

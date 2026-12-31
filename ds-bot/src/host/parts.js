@@ -52,6 +52,7 @@ import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, RETURN_SYSTEM, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, returnRequest, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
+import { startedWorkers } from '../shared/started-workers.js'
 import { onAgentRequestFailure, readSessionEventsPage, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -6168,6 +6169,8 @@ export function install(rt) {
     const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
     const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedInboxIds, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, rested, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
+    // Input already queued is on the move from now on.
+    rt.notifyLive?.('sessionQueues')
     cancelRestNote(agent.id)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -6183,6 +6186,8 @@ export function install(rt) {
       })
       .finally(async () => {
         switches.delete(agent.id)
+        // Input that stayed behind is no longer on the move.
+        rt.notifyLive?.('sessionQueues')
         if (job.moved) {
           switchFailures.delete(agent.id)
           const retainedOrigin = job.kept === true && job.resumeOrigin !== undefined && (
@@ -9005,6 +9010,7 @@ export function install(rt) {
     // round's replies. A result without its call on the page (the page cut between
     // them) draws nothing rather than guessing.
     const relayCalls = new Set()
+    const dispatchCalls = new Set()
     const viewSnapshots = new Map()
     const items = []
     // The turn/start still in effect. A steered or queued user message stays in
@@ -9099,6 +9105,9 @@ export function install(rt) {
         // Hidden turns and refused calls never showed a display card. Closed cards
         // stay at the call that asked them, including in a hidden Bot-to-Bot turn.
         const named = event.data?.name
+        // Providers reuse short call IDs, so an ID stands for the latest call that took it.
+        dispatchCalls.delete(event.data?.callId)
+        if ((named === 'worker_start' || named === 'worker_batch') && event.data?.callId && !isHidden(event.data.turn ?? turn, eventIndex)) dispatchCalls.add(event.data.callId)
         if (named === 'show_view' || named === 'ask_user') {
           let args = event.data?.arguments
           if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
@@ -9165,6 +9174,13 @@ export function install(rt) {
         // calls whose results hold the round's replies — the group's conversation,
         // read the way the live chat reads a settled call (shared/group-replies.js).
         const message = event.data?.message
+        if (dispatchCalls.delete(message?.toolCallId)) {
+          // The line that says which Workers this chat started, as the live chat draws it.
+          const workers = message.isError ? [] : startedWorkers(textOf(message.content))
+          const bot = rt.botOf(rt.selfOf(partId))
+          stamp(event, { kind: 'relay', reply: { kind: 'worker', botId: bot?.id, name: bot?.name, workers, text: workers.map(worker => worker.title).join(', ') }, time: event.time })
+          continue
+        }
         if (!relayCalls.has(message?.toolCallId)) continue
         const text = textOf(message?.content)
         const range = relayRange(text)
