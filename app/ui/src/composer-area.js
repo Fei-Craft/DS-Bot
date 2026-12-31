@@ -749,11 +749,10 @@ export const Composer = memo(function Composer({
   textRef.current = text
   const persistPendingBotDraft = useCallback((pending) => {
     const rd = pending?.restoreDraft
-    if (!rd?.chatId) return false
+    if (!rd?.chatId || rd.edited) return false
     const sameChat = chatKeyRef.current === rd.chatKey
     if (sameChat
-      ? (draftEditSeqRef.current !== rd.editSeq || textRef.current !== rd.clearedText)
-      : draftEditSeqRef.current !== rd.editSeq) {
+      && (draftEditSeqRef.current !== rd.editSeq || textRef.current !== rd.clearedText)) {
       return false
     }
     writeDraft({
@@ -778,6 +777,7 @@ export const Composer = memo(function Composer({
     if (!pending || !mountedRef.current) return
     const rd = pending.restoreDraft
     if (rd
+      && !rd.edited
       && chatKeyRef.current === rd.chatKey
       && draftEditSeqRef.current === rd.editSeq
       && textRef.current === rd.clearedText) {
@@ -798,12 +798,19 @@ export const Composer = memo(function Composer({
       persistPendingBotDraft(pending)
     }
   }, [botId, showBotFooter, restorePendingBotPicker, persistPendingBotDraft])
-  const noteTextEdit = useCallback(() => {
+  const bumpDraftEditSeq = useCallback(() => {
     draftEditSeqRef.current += 1
+    const pending = pendingBotPickerRef.current
+    if (pending?.restoreDraft && pending.restoreDraft.chatKey === chatKeyRef.current) {
+      pending.restoreDraft.edited = true
+    }
+  }, [])
+  const noteTextEdit = useCallback(() => {
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const pending = draftSends.get(chatKeyRef.current)
     if (pending) pending.textEdited = true
-  }, [])
+  }, [bumpDraftEditSeq])
   const syncSavedQuotes = useCallback((targetKey, list, { forceMemory = false } = {}) => {
     if (!targetKey) return
     const scopeId = draftScopeIdRef.current
@@ -841,26 +848,26 @@ export const Composer = memo(function Composer({
     syncSavedQuotes(chatKeyRef.current, nextQuotes, { forceMemory: true })
   }, [syncSavedQuotes])
   const removeQuote = useCallback((id) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const next = (quotesRef.current ?? []).filter(item => item.id !== id)
     quotesRef.current = next
     persistCurrentQuotes(next)
     setQuotes(next)
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const updateQuoteNote = useCallback((id, note) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const next = (quotesRef.current ?? []).map(item => (item.id === id ? { ...item, note } : item))
     quotesRef.current = next
     persistCurrentQuotes(next)
     setQuotes(next)
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const insertQuote = useCallback((raw, annotation = '') => {
     const excerpt = String(raw ?? '').trim()
     if (excerpt === '') return false
     const note = String(annotation ?? '').trim()
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const entry = { id: nextQuoteId(), quote: excerpt, note }
     const next = [...(quotesRef.current ?? []), entry]
@@ -877,7 +884,7 @@ export const Composer = memo(function Composer({
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusComposer)
     else focusComposer()
     return true
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const persistCurrentDraft = useCallback(() => {
     const scopeId = draftScopeIdRef.current
     if (!scopeId || hydratedChatRef.current !== scopeId) return
@@ -1395,18 +1402,18 @@ export const Composer = memo(function Composer({
     else if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
-      draftEditSeqRef.current += 1
+      bumpDraftEditSeq()
       const merged = [...(attachmentsRef.current ?? []), ...next]
       attachmentsRef.current = merged
       setAttachments(merged)
       for (const item of next) startAttachmentUpload(item)
     }
-  }, [disabled, buildAttachmentEntries, startAttachmentUpload])
+  }, [disabled, buildAttachmentEntries, startAttachmentUpload, bumpDraftEditSeq])
 
   if (addFilesRef) addFilesRef.current = addFiles
 
   const removeAttachment = useCallback((id) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     abortUpload(id)
     setZoomedAttachment(cur => (cur?.id === id ? null : cur))
     const current = attachmentsRef.current ?? []
@@ -1431,7 +1438,7 @@ export const Composer = memo(function Composer({
       })
     }
     setAttachments(next)
-  }, [chatId, sessionId, abortUpload])
+  }, [chatId, sessionId, abortUpload, bumpDraftEditSeq])
 
   const putBackPaste = useCallback((item) => {
     if (!item?.pastedText) return
@@ -1755,7 +1762,7 @@ export const Composer = memo(function Composer({
           const textOrQuotesChanged = nextText !== (textRef.current ?? '') || restoredQuotes.length > 0
           if (textOrQuotesChanged) skipNextSaveRef.current = true
           if (nextText !== textRef.current) noteTextEdit()
-          else draftEditSeqRef.current += 1
+          else bumpDraftEditSeq()
           textRef.current = nextText
           setText(nextText)
           setCaret(nextText.length)
@@ -1796,7 +1803,7 @@ export const Composer = memo(function Composer({
     }
 
     if (nextText !== textRef.current) noteTextEdit()
-    else draftEditSeqRef.current += 1
+    else bumpDraftEditSeq()
     textRef.current = nextText
     setText(nextText)
     setCaret(nextText.length)
@@ -1873,7 +1880,7 @@ export const Composer = memo(function Composer({
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
     else focusEnd()
-  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit])
+  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit, bumpDraftEditSeq])
 
   const runClassicCommand = useCallback(async (line, items = []) => {
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false

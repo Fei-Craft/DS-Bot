@@ -2468,6 +2468,20 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
       'returning to bot-research keeps its own quote',
     )
 
+    // 5b. Editing the original Bot's draft after queuing /folder marks restoreDraft.edited so switching Bots does not overwrite the user's new draft
+    await React.act(async () => {
+      await getProps(host.querySelector('.dsb-send')).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(readPersistedDraft('bot-research'), '', 'persisted draft cleared while bare /folder is queued')
+    await React.act(async () => {
+      getProps(getTextarea()).onChange({ target: { value: 'keep my edit', selectionStart: 12 } })
+    })
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    assert.equal(readPersistedDraft('bot-research'), 'keep my edit', 'switching Bot after editing original draft preserves the user edit instead of restoring /folder')
+
     // 6. Unmounting Composer while chunk is still loading persists queued /folder back to original Bot draft
     await React.act(async () => { root.unmount() })
     localStorageShim.clear()
