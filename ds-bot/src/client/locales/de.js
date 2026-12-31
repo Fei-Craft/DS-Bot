@@ -12,6 +12,8 @@ export const DE = {
   'Started Worker Session': 'Arbeitssitzung gestartet',
   '{name} started the Worker Session “{text}”': '{name} hat die Arbeitssitzung „{text}“ gestartet',
   'Started {count} Worker Sessions': '{count} Arbeitssitzungen gestartet',
+  '{name} started Worker Session {worker}': '{name} hat Arbeitssitzung {worker} gestartet',
+  '{name} started {count} Worker Sessions: {text}': '{name} hat {count} Arbeitssitzungen gestartet: {text}',
   "Couldn't start the Worker Session": 'Arbeitssitzung konnte nicht gestartet werden',
   'Worker profiles': 'Worker-Profile',
   'What should be done?': 'Was ist zu tun?',

@@ -150,6 +150,10 @@ test('stripLongNote preserves leading indentation and relayReplyText decodes arc
   assert.equal(roundEventText('Beacon', 'stopped'), '已停止 Beacon 的任务')
   // Archived group-chat parts in ds-bot/src/host/parts.js emit { kind: 'relay', reply: { kind, ... } }
   assert.equal(relayReplyText({ kind: 'failed', name: 'Beacon', text: '额度用尽' }), 'Beacon 无法回答：额度用尽')
+  const batch = { kind: 'worker', name: 'Beacon', text: 'A, B', workers: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] }
+  assert.equal(relayReplyText(batch), 'Beacon 派出 2 个工作会话：A, B')
+  assert.equal(relayReplyText({ ...batch, text: 'A', workers: batch.workers.slice(0, 1) }), 'Beacon 派出工作会话「A」')
+  assert.equal(relayReplyText({ ...batch, text: '', workers: [] }), '未能派出工作会话')
   // Local-agent host failure reasons reuse desktop Chinese localization rules, and the
   // host's trailing guidance translates too instead of dropping off the caption.
   assert.equal(

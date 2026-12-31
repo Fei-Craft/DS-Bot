@@ -61,6 +61,8 @@ var init_zh = __esm({
       "Started Worker Session": "派出工作会话",
       "{name} started the Worker Session “{text}”": "{name} 派出工作会话「{text}」",
       "Started {count} Worker Sessions": "派出 {count} 个工作会话",
+      "{name} started Worker Session {worker}": "{name} 派出工作会话 {worker}",
+      "{name} started {count} Worker Sessions: {text}": "{name} 派出 {count} 个工作会话：{text}",
       "Couldn't start the Worker Session": "未能派出工作会话",
       "Worker profiles": "预设",
       "What should be done?": "要做什么？",
@@ -4816,6 +4818,8 @@ var init_ja = __esm({
       "Started Worker Session": "作業セッションを開始",
       "{name} started the Worker Session “{text}”": "{name} が作業セッション「{text}」を開始",
       "Started {count} Worker Sessions": "{count} 件の作業セッションを開始",
+      "{name} started Worker Session {worker}": "{name} が作業セッション {worker} を開始",
+      "{name} started {count} Worker Sessions: {text}": "{name} が {count} 件の作業セッションを開始：{text}",
       "Couldn't start the Worker Session": "作業セッションを開始できませんでした",
       "Worker profiles": "作業プロファイル",
       "What should be done?": "何をしますか？",
@@ -9976,6 +9980,8 @@ var init_ko = __esm({
       "Started Worker Session": "작업 세션 시작",
       "{name} started the Worker Session “{text}”": '{name}이(가) 작업 세션 "{text}"을(를) 시작했습니다',
       "Started {count} Worker Sessions": "작업 세션 {count}개 시작",
+      "{name} started Worker Session {worker}": "{name}이(가) 작업 세션 {worker} 시작",
+      "{name} started {count} Worker Sessions: {text}": "{name}이(가) 작업 세션 {count}개를 시작했습니다: {text}",
       "Couldn't start the Worker Session": "작업 세션을 시작하지 못했습니다",
       "Worker profiles": "작업 프로필",
       "What should be done?": "무엇을 할까요?",
@@ -15181,6 +15187,8 @@ var init_es = __esm({
       "Started Worker Session": "Sesión de trabajo iniciada",
       "{name} started the Worker Session “{text}”": "{name} inició la sesión de trabajo “{text}”",
       "Started {count} Worker Sessions": "{count} sesiones de trabajo iniciadas",
+      "{name} started Worker Session {worker}": "{name} inició la sesión de trabajo {worker}",
+      "{name} started {count} Worker Sessions: {text}": "{name} inició {count} sesiones de trabajo: {text}",
       "Couldn't start the Worker Session": "No se pudo iniciar la sesión de trabajo",
       "Worker profiles": "Perfiles de trabajo",
       "What should be done?": "¿Qué hay que hacer?",
@@ -20386,6 +20394,8 @@ var init_fr = __esm({
       "Started Worker Session": "Session de travail lancée",
       "{name} started the Worker Session “{text}”": "{name} a lancé la session de travail « {text} »",
       "Started {count} Worker Sessions": "{count} sessions de travail lancées",
+      "{name} started Worker Session {worker}": "{name} a lancé la session de travail {worker}",
+      "{name} started {count} Worker Sessions: {text}": "{name} a lancé {count} sessions de travail : {text}",
       "Couldn't start the Worker Session": "Impossible de lancer la session de travail",
       "Worker profiles": "Profils de travail",
       "What should be done?": "Que faut-il faire ?",
@@ -25546,6 +25556,8 @@ var init_de = __esm({
       "Started Worker Session": "Arbeitssitzung gestartet",
       "{name} started the Worker Session “{text}”": "{name} hat die Arbeitssitzung „{text}“ gestartet",
       "Started {count} Worker Sessions": "{count} Arbeitssitzungen gestartet",
+      "{name} started Worker Session {worker}": "{name} hat Arbeitssitzung {worker} gestartet",
+      "{name} started {count} Worker Sessions: {text}": "{name} hat {count} Arbeitssitzungen gestartet: {text}",
       "Couldn't start the Worker Session": "Arbeitssitzung konnte nicht gestartet werden",
       "Worker profiles": "Worker-Profile",
       "What should be done?": "Was ist zu tun?",
@@ -88040,11 +88052,12 @@ init_text();
 function WorkerDispatch({ call: call2, started = call2.isError ? [] : startedWorkers(contentText(call2.content)), bot, roster, sessionId, actions }) {
   const rows2 = (roster?.byId?.[sessionId] ?? roster?.roomsById?.[sessionId])?.workers;
   if (started.length === 0) return (0, import_react72.createElement)("div", { className: "bt-event" }, t("Couldn't start the Worker Session"));
+  const [before, after] = bot ? t("{name} started Worker Session {worker}").split("{worker}") : [];
+  const [lead, rest] = before?.split("{name}") ?? [];
   return (0, import_react72.createElement)(
     "div",
     { className: "bt-event", "data-worker-dispatch": "" },
-    bot && (0, import_react72.createElement)("span", { className: "bt-event-name" }, bot.name),
-    (0, import_react72.createElement)("span", null, started.length > 1 ? t("Started {count} Worker Sessions", { count: started.length }) : t("Started Worker Session")),
+    bot ? (0, import_react72.createElement)("span", null, lead, (0, import_react72.createElement)("span", { className: "bt-event-name" }, bot.name), rest) : (0, import_react72.createElement)("span", null, started.length > 1 ? t("Started {count} Worker Sessions", { count: started.length }) : t("Started Worker Session")),
     started.map(({ id, title }) => {
       const name = (0, import_react72.createElement)("span", { className: "bt-event-name" }, title);
       if (!id) return (0, import_react72.createElement)("span", { key: title }, name);
@@ -88055,7 +88068,8 @@ function WorkerDispatch({ call: call2, started = call2.isError ? [] : startedWor
         look && (0, import_react72.createElement)(WorkerFace, { id, look, size: 18 }),
         name
       );
-    })
+    }),
+    after && (0, import_react72.createElement)("span", null, after)
   );
 }
 
@@ -88722,9 +88736,10 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
     canResume ? (0, import_react73.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onContinue }, t("Continue")) : null
   );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, actions, roster, latestPaused = false }) {
+function RelayEvent({ reply, call: call2, bot, room: room2, sessionId, actions, roster, latestPaused = false }) {
+  if (call2) return (0, import_react73.createElement)(WorkerDispatch, { call: call2, roster, sessionId, actions });
   if (reply.kind === "worker") {
-    return (0, import_react73.createElement)(WorkerDispatch, { call: reply.call, started: reply.call ? void 0 : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? void 0 : bot, roster, sessionId, actions });
+    return (0, import_react73.createElement)(WorkerDispatch, { started: reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? void 0 : bot, roster, sessionId, actions });
   }
   if (reply.kind === "failed") {
     return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot });
@@ -92079,7 +92094,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     }
     case "worker_start":
     case "worker_batch":
-      return done ? (0, import_react76.createElement)(MemoRelayEvent, { reply: { kind: "worker", call: call2 }, roster, sessionId, actions }) : (0, import_react76.createElement)(CellEmpty);
+      return done ? (0, import_react76.createElement)(MemoRelayEvent, { call: call2, roster, sessionId, actions, locale: localeKey() }) : (0, import_react76.createElement)(CellEmpty);
     case "create_bot": {
       const created = findBot2(arg("name"));
       if (!done || created === void 0) return (0, import_react76.createElement)(CellEmpty);

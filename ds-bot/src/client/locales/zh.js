@@ -12,6 +12,8 @@ export const ZH = {
   'Started Worker Session': '派出工作会话',
   '{name} started the Worker Session “{text}”': '{name} 派出工作会话「{text}」',
   'Started {count} Worker Sessions': '派出 {count} 个工作会话',
+  '{name} started Worker Session {worker}': '{name} 派出工作会话 {worker}',
+  '{name} started {count} Worker Sessions: {text}': '{name} 派出 {count} 个工作会话：{text}',
   "Couldn't start the Worker Session": '未能派出工作会话',
   'Worker profiles': '预设',
   'What should be done?': '要做什么？',
