@@ -2160,6 +2160,9 @@ function requiresConfigForms(deps) {
   if (deps == null || typeof deps !== 'object') return false
   // Cordis also accepts `{ required, optional }` declarations: only a required
   // configForms blocks the plugin; an optional one is simply absent in Desktop.
+  // This is a lenient reading of the Auto-Review contract: pinned @deepseek-ai/cordis
+  // 4.3.0 Inject.resolve does not normalize optional, so `{ configForms: false }` and
+  // `{ configForms: { required: false } }` would still be required keys there.
   if (Array.isArray(deps.required) || Array.isArray(deps.optional)) {
     return Array.isArray(deps.required) && deps.required.includes('configForms')
   }

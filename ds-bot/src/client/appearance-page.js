@@ -202,7 +202,7 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
 }
 
 // The colors of the theme in use, for one mode: accent, background and text first, the
-// other surfaces following them (themes.js moveBasics); "More colors" sets each one. A
+// other surfaces following them (theme-edit.js moveBasics); "More colors" sets each one. A
 // built-in theme is copied into a theme of your own on the first change, so the built-in
 // one stays as it is.
 export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readOnly = false, openMore = 0 }) {
@@ -697,7 +697,7 @@ export function ChatBackgroundSection({ owner, ownerKind, actions, run, Section,
     h(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run, Row, Choice }))
 }
 
-// Deriving the mode's colors from a canvas and an accent (themes.js deriveThemeMode).
+// Deriving the mode's colors from a canvas and an accent (theme-edit.js deriveThemeMode).
 // The two wells edit local copies only; the derived colors save like any color edit.
 function DeriveColors({ colors, teamAccent, mode, save, disabled = false }) {
   const [pair, setPair] = useState(() => ({ canvas: colors.bg, accent: teamAccent }))

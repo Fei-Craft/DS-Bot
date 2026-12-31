@@ -1,7 +1,7 @@
 // Reading a VS Code theme file (.json with // comments, /* */ comments and trailing
 // commas -- JSONC) into one of the team's own themes. VS Code themes name colors for the
 // editor's parts; the ones that have a counterpart here are taken over, the rest of the
-// eight are derived from the canvas and the accent (themes.js deriveThemeMode). The mode
+// eight are derived from the canvas and the accent (theme-edit.js deriveThemeMode). The mode
 // the file is not written for is derived from a lightness-flipped canvas, so a dark VS
 // Code theme still has a matching light side.
 import { cleanTheme, contrast, luminanceOf, READABLE } from '../shared/appearance.js'
