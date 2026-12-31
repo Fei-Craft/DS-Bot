@@ -28,7 +28,7 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
-import { isLanguagePersistInFlight, readPersistError } from './src/screens/language-persist.ts'
+import { isLanguagePersistInFlight, onLanguagePersistSettled, readPersistError } from './src/screens/language-persist.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
 import { BrowserSession } from './src/team/BrowserSession'
@@ -56,6 +56,7 @@ function useLang(): string | undefined {
     let lastDisplayedKey: string | null = null
     let lastNativeKey: string | null = null
     let notifiedDuringSet = false
+    let pendingPrefsSync = false
     setForegroundLanguageActive(true)
     const syncDisplay = (syncNative = true) => {
       if (!alive) return
@@ -72,9 +73,16 @@ function useLang(): string | undefined {
         void refreshNativeLocaleChannels()
       }
     }
+    const read = () => void readPrefs().then(apply).catch(() => apply({}))
+    const flushPendingPrefsSync = () => {
+      if (!alive || !pendingPrefsSync || isSelectLangInFlight() || isLanguagePersistInFlight()) return
+      pendingPrefsSync = false
+      read()
+    }
     const onLang = () => {
       notifiedDuringSet = true
       syncDisplay()
+      flushPendingPrefsSync()
     }
     const apply = (prefs: Record<string, string>) => {
       if (!alive) return
@@ -83,17 +91,18 @@ function useLang(): string | undefined {
       // never let a superseded writePrefs({ lang }) echo revert a newer manual
       // selection or hide its persist error, and do not overwrite Android
       // KEY_LOCALE before the in-flight selection settles.
-      const persistErr = readPersistError()
-      if (
-        isSelectLangInFlight() ||
-        isLanguagePersistInFlight() ||
-        (hydrated && persistErr !== null && next !== getLang())
-      ) {
-        lastPrefsLang = next
+      if (isSelectLangInFlight() || isLanguagePersistInFlight()) {
+        if (!hydrated || next !== lastPrefsLang) {
+          pendingPrefsSync = true
+        }
         if (!hydrated) {
           hydrated = true
           syncDisplay(false)
         }
+        return
+      }
+      const persistErr = readPersistError()
+      if (hydrated && persistErr !== null && next !== getLang()) {
         return
       }
       // Once hydrated, only react when prefs.lang itself changes in storage;
@@ -116,7 +125,7 @@ function useLang(): string | undefined {
       void selectLang(next).catch(() => {})
     }
     const offLang = onLangChange(onLang)
-    const read = () => void readPrefs().then(apply).catch(() => apply({}))
+    const offPersistSettled = onLanguagePersistSettled(flushPendingPrefsSync)
     read()
     const offPrefs = onPrefsChange(read)
     const syncSystemLocale = () => {
@@ -152,7 +161,7 @@ function useLang(): string | undefined {
       }
       syncSystemLocale()
     })
-    return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }
+    return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); offPersistSettled(); appSub.remove() }
   }, [])
   return langKey
 }

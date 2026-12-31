@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import {
@@ -669,6 +670,37 @@ test('listSeparator uses ideographic comma for zh, zh-TW, and ja and ASCII comma
   for (const locale of ['en', 'ko', 'es', 'fr', 'de'] as const) {
     assert.equal(listSeparator(locale), ', ', `expected ', ' for ${locale}`)
   }
+})
+
+test('selectLang clears isSelectLangInFlight before notifying onLangChange on load failure', async ctx => {
+  const token = `select-fail-inflight-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === './locales/fr.ts' && context.parentURL?.includes(token)) {
+        return { url: `mock:fail-fr/${token}`, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === `mock:fail-fr/${token}`) {
+        throw new Error('simulated chunk load failure')
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => hooks.deregister())
+
+  const fresh = await import(`./i18n.ts?${token}`) as typeof import('./i18n.ts')
+  let inFlightDuringNotify: boolean | null = null
+  const off = fresh.onLangChange(() => {
+    inFlightDuringNotify = fresh.isSelectLangInFlight()
+  })
+  ctx.after(off)
+
+  await assert.rejects(fresh.selectLang('fr'), /simulated chunk load failure/)
+  assert.equal(inFlightDuringNotify, false, 'isSelectLangInFlight must already be false when onLangChange runs on error')
+  assert.equal(fresh.isSelectLangInFlight(), false)
+  assert.equal(fresh.getLangLoadError()?.pref, 'fr')
 })
 
 

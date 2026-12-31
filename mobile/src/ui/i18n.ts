@@ -785,6 +785,7 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
     await loadLocalePack(target)
   } catch (err) {
     if (langSelectionSeq !== seq) return false
+    if (activeSelectionSeq === seq) activeSelectionSeq = 0
     if (!isLangLoaded(resolveTargetLocale(langOverride))) {
       langOverride = rollbackLoadedPref()
     }

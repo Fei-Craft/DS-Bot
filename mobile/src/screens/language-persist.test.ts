@@ -258,6 +258,48 @@ test('persistLanguagePref serializes writes and coalesces superseded intermediat
   assert.equal(mod.readPersistError(), null)
 })
 
+test('onLanguagePersistSettled fires only when the persist queue becomes idle', async ctx => {
+  const resolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = []
+  const state: MockState = {
+    lang: 'fr',
+    loadError: null,
+    writeImpl: () => new Promise<void>((resolve, reject) => {
+      resolvers.push({ resolve, reject })
+    }),
+  }
+  const { mod, cleanup } = await loadFreshPersist(state)
+  ctx.after(cleanup)
+
+  let settledCount = 0
+  const off = mod.onLanguagePersistSettled(() => {
+    assert.equal(mod.isLanguagePersistInFlight(), false, 'must only notify once queue is idle')
+    settledCount++
+  })
+
+  const p1 = mod.persistLanguagePref('fr')
+  const p2 = mod.persistLanguagePref('ja')
+  assert.equal(settledCount, 0)
+
+  // First write settles, but queued 'ja' immediately starts -> must not notify yet.
+  resolvers.shift()!.resolve()
+  assert.equal(await p1, false)
+  assert.equal(settledCount, 0)
+  assert.equal(mod.isLanguagePersistInFlight(), true)
+
+  // Second write fails and queue becomes idle -> notifies once.
+  resolvers.shift()!.reject(new Error('disk full'))
+  assert.equal(await p2, false)
+  assert.equal(settledCount, 1)
+  assert.equal(mod.isLanguagePersistInFlight(), false)
+
+  // After unsubscribe, subsequent settled writes do not notify.
+  off()
+  const p3 = mod.persistLanguagePref('en')
+  resolvers.shift()!.resolve()
+  assert.equal(await p3, true)
+  assert.equal(settledCount, 1)
+})
+
 test('store.writePrefs does not mutate prefsCache on failure and serializes concurrent writes', async ctx => {
   const token = `store-prefs-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const storage = new Map<string, string>()

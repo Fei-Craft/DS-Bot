@@ -16,6 +16,7 @@ const LOCK_PATH = join(
 const RECLAIM_LOCK_PATH = `${LOCK_PATH}.reclaim`
 const LOCK_POLL_MS = 50
 const LOCK_TIMEOUT_MS = 120_000
+const LOCK_MAX_AGE_MS = 5 * 60_000
 const RECLAIM_STALE_MS = 5_000
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
@@ -70,6 +71,7 @@ function parseLockPid(raw) {
 }
 
 function isLockStale(st, raw) {
+  if (Date.now() - st.mtimeMs > LOCK_MAX_AGE_MS) return true
   const pid = parseLockPid(raw)
   if (pid !== null) return !isPidAlive(pid)
   // Empty or unparseable lock file: wait past RECLAIM_STALE_MS so a worker

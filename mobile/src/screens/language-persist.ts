@@ -46,9 +46,15 @@ interface PendingPersist {
 
 let persistInFlight = false
 let queuedPersist: PendingPersist | null = null
+const persistSettledListeners = new Set<() => void>()
 
 export function isLanguagePersistInFlight(): boolean {
   return persistInFlight || queuedPersist !== null
+}
+
+export function onLanguagePersistSettled(listener: () => void): () => void {
+  persistSettledListeners.add(listener)
+  return () => { persistSettledListeners.delete(listener) }
 }
 
 function drainPersistQueue(): void {
@@ -65,6 +71,9 @@ function drainPersistQueue(): void {
       }
       persistInFlight = false
       drainPersistQueue()
+      if (!isLanguagePersistInFlight()) {
+        persistSettledListeners.forEach(listener => listener())
+      }
       task.resolve(ok)
     },
     (err: unknown) => {
@@ -74,6 +83,9 @@ function drainPersistQueue(): void {
       }
       persistInFlight = false
       drainPersistQueue()
+      if (!isLanguagePersistInFlight()) {
+        persistSettledListeners.forEach(listener => listener())
+      }
       task.resolve(false)
     },
   )
