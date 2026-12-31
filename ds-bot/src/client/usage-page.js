@@ -989,7 +989,9 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     h('div', { className: 'bt-us-card-head' },
       h('h3', null, t('Daily budget'),
         savedBudget?.enabled === true && savedLimit > 0
-          ? h('span', { className: 'bt-us-budget-summary' }, `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`)
+          ? h('span', { className: 'bt-us-budget-summary' }, allUnpricedBudget
+              ? `${usedDisplay} / ${formatAmount(savedLimit)}`
+              : `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`)
           : h('span', null, t('Notify once per day when usage crosses threshold'))),
       h(Switch, { label: t('Daily budget'), on: enabled, disabled: readOnly || saving, onChange: toggle })),
     savedBudget?.enabled === true && savedLimit > 0
@@ -1360,6 +1362,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
         ...(model.isLocalAgent ? { isLocalAgent: true } : {}),
         ...(model.customRoute ? { customRoute: true } : {}),
         ...(model.local ? { local: true } : {}),
+        ...(model.localBaseUrl ? { localBaseUrl: true } : {}),
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: size => h(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size }),
       }

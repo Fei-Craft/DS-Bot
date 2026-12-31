@@ -172,7 +172,7 @@ export function isSubscriptionProvider(provider, meta = {}) {
 
 export function isLocalProvider(provider, meta = {}) {
   if (meta?.local === true) return true
-  if (isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true
+  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true
   if (typeof provider !== 'string' || provider.trim() === '') return false
   const clean = provider.trim().toLowerCase()
   if (LOCAL_PROVIDERS.has(clean)) return true
@@ -310,7 +310,8 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       updatedAt: null,
     }
   }
-  if (isLocalProvider(provider, meta)) {
+  const hasExplicitOrNamedLocal = meta?.local === true || isLocalProvider(provider, { local: false })
+  if (hasExplicitOrNamedLocal) {
     return {
       priced: true,
       local: true,
@@ -333,6 +334,18 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       referenceModel: null,
       referenceRates: null,
       updatedAt: DEFAULT_PRICING_UPDATED_AT,
+    }
+  }
+  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) {
+    return {
+      priced: true,
+      local: true,
+      billing: 'local',
+      source: 'local',
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null,
     }
   }
   return {

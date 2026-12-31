@@ -3920,6 +3920,7 @@ export const JA = {
   "Daily budget": "1日の予算",
   "Daily budget alert": "1日の予算アラート",
   "Daily budget limit must be greater than zero.": "1日の予算上限は 0 より大きい値を指定してください。",
+  "Daily budget: {used} / {limit}": "1日の予算: {used} / {limit}",
   "Daily budget: {used} / {limit} ({pct}%)": "1日の予算: {used} / {limit} ({pct}%)",
   "Daily token limit": "1日のトークン上限",
   "Display unit": "表示単位",

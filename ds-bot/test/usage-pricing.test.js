@@ -279,6 +279,12 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.equal(lanModel.local, true)
   assert.equal(lanModel.source, 'local')
 
+  // Loopback/private proxy calling a known default cloud model must not silently become $0 local inference.
+  const loopbackCloudProxy = resolveModelPricing('litellm/gpt-4o', {}, { baseURL: 'http://127.0.0.1:4000/v1', localBaseUrl: true })
+  assert.equal(loopbackCloudProxy.local, false)
+  assert.equal(loopbackCloudProxy.source, 'default')
+  assert.equal(loopbackCloudProxy.rates.input, 2.5)
+
   // Budget timezone validation & tiny-limit rounding rejection
   const budgetWithTz = normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'Asia/Shanghai' })
   assert.equal(budgetWithTz.timeZone, 'Asia/Shanghai')

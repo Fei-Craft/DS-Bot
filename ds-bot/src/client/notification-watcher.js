@@ -29,10 +29,12 @@ const savePrefs = (next) => {
 const listeners = new Set()
 let current = prefsNow()
 let budgetSeen = undefined
+const sessionBudgetSeen = new Set()
 let budgetDispatchingKey = null
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
+      if (event.key === null) sessionBudgetSeen.clear()
       budgetSeen = event.key === BUDGET_SEEN_KEY
         ? (typeof event.newValue === 'string' ? event.newValue : null)
         : readBudgetSeen()
@@ -103,7 +105,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     const stored = readBudgetSeen()
     if (stored !== undefined) budgetSeen = stored
     const seen = budgetSeen
-    if (seen === key) return
+    if (seen === key || sessionBudgetSeen.has(key)) return
     if (typeof seen === 'string') {
       const [seenDay, seenLevel, seenRev] = seen.split(':')
       if (seenDay === day && seenLevel === 'exceeded' && level === 'warn') {
@@ -116,6 +118,15 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       budgetSeen = key
       try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
     }
+    const showInAppNotice = () => {
+      if (typeof actionsRef.current?.notice === 'function') {
+        actionsRef.current.notice(`${copy.title}: ${copy.body}`, {
+          action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
+        })
+        return true
+      }
+      return false
+    }
     const copy = budgetNoticeText(alert)
     const shell = bridge()
     if (typeof shell?.notify === 'function') {
@@ -123,19 +134,22 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       void Promise.resolve()
         .then(() => shell.notify({ settingsPage: 'usage', ...copy }))
         .then((delivered) => {
-          if (delivered !== false) markBudgetSeen()
-        }, () => {})
+          if (delivered !== false) {
+            markBudgetSeen()
+            return
+          }
+          if (showInAppNotice()) markBudgetSeen()
+          else sessionBudgetSeen.add(key)
+        }, () => {
+          if (showInAppNotice()) markBudgetSeen()
+          else sessionBudgetSeen.add(key)
+        })
         .finally(() => {
           if (budgetDispatchingKey === key) budgetDispatchingKey = null
         })
       return
     }
-    if (typeof actionsRef.current?.notice === 'function') {
-      markBudgetSeen()
-      actionsRef.current.notice(`${copy.title}: ${copy.body}`, {
-        action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
-      })
-    }
+    if (showInAppNotice()) markBudgetSeen()
   }
 
   useEffect(() => onBudgetAlert(dispatchBudgetAlert), [])

@@ -1038,7 +1038,8 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   const headMeta = findAll(tree, n => n.props?.className === 'bt-spend-calls')[0]
   assert.equal(textOf(headMeta), '2 turns · 2m 5s · 2 calls')
   const foot2 = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
-  assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00 \(0%\)/)
+  assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00(?! \(0%\))/)
+  assert.ok(!textOf(foot2).includes('(0%)'), 'all-unpriced daily budget footer must not render (0%)')
 
   // Local-agent CLI models render distinct 'Local agent' label without '(Local)' suffix or local share inflation.
   const cliData = {

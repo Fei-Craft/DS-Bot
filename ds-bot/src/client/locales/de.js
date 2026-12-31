@@ -3953,6 +3953,7 @@ export const DE = {
   "Daily budget": "Tagesbudget",
   "Daily budget alert": "Tagesbudget-Warnung",
   "Daily budget limit must be greater than zero.": "Das Tagesbudget-Limit muss größer als null sein.",
+  "Daily budget: {used} / {limit}": "Tagesbudget: {used} / {limit}",
   "Daily budget: {used} / {limit} ({pct}%)": "Tagesbudget: {used} / {limit} ({pct}%)",
   "Daily token limit": "Tägliches Token-Limit",
   "Display unit": "Anzeigeeinheit",

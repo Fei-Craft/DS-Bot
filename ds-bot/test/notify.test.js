@@ -242,7 +242,7 @@ test('NotificationWatcher deduplicates daily budget alerts across tabs via stora
   assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-04:warn:3000')
 })
 
-test('NotificationWatcher does not mark budget alert seen when desktop bridge notify returns false or rejects', async (t) => {
+test('NotificationWatcher falls back to in-app notice and prevents IPC loops when desktop bridge notify returns false or rejects', async (t) => {
   const code = await loadClientBundle("export { NotificationWatcher } from './src/client/notification-watcher.js'; export { emitBudgetAlert } from './src/client/notify.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -253,7 +253,7 @@ test('NotificationWatcher does not mark budget alert seen when desktop bridge no
   const notifyResults = [
     () => Promise.resolve(false),
     () => Promise.reject(new Error('permission denied')),
-    () => Promise.resolve(true),
+    () => Promise.resolve(false),
   ]
   const notifyCalls = []
   globalThis.document = { hasFocus: () => true, visibilityState: 'visible' }
@@ -264,7 +264,7 @@ test('NotificationWatcher does not mark budget alert seen when desktop bridge no
       notify: (payload) => {
         notifyCalls.push(payload)
         const next = notifyResults.shift()
-        return next ? next() : Promise.resolve(true)
+        return next ? next() : Promise.resolve(false)
       },
     },
   }
@@ -286,38 +286,54 @@ test('NotificationWatcher does not mark budget alert seen when desktop bridge no
   new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
   const { NotificationWatcher, emitBudgetAlert: emitAlert } = mod.exports
 
+  const notices = []
   const hook = value => select => select(value)
-  const props = {
+  let currentRoster = { ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }
+  let currentActions = { notice: (text, opts) => notices.push({ text, opts }), openSettings: () => {} }
+  const draw = () => harness.render(harness.React.createElement(NotificationWatcher, {
     useSessions: hook({ byId: {} }),
     useSessionStatus: hook(new Map()),
-    useRoster: hook({ ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }),
-    actions: { notice: () => {}, openSettings: () => {} },
-  }
+    useRoster: select => select(currentRoster),
+    actions: currentActions,
+  }))
 
-  harness.render(harness.React.createElement(NotificationWatcher, props))
-  const alert = { day: '2026-06-05', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 5000 }
+  draw()
+  const alert1 = { day: '2026-06-05', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 5000 }
 
-  // First attempt resolves false (OS denied): must not persist seen key.
-  emitAlert(alert)
+  // First attempt resolves false (OS denied): falls back to in-app notice and marks seen so roster polls do not loop IPC.
+  currentRoster = { ...currentRoster, budgetAlert: { ...alert1 } }
+  draw()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(notifyCalls.length, 1)
-  assert.equal(store.get('ds-bot:budget-alert-seen'), undefined)
-
-  // Second attempt rejects: must still not persist seen key.
-  emitAlert(alert)
-  await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(notifyCalls.length, 2)
-  assert.equal(store.get('ds-bot:budget-alert-seen'), undefined)
-
-  // Third attempt resolves true: marks seen and deduplicates subsequent emission.
-  emitAlert(alert)
-  await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(notifyCalls.length, 3)
+  assert.equal(notices.length, 1)
   assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-05:warn:5000')
 
-  emitAlert(alert)
+  // Subsequent roster refresh with a new budgetAlert object reference must NOT retry shell.notify.
+  currentRoster = { ...currentRoster, budgetAlert: { ...alert1 } }
+  draw()
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(notifyCalls.length, 3, 'delivered budget alert must be deduplicated')
+  assert.equal(notifyCalls.length, 1)
+  assert.equal(notices.length, 1)
+
+  // Rejected shell.notify on a new alert also falls back to in-app notice and marks seen.
+  const alert2 = { day: '2026-06-05', level: 'exceeded', unit: 'usd', used: 10.5, limit: 10, pct: 105, at: 6000 }
+  emitAlert(alert2)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 2)
+  assert.equal(notices.length, 2)
+  assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-05:exceeded:6000')
+
+  // Even when actions.notice is unavailable, failed OS delivery marks seen in memory so it does not loop IPC.
+  currentActions = { openSettings: () => {} }
+  const alert3 = { day: '2026-06-06', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 7000 }
+  currentRoster = { ...currentRoster, budgetAlert: { ...alert3 } }
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 3)
+  currentRoster = { ...currentRoster, budgetAlert: { ...alert3 } }
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 3, 'failed OS delivery without actions.notice must not loop IPC on roster refresh')
 })
 
 

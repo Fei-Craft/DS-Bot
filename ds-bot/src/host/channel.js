@@ -1414,7 +1414,9 @@ export function install(rt) {
         throw invalid('Model colors must be an object')
       }
     }
+    let usagePricingChanged = false
     if (body.usagePricing !== undefined) {
+      const prevPricingJson = JSON.stringify(state.prefs.usagePricing ?? null)
       let merged
       try {
         merged = mergeUsagePricing(state.prefs.usagePricing, body.usagePricing)
@@ -1423,6 +1425,7 @@ export function install(rt) {
       }
       if (merged === null) delete state.prefs.usagePricing
       else state.prefs.usagePricing = merged
+      usagePricingChanged = prevPricingJson !== JSON.stringify(state.prefs.usagePricing ?? null)
     }
     let usageBudgetChanged = false
     if (body.usageBudget !== undefined) {
@@ -1444,6 +1447,11 @@ export function install(rt) {
       else state.prefs.usageBudget = cleaned
       usageBudgetChanged = JSON.stringify(prevCleaned) !== JSON.stringify(cleaned)
       if (usageBudgetChanged) delete state.prefs.usageBudgetAlert
+    }
+    const effectiveBudgetUnit = state.prefs.usageBudget?.unit === 'tokens' ? 'tokens' : 'usd'
+    if (usagePricingChanged && effectiveBudgetUnit === 'usd' && (state.prefs.usageBudget !== undefined || state.prefs.usageBudgetAlert !== undefined)) {
+      usageBudgetChanged = true
+      delete state.prefs.usageBudgetAlert
     }
     let secretShellModeChanged = false
     let secretProvidersChanged = false

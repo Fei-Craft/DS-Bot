@@ -279,7 +279,9 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
     h('div', { className: 'bt-spend-foot' },
       h('div', { className: 'bt-spend-foot-line' },
         h('span', { className: 'bt-spend-budget-txt', title: pricingCaption }, budget?.enabled && budget.limit > 0
-          ? t('Daily budget: {used} / {limit} ({pct}%)', { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct })
+          ? (allUnpricedBudget
+              ? t('Daily budget: {used} / {limit}', { used: budgetUsedText, limit: budgetLimitText })
+              : t('Daily budget: {used} / {limit} ({pct}%)', { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct }))
           : pricingCaption),
         actions?.openSettings
           ? h('button', {

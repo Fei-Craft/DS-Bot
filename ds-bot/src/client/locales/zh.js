@@ -4616,6 +4616,7 @@ const HOST_ZH = {
   'Daily budget': '每日预算',
   'Daily budget alert': '每日预算提醒',
   'Daily budget limit must be greater than zero.': '每日预算上限必须大于 0。',
+  'Daily budget: {used} / {limit}': '每日预算：{used} / {limit}',
   'Daily budget: {used} / {limit} ({pct}%)': '每日预算：{used} / {limit} ({pct}%)',
   'Daily token limit': '每日 Token 上限',
   'Display unit': '显示单位',

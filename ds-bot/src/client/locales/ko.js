@@ -3953,6 +3953,7 @@ export const KO = {
   "Daily budget": "일일 예산",
   "Daily budget alert": "일일 예산 알림",
   "Daily budget limit must be greater than zero.": "일일 예산 한도는 0보다 커야 합니다.",
+  "Daily budget: {used} / {limit}": "일일 예산: {used} / {limit}",
   "Daily budget: {used} / {limit} ({pct}%)": "일일 예산: {used} / {limit} ({pct}%)",
   "Daily token limit": "일일 토큰 한도",
   "Display unit": "표시 단위",

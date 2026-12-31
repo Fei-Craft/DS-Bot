@@ -1743,7 +1743,7 @@ test('sessionUsage aggregates conversation cloud spend, local avoided cost, and 
   await host.ctx.dispose()
 })
 
-test('providerMetaOf reads local baseURL from DSH settings service so custom local routes are not billed as cloud', async (t) => {
+test('providerMetaOf classifies custom non-preset local baseURLs as local while keeping cloud presets on cloud pricing', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-local-url-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   const now = Date.now()
@@ -1752,8 +1752,24 @@ test('providerMetaOf reads local baseURL from DSH settings service so custom loc
       revision: '1:1:100:1000:1000',
       updatedAt: now,
       events: [
-        header('openai', 'gpt-4o'),
+        header('my-mac', 'qwen3-32b'),
         message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-proxy': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 25_000),
+      ],
+    },
+    'bot-custom-cloud-proxy': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('litellm', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
       ],
     },
   }
@@ -1767,7 +1783,9 @@ test('providerMetaOf reads local baseURL from DSH settings service so custom loc
             ns: 'llm-pi-ai',
             value: {
               providers: {
-                openai: { baseURL: 'http://127.0.0.1:11434/v1' },
+                'my-mac': { baseURL: 'http://127.0.0.1:11434/v1' },
+                openai: { baseURL: 'http://127.0.0.1:4000/v1' },
+                litellm: { baseURL: 'http://127.0.0.1:4000/v1' },
               },
             },
           },
@@ -1777,32 +1795,47 @@ test('providerMetaOf reads local baseURL from DSH settings service so custom loc
     return origGet(name)
   }
 
-  const summary = await host.rt.sessionUsage('bot-local', { timeZone: 'UTC' })
-  assert.equal(summary.cloudSpend, 0)
-  assert.equal(summary.localTokens, 1_100_000)
-  assert.equal(summary.models[0]?.local, true)
+  const localSummary = await host.rt.sessionUsage('bot-local', { timeZone: 'UTC' })
+  assert.equal(localSummary.cloudSpend, 0)
+  assert.equal(localSummary.localTokens, 1_100_000)
+  assert.equal(localSummary.models[0]?.local, true)
+
+  // Known cloud preset routed via a loopback proxy must not silently become $0 local inference.
+  const proxySummary = await host.rt.sessionUsage('bot-proxy', { timeZone: 'UTC' })
+  assert.ok(proxySummary.cloudSpend > 0, 'loopback proxy under openai preset should keep cloud list pricing')
+  assert.equal(proxySummary.localTokens, 0)
+  assert.equal(proxySummary.models[0]?.local, false)
+
+  // Custom proxy ID calling a default cloud model must also match cloud list pricing unless marked local.
+  const customProxySummary = await host.rt.sessionUsage('bot-custom-cloud-proxy', { timeZone: 'UTC' })
+  assert.ok(customProxySummary.cloudSpend > 0, 'loopback custom proxy calling gpt-4o should keep cloud list pricing')
+  assert.equal(customProxySummary.localTokens, 0)
+  assert.equal(customProxySummary.models[0]?.local, false)
 
   const view = await host.rt.usageView({ timeZone: 'UTC' })
-  const model = view.models.find(m => m.key === 'openai/gpt-4o')
-  assert.equal(model?.local, true)
-  assert.equal(model?.baseURL, undefined)
+  const localModel = view.models.find(m => m.key === 'my-mac/qwen3-32b')
+  assert.equal(localModel?.localBaseUrl, true)
+  assert.equal(localModel?.baseURL, undefined)
+  const proxyModel = view.models.find(m => m.key === 'openai/gpt-4o')
+  assert.equal(proxyModel?.local, undefined)
+  assert.equal(proxyModel?.localBaseUrl, undefined)
   await host.ctx.dispose()
 })
 
-test('providerMetaOf detects local endpoints configured via launchEnvironment baseURLEnv and DEEPSEEK_BASE_URL', async (t) => {
+test('providerMetaOf detects custom local endpoints via launchEnvironment baseURLEnv without zeroing cloud preset proxies', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-env-local-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   const now = Date.now()
   const sessions = {
-    'bot-env': {
+    'bot-env-local': {
       revision: '1:1:100:1000:1000',
       updatedAt: now,
       events: [
-        header('openai', 'gpt-4o'),
+        header('home-box', 'qwen3-32b'),
         message(1, 0, usage(1_000_000, 100_000), now - 30_000),
       ],
     },
-    'bot-ds': {
+    'bot-ds-proxy': {
       revision: '1:2:100:1000:1000',
       updatedAt: now,
       events: [
@@ -1815,11 +1848,10 @@ test('providerMetaOf detects local endpoints configured via launchEnvironment ba
   host.ctx.llm = {
     listConfigurableProviders: () => [
       {
-        provider: 'openai',
+        provider: 'home-box',
         settingsNs: 'llm-pi-ai',
-        settingsPath: ['providers', 'openai'],
-        baseURLEnv: ['OPENAI_BASE_URL'],
-        defaultBaseURL: 'https://api.openai.com/v1',
+        settingsPath: ['providers', 'home-box'],
+        baseURLEnv: ['HOME_BOX_BASE_URL'],
       },
       {
         provider: 'deepseek',
@@ -1829,31 +1861,31 @@ test('providerMetaOf detects local endpoints configured via launchEnvironment ba
     ],
   }
   const envMap = new Map([
-    ['OPENAI_BASE_URL', { value: 'http://127.0.0.1:11434/v1' }],
+    ['HOME_BOX_BASE_URL', { value: 'http://127.0.0.1:11434/v1' }],
     ['DEEPSEEK_BASE_URL', { value: 'http://localhost:8000/v1' }],
   ])
   const origGet = host.ctx.get.bind(host.ctx)
   host.ctx.get = (name) => {
     if (name === 'launchEnvironment') return { get: key => envMap.get(key) }
-    if (name === 'settings') return { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: {} } } }] }
+    if (name === 'settings') return { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { 'home-box': {} } } }] }
     return origGet(name)
   }
 
-  const openaiSummary = await host.rt.sessionUsage('bot-env', { timeZone: 'UTC' })
-  assert.equal(openaiSummary.cloudSpend, 0)
-  assert.equal(openaiSummary.localTokens, 1_100_000)
-  assert.equal(openaiSummary.models[0]?.local, true)
+  const localSummary = await host.rt.sessionUsage('bot-env-local', { timeZone: 'UTC' })
+  assert.equal(localSummary.cloudSpend, 0)
+  assert.equal(localSummary.localTokens, 1_100_000)
+  assert.equal(localSummary.models[0]?.local, true)
 
-  const dsSummary = await host.rt.sessionUsage('bot-ds', { timeZone: 'UTC' })
-  assert.equal(dsSummary.cloudSpend, 0)
-  assert.equal(dsSummary.localTokens, 1_100_000)
-  assert.equal(dsSummary.models[0]?.local, true)
+  const dsSummary = await host.rt.sessionUsage('bot-ds-proxy', { timeZone: 'UTC' })
+  assert.ok(dsSummary.cloudSpend > 0, 'loopback DEEPSEEK_BASE_URL proxy should keep cloud list pricing')
+  assert.equal(dsSummary.localTokens, 0)
+  assert.equal(dsSummary.models[0]?.local, false)
 
   const view = await host.rt.usageView({ timeZone: 'UTC' })
-  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.local, true)
-  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.baseURL, undefined)
-  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, true)
-  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.baseURL, undefined)
+  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.localBaseUrl, true)
+  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.baseURL, undefined)
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, undefined)
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.localBaseUrl, undefined)
 
   await host.ctx.dispose()
 })
@@ -4063,6 +4095,126 @@ test('enabled daily budget without explicit timeZone evaluates on host local day
     assert.equal(view.dailyBudget.usedUsd, 0, 'usageView must match host local day (0 spend) even when caller timeZone includes the call')
     assert.equal(view.dailyBudget.exceeded, false)
   }
+})
+
+test('scheduleTurnSync defers and replays completed turns, usage-updated, and budget alerts while scan() is in flight', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-scan-turn-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const alerts = []
+  const updated = []
+  let coldStartedResolve
+  const coldStarted = new Promise(resolve => { coldStartedResolve = resolve })
+  let coldReleaseResolve
+  const coldGate = new Promise(resolve => { coldReleaseResolve = resolve })
+  const liveEvents = [header('anthropic', 'claude-sonnet-4')]
+  const sessions = {
+    'bot-live': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: liveEvents,
+    },
+    'cold-slow': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(1000, 100), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    liveIds: new Set(['bot-live']),
+    config: { usageTurnSyncDelayMs: 10, usageUpdateDebounceMs: 0, scanParallel: 1, rescanAfterMs: 60_000, viewWaitMs: 5_000 },
+    observeOverride: async (id, _options, defaultObserve) => {
+      if (id === 'cold-slow') {
+        coldStartedResolve()
+        await coldGate
+      }
+      return defaultObserve()
+    },
+    rtExtra: {
+      load: async () => {},
+      publishFeed: (event, payload) => {
+        if (event === 'usage-budget-alert') alerts.push(payload)
+        if (event === 'usage-updated') updated.push(payload)
+      },
+    },
+  })
+  host.rt.state.bots = { 'bot-live': { id: 'bot-live', name: 'Live', sessionId: 'bot-live' } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+
+  // 1. Start full scan() via usageView(); it scans live target 'bot-live' first (0 calls), then blocks on 'cold-slow'.
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await coldStarted
+
+  // 2. While scan() is still in flight on 'cold-slow', 'bot-live' completes a $6 turn and emits turn/end.
+  liveEvents.push(message(1, 0, usage(1_000_000, 200_000), now))
+  const onEvent = host.ctx.listeners.get('session/event').at(-1)
+  onEvent({ id: 'bot-live' }, { type: 'turn/end', time: now })
+
+  // 3. Let scan() finish; deferred turn sync for 'bot-live' must replay automatically.
+  coldReleaseResolve()
+  await viewPromise
+  await new Promise(resolve => setTimeout(resolve, 80))
+
+  assert.ok(updated.some(entry => entry.sessionId === 'bot-live'), 'deferred turn sync must emit usage-updated after scan() finishes')
+  assert.equal(alerts.length, 1, 'deferred turn sync must trigger daily budget alert after scan() finishes')
+  assert.equal(alerts[0].level, 'exceeded')
+
+  const session = await host.rt.sessionUsage('bot-live', { timeZone: 'UTC' })
+  assert.equal(session.calls, 1)
+  assert.ok(session.cloudSpend >= 5.9)
+})
+
+test('set-prefs usagePricing update re-evaluates daily USD budget and clears stale usageBudgetAlert', async (t) => {
+  const { call, meter, stop } = start()
+  t.after(stop)
+  const initialBudget = { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' }
+  assert.equal((await call('set-prefs', { usageBudget: initialBudget })).ok, true)
+
+  // Emit a live call on an initially unpriced model (1M input tokens).
+  const stream = meter(
+    { sessionId: 's-pricing', purpose: 'compaction', provider: 'acme', model: 'mystery-v1', messages: [] },
+    async function* () {
+      yield { type: 'usage', usage: usage(1_000_000, 0) }
+    },
+  )
+  await drain(stream)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const before = await call('usage', { timeZone: 'UTC' })
+  assert.equal(before.ok, true)
+  assert.equal(before.value.dailyBudget.usedUsd, 0)
+  assert.equal(before.value.dailyBudget.alertedToday, false)
+
+  // 1. Pricing the previously unpriced model at $10/1M pushes today's spend to $10 (> $5) and triggers exceeded alert.
+  assert.equal((await call('set-prefs', {
+    usagePricing: { 'acme/mystery-v1': { input: 10, output: 20, local: false } },
+  })).ok, true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterPricing = await call('usage', { timeZone: 'UTC' })
+  assert.equal(afterPricing.ok, true)
+  assert.ok(afterPricing.value.dailyBudget.usedUsd >= 9.9)
+  assert.equal(afterPricing.value.dailyBudget.exceeded, true)
+  assert.equal(afterPricing.value.dailyBudget.alertedToday, true)
+  assert.equal(afterPricing.value.dailyBudget.alertLevel, 'exceeded')
+
+  // 2. Marking the model local: true drops spend to $0 and immediately clears the stale exceeded alert.
+  assert.equal((await call('set-prefs', {
+    usagePricing: { 'acme/mystery-v1': { input: 0, output: 0, local: true } },
+  })).ok, true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterLocal = await call('usage', { timeZone: 'UTC' })
+  assert.equal(afterLocal.ok, true)
+  assert.equal(afterLocal.value.dailyBudget.usedUsd, 0)
+  assert.equal(afterLocal.value.dailyBudget.exceeded, false)
+  assert.equal(afterLocal.value.dailyBudget.alertedToday, false, 'stale usageBudgetAlert must be cleared when model is marked local')
+  assert.equal(afterLocal.value.dailyBudget.alertLevel, null)
 })
 
 

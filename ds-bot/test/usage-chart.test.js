@@ -667,7 +667,8 @@ test('DailyBudgetCard disables cleanly with invalid draft warnAt and flags unpri
   tree2 = draw2()
   const budgetCard2 = findAll(tree2, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
   assert.ok(budgetCard2)
-  assert.match(textOf(budgetCard2), /Unpriced \/ \$10\.00 \(0%\)/)
+  assert.match(textOf(budgetCard2), /Unpriced \/ \$10\.00(?! \(0%\))/)
+  assert.ok(!textOf(budgetCard2).includes('(0%)'), 'all-unpriced daily budget summary must not render (0%)')
 })
 
 test('PricingDrawer labels subscription models as Subscription without editable zero rate inputs and zh-tw converts 价/万', async (t) => {

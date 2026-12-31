@@ -4664,6 +4664,7 @@ var init_zh = __esm({
       "Daily budget": "每日预算",
       "Daily budget alert": "每日预算提醒",
       "Daily budget limit must be greater than zero.": "每日预算上限必须大于 0。",
+      "Daily budget: {used} / {limit}": "每日预算：{used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "每日预算：{used} / {limit} ({pct}%)",
       "Daily token limit": "每日 Token 上限",
       "Display unit": "显示单位",
@@ -8762,6 +8763,7 @@ var init_ja = __esm({
       "Daily budget": "1日の予算",
       "Daily budget alert": "1日の予算アラート",
       "Daily budget limit must be greater than zero.": "1日の予算上限は 0 より大きい値を指定してください。",
+      "Daily budget: {used} / {limit}": "1日の予算: {used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "1日の予算: {used} / {limit} ({pct}%)",
       "Daily token limit": "1日のトークン上限",
       "Display unit": "表示単位",
@@ -14006,6 +14008,7 @@ var init_ko = __esm({
       "Daily budget": "일일 예산",
       "Daily budget alert": "일일 예산 알림",
       "Daily budget limit must be greater than zero.": "일일 예산 한도는 0보다 커야 합니다.",
+      "Daily budget: {used} / {limit}": "일일 예산: {used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "일일 예산: {used} / {limit} ({pct}%)",
       "Daily token limit": "일일 토큰 한도",
       "Display unit": "표시 단위",
@@ -19251,6 +19254,7 @@ var init_es = __esm({
       "Daily budget": "Presupuesto diario",
       "Daily budget alert": "Alerta de presupuesto diario",
       "Daily budget limit must be greater than zero.": "El límite diario debe ser mayor que cero.",
+      "Daily budget: {used} / {limit}": "Presupuesto diario: {used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "Presupuesto diario: {used} / {limit} ({pct}%)",
       "Daily token limit": "Límite diario de tokens",
       "Display unit": "Unidad de visualización",
@@ -24452,6 +24456,7 @@ var init_fr = __esm({
       "Daily budget": "Budget quotidien",
       "Daily budget alert": "Alerte de budget quotidien",
       "Daily budget limit must be greater than zero.": "Le plafond du budget quotidien doit être supérieur à zéro.",
+      "Daily budget: {used} / {limit}": "Budget quotidien : {used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "Budget quotidien : {used} / {limit} ({pct}%)",
       "Daily token limit": "Plafond quotidien de jetons",
       "Display unit": "Unité d'affichage",
@@ -29696,6 +29701,7 @@ var init_de = __esm({
       "Daily budget": "Tagesbudget",
       "Daily budget alert": "Tagesbudget-Warnung",
       "Daily budget limit must be greater than zero.": "Das Tagesbudget-Limit muss größer als null sein.",
+      "Daily budget: {used} / {limit}": "Tagesbudget: {used} / {limit}",
       "Daily budget: {used} / {limit} ({pct}%)": "Tagesbudget: {used} / {limit} ({pct}%)",
       "Daily token limit": "Tägliches Token-Limit",
       "Display unit": "Anzeigeeinheit",
@@ -114213,7 +114219,7 @@ function isSubscriptionProvider(provider, meta = {}) {
 }
 function isLocalProvider(provider, meta = {}) {
   if (meta?.local === true) return true;
-  if (isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true;
+  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true;
   if (typeof provider !== "string" || provider.trim() === "") return false;
   const clean = provider.trim().toLowerCase();
   if (LOCAL_PROVIDERS.has(clean)) return true;
@@ -114336,7 +114342,8 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       updatedAt: null
     };
   }
-  if (isLocalProvider(provider, meta)) {
+  const hasExplicitOrNamedLocal = meta?.local === true || isLocalProvider(provider, { local: false });
+  if (hasExplicitOrNamedLocal) {
     return {
       priced: true,
       local: true,
@@ -114359,6 +114366,18 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       referenceModel: null,
       referenceRates: null,
       updatedAt: DEFAULT_PRICING_UPDATED_AT
+    };
+  }
+  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) {
+    return {
+      priced: true,
+      local: true,
+      billing: "local",
+      source: "local",
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null
     };
   }
   return {
@@ -116371,7 +116390,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
       (0, import_react114.createElement)(
         "div",
         { className: "bt-spend-foot-line" },
-        (0, import_react114.createElement)("span", { className: "bt-spend-budget-txt", title: pricingCaption }, budget?.enabled && budget.limit > 0 ? t("Daily budget: {used} / {limit} ({pct}%)", { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct }) : pricingCaption),
+        (0, import_react114.createElement)("span", { className: "bt-spend-budget-txt", title: pricingCaption }, budget?.enabled && budget.limit > 0 ? allUnpricedBudget ? t("Daily budget: {used} / {limit}", { used: budgetUsedText, limit: budgetLimitText }) : t("Daily budget: {used} / {limit} ({pct}%)", { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct }) : pricingCaption),
         actions?.openSettings ? (0, import_react114.createElement)("button", {
           type: "button",
           className: "bt-spend-link",
@@ -117475,7 +117494,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         "h3",
         null,
         t("Daily budget"),
-        savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react115.createElement)("span", { className: "bt-us-budget-summary" }, `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`) : (0, import_react115.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
+        savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react115.createElement)("span", { className: "bt-us-budget-summary" }, allUnpricedBudget ? `${usedDisplay} / ${formatAmount(savedLimit)}` : `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`) : (0, import_react115.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
       ),
       (0, import_react115.createElement)(Switch, { label: t("Daily budget"), on: enabled, disabled: readOnly || saving, onChange: toggle })
     ),
@@ -117842,6 +117861,7 @@ ${normalizedFocusId ?? ""}`;
         ...model.isLocalAgent ? { isLocalAgent: true } : {},
         ...model.customRoute ? { customRoute: true } : {},
         ...model.local ? { local: true } : {},
+        ...model.localBaseUrl ? { localBaseUrl: true } : {},
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: (size) => (0, import_react115.createElement)(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size })
       };
@@ -122943,10 +122963,12 @@ var savePrefs = (next) => {
 var listeners5 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 var budgetSeen = void 0;
+var sessionBudgetSeen = /* @__PURE__ */ new Set();
 var budgetDispatchingKey = null;
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
+      if (event.key === null) sessionBudgetSeen.clear();
       budgetSeen = event.key === BUDGET_SEEN_KEY ? typeof event.newValue === "string" ? event.newValue : null : readBudgetSeen();
     }
     if (event.key !== null && event.key !== NOTIFY_KEY) return;
@@ -123014,7 +123036,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const stored = readBudgetSeen();
     if (stored !== void 0) budgetSeen = stored;
     const seen = budgetSeen;
-    if (seen === key) return;
+    if (seen === key || sessionBudgetSeen.has(key)) return;
     if (typeof seen === "string") {
       const [seenDay, seenLevel, seenRev] = seen.split(":");
       if (seenDay === day && seenLevel === "exceeded" && level === "warn") {
@@ -123030,24 +123052,35 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       } catch {
       }
     };
+    const showInAppNotice = () => {
+      if (typeof actionsRef.current?.notice === "function") {
+        actionsRef.current.notice(`${copy2.title}: ${copy2.body}`, {
+          action: { label: t("Usage"), run: () => actionsRef.current?.openSettings?.("usage") }
+        });
+        return true;
+      }
+      return false;
+    };
     const copy2 = budgetNoticeText(alert);
     const shell = bridge();
     if (typeof shell?.notify === "function") {
       budgetDispatchingKey = key;
       void Promise.resolve().then(() => shell.notify({ settingsPage: "usage", ...copy2 })).then((delivered) => {
-        if (delivered !== false) markBudgetSeen();
+        if (delivered !== false) {
+          markBudgetSeen();
+          return;
+        }
+        if (showInAppNotice()) markBudgetSeen();
+        else sessionBudgetSeen.add(key);
       }, () => {
+        if (showInAppNotice()) markBudgetSeen();
+        else sessionBudgetSeen.add(key);
       }).finally(() => {
         if (budgetDispatchingKey === key) budgetDispatchingKey = null;
       });
       return;
     }
-    if (typeof actionsRef.current?.notice === "function") {
-      markBudgetSeen();
-      actionsRef.current.notice(`${copy2.title}: ${copy2.body}`, {
-        action: { label: t("Usage"), run: () => actionsRef.current?.openSettings?.("usage") }
-      });
-    }
+    if (showInAppNotice()) markBudgetSeen();
   };
   (0, import_react122.useEffect)(() => onBudgetAlert(dispatchBudgetAlert), []);
   (0, import_react122.useEffect)(() => {

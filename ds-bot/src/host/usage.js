@@ -17,7 +17,7 @@ import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
-import { isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
+import { directoryMetaOf, isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
 import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { defaultPrefixTracker } from './cache-prefix.js'
 import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
@@ -1027,6 +1027,7 @@ export function install(rt) {
   const turnSyncTimers = new Map()
   const turnSyncing = new Set()
   const turnSyncPending = new Map()
+  const deferredTurnSyncs = new Map()
   let turnSyncAbort = new AbortController()
   // Active metered streams that already observed a usage chunk before finalizing.
   const activeMeters = new Set()
@@ -1114,6 +1115,7 @@ export function install(rt) {
       usageUpdatedTimers.clear()
       turnSyncing.clear()
       turnSyncPending.clear()
+      deferredTurnSyncs.clear()
       turnSyncAbort.abort()
       scanAbort?.abort()
       scanAbort = undefined
@@ -1779,6 +1781,13 @@ export function install(rt) {
       if (!disposed) scannedAt = Date.now()
       if (scanAbort === abort) scanAbort = undefined
       scanning = undefined
+      if (!disposed && rt.readOnly?.() === undefined && deferredTurnSyncs.size > 0) {
+        const deferred = [...deferredTurnSyncs.entries()]
+        deferredTurnSyncs.clear()
+        for (const [sessionId, address] of deferred) {
+          scheduleTurnSync(sessionId, address)
+        }
+      }
     })
     scanning = job
     return job
@@ -1871,6 +1880,7 @@ export function install(rt) {
           ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
           ...(pMeta.customRoute ? { customRoute: true } : {}),
           ...(pMeta.local ? { local: true } : {}),
+          ...(pMeta.localBaseUrl ? { localBaseUrl: true } : {}),
         })
       }
       return modelIndex.get(key)
@@ -2159,16 +2169,19 @@ export function install(rt) {
     const declared = typeof entry === 'string' ? true : entry?.declared === true
     const rawLocal = isLocalBaseUrl(baseURL)
     const managedSubscriptionRelay = (provider === 'openai-chatgpt' || provider === 'xai-plan') && rawLocal
-    const local = rawLocal && !managedSubscriptionRelay
     const preset = presetOf(provider)
+    const knownCloudProvider = Boolean(preset || directoryMetaOf(provider))
     const officialPreset = preset ? isOfficialPresetRoute(provider, { declared, baseURL }) : false
+    // Do not classify loopback/private baseURLs on known cloud providers (e.g. LiteLLM/OneAPI/SSH tunnels)
+    // as $0 local inference unless the user explicitly marks the model local in usagePricing.
+    const localBaseUrl = rawLocal && !managedSubscriptionRelay && !knownCloudProvider
     const customRoute = Boolean(declared && baseURL && !managedSubscriptionRelay && (preset ? !officialPreset : true))
     const meta = providerMeta(provider, { declared, baseURL })
     return {
       ...(isLocalAgent ? { isLocalAgent: true } : {}),
       ...(meta?.billing ? { billing: meta.billing } : {}),
       ...(customRoute ? { customRoute: true } : {}),
-      ...(local ? { local: true } : {}),
+      ...(localBaseUrl ? { localBaseUrl: true } : {}),
     }
   }
 
@@ -3111,6 +3124,15 @@ export function install(rt) {
       || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
     if (!hasReader) return
     if (unreadable.has(sessionId)) return
+    if (scanning !== undefined) {
+      const existing = turnSyncTimers.get(sessionId)
+      if (existing !== undefined) {
+        clearTimeout(existing)
+        turnSyncTimers.delete(sessionId)
+      }
+      deferredTurnSyncs.set(sessionId, address)
+      return
+    }
     if (turnSyncing.has(sessionId)) {
       turnSyncPending.set(sessionId, address)
       return
@@ -3119,19 +3141,32 @@ export function install(rt) {
     if (existing !== undefined) clearTimeout(existing)
     const run = async () => {
       turnSyncTimers.delete(sessionId)
-      if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || unreadable.has(sessionId)) return
+      if (disposed || rt.readOnly?.() !== undefined || unreadable.has(sessionId)) return
+      if (scanning !== undefined) {
+        deferredTurnSyncs.set(sessionId, address)
+        return
+      }
       if (turnSyncing.has(sessionId)) {
         turnSyncPending.set(sessionId, address)
         return
       }
       turnSyncing.add(sessionId)
+      const abortSignal = turnSyncAbort.signal
       try {
         await rt.load()
-        if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined) return
+        if (disposed || rt.readOnly?.() !== undefined) return
+        if (scanning !== undefined) {
+          deferredTurnSyncs.set(sessionId, address)
+          return
+        }
         const book = await openLedger().catch(() => undefined)
-        if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || book === undefined || book !== ledger) return
+        if (disposed || rt.readOnly?.() !== undefined || book === undefined || book !== ledger) return
+        if (scanning !== undefined) {
+          deferredTurnSyncs.set(sessionId, address)
+          return
+        }
         try { journal(book, sessionId) } catch { /* best-effort owner journaling */ }
-        const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
+        const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), abortSignal])
         const gen = sessionGenOf(sessionId)
         let conflicted = false
         await scanSession(book, address, undefined, undefined, signal, undefined, (entry) => {
@@ -3146,13 +3181,18 @@ export function install(rt) {
         if (conflicted && !disposed) turnSyncPending.set(sessionId, address)
         scheduleBudgetCheck(sessionId, address.kind === 'subagent' ? address.parentSessionId : undefined)
       } catch {
-        // Transient read/lock race while the session flushes; the next turn or full scan catches up.
+        // If scan() aborted this turn sync or is in flight, defer and replay once scan() finishes
+        // so new turn events, usage-updated notifications, and daily budget alerts are never dropped.
+        if (!disposed && rt.readOnly?.() === undefined && (abortSignal.aborted || scanning !== undefined)) {
+          deferredTurnSyncs.set(sessionId, address)
+        }
       } finally {
         turnSyncing.delete(sessionId)
         const pendingAddress = turnSyncPending.get(sessionId)
         if (!disposed && pendingAddress !== undefined) {
           turnSyncPending.delete(sessionId)
-          scheduleTurnSync(sessionId, pendingAddress)
+          if (scanning !== undefined) deferredTurnSyncs.set(sessionId, pendingAddress)
+          else scheduleTurnSync(sessionId, pendingAddress)
         }
       }
     }

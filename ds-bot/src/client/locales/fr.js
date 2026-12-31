@@ -3920,6 +3920,7 @@ export const FR = {
   "Daily budget": "Budget quotidien",
   "Daily budget alert": "Alerte de budget quotidien",
   "Daily budget limit must be greater than zero.": "Le plafond du budget quotidien doit être supérieur à zéro.",
+  "Daily budget: {used} / {limit}": "Budget quotidien : {used} / {limit}",
   "Daily budget: {used} / {limit} ({pct}%)": "Budget quotidien : {used} / {limit} ({pct}%)",
   "Daily token limit": "Plafond quotidien de jetons",
   "Display unit": "Unité d'affichage",
