@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
@@ -1622,4 +1623,79 @@ test('R9: effort replay on an archived part settles its room reports', async t =
   assert.equal(rt.roomWaiters.has(exchangeId), false)
   assert.equal(waiter === undefined, false)
   assert.ok(reports.mock.callCount() > 0, 'an archived part must settle its room reports after effort replay')
+})
+
+// R10: findings from the 00:22 Auto-Review.
+
+test('R10: a concurrent orphan flush is a no-op while the first flush is still settling the room call', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await startHost(t)
+  const { rt } = host
+  const work = rt.coordDb.createWork({
+    workId: 'rw_call_orphan_race',
+    botId: 'b',
+    kind: 'room_work',
+    logicalAddress: 'room:r1:b',
+    status: 'running',
+    roomId: 'r1',
+    originKind: 'group',
+    sessionId: 'gb',
+    meta: { kind: 'room_call', roomId: 'r1', callerBotId: 'a', calleeBotId: 'b' },
+  }).work
+  const exchangeId = 'orphan-race-ex'
+  let resolved = 0
+  rt.roomWaiters.set(exchangeId, { slot: { workId: work.workId }, resolve: () => { resolved += 1 }, fail: () => {} })
+  assert.equal(rt.noteOrphanedHandoffExchange('gb', { role: 'handoff', exchangeId, workId: work.workId, handoff: true }), true)
+  const first = rt.flushOrphanedHandoffExchanges('r1', 'b')
+  const second = rt.flushOrphanedHandoffExchanges('r1', 'b')
+  const [settledFirst, settledSecond] = await Promise.all([first, second])
+  assert.equal(settledFirst, 2, 'the first flush settles the work and its pending exchange once')
+  assert.equal(settledSecond, 0, 'a concurrent flush must skip the exchange that is already in flight')
+  assert.equal(resolved, 1, 'the waiter must resolve exactly once')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+})
+
+test('R10: noteOrphanedHandoffExchange accepts the explicit workId when the waiter is gone and the delivery key does not match', async t => {
+  const { host, bare, work } = await switchedCall(t)
+  const { rt } = host
+  rt.roomWaiters.delete(bare.exchangeId)
+  const raw = new DatabaseSync(rt.coordDb.path)
+  raw.prepare('UPDATE works SET active_delivery_key = NULL WHERE work_id = ?').run(work.workId)
+  raw.close()
+  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', { ...bare, workId: work.workId }), true)
+  await rt.flushOrphanedHandoffExchanges('r1', 'b')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+})
+
+test('R10: reload adoption does not mark a work-continuing standalone notice as handoffNotice', async t => {
+  const { host, work } = await openLongDelegation(t)
+  const { rt, ctx } = host
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r10-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'report.txt')
+  writeFileSync(path, 'report')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true })
+  host.finish('gb', 'Waiting for the subagent')
+  await settle(() => rt.roomOf('r1').log.some(line => line.text?.includes('Waiting for the subagent')), 3000, 'turn 1 progress')
+  host.emitScoped('gb', 'subagent/end', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'reviewed' }] })
+  // Simulate an in-place plugin reload: the live turn map is empty and adoption
+  // rebuilds the running turn from its snapshot events.
+  rt.live.delete('gb')
+  const events = [
+    { type: 'turn/start', time: Date.now(), data: { turn: 2 } },
+    { type: 'user/message', time: Date.now(), data: { content: [{ type: 'text', text: 'task' }], source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub1 finished.', senderSessionId: 'sub1' } } },
+  ]
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? { list: () => [{ id: 'gb', status: 'running', session: { id: 'gb', snapshotEvents: () => events } }] } : origGet?.(name))
+  await rt.adoptLiveTurnMaps()
+  ctx.get = origGet
+  assert.notEqual(rt.live.get('gb')?.backgroundNotice, true, 'a work-continuing standalone notice must not become handoffNotice on reload')
+  host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+  host.emit('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Subagent reviewed the report' }] } })
+  host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'notice settles the work after reload')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+  const line = rt.roomOf('r1').log.find(l => l.text?.includes('Subagent reviewed the report'))
+  assert.ok(line, 'the notice reply must reach the room')
+  assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the notice reply')
 })

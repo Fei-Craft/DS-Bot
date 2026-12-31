@@ -6969,6 +6969,17 @@ export function install(rt) {
         workId = matched?.workId
       }
     }
+    if (workId === undefined) {
+      // The late turn can still name its work explicitly after the waiter is gone and the
+      // delivery key no longer matches this exchange.
+      const explicitWorkId = info?.workId ?? info?.work ?? info?.batchKey
+      if (typeof explicitWorkId === 'string' && explicitWorkId !== '') {
+        const handle = existingDb()
+        const work = (handle !== null && !handle.isClosed?.() ? handle.getWork(explicitWorkId) : undefined) ?? getRoomWork(explicitWorkId)
+        if (work !== undefined && isDelegationWork(work) && !TERMINAL_STATUSES.has(work.status)
+          && work.botId === botId && work.roomId === roomId) workId = work.workId
+      }
+    }
     if (!hasPendingRoomExchange(exchangeId) && workId === undefined) return false
     orphanedHandoffExchanges.set(exchangeId, { sessionId, exchangeId, roomId, botId, workId })
     if (orphanedHandoffExchanges.size > 500) {
@@ -6987,48 +6998,57 @@ export function install(rt) {
     if (record) await flushOrphanedHandoffExchanges(record.roomId, record.botId)
   }
 
+  const flushingOrphanedExchanges = new Set()
   const flushOrphanedHandoffExchanges = async (roomId, botId) => {
     let settled = 0
     for (const [exchangeId, record] of [...orphanedHandoffExchanges]) {
       if (roomId !== undefined && record.roomId !== undefined && record.roomId !== roomId) continue
       if (botId !== undefined && record.botId !== undefined && record.botId !== botId) continue
-      const waiter = rt.roomWaiters.get(exchangeId)
-      const targetWorkId = record.workId ?? waiter?.slot?.workId
-      if (isExchangeActiveOrQueued(exchangeId, record.roomId, record.botId, targetWorkId)) continue
-      const targetRoom = rt.roomOf(record.roomId)
-      const targetMember = rt.botOf(record.botId)
-      const handle = targetWorkId === undefined ? undefined : existingWritableDb()
-      if (handle === null) continue
-      const work = handle?.getWork(targetWorkId)
-      const active = work && !TERMINAL_STATUSES.has(work.status) && isDelegationWork(work)
-      // A live dependency owns the waiter too. Reconsider both on the next flush.
-      if (active && (isHeldRoomStatus(work.status) || hasPendingChildWork(work.workId)
-        || handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
-        || rt.hasActiveWorkClaim?.(work.workId, work.claimToken) === true)) continue
-      // A follow-up can reuse the work id with a different delivery.
-      const ownsDelivery = active && (!work.activeDeliveryKey || work.activeDeliveryKey === `room-call:${work.workId}:${exchangeId}`)
-      if (ownsDelivery && targetRoom && targetMember) {
-        if (isCallWork(work) && work.activeDeliveryKey) {
-          handle.pauseWork(work.workId, {
-            status: 'needs_verification',
-            reason: 'orphaned_handoff_exchange',
-            detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
-          })
-        } else if (isCallWork(work)) {
-          await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
-          if (orphanedHandoffExchanges.get(exchangeId) !== record) continue
-        } else {
-          handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })
+      // This flush can suspend in settleRoomCallWork. The turn-end cleanup and the deferred
+      // retire flush must not enter the same exchange until the one in flight has finished.
+      if (flushingOrphanedExchanges.has(exchangeId)) continue
+      flushingOrphanedExchanges.add(exchangeId)
+      try {
+        const waiter = rt.roomWaiters.get(exchangeId)
+        const targetWorkId = record.workId ?? waiter?.slot?.workId
+        if (isExchangeActiveOrQueued(exchangeId, record.roomId, record.botId, targetWorkId)) continue
+        const targetRoom = rt.roomOf(record.roomId)
+        const targetMember = rt.botOf(record.botId)
+        const handle = targetWorkId === undefined ? undefined : existingWritableDb()
+        if (handle === null) continue
+        const work = handle?.getWork(targetWorkId)
+        const active = work && !TERMINAL_STATUSES.has(work.status) && isDelegationWork(work)
+        // A live dependency owns the waiter too. Reconsider both on the next flush.
+        if (active && (isHeldRoomStatus(work.status) || hasPendingChildWork(work.workId)
+          || handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
+          || rt.hasActiveWorkClaim?.(work.workId, work.claimToken) === true)) continue
+        // A follow-up can reuse the work id with a different delivery.
+        const ownsDelivery = active && (!work.activeDeliveryKey || work.activeDeliveryKey === `room-call:${work.workId}:${exchangeId}`)
+        if (ownsDelivery && targetRoom && targetMember) {
+          if (isCallWork(work) && work.activeDeliveryKey) {
+            handle.pauseWork(work.workId, {
+              status: 'needs_verification',
+              reason: 'orphaned_handoff_exchange',
+              detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
+            })
+          } else if (isCallWork(work)) {
+            await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
+            if (orphanedHandoffExchanges.get(exchangeId) !== record) continue
+          } else {
+            handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })
+          }
+          settled += 1
         }
-        settled += 1
+        // Keep the exchange and its waiter available for another flush if the write fails.
+        orphanedHandoffExchanges.delete(exchangeId)
+        if (hasPendingRoomExchange(exchangeId)) {
+          finishLateRoomExchange(exchangeId)
+          settled += 1
+        }
+        waiter?.resolve(null)
+      } finally {
+        flushingOrphanedExchanges.delete(exchangeId)
       }
-      // Keep the exchange and its waiter available for another flush if the write fails.
-      orphanedHandoffExchanges.delete(exchangeId)
-      if (hasPendingRoomExchange(exchangeId)) {
-        finishLateRoomExchange(exchangeId)
-        settled += 1
-      }
-      waiter?.resolve(null)
     }
     return settled
   }

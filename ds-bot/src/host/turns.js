@@ -2598,6 +2598,7 @@ export function install(rt) {
         const folder = rt.sessionFolder?.(agent.session)
         let opened = false
         let bareHandoffSource
+        const hasBareHandoffEvent = activeEvents.slice(1).some(ev => ev?.type === 'user/message' && isBareHandoff(ev.data?.source))
         for (const ev of activeEvents.slice(1)) {
           if (ev?.type === 'user/message') {
             const source = ev.data?.source
@@ -2611,7 +2612,12 @@ export function install(rt) {
               opened = true
               entry.opened = true
               entry.answers = true
-              entry.backgroundNotice = true
+              // The live path only marks a standalone notice when it does not continue the
+              // member's active room work. After a reload the attribution maps are empty, so
+              // fall back to the member's active room work from the persisted work state.
+              const continuesWork = bareHandoffSource === undefined && !hasBareHandoffEvent && entry.info === undefined
+                && (noticeWorkIdFor(sessionId, source, ev) !== undefined || rt.activeRoomBatchKey?.(sessionId) !== undefined)
+              entry.backgroundNotice = !continuesWork
               if (bareHandoffSource) entry.info = { ...bareHandoffSource, handoffNotice: true }
             } else if (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND) {
               entry.opened = true
