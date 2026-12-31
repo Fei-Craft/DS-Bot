@@ -84,10 +84,7 @@ function main() {
     : null
   const localHooksPath = readGitConfig(root, ['--local', '--get', 'core.hooksPath'])
   const effectiveHooksPath = readGitConfig(root, ['--get', 'core.hooksPath'])
-  if (
-    effectiveHooksPath !== '.githooks'
-    && isCommandScopeOverride(root, effectiveHooksPath, worktreeHooksPath, localHooksPath)
-  ) {
+  if (isCommandScopeOverride(root, effectiveHooksPath, worktreeHooksPath, localHooksPath)) {
     console.error(`setup-hooks: core.hooksPath is overridden by Git command/environment config as "${effectiveHooksPath ?? ''}"; unset the override before running setup-hooks.`)
     process.exit(1)
   }

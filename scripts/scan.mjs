@@ -143,7 +143,8 @@ for (const { file, symlink, target } of entries) {
     text = data.toString('utf8')
   }
   const lines = text.split('\n')
-  lines.forEach((line, index) => {
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
     // On Windows, NTFS normalizes symlink targets to backslashes (e.g. `\home\alice\notes.md`,
     // `..\spec\internal.md`), so also scan the slash-normalized form for symlink targets without
     // duplicating overlapping matches.

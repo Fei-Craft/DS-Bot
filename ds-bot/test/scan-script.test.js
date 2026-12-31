@@ -428,3 +428,16 @@ test('scan.mjs --symlinks-file flags forbidden symlink paths and target text wit
   assert.equal(nonexistent.status, 2, 'nonexistent --symlinks-file must exit 2')
   assert.match(nonexistent.stderr, /--symlinks-file/)
 })
+
+test('scan.mjs matches $-anchored extra patterns on CRLF files', () => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'crlf-anchor-export')
+  writeMinimalRepo(exported)
+  writeFileSync(join(exported, 'start.cmd'), '@echo off\r\necho LOCAL_END_SECRET\r\n')
+
+  const res = runScan(join(repo, 'scripts', 'scan.mjs'), exported, {
+    SCAN_EXTRA_PATTERNS: 'LOCAL_END_SECRET$\n',
+  })
+  assert.equal(res.status, 1)
+  assert.ok(mustFixIds(res.findings, 'start.cmd').includes('extra-pattern'), 'expected $-anchored extra pattern to match CRLF line')
+})

@@ -75,8 +75,7 @@ export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } 
     return violations
   }
 
-  const lowerPath = normalized.toLowerCase()
-  const isCmd = lowerPath.endsWith('.cmd')
+  const isCmd = normalized.endsWith('.cmd')
   if (isCmd) {
     const bareCr = text.search(/\r(?!\n)/)
     if (bareCr !== -1) {
@@ -124,7 +123,7 @@ export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } 
     violations.push({ file: normalized, line: lineCount, rule: 'insert_final_newline', message: 'missing final newline (insert_final_newline = true)' })
   }
 
-  const isMarkdown = lowerPath.endsWith('.md')
+  const isMarkdown = normalized.endsWith('.md')
   const allowTabIndent = TAB_INDENT_ALLOWED.test(normalized)
   const rawLines = text.split('\n')
   const lines = text.endsWith('\n') ? rawLines.slice(0, -1) : rawLines

@@ -115,9 +115,11 @@ function createHookTestRepo() {
 test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*.go tab exemptions', () => {
   assert.deepEqual(checkBuffer('src/ok.js', Buffer.from('const x = 1\n')), [])
   assert.deepEqual(checkBuffer('docs/note.md', Buffer.from('line with trailing spaces  \n')), [])
-  assert.deepEqual(checkBuffer('docs/NOTE.MD', Buffer.from('line with trailing spaces  \n')), [])
+  assert.ok(checkBuffer('docs/NOTE.MD', Buffer.from('line with trailing spaces  \n')).some((v) => v.rule === 'trim_trailing_whitespace'))
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
-  assert.deepEqual(checkBuffer('START.CMD', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
+  assert.ok(checkBuffer('START.CMD', Buffer.from('@echo off\r\nexit /b 0\r\n')).some((v) => v.rule === 'end_of_line'))
+  assert.deepEqual(checkBuffer('START.CMD', Buffer.from('@echo off\nexit /b 0\n')), [])
+  assert.deepEqual(checkBuffer('START.CMD', Buffer.from('@echo off\nexit /b 0\n'), { staged: true }), [])
   // *.cmd requires CRLF in working-tree mode, but allows Git's LF-normalized index blobs in --staged mode.
   const cmdLfWorktree = checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'))
   assert.ok(cmdLfWorktree.some((v) => v.rule === 'end_of_line'))
@@ -621,6 +623,29 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
     assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.custom-worktree-before-env')
   }
 
+  // Command-scope env override equal to ".githooks" must still fail closed without mutating
+  // unset --local config (preventing silent bypass of custom global/system core.hooksPath).
+  gitOk(repo, ['config', '--worktree', '--unset-all', 'core.hooksPath'])
+  gitOk(repo, ['config', '--local', '--unset-all', 'core.hooksPath'])
+  const envOverrideDotGithooks = {
+    ...envWithGlobal,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.hooksPath',
+    GIT_CONFIG_VALUE_0: '.githooks',
+  }
+  for (const setupArgs of [['scripts/setup-hooks.mjs'], ['scripts/setup-hooks.mjs', '--force']]) {
+    const failDotGithooksEnv = spawnSync(process.execPath, setupArgs, {
+      cwd: repo,
+      encoding: 'utf8',
+      env: envOverrideDotGithooks,
+    })
+    assert.notEqual(failDotGithooksEnv.status, 0, `setup-hooks ${setupArgs.join(' ')} must fail closed when command/env override equals .githooks`)
+    assert.match(failDotGithooksEnv.stderr, /command\/environment/)
+    assert.notEqual(runGit(repo, ['config', '--local', '--get', 'core.hooksPath']).status, 0, 'command/env override equal to .githooks must not mutate unset --local')
+  }
+  gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-before-env'])
+  gitOk(repo, ['config', '--worktree', 'core.hooksPath', '.custom-worktree-before-env'])
+
   // Duplicate --worktree and --local core.hooksPath entries: --force must use --replace-all
   // rather than failing with Git exit status 5 ("cannot overwrite multiple values").
   gitOk(repo, ['config', '--worktree', '--add', 'core.hooksPath', '.dup-worktree-2'])
@@ -704,6 +729,16 @@ test('pre-commit exports staged files with LF under core.autocrlf=true for end-o
   const res = runGit(repo, ['commit', '-m', 'anchored secret under autocrlf'])
   assert.notEqual(res.status, 0, `pre-commit must block anchored .scan-extra match under core.autocrlf=true: ${res.stdout}\n${res.stderr}`)
   assert.match(res.stdout + res.stderr, /extra-pattern/)
+  gitOk(repo, ['reset', 'HEAD', 'anchored.txt'])
+
+  // *.cmd with .gitattributes eol=crlf still exports CRLF during checkout-index; scan.mjs
+  // must strip trailing CR per line so $-anchored extra patterns still match.
+  writeFileSync(join(repo, '.gitattributes'), '*.cmd text eol=crlf\n', 'utf8')
+  writeFileSync(join(repo, 'anchored.cmd'), '@echo off\r\necho LOCAL_ANCHOR_SECRET\r\n', 'utf8')
+  gitOk(repo, ['add', '.gitattributes', 'anchored.cmd'])
+  const cmdRes = runGit(repo, ['commit', '-m', 'anchored secret in eol=crlf cmd'])
+  assert.notEqual(cmdRes.status, 0, `pre-commit must block anchored .scan-extra match in eol=crlf .cmd file: ${cmdRes.stdout}\n${cmdRes.stderr}`)
+  assert.match(cmdRes.stdout + cmdRes.stderr, /extra-pattern/)
 })
 
 test('check.sh, pre-commit, and test.yml include format, build-link, trap, and scan checks', () => {
