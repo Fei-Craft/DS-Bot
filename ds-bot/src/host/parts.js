@@ -12531,6 +12531,10 @@ export function install(rt) {
         // between the rename and the final save keeps the root closed until the retry.
         const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
           || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+        const verifyMemoryEmpty = async () => typeof rt.botMemoryEmpty === 'function'
+          ? rt.botMemoryEmpty(bot.id).catch(() => false)
+          : !existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+            && (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) === 0
         let cleared = false
         let registrationSaved = true
         let guardFailed = false
@@ -12583,7 +12587,9 @@ export function install(rt) {
                 owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
               }
             }
-            cleared = moved ? !cutoffLost : !hadMemory
+            // A concurrent writer can create memory after the snapshot above: when
+            // nothing moved, only report cleared after the memory queue confirms empty.
+            cleared = moved ? !cutoffLost : hadMemory ? false : await verifyMemoryEmpty()
           } catch (error) {
             rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
           } finally {
@@ -12616,9 +12622,7 @@ export function install(rt) {
           // The guard save failed, but there was no memory to move and the archive was
           // skipped: report cleared only if a concurrent writer did not create one in
           // the meantime.
-          const stillEmpty = !existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
-            && (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) === 0
-          if (stillEmpty) cleared = true
+          if (await verifyMemoryEmpty()) cleared = true
         }
         memoryCleared = cleared && registrationSaved
         if (clearMemory === true && !memoryCleared) {

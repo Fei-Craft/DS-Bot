@@ -81519,9 +81519,11 @@ function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     setClearMemory(false);
     setError("");
     setPartial(void 0);
-  }, [open]);
+  }, [open, bot.id]);
   const close = () => {
-    if (!busy) onClose?.();
+    if (busy) return;
+    onClose?.();
+    if (partial) actions.closeSettings?.();
   };
   const confirm = async () => {
     if (busy) return;
@@ -81553,10 +81555,7 @@ function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
       onClose: close,
       busy,
       footer: partial ? [
-        (0, import_react65.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-          onClose?.();
-          actions.closeSettings?.();
-        } }, t("Close"))
+        (0, import_react65.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", onClick: close }, t("Close"))
       ] : [
         (0, import_react65.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: close }, t("Cancel")),
         (0, import_react65.createElement)("button", { key: "confirm", type: "button", className: "bt-soft bt-soft-sm bt-danger-btn", disabled: busy, onClick: () => {

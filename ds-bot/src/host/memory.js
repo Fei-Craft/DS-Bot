@@ -493,9 +493,11 @@ export function install(rt) {
   // Returns whether the pending rows are now durable on disk. On failure the in-memory
   // queues (and any file already on disk) are left as they were, so the next recovery
   // or persist retries the same rows instead of dropping them.
-  const persistPendingArchiveRows = async () => {
+  const persistPendingArchiveRows = async (lease) => {
     let temp
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/pending') }
     try {
+      checkLease()
       let diskRows
       if (pendingArchiveRows !== undefined) {
         diskRows = pendingArchiveRows
@@ -517,6 +519,7 @@ export function install(rt) {
         }
       }
       const rows = mergeArchiveRows(diskRows, heldArchiveRows)
+      checkLease()
       if (rows.length === 0) {
         await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
         await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -524,6 +527,7 @@ export function install(rt) {
         await mkdir(root, { recursive: true })
         temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
         await writeFileFlushed(temp, JSON.stringify(rows), 'utf8')
+        checkLease()
         await replaceFile(temp, pendingArchiveRowsPath)
         temp = undefined
         await syncDir(root)
@@ -1697,7 +1701,7 @@ export function install(rt) {
         for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
           if (!keep(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
         }
-        await persistPendingArchiveRows()
+        await persistPendingArchiveRows(lease)
       }
     }
     const record = await readPendingAsync(root)
@@ -2231,7 +2235,7 @@ export function install(rt) {
         rememberHeldArchiveRow(archiveRow)
         let queued = false
         try {
-          queued = await persistPendingArchiveRows()
+          queued = await persistPendingArchiveRows(lease)
         } catch (queueError) {
           rt.warn('ds-bot: archive cutoff row of %s could not be queued: %s', bot?.name ?? botId, queueError)
         }
@@ -4942,6 +4946,14 @@ export function install(rt) {
     return entries.filter(entry => !isExpired(entry, day)).length
   }
 
+  // Whether a Bot has no own memory folder or entries, checked in the memory
+  // writer's line so concurrent writes that already ran are taken into account.
+  const botMemoryEmpty = (botId) => queued(async () => {
+    if (rt.botOf(botId) === undefined) return true
+    if (await existsAsync(dirOf(ownScope(botId)))) return false
+    return (await botMemoryEntryCount(botId).catch(() => 0)) === 0
+  })
+
   const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, auxiliaryShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, usableWindowFor, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
 
   async function memoryTidyUndo(body) {
@@ -5016,7 +5028,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount, forgetBotReview,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount, botMemoryEmpty, forgetBotReview,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),

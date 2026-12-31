@@ -1072,3 +1072,31 @@ test('legacy side chats without a sessionId are retired while a clear is pending
   delete rt.state.bots.b1.retiredChatSessions
   assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['legacy'], 'the legacy chat is visible again with no retired sessions')
 })
+
+test('a failed scoped side-chat clear does not resurrect a chat sideClose removed meanwhile', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    gate: true,
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const asked = await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'hold' })
+  while (h.gates.length === 0) await new Promise(resolve => setTimeout(resolve, 0))
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const closing = rt.sideClose({ chatId: 'old' })
+  const clearing = rt.clearBotSideChats('b1', ['s-old'])
+  await closing
+  const cleared = await clearing
+  chmodSync(sideDir, 0o755)
+  assert.equal(cleared, false, 'the failed write is reported')
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the chat sideClose removed is not restored')
+  assert.ok(!rt.sideView().b1.some(chat => chat.id === 'old'))
+  await rt.sideJoin(asked.entryId)
+})

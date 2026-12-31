@@ -525,18 +525,22 @@ export function install(rt) {
     await drain([...removedIds])
     // Remove in place so a sideNew/sideAsk still holding this list keeps its reference:
     // it neither fails as busy nor leaves a ghost chat or entry written to disk.
+    const removedByThis = new Set()
     for (const chat of removed) {
       const index = list.indexOf(chat)
-      if (index !== -1) list.splice(index, 1)
+      if (index !== -1) {
+        list.splice(index, 1)
+        removedByThis.add(chat)
+      }
     }
     chats.set(botId, list)
     await writing.catch(() => {})
-    // A failed write or delete puts the chats back in memory so a retry sees them again
-    // instead of treating the already-emptied list as done.
+    // A failed write or delete puts the chats this call removed back in memory so a retry
+    // sees them again; a chat a concurrent sideClose already removed stays gone.
     const restoreRemoved = () => {
       for (let index = removedEntries.length - 1; index >= 0; index -= 1) {
         const { chat, index: at } = removedEntries[index]
-        if (list.includes(chat)) continue
+        if (!removedByThis.has(chat) || list.includes(chat)) continue
         list.splice(Math.min(at, list.length), 0, chat)
       }
       chats.set(botId, list)

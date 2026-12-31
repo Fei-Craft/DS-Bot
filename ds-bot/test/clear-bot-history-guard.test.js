@@ -1039,3 +1039,54 @@ test('a failing rollback recovery keeps the intent and blocks writes to the memo
   const finalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
   assert.equal(finalRows.some(row => row.id === 'arc-block'), false)
 })
+
+test('a memory written while the archive fails does not report memoryCleared true', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false, 'no memory at the probe')
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async () => {
+    mkdirSync(join(home, 'memory', 'bots', 'b1'), { recursive: true })
+    writeFileSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md'), '# Memory\n\n- CANARY_CONCURRENT_WRITE\n')
+    return undefined
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false, 'the concurrently written memory is still on disk')
+  assert.equal(reply.value.memoryArchived, false)
+  assert.equal(reply.value.memoryClearFailure, 'in-place')
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md')), true)
+})
+
+test('a pending archive queue write after losing the lease does not touch the queue file', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_PENDING_LEASE Prefers tea')
+  const memoryDir = join(home, 'memory')
+  const journalPath = join(memoryDir, 'journal.jsonl')
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  const pendingBytes = JSON.stringify([{ id: 'keep-pending', op: 'archive', scope: 'bot:b99', time: '2026-12-30T00:00:00.000Z' }])
+  writeFileSync(pendingPath, pendingBytes, 'utf8')
+  chmodSync(journalPath, 0o444)
+  t.after(() => { try { chmodSync(journalPath, 0o644) } catch {} })
+  rt.teamWriteLease = () => 'lease-1'
+  let leaseLost = false
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'memory/archive/pending') {
+      leaseLost = true
+      throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+    }
+    if (leaseLost && context.startsWith('memory/archive/rollback')) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false, 'the lost lease does not report the memory cleared')
+  assert.equal(reply.value.memoryArchived, true)
+  assert.equal(reply.value.memoryClearFailure, 'cutoff')
+  assert.equal(readFileSync(pendingPath, 'utf8'), pendingBytes, 'the queue file is not overwritten without the lease')
+  assert.ok(warnings.some(line => line.includes('pending memory archive rows not saved') && line.includes('lease lost')), warnings.join('\n'))
+})

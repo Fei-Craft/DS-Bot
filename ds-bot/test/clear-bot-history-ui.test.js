@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { readFileSync } from 'node:fs'
 
 const { outputFiles } = await build({
   stdin: {
@@ -356,6 +357,28 @@ test('a cleared chat with a pending memory rollback says it will return on recov
     assert.match(textOf(paragraph), /return to the Bot on recovery/)
     buttonWith(nodes, 'Close').props.onClick()
     assert.equal(closed(), 1)
+  } finally {
+    hooks.restore()
+  }
+})
+
+test('the partial clear dialog dismisses consistently for Escape/backdrop and Close, and resets when the Bot changes', async () => {
+  const source = readFileSync(new URL('../src/client/bot-settings.js', import.meta.url), 'utf8')
+  assert.match(source, /\}, \[open, bot\.id\]\)/, 'the reset effect depends on the Bot id')
+  const { hooks, calls, actions, render, closed } = setupDialog()
+  actions.sideCall = () => Promise.resolve({ sessionId: 'fresh-15', memoryCleared: false, memoryArchived: true, memoryClearFailure: 'cutoff' })
+  try {
+    let nodes = render()
+    switchRowOf(nodes).props.onChange(true)
+    nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    nodes = render()
+    const dialog = nodes.find(node => node.type !== ClearHistoryDialog && typeof node.props?.onClose === 'function')
+    assert.ok(dialog, 'the dialog exposes its dismiss handler')
+    dialog.props.onClose()
+    assert.equal(closed(), 1, 'Escape/backdrop closes the dialog')
+    assert.ok(plain(calls).some(([name]) => name === 'closeSettings'), 'Escape/backdrop also closes settings in the partial state')
   } finally {
     hooks.restore()
   }

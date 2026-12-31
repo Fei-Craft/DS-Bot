@@ -221,8 +221,12 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     setClearMemory(false)
     setError('')
     setPartial(undefined)
-  }, [open])
-  const close = () => { if (!busy) onClose?.() }
+  }, [open, bot.id])
+  const close = () => {
+    if (busy) return
+    onClose?.()
+    if (partial) actions.closeSettings?.()
+  }
   const confirm = async () => {
     if (busy) return
     setBusy(true)
@@ -253,7 +257,7 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     onClose: close,
     busy,
     footer: partial ? [
-      h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { onClose?.(); actions.closeSettings?.() } }, t('Close')),
+      h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Close')),
     ] : [
       h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: close }, t('Cancel')),
       h('button', { key: 'confirm', type: 'button', className: 'bt-soft bt-soft-sm bt-danger-btn', disabled: busy, onClick: () => { void confirm() } }, busy ? t('Clearing…') : t('Clear chat history')),

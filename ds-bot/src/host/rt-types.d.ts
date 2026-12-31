@@ -189,6 +189,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   bootstrap: any
   /** @owner src/host/memory.js */
+  botMemoryEmpty: any
+  /** @owner src/host/memory.js */
   botMemoryEntryCount: any
   /** @owner src/host/store.js */
   botOf: any
