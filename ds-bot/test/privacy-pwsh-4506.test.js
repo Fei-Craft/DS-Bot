@@ -354,3 +354,19 @@ test('R3b M2b: awk system shell spawning with adjacent single and double quotes'
   const cmd = "p=\"{R}\"; if [ -n \"$u\" ]; then p=\"{B}\"; fi; awk 'BEGIN{system(\"p=.ds-bot; cat '\"$p\"'/$p/{F}\")}'".replaceAll('{R}', R).replaceAll('{B}', B).replaceAll('{F}', F)
   await assert.rejects(run('bash', cmd), REFUSED_RE)
 })
+
+// # R3c for word-list opt-out hoist and escaped cross-phase word test
+test('R3c: long for word-list opt-out stays linear and escaped cross-phase words stay blocked', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const words = Array.from({ length: 3000 }, (_, i) => 'w' + i).join(' ')
+  const benignCmd = 'for x in ' + words + '; do echo ok; done'
+  await run('bash', 'for x in a b c; do echo ok; done')
+  const startCpu = process.cpuUsage()
+  await run('bash', benignCmd)
+  const spent = process.cpuUsage(startCpu)
+  const cpuMs = (spent.user + spent.system) / 1000
+  assert.ok(cpuMs < 600, 'for word-list opt-out CPU should stay linear: took ' + cpuMs.toFixed(1) + ' ms for 3000 words')
+  await assert.rejects(run('bash', `p="${R}"; if [ -n "$u" ]; then p="${B}"; fi; for x in "$p/\\$p/${F}"; do eval "p=${B}; cat $x"; done`), REFUSED_RE)
+})

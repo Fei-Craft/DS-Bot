@@ -4607,7 +4607,7 @@ function findMatchingLoopEnd(events, startIdx) {
 // `P="$P/sub"`, or cyclic assignments), widen it to `SHELL_VAR_INDETERMINATE` so
 // subsequent path checks fail closed instead of keeping only single-iteration values.
 // Uses copy-on-write overlays so N overflowed vars + N sequential loops stay strictly O(N).
-function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth) {
+function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth, allowBindOpt = true) {
   const simVars = createLocalVarOverlay(localVars)
   const simCwds = new Set(cwdSet)
   const runPass = () => {
@@ -4643,7 +4643,7 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
         for (let wi = 3; wi < rawTokens.length; wi += 1) {
           if (rawTokens[wi].redir) continue
           for (const baseDir of bases) {
-            const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, curVars)
+            const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, curVars, 0, allowBindOpt)
             expandedWords.push(...meta.values)
             if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
           }
@@ -4931,6 +4931,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const prevLoopDepth = loopDepth
     const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
     const tokens = stripped.tokens
+    const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
     branchDepth = stripped.branchDepth
     loopDepth = stripped.loopDepth
 
@@ -4940,7 +4941,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // post-loop checks in strictly O(N) total work.
     if (prevLoopDepth === 0 && stripped.openedLoop) {
       const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length)
+      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length, allowBindCmd)
       if (cwdWidened) cwdUncertain = true
     }
 
@@ -4959,7 +4960,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       for (let wi = 3; wi < rawTokens.length; wi += 1) {
         if (rawTokens[wi].redir) continue
         for (const baseDir of bases) {
-          const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, localVars)
+          const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, localVars, 0, allowBindCmd)
           expandedWords.push(...meta.values)
           if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
         }
@@ -5072,8 +5073,6 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         }
       }
     }
-
-    const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -5590,11 +5589,12 @@ export function install(rt) {
         const prevLoopDepth = loopDepth
         const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
         const tokens = stripped.tokens
+        const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
         branchDepth = stripped.branchDepth
         loopDepth = stripped.loopDepth
         if (prevLoopDepth === 0 && stripped.openedLoop) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length)
+          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, allowBindCmd)
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
@@ -5606,7 +5606,7 @@ export function install(rt) {
           for (let wi = 3; wi < rawTokens.length; wi += 1) {
             if (rawTokens[wi].redir) continue
             for (const baseDir of baseList) {
-              const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars, 0, !hasCrossPhaseToken(tokens))
+              const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars, 0, allowBindCmd)
               expandedWords.push(...meta.values)
               if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
             }
@@ -5614,7 +5614,6 @@ export function install(rt) {
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
         const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
-        const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
         for (const baseDir of baseList) {
           const expandedLine = []
           for (const tok of tokens) {
