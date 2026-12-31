@@ -991,3 +991,134 @@ test('UsagePage clears loading and reschedules polling when saveBudget supersede
   assert.equal(scheduled[1].ms, 20000)
 })
 
+test('PricingDrawer includes saved custom overrides outside the current range and opens even with zero range models', async (t) => {
+  const prevWindow = globalThis.window
+  if (globalThis.window === undefined) {
+    globalThis.window = { addEventListener() {}, removeEventListener() {} }
+    t.after(() => {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    })
+  }
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const view = {
+    now: '2026-12-19 10',
+    owners: [],
+    models: [],
+    kinds: [],
+    rows: [],
+    firstHour: '2026-01-01 00',
+    modelTotals: { 'acme/old-model': 50_000 },
+    dailyTotals: {},
+    activeDays: ['2026-01-01'],
+    scanning: false,
+  }
+  const savedPatches = []
+  const roster = {
+    byId: {},
+    roomsById: {},
+    prefs: {
+      usagePricing: {
+        'acme/old-model': { input: 2, cacheRead: 0.2, cacheWrite: 0, output: 8 },
+      },
+      usageBudget: null,
+    },
+  }
+  const actions = {
+    usage: async () => view,
+    setPrefs: async (patch) => { savedPatches.push(patch) },
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  // Model pricing button is rendered even though shaped.models is empty, because a saved custom override exists.
+  const pricingBtn = findAll(tree, n => n.type === 'button' && n.props?.title === 'Model pricing')[0]
+  assert.ok(pricingBtn, 'expected Model pricing button when custom pricing overrides exist outside the current range')
+  pricingBtn.props.onClick()
+  tree = draw()
+
+  const priceRows = findAll(tree, n => n.props?.className === 'bt-us-price-row')
+  assert.equal(priceRows.length, 1)
+  assert.match(textOf(priceRows[0]), /old-model/)
+  assert.match(textOf(priceRows[0]), /Custom/)
+
+  // Clicking Reset removes the out-of-range custom override.
+  const resetBtn = findAll(priceRows[0], n => n.type === 'button' && textOf(n) === 'Reset')[0]
+  assert.ok(resetBtn)
+  await resetBtn.props.onClick()
+  assert.equal(savedPatches.length, 1)
+  assert.deepEqual(savedPatches[0].usagePricing, { 'acme/old-model': null })
+})
+
+test('Cost mode Row labels Subscription and Local agent instead of $0.00, and Chart tooltip labels Unpriced and mixed buckets', async (t) => {
+  const prevCancel = globalThis.cancelAnimationFrame
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    if (prevCancel === undefined) delete globalThis.cancelAnimationFrame
+    else globalThis.cancelAnimationFrame = prevCancel
+  })
+  const { harness, UsagePage, Chart } = await load()
+  t.after(() => harness.unmount())
+
+  // 1) Cost-mode model rows for Subscription and Local agent.
+  const view = {
+    now: '2026-12-19 10',
+    owners: [{ key: 'bot:b1', kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [
+      { key: 'openai-chatgpt/gpt-5', provider: 'openai-chatgpt', model: 'gpt-5', name: 'GPT-5' },
+      { key: 'local-claude-code/claude-sonnet-4', provider: 'local-claude-code', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+    ],
+    kinds: ['chat'],
+    rows: [
+      ['2026-12-19 09', 0, 0, 0, 100_000, 0, 0, 20_000, 1],
+      ['2026-12-19 09', 0, 1, 0, 80_000, 0, 0, 10_000, 1],
+    ],
+    scanning: false,
+  }
+  const roster = { byId: { b1: { id: 'b1', name: 'Ops' } }, roomsById: {}, prefs: {} }
+  const actions = { usage: async () => view }
+  const drawPage = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  drawPage()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let pageTree = drawPage()
+  findAll(pageTree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  pageTree = drawPage()
+
+  const rows = findAll(pageTree, n => String(n.props?.className ?? '').includes('bt-us-row'))
+  const subRow = rows.find(r => textOf(r).includes('GPT-5'))
+  const agentRow = rows.find(r => textOf(r).includes('Claude Sonnet 4'))
+  assert.ok(subRow && agentRow)
+  assert.match(textOf(subRow), /Subscription/)
+  assert.doesNotMatch(textOf(subRow), /\$0\.00/)
+  assert.match(textOf(agentRow), /Local agent/)
+  assert.doesNotMatch(textOf(agentRow), /\$0\.00/)
+  harness.unmount()
+
+  // 2) Cost-mode Chart tooltip for unpriced-only bucket vs mixed priced+unpriced bucket.
+  const range = { id: '7d', unit: 'day', stride: 1 }
+  const series = [{ key: 'm0', name: 'Model A', fill: 'var(--bt-accent)' }]
+  const columns = [
+    { key: '2026-12-18', tick: '12/18', title: 'Dec 18', total: 0, hasUnpriced: true, allUnpriced: true, parts: [['m0', 0]], tip: [['m0', 0]] },
+    { key: '2026-12-19', tick: '12/19', title: 'Dec 19', total: 1.25, hasUnpriced: true, allUnpriced: false, parts: [['m0', 1.25]], tip: [['m0', 1.25]] },
+  ]
+  const drawChart = () => harness.render(harness.React.createElement(Chart, {
+    range, columns, series, tipSeries: series, by: 'model', onBy: () => {}, onPick: () => {}, metric: 'cost',
+  }))
+  let chartTree = drawChart()
+  const cols = findAll(chartTree, n => n.props?.className === 'bt-us-col')
+  cols[0].props.onMouseEnter()
+  chartTree = drawChart()
+  const unpricedTip = findAll(chartTree, n => n.props?.className === 'bt-us-tip-total')[0]
+  assert.match(textOf(unpricedTip), /Unpriced/)
+  assert.doesNotMatch(textOf(unpricedTip), /\$0\.00/)
+
+  cols[1].props.onMouseEnter()
+  chartTree = drawChart()
+  const mixedTip = findAll(chartTree, n => n.props?.className === 'bt-us-tip-total')[0]
+  assert.match(textOf(mixedTip), /\$1\.25\+/)
+})
+
+

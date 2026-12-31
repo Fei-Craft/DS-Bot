@@ -4627,7 +4627,7 @@ const HOST_ZH = {
   'Local endpoint': '本地端点',
   'Local share': '本地占比',
   'Model pricing': '模型定价',
-  'Models appear here once usage is recorded.': '产生用量后，模型将显示在此处。',
+  'No models in this range or custom pricing overrides yet.': '当前时间范围内尚无模型用量，也没有已保存的自定义定价。',
   'No cloud reference': '不设参考云模型',
   'Notify once per day when usage crosses threshold': '每日用量超过阈值时提醒一次',
   'Output ($/1M)': '输出 ($/1M)',

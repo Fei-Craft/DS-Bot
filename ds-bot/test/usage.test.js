@@ -3923,3 +3923,146 @@ test('read-only host scan does not persist or broadcast usageBudgetAlert, and re
   assert.equal(rwAlerts[0].limit, 4)
 })
 
+test('managed subscription loopback relays (openai-chatgpt, xai-plan) resolve as subscription, not local/customRoute', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sub-relay-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const sessions = {
+    's-sub-openai': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs,
+      events: [
+        header('openai-chatgpt', 'gpt-5'),
+        message(1, 0, usage(100_000, 20_000), nowMs - 2_000),
+      ],
+    },
+    's-sub-xai': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs,
+      events: [
+        header('xai-plan', 'grok-4'),
+        message(1, 0, usage(80_000, 10_000), nowMs - 1_500),
+      ],
+    },
+  }
+  const providerConfig = {
+    providers: {
+      'openai-chatgpt': { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses' },
+      'xai-plan': { baseUrl: 'http://127.0.0.1:43211/v1', api: 'openai-completions' },
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rtExtra: { load: async () => {} },
+  })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = name => (name === 'settings'
+    ? { describe: () => [{ ns: 'llm-pi-ai', value: providerConfig }] }
+    : origGet(name))
+  t.after(() => host.ctx.dispose())
+
+  const openAiSummary = await host.rt.sessionUsage('s-sub-openai', { timeZone: 'UTC' })
+  assert.equal(openAiSummary.models.length, 1)
+  assert.equal(openAiSummary.models[0].source, 'subscription')
+  assert.equal(openAiSummary.models[0].local, false)
+  assert.equal(openAiSummary.localShare, 0)
+  assert.equal(openAiSummary.unpricedTokens, 0)
+
+  const xaiSummary = await host.rt.sessionUsage('s-sub-xai', { timeZone: 'UTC' })
+  assert.equal(xaiSummary.models.length, 1)
+  assert.equal(xaiSummary.models[0].source, 'subscription')
+  assert.equal(xaiSummary.models[0].local, false)
+  assert.equal(xaiSummary.localShare, 0)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC', includeMeta: true })
+  const openAiModel = view.models.find(m => m.provider === 'openai-chatgpt')
+  const xaiModel = view.models.find(m => m.provider === 'xai-plan')
+  assert.ok(openAiModel && xaiModel)
+  assert.equal(Boolean(openAiModel.local), false)
+  assert.equal(Boolean(openAiModel.customRoute), false)
+  assert.equal(Boolean(xaiModel.local), false)
+  assert.equal(Boolean(xaiModel.customRoute), false)
+
+  // Non-loopback custom gateway on a subscription provider still counts as customRoute (not subscription).
+  providerConfig.providers['openai-chatgpt'] = { baseUrl: 'https://proxy.example.com/v1', api: 'openai-responses' }
+  const proxiedSummary = await host.rt.sessionUsage('s-sub-openai', { timeZone: 'UTC' })
+  assert.equal(proxiedSummary.models[0].source, 'unpriced')
+  assert.equal(proxiedSummary.unpricedTokens, 120_000)
+})
+
+test('enabled daily budget without explicit timeZone evaluates on host local day across usageView and alerts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-tz-align-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const nowDate = new Date(nowMs)
+  const hostDayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 0, 0, 0, 0).getTime()
+
+  // Pick a timezone whose current calendar day start differs from host local day start by at least 2 hours.
+  const startOfDayInTz = (tz) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(nowDate)
+    const get = type => Number(parts.find(p => p.type === type)?.value ?? 0)
+    const msIntoDay = ((get('hour') * 60 + get('minute')) * 60 + get('second')) * 1000 + nowDate.getMilliseconds()
+    return nowMs - msIntoDay
+  }
+  const candidates = ['Pacific/Kiritimati', 'Pacific/Honolulu', 'UTC']
+  let otherTz = candidates[0]
+  let otherDayStart = startOfDayInTz(otherTz)
+  for (const tz of candidates.slice(1)) {
+    const start = startOfDayInTz(tz)
+    if (Math.abs(start - hostDayStart) > Math.abs(otherDayStart - hostDayStart)) {
+      otherTz = tz
+      otherDayStart = start
+    }
+  }
+  assert.ok(Math.abs(otherDayStart - hostDayStart) >= 2 * 3_600_000, 'expected a timezone offset from host local day')
+
+  // Place a $6 call in the symmetric difference between host local today and otherTz today.
+  const inHostOnly = hostDayStart < otherDayStart
+  const callTime = (inHostOnly ? hostDayStart : otherDayStart) + 60_000
+
+  const alerts = []
+  const host = startWithPersistence(home, {
+    sessions: {
+      's-tz': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 200_000), callTime),
+        ],
+      },
+    },
+    rtExtra: {
+      load: async () => {},
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') alerts.push(payload) },
+    },
+  })
+  // Budget enabled WITHOUT timeZone: background alerts evaluate on host local day.
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80 } }
+  t.after(() => host.ctx.dispose())
+
+  const view = await host.rt.usageView({ timeZone: otherTz })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  if (inHostOnly) {
+    assert.equal(alerts.length, 1, 'call in host local today must trigger alert')
+    assert.ok(view.dailyBudget.usedUsd >= 5.9, 'usageView must match host local day spend even when caller passes a different timeZone')
+    assert.equal(view.dailyBudget.exceeded, true)
+    assert.equal(view.dailyBudget.alertedToday, true)
+  } else {
+    assert.equal(alerts.length, 0, 'call outside host local today must not trigger alert')
+    assert.equal(view.dailyBudget.usedUsd, 0, 'usageView must match host local day (0 spend) even when caller timeZone includes the call')
+    assert.equal(view.dailyBudget.exceeded, false)
+  }
+})
+
+

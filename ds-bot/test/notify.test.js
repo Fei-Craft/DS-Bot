@@ -242,3 +242,82 @@ test('NotificationWatcher deduplicates daily budget alerts across tabs via stora
   assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-04:warn:3000')
 })
 
+test('NotificationWatcher does not mark budget alert seen when desktop bridge notify returns false or rejects', async (t) => {
+  const code = await loadClientBundle("export { NotificationWatcher } from './src/client/notification-watcher.js'; export { emitBudgetAlert } from './src/client/notify.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevStorage = globalThis.localStorage
+  const store = new Map()
+  const notifyResults = [
+    () => Promise.resolve(false),
+    () => Promise.reject(new Error('permission denied')),
+    () => Promise.resolve(true),
+  ]
+  const notifyCalls = []
+  globalThis.document = { hasFocus: () => true, visibilityState: 'visible' }
+  globalThis.window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dsBotApp: {
+      notify: (payload) => {
+        notifyCalls.push(payload)
+        const next = notifyResults.shift()
+        return next ? next() : Promise.resolve(true)
+      },
+    },
+  }
+  globalThis.localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, val) => { store.set(key, String(val)) },
+    removeItem: (key) => { store.delete(key) },
+    clear: () => { store.clear() },
+  }
+  t.after(() => {
+    harness.unmount()
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+  const { NotificationWatcher, emitBudgetAlert: emitAlert } = mod.exports
+
+  const hook = value => select => select(value)
+  const props = {
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useRoster: hook({ ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }),
+    actions: { notice: () => {}, openSettings: () => {} },
+  }
+
+  harness.render(harness.React.createElement(NotificationWatcher, props))
+  const alert = { day: '2026-06-05', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 5000 }
+
+  // First attempt resolves false (OS denied): must not persist seen key.
+  emitAlert(alert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 1)
+  assert.equal(store.get('ds-bot:budget-alert-seen'), undefined)
+
+  // Second attempt rejects: must still not persist seen key.
+  emitAlert(alert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 2)
+  assert.equal(store.get('ds-bot:budget-alert-seen'), undefined)
+
+  // Third attempt resolves true: marks seen and deduplicates subsequent emission.
+  emitAlert(alert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 3)
+  assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-06-05:warn:5000')
+
+  emitAlert(alert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(notifyCalls.length, 3, 'delivered budget alert must be deduplicated')
+})
+
+

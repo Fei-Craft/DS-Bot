@@ -3931,7 +3931,7 @@ export const FR = {
   "Local endpoint": "Point de terminaison local",
   "Local share": "Part locale",
   "Model pricing": "Tarifs des modèles",
-  "Models appear here once usage is recorded.": "Les modèles apparaissent ici dès qu'une utilisation est enregistrée.",
+  "No models in this range or custom pricing overrides yet.": "Aucun modèle sur cette période ni tarif personnalisé enregistré pour le moment.",
   "No cloud reference": "Aucune référence cloud",
   "Notify once per day when usage crosses threshold": "Notifier une fois par jour au dépassement du seuil",
   "Output ($/1M)": "Sortie ($/1M)",

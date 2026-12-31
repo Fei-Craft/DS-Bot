@@ -3931,7 +3931,7 @@ export const JA = {
   "Local endpoint": "ローカルエンドポイント",
   "Local share": "ローカル比率",
   "Model pricing": "モデル料金",
-  "Models appear here once usage is recorded.": "使用履歴が記録されるとモデルがここに表示されます。",
+  "No models in this range or custom pricing overrides yet.": "この期間内のモデル使用履歴も、保存済みのカスタム料金もまだありません。",
   "No cloud reference": "参考モデルなし",
   "Notify once per day when usage crosses threshold": "使用量がしきい値を超えた際に1日1回通知",
   "Output ($/1M)": "出力 ($/1M)",

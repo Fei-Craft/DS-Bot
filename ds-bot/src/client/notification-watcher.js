@@ -29,6 +29,7 @@ const savePrefs = (next) => {
 const listeners = new Set()
 let current = prefsNow()
 let budgetSeen = undefined
+let budgetDispatchingKey = null
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
@@ -110,17 +111,31 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       }
     }
     if (enabledRef.current !== true) return
-    budgetSeen = key
-    try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
+    if (budgetDispatchingKey === key) return
+    const markBudgetSeen = () => {
+      budgetSeen = key
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
+    }
     const copy = budgetNoticeText(alert)
     const shell = bridge()
     if (typeof shell?.notify === 'function') {
-      void shellNotify({ settingsPage: 'usage', ...copy })
+      budgetDispatchingKey = key
+      void Promise.resolve()
+        .then(() => shell.notify({ settingsPage: 'usage', ...copy }))
+        .then((delivered) => {
+          if (delivered !== false) markBudgetSeen()
+        }, () => {})
+        .finally(() => {
+          if (budgetDispatchingKey === key) budgetDispatchingKey = null
+        })
       return
     }
-    actionsRef.current?.notice?.(`${copy.title}: ${copy.body}`, {
-      action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
-    })
+    if (typeof actionsRef.current?.notice === 'function') {
+      markBudgetSeen()
+      actionsRef.current.notice(`${copy.title}: ${copy.body}`, {
+        action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
+      })
+    }
   }
 
   useEffect(() => onBudgetAlert(dispatchBudgetAlert), [])

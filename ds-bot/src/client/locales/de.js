@@ -3964,7 +3964,7 @@ export const DE = {
   "Local endpoint": "Lokaler Endpunkt",
   "Local share": "Lokaler Anteil",
   "Model pricing": "Modellpreise",
-  "Models appear here once usage is recorded.": "Modelle erscheinen hier, sobald Nutzung erfasst wird.",
+  "No models in this range or custom pricing overrides yet.": "In diesem Zeitraum gibt es noch keine Modelle und keine gespeicherten benutzerdefinierten Preise.",
   "No cloud reference": "Keine Cloud-Referenz",
   "Notify once per day when usage crosses threshold": "Einmal täglich benachrichtigen, wenn der Schwellenwert überschritten wird",
   "Output ($/1M)": "Ausgabe ($/1M)",

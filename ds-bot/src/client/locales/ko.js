@@ -3964,7 +3964,7 @@ export const KO = {
   "Local endpoint": "로컬 엔드포인트",
   "Local share": "로컬 비율",
   "Model pricing": "모델 요금",
-  "Models appear here once usage is recorded.": "사용량이 기록되면 모델이 여기에 표시됩니다.",
+  "No models in this range or custom pricing overrides yet.": "이 기간에 사용된 모델이나 저장된 사용자 지정 요금이 아직 없습니다.",
   "No cloud reference": "기준 클라우드 없음",
   "Notify once per day when usage crosses threshold": "사용량이 임계값을 넘으면 하루 한 번 알림",
   "Output ($/1M)": "출력 ($/1M)",

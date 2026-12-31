@@ -4675,7 +4675,7 @@ var init_zh = __esm({
       "Local endpoint": "本地端点",
       "Local share": "本地占比",
       "Model pricing": "模型定价",
-      "Models appear here once usage is recorded.": "产生用量后，模型将显示在此处。",
+      "No models in this range or custom pricing overrides yet.": "当前时间范围内尚无模型用量，也没有已保存的自定义定价。",
       "No cloud reference": "不设参考云模型",
       "Notify once per day when usage crosses threshold": "每日用量超过阈值时提醒一次",
       "Output ($/1M)": "输出 ($/1M)",
@@ -8773,7 +8773,7 @@ var init_ja = __esm({
       "Local endpoint": "ローカルエンドポイント",
       "Local share": "ローカル比率",
       "Model pricing": "モデル料金",
-      "Models appear here once usage is recorded.": "使用履歴が記録されるとモデルがここに表示されます。",
+      "No models in this range or custom pricing overrides yet.": "この期間内のモデル使用履歴も、保存済みのカスタム料金もまだありません。",
       "No cloud reference": "参考モデルなし",
       "Notify once per day when usage crosses threshold": "使用量がしきい値を超えた際に1日1回通知",
       "Output ($/1M)": "出力 ($/1M)",
@@ -14017,7 +14017,7 @@ var init_ko = __esm({
       "Local endpoint": "로컬 엔드포인트",
       "Local share": "로컬 비율",
       "Model pricing": "모델 요금",
-      "Models appear here once usage is recorded.": "사용량이 기록되면 모델이 여기에 표시됩니다.",
+      "No models in this range or custom pricing overrides yet.": "이 기간에 사용된 모델이나 저장된 사용자 지정 요금이 아직 없습니다.",
       "No cloud reference": "기준 클라우드 없음",
       "Notify once per day when usage crosses threshold": "사용량이 임계값을 넘으면 하루 한 번 알림",
       "Output ($/1M)": "출력 ($/1M)",
@@ -19262,7 +19262,7 @@ var init_es = __esm({
       "Local endpoint": "Endpoint local",
       "Local share": "Proporción local",
       "Model pricing": "Precios de modelos",
-      "Models appear here once usage is recorded.": "Los modelos aparecerán aquí cuando se registre uso.",
+      "No models in this range or custom pricing overrides yet.": "Aún no hay modelos en este rango ni tarifas personalizadas guardadas.",
       "No cloud reference": "Sin referencia en la nube",
       "Notify once per day when usage crosses threshold": "Notificar una vez al día al superar el umbral",
       "Output ($/1M)": "Salida ($/1M)",
@@ -24463,7 +24463,7 @@ var init_fr = __esm({
       "Local endpoint": "Point de terminaison local",
       "Local share": "Part locale",
       "Model pricing": "Tarifs des modèles",
-      "Models appear here once usage is recorded.": "Les modèles apparaissent ici dès qu'une utilisation est enregistrée.",
+      "No models in this range or custom pricing overrides yet.": "Aucun modèle sur cette période ni tarif personnalisé enregistré pour le moment.",
       "No cloud reference": "Aucune référence cloud",
       "Notify once per day when usage crosses threshold": "Notifier une fois par jour au dépassement du seuil",
       "Output ($/1M)": "Sortie ($/1M)",
@@ -29707,7 +29707,7 @@ var init_de = __esm({
       "Local endpoint": "Lokaler Endpunkt",
       "Local share": "Lokaler Anteil",
       "Model pricing": "Modellpreise",
-      "Models appear here once usage is recorded.": "Modelle erscheinen hier, sobald Nutzung erfasst wird.",
+      "No models in this range or custom pricing overrides yet.": "In diesem Zeitraum gibt es noch keine Modelle und keine gespeicherten benutzerdefinierten Preise.",
       "No cloud reference": "Keine Cloud-Referenz",
       "Notify once per day when usage crosses threshold": "Einmal täglich benachrichtigen, wenn der Schwellenwert überschritten wird",
       "Output ($/1M)": "Ausgabe ($/1M)",
@@ -116555,7 +116555,7 @@ ${names2}`, { box: boxRef });
     options.map(([id, text, icon4]) => (0, import_react115.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => onChange(id) }, icon4 ? (0, import_react115.createElement)(icon4) : null, text))
   );
 }
-function Stats({ range, total, previous, previousCost = 0, metric = "tokens", unpricedCount = 0 }) {
+function Stats({ range, total, previous, previousCost = 0, metric = "tokens", unpricedCount = 0, pricing = null }) {
   const isCost = metric === "cost";
   const rangeKey = `${range.id}:${range.from ?? ""}:${range.to ?? ""}:${metric}`;
   const target = isCost ? total.cost ?? 0 : total.total;
@@ -116570,6 +116570,9 @@ function Stats({ range, total, previous, previousCost = 0, metric = "tokens", un
   );
   if (isCost) {
     const allUnpriced = unpricedCount > 0 && !(total.cost > 0) && !(total.localTokens > 0);
+    const isSubscription = pricing?.subscription === true || pricing?.source === "subscription";
+    const isLocalAgent = pricing?.localAgent === true || pricing?.source === "local-agent";
+    const subLabel = isSubscription ? t("Subscription") : isLocalAgent ? t("Local agent") : t("est. cloud");
     return (0, import_react115.createElement)(
       "section",
       { className: "bt-us-stats", style: { "--i": 0 } },
@@ -116595,7 +116598,7 @@ function Stats({ range, total, previous, previousCost = 0, metric = "tokens", un
           "span",
           { className: "bt-us-stat-value" },
           allUnpriced ? t("Unpriced") : formatUsd(shown),
-          allUnpriced ? null : (0, import_react115.createElement)("small", null, t("est. cloud"))
+          allUnpriced ? null : (0, import_react115.createElement)("small", null, subLabel)
         )
       ),
       cell(t("Local avoided"), (total.avoidedCost ?? 0) > 0 ? formatUsd(total.avoidedCost) : "—"),
@@ -116645,7 +116648,12 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick, 
   const showShare = tipRows.length > 1 && (tip?.total ?? 0) > 0;
   const tipSide = hover !== null && hover >= count / 2 ? { right: `calc(${(count - hover) / count * 100}% + 8px)` } : { left: `calc(${(hover + 1) / count * 100}% + 8px)` };
   const formatAxis = (value) => isCost ? formatUsd(value, { compact: true }) : compact(value);
-  const formatTipTotal = (value) => isCost ? formatUsd(value) : t("{count} tokens", { count: full(value) });
+  const formatTipTotal = (column) => {
+    if (!isCost) return t("{count} tokens", { count: full(column.total) });
+    if (column.allUnpriced) return t("Unpriced");
+    if (column.hasUnpriced) return `${formatUsd(column.total)}+`;
+    return formatUsd(column.total);
+  };
   const formatTipRow = (value) => isCost ? formatUsd(value) : compact(value);
   return (0, import_react115.createElement)(
     "section",
@@ -116692,7 +116700,7 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick, 
           "div",
           { className: "bt-us-tip", style: tipSide },
           (0, import_react115.createElement)("div", { className: "bt-us-tip-title" }, tip.title),
-          (0, import_react115.createElement)("div", { className: "bt-us-tip-total" }, formatTipTotal(tip.total)),
+          (0, import_react115.createElement)("div", { className: "bt-us-tip-total" }, formatTipTotal(tip)),
           tipRows.map(([key, value]) => (0, import_react115.createElement)(
             "div",
             { key, className: "bt-us-tip-row" },
@@ -116777,7 +116785,9 @@ function Row3({ kind, glyph, name, sub: sub2, sum, whole: whole2, fill: fill2, i
   const val = isCost ? sum.cost ?? 0 : sum.total;
   const width = whole2 > 0 ? Math.max(val > 0 ? 2 : 0, val / whole2 * 100) : 0;
   const isLocal = pricing?.local === true;
-  const isUnpriced = isCost && (pricing !== null && !pricing.priced || (sum.unpricedTokens ?? 0) > 0 && !(val > 0) && !isLocal);
+  const isSubscription = pricing?.subscription === true || pricing?.source === "subscription";
+  const isLocalAgent = pricing?.localAgent === true || pricing?.source === "local-agent";
+  const isUnpriced = isCost && (pricing !== null && !pricing.priced || (sum.unpricedTokens ?? 0) > 0 && !(val > 0) && !isLocal && !isSubscription && !isLocalAgent);
   let numPrimary;
   let numSecondary;
   if (isCost) {
@@ -116787,6 +116797,12 @@ function Row3({ kind, glyph, name, sub: sub2, sum, whole: whole2, fill: fill2, i
     } else if (isLocal) {
       numPrimary = formatUsd(0);
       numSecondary = (sum.avoidedCost ?? 0) > 0 ? (0, import_react115.createElement)("span", { className: "bt-us-saved" }, t("saved {amount}", { amount: formatUsd(sum.avoidedCost) })) : t("Local");
+    } else if (isSubscription) {
+      numPrimary = t("Subscription");
+      numSecondary = `${compact(sum.total)}`;
+    } else if (isLocalAgent) {
+      numPrimary = t("Local agent");
+      numSecondary = `${compact(sum.total)}`;
     } else {
       numPrimary = formatUsd(val);
       numSecondary = `${percent2(val, whole2)}%`;
@@ -116795,6 +116811,7 @@ function Row3({ kind, glyph, name, sub: sub2, sum, whole: whole2, fill: fill2, i
     numPrimary = compact(sum.total);
     numSecondary = `${percent2(sum.total, whole2)}%`;
   }
+  const sourceBadge = isLocal ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : isSubscription ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Subscription")) : isLocalAgent ? (0, import_react115.createElement)("span", { className: "bt-us-badge" }, t("Local agent")) : null;
   return (0, import_react115.createElement)(
     onClick ? "button" : "div",
     {
@@ -116813,7 +116830,7 @@ function Row3({ kind, glyph, name, sub: sub2, sum, whole: whole2, fill: fill2, i
         { className: "bt-us-row-line" },
         (0, import_react115.createElement)("span", { className: "bt-us-row-name" }, name),
         sub2 ? (0, import_react115.createElement)("span", { className: "bt-us-row-sub" }, sub2) : null,
-        isLocal ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : null
+        sourceBadge
       ),
       (0, import_react115.createElement)("span", { className: "bt-us-track" }, (0, import_react115.createElement)("span", { style: { width: `${width}%`, background: fill2 } })),
       extra ?? null
@@ -117022,6 +117039,8 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, 
             cost: entry.cost ?? 0,
             hasPriced: entry.hasPriced === true,
             hasLocal: entry.hasLocal === true,
+            hasSubscription: entry.hasSubscription === true,
+            hasLocalAgent: entry.hasLocalAgent === true,
             hasUnpriced: entry.hasUnpriced === true
           });
         }
@@ -117039,14 +117058,17 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, 
         if (k < from) continue;
         const tokens = tokensOf(row);
         if (!(tokens > 0)) continue;
-        const entry = map.get(k) ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false };
+        const entry = map.get(k) ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasSubscription: false, hasLocalAgent: false, hasUnpriced: false };
         entry.tokens += tokens;
         if (isCost) {
+          const resolved = modelPricing?.[row[MODEL]];
           const calc = rowCostOf(row, modelPricing);
           if (calc.local) entry.hasLocal = true;
+          if (resolved?.subscription) entry.hasSubscription = true;
+          if (resolved?.localAgent) entry.hasLocalAgent = true;
           if (calc.cost !== null) {
             entry.cost += calc.cost;
-            if (!calc.local) entry.hasPriced = true;
+            if (!calc.local && !resolved?.subscription && !resolved?.localAgent) entry.hasPriced = true;
           } else {
             entry.hasUnpriced = true;
           }
@@ -117107,7 +117129,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, 
     ...hover.day < 3 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : hover.day === 3 ? { top: "50%", transform: "translateY(-50%)" } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
   const hoverEntry = hover ? daily.get(dayKey(hover.ms)) : null;
-  const hoverLabel = !hover ? "" : isCost ? !hoverEntry || hoverEntry.tokens === 0 ? formatUsd(0) : hoverEntry.hasUnpriced && !hoverEntry.hasPriced && !hoverEntry.hasLocal ? t("Unpriced") : hoverEntry.hasUnpriced ? `${formatUsd(hoverEntry.cost)}+` : hoverEntry.cost === 0 && hoverEntry.hasLocal ? `${formatUsd(0)} · ${t("Local")}` : formatUsd(hoverEntry.cost) : t("{count} tokens", { count: full(hoverEntry?.tokens ?? 0) });
+  const hoverLabel = !hover ? "" : isCost ? !hoverEntry || hoverEntry.tokens === 0 ? formatUsd(0) : hoverEntry.hasUnpriced && !hoverEntry.hasPriced && !hoverEntry.hasLocal && !hoverEntry.hasSubscription && !hoverEntry.hasLocalAgent ? t("Unpriced") : hoverEntry.hasUnpriced ? `${formatUsd(hoverEntry.cost)}+` : hoverEntry.cost === 0 && hoverEntry.hasLocal ? `${formatUsd(0)} · ${t("Local")}` : hoverEntry.cost === 0 && hoverEntry.hasSubscription && !hoverEntry.hasPriced ? `${formatUsd(0)} · ${t("Subscription")}` : hoverEntry.cost === 0 && hoverEntry.hasLocalAgent && !hoverEntry.hasPriced ? `${formatUsd(0)} · ${t("Local agent")}` : formatUsd(hoverEntry.cost) : t("{count} tokens", { count: full(hoverEntry?.tokens ?? 0) });
   const summary = active === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active });
   return (0, import_react115.createElement)(
     "section",
@@ -117335,7 +117357,7 @@ function PricingDrawer({ models: models2, pricing, readOnly, onSave, onReset, on
       (0, import_react115.createElement)("h3", null, t("Model pricing"), (0, import_react115.createElement)("span", null, t("USD per 1M tokens"))),
       (0, import_react115.createElement)("button", { type: "button", className: "bt-us-card-reset", onClick: onClose }, t("Done"))
     ),
-    models2.length === 0 ? (0, import_react115.createElement)("div", { className: "bt-us-none" }, t("Models appear here once usage is recorded.")) : (0, import_react115.createElement)(
+    models2.length === 0 ? (0, import_react115.createElement)("div", { className: "bt-us-none" }, t("No models in this range or custom pricing overrides yet.")) : (0, import_react115.createElement)(
       "div",
       { className: "bt-us-price-list" },
       models2.map((model) => (0, import_react115.createElement)(PricingModelRow, {
@@ -117875,9 +117897,12 @@ ${normalizedFocusId ?? ""}`;
     const shownKeys = new Set(series2.map((entry) => entry.key));
     const columns3 = part2.buckets.map((bucket) => {
       const bucketTotal = metric === "cost" ? bucket.sum.cost ?? 0 : bucket.sum.total;
+      const unpricedTokens = bucket.sum.unpricedTokens ?? 0;
+      const hasUnpriced = metric === "cost" && unpricedTokens > 0;
+      const allUnpriced = hasUnpriced && !(bucketTotal > 0) && !((bucket.sum.localTokens ?? 0) > 0);
       const parts = face3 ? [["all", bucketTotal]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
       const tip = face3 ? PARTS.map(([key]) => [key, metric === "cost" ? bucket.sum[`${key}Cost`] ?? 0 : bucket.sum[key]]) : parts;
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucketTotal, parts, tip };
+      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucketTotal, parts, tip, hasUnpriced, allUnpriced };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
   }, [view, loadedRangeId, loadedSpan, by, metric, loadedFocusId, roster, modelColors, pricing]);
@@ -117958,18 +117983,41 @@ ${normalizedFocusId ?? ""}`;
     }) : null
   });
   const hasCustomModelColors = Object.keys(modelColors).length > 0;
-  const modelCardAside = (count) => canEditColors && count > 0 ? (0, import_react115.createElement)(
+  const pricingModels = (() => {
+    const seen = new Set(models2.map((model) => model.key));
+    const extras = Object.keys(pricing ?? {}).filter((key) => typeof key === "string" && key !== "" && !seen.has(key)).sort().map((key) => {
+      const slash = key.indexOf("/");
+      const provider = slash >= 0 ? key.slice(0, slash) : "";
+      const modelName2 = slash >= 0 ? key.slice(slash + 1) : key;
+      const name = modelName2 || key;
+      const paint = "var(--bt-us-rest)";
+      return {
+        kind: "model",
+        key,
+        model: modelName2,
+        provider,
+        name,
+        sub: provider || void 0,
+        paint,
+        pricing: resolveModelPricing(key, pricing, { provider, model: modelName2 }),
+        glyph: (size) => (0, import_react115.createElement)(ModelGlyph, { name, model: modelName2, provider, paint, size })
+      };
+    });
+    return extras.length > 0 ? [...models2, ...extras] : models2;
+  })();
+  const hasCustomPricing = Boolean(pricing && Object.keys(pricing).length > 0);
+  const modelCardAside = (count) => canEditColors && (count > 0 || hasCustomPricing || editingPricing) ? (0, import_react115.createElement)(
     "div",
     { className: "bt-us-card-tools" },
-    showColorEditor && hasCustomModelColors ? (0, import_react115.createElement)("button", { type: "button", className: "bt-us-card-reset", onClick: resetModelColors }, t("Reset")) : null,
-    (0, import_react115.createElement)("button", {
+    count > 0 && showColorEditor && hasCustomModelColors ? (0, import_react115.createElement)("button", { type: "button", className: "bt-us-card-reset", onClick: resetModelColors }, t("Reset")) : null,
+    count > 0 ? (0, import_react115.createElement)("button", {
       type: "button",
       className: "bt-us-card-btn",
       title: t("Model colors"),
       "aria-label": t("Model colors"),
       "aria-pressed": showColorEditor,
       onClick: () => setEditingColors((open) => !open)
-    }, (0, import_react115.createElement)(PaletteIcon)),
+    }, (0, import_react115.createElement)(PaletteIcon)) : null,
     (0, import_react115.createElement)("button", {
       type: "button",
       className: "bt-us-card-btn",
@@ -117990,7 +118038,7 @@ ${normalizedFocusId ?? ""}`;
       (0, import_react115.createElement)(
         "div",
         { key: "sheet", className: "bt-us-sheet" },
-        (0, import_react115.createElement)(Stats, { key: "stats", range, total: part.total, previous: part.previous, previousCost: part.previousCost ?? 0, metric, unpricedCount: part.unpricedModels?.size ?? 0 }),
+        (0, import_react115.createElement)(Stats, { key: "stats", range, total: part.total, previous: part.previous, previousCost: part.previousCost ?? 0, metric, unpricedCount: part.unpricedModels?.size ?? 0, pricing: face2?.pricing ?? null }),
         (0, import_react115.createElement)(Chart, { key: "chart", range, columns: columns2, series, tipSeries, onPick: pick2, metric }),
         (0, import_react115.createElement)(
           "div",
@@ -118018,7 +118066,7 @@ ${normalizedFocusId ?? ""}`;
         (0, import_react115.createElement)(Chart, { key: "chart", range, columns: columns2, series, tipSeries, by, onBy: setBy, onPick: pick2, metric }),
         editingPricing ? (0, import_react115.createElement)(PricingDrawer, {
           key: "pricing",
-          models: models2,
+          models: pricingModels,
           pricing,
           readOnly,
           onSave: saveModelPricing,
@@ -122895,6 +122943,7 @@ var savePrefs = (next) => {
 var listeners5 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 var budgetSeen = void 0;
+var budgetDispatchingKey = null;
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
@@ -122973,20 +123022,32 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       }
     }
     if (enabledRef.current !== true) return;
-    budgetSeen = key;
-    try {
-      if (typeof localStorage !== "undefined") localStorage.setItem(BUDGET_SEEN_KEY, key);
-    } catch {
-    }
+    if (budgetDispatchingKey === key) return;
+    const markBudgetSeen = () => {
+      budgetSeen = key;
+      try {
+        if (typeof localStorage !== "undefined") localStorage.setItem(BUDGET_SEEN_KEY, key);
+      } catch {
+      }
+    };
     const copy2 = budgetNoticeText(alert);
     const shell = bridge();
     if (typeof shell?.notify === "function") {
-      void shellNotify({ settingsPage: "usage", ...copy2 });
+      budgetDispatchingKey = key;
+      void Promise.resolve().then(() => shell.notify({ settingsPage: "usage", ...copy2 })).then((delivered) => {
+        if (delivered !== false) markBudgetSeen();
+      }, () => {
+      }).finally(() => {
+        if (budgetDispatchingKey === key) budgetDispatchingKey = null;
+      });
       return;
     }
-    actionsRef.current?.notice?.(`${copy2.title}: ${copy2.body}`, {
-      action: { label: t("Usage"), run: () => actionsRef.current?.openSettings?.("usage") }
-    });
+    if (typeof actionsRef.current?.notice === "function") {
+      markBudgetSeen();
+      actionsRef.current.notice(`${copy2.title}: ${copy2.body}`, {
+        action: { label: t("Usage"), run: () => actionsRef.current?.openSettings?.("usage") }
+      });
+    }
   };
   (0, import_react122.useEffect)(() => onBudgetAlert(dispatchBudgetAlert), []);
   (0, import_react122.useEffect)(() => {

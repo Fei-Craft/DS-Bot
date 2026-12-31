@@ -2011,11 +2011,14 @@ export function install(rt) {
             if (day < heatFromDay) continue
             const entry = dailyCosts[day] ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false }
             entry.tokens += total
-            const calc = calculateTokenCost(row, pricingFor(row.provider, row.model))
+            const resolved = pricingFor(row.provider, row.model)
+            const calc = calculateTokenCost(row, resolved)
             if (calc.local) entry.hasLocal = true
+            if (resolved.subscription) entry.hasSubscription = true
+            if (resolved.localAgent) entry.hasLocalAgent = true
             if (calc.cost !== null) {
               entry.cost += calc.cost
-              if (!calc.local) entry.hasPriced = true
+              if (!calc.local && !resolved.subscription && !resolved.localAgent) entry.hasPriced = true
             } else {
               entry.hasUnpriced = true
             }
@@ -2154,10 +2157,12 @@ export function install(rt) {
     const entry = baseUrls instanceof Map ? baseUrls.get(provider) : providerBaseUrls().get(provider)
     const baseURL = typeof entry === 'string' ? entry : entry?.baseURL
     const declared = typeof entry === 'string' ? true : entry?.declared === true
-    const local = isLocalBaseUrl(baseURL)
+    const rawLocal = isLocalBaseUrl(baseURL)
+    const managedSubscriptionRelay = (provider === 'openai-chatgpt' || provider === 'xai-plan') && rawLocal
+    const local = rawLocal && !managedSubscriptionRelay
     const preset = presetOf(provider)
     const officialPreset = preset ? isOfficialPresetRoute(provider, { declared, baseURL }) : false
-    const customRoute = Boolean(declared && baseURL && (preset ? !officialPreset : true))
+    const customRoute = Boolean(declared && baseURL && !managedSubscriptionRelay && (preset ? !officialPreset : true))
     const meta = providerMeta(provider, { declared, baseURL })
     return {
       ...(isLocalAgent ? { isLocalAgent: true } : {}),
@@ -2207,12 +2212,12 @@ export function install(rt) {
   function computeDailyBudget(book, { timeZone, emit = false, baseUrls, excludeSessions } = {}) {
     const budget = state.prefs?.usageBudget
     const nowMs = Date.now()
+    const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
     const effectiveTz = typeof budget?.timeZone === 'string' && budget.timeZone !== ''
       ? budget.timeZone
-      : (typeof timeZone === 'string' && timeZone !== '' ? timeZone : undefined)
+      : (enabled ? undefined : (typeof timeZone === 'string' && timeZone !== '' ? timeZone : undefined))
     const hourOf = hourKeys(effectiveTz)
     const todayKey = hourOf(nowMs).slice(0, 10)
-    const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
     const unit = budget?.unit === 'tokens' ? 'tokens' : 'usd'
     const limit = Number.isFinite(budget?.limit) ? budget.limit : 0
     const warnAt = Number.isInteger(budget?.warnAt) && budget.warnAt >= 1 && budget.warnAt <= 100 ? budget.warnAt : 80
