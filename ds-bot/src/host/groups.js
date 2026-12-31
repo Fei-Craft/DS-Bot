@@ -14118,8 +14118,6 @@ export function install(rt) {
     const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
     const stopGuard = {
       completed: false,
-      cancelFailed: false,
-      coldUnverified: false,
       rescan: false,
       postStopKeys: new Set(),
       restoring: false,
@@ -14411,13 +14409,11 @@ export function install(rt) {
       const currentRound = runningRound(room.id)
       if (currentRound === undefined || currentRound === entryRound) resetRoomChainProgress(room)
     }
-    const queueFailuresBefore = failures.length
     await attempt(() => cancelRoomQueues(room, {
       bumpGen: false,
       stopGenLimit: stopEntryGen,
       ...(failedMemberIds.size > 0 ? { skipMemberFlushIds: failedMemberIds } : {}),
     }))
-    if (failures.length > queueFailuresBefore) stopGuard.cancelFailed = true
     clearPendingRoomLedgerRetry(room.id)
     const pass2ExcludeKeys = failedColdCancelKeys.size > 0
       ? new Set([...stopGuard.postStopKeys, ...failedColdCancelKeys])
@@ -14444,9 +14440,7 @@ export function install(rt) {
         failures.push(reason)
       }
     } else if (cancelledDispatches > 0) {
-      const writtenFailuresBefore = failures.length
       await attempt(async () => rt.ledger.written?.(bookOf(room.id)))
-      if (failures.length > writtenFailuresBefore) stopGuard.cancelFailed = true
     }
     const postStopRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
     if (postStopRoomAgent !== undefined) {

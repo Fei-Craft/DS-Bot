@@ -2224,3 +2224,19 @@ for (const evidence of [
     await assert.rejects(rt.stopRoomWork('r1'), /receipt unavailable/)
   })
 }
+
+test('3743 R4: a failed cold cancellation still parks automatic retries', async t => {
+  const nativeEvent = {
+    seq: 1, type: 'user/message', time: 101,
+    data: { id: 'm-cold-r4', content: [{ type: 'text', text: 'cold turn' }], source: { kind: 'user', rpcId: 'rpc-cold-r4' } },
+  }
+  const { rt, ctx, append, emit, tick, delivered } = await retryRoom(t, { roomSessionEvents: [nativeEvent] })
+  rt.readSessionEvidence = async sid => sid === 'r1' ? { status: 'ok', events: [nativeEvent], persisted: true } : readableRoom
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(2)
+  await emit('agent/status', { agent, status: 'idle' })
+  await tick(3)
+  assert.deepEqual(delivered, [], 'a failed cold cancellation must stay parked')
+})
