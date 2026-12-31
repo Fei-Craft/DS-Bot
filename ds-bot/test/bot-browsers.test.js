@@ -687,7 +687,7 @@ test('browserAddress opens hosts over https, local addresses over http, and sear
   assert.equal(browserAddress('ftp://example.com'), null)
 })
 
-test('blockedAddress refuses cloud metadata hosts including trailing-dot DNS and IPv4-mapped IPv6', () => {
+test('blockedAddress refuses cloud metadata hosts including trailing-dot DNS and embedded-IPv4 IPv6 forms', () => {
   assert.equal(blockedAddress('http://169.254.169.254/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[fd00:ec2::254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://metadata.google.internal/computeMetadata/v1/'), true)
@@ -696,7 +696,13 @@ test('blockedAddress refuses cloud metadata hosts including trailing-dot DNS and
   assert.equal(blockedAddress('http://[::ffff:169.254.169.254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[::ffff:169.254.0.1]/'), true)
   assert.equal(blockedAddress('http://[::ffff:a9fe:a9fe]/'), true)
+  assert.equal(blockedAddress('http://[::ffff:0:169.254.169.254]/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://[::169.254.169.254]/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://[64:ff9b::169.254.169.254]/'), true)
+  assert.equal(blockedAddress('http://[64:ff9b:1::169.254.169.254]/'), true)
   assert.equal(blockedAddress('http://[::ffff:192.168.1.8]/'), false)
+  assert.equal(blockedAddress('http://[::192.168.1.8]/'), false)
+  assert.equal(blockedAddress('http://[64:ff9b::192.168.1.8]/'), false)
   assert.equal(blockedAddress('https://example.com/'), false)
 })
 

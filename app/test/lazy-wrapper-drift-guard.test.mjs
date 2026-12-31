@@ -1321,9 +1321,9 @@ test('classic-lazy loadClassicFeedbackState clears cache on malformed module wit
       if (attempts.length === 1) return Promise.resolve({})
       // Call 2 (attempt 1): also resolves malformed to verify attempt 1 is validated and clears the cache.
       if (attempts.length === 2) return Promise.resolve({})
-      // Call 3 (attempt 0 on retry): rejects to exercise the attempt 0 -> attempt 1 rejection fallback.
-      if (attempts.length === 3) return Promise.reject(new Error('transient chunk 0 failure'))
-      // Call 4 (attempt 1 on retry): resolves with a valid controller factory.
+      // Call 3 (attempt 2 on retry): rejects to exercise the attempt 2 -> attempt 3 rejection fallback.
+      if (attempts.length === 3) return Promise.reject(new Error('transient chunk 2 failure'))
+      // Call 4 (attempt 3 on retry): resolves with a valid controller factory.
       return Promise.resolve({
         createSessionFeedbackController: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
           listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
@@ -1362,7 +1362,7 @@ test('classic-lazy loadClassicFeedbackState clears cache on malformed module wit
       submitRes = await latest.submit('m-recover', { rating: 'up' })
       await new Promise(r => setTimeout(r, 20))
     })
-    assert.deepEqual(attempts, [0, 1, 0, 1])
+    assert.deepEqual(attempts, [0, 1, 2, 3])
     assert.equal(submitRes.ok, true)
     assert.equal(latest.available, true)
     assert.equal(latest.items.get('m-recover')?.version, 1)

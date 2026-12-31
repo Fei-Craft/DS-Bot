@@ -22,27 +22,28 @@ const STALE = freeze({ ok: false, stale: true })
  * on demand via `loadController`, resetting state synchronously on session switches.
  */
 export function useSessionFeedbackState(sessionId, enabled, loadController) {
+  const owner = useMemo(() => ({}), [sessionId, enabled, loadController])
   const [owned, setOwned] = useState(null)
   const slotRef = useRef(null)
   const genRef = useRef(0)
-  const liveRef = useRef({ id: sessionId, enabled, load: loadController })
+  const liveRef = useRef(owner)
 
   useLayoutEffect(() => {
-    liveRef.current = { id: sessionId, enabled, load: loadController }
-    return () => { liveRef.current = {} }
-  }, [sessionId, enabled, loadController])
+    liveRef.current = owner
+    return () => { liveRef.current = null }
+  }, [owner])
 
   useEffect(() => {
     setOwned(null)
     const gen = ++genRef.current
-    const slot = { id: sessionId, enabled, load: loadController, gen }
+    const slot = { owner, gen }
     slotRef.current = slot
     if (!enabled || !sessionId) return undefined
     let alive = true
     slot.startLoad = () => {
       const p = Promise.resolve()
         .then(loadController)
-        .then(mod => (alive ? (slot.ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setOwned({ id: sessionId, enabled, load: loadController, state: next }))) : null))
+        .then(mod => (alive ? (slot.ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setOwned({ owner, state: next }))) : null))
         .catch(() => {
           if (alive) {
             if (slot.ready === p) slot.ready = null
@@ -60,25 +61,20 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
       slot.ctrl?.dispose()
       slot.ctrl = slot.ready = slot.startLoad = null
     }
-  }, [sessionId, enabled, loadController])
-
-  const sameOwner = entry => entry && entry.id === sessionId && entry.enabled === enabled && entry.load === loadController
+  }, [owner, sessionId, enabled, loadController])
 
   const run = useCallback(async (method, fallback, a, b) => {
     const slot = slotRef.current
-    const stale = () => {
-      const live = liveRef.current
-      return !live.enabled || !live.id || !sameOwner(live) || genRef.current !== slot?.gen
-    }
-    if (stale() || !sameOwner(slot)) return STALE
+    const stale = () => !enabled || !sessionId || liveRef.current !== owner || genRef.current !== slot?.gen
+    if (stale() || slot?.owner !== owner) return STALE
     const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
     if (stale()) return STALE
     return ctrl ? ctrl[method](a, b) : { ok: false, message: fallback }
-  }, [sessionId, enabled, loadController])
+  }, [owner, sessionId, enabled])
 
   const submit = useCallback((id, payload) => run('submit', t('Could not submit feedback'), id, payload), [run])
   const retract = useCallback(id => run('retract', t('Could not remove feedback'), id), [run])
-  const state = sameOwner(owned) ? owned.state : EMPTY_STATE
+  const state = owned?.owner === owner ? owned.state : EMPTY_STATE
 
   return useMemo(() => ({ ...state, submit, retract }), [state, submit, retract])
 }
