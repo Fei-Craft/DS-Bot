@@ -397,8 +397,10 @@ function analyzeServePort(config, port, ownTarget, previousTargets = [], current
         }
         const proxy = handler && typeof handler === 'object' && typeof handler.Proxy === 'string' ? handler.Proxy : ''
         const matchesCurrent = proxy !== '' && proxyTargetsMatch(proxy, ownTarget)
-        const ours = mount === '/' && (matchesCurrent || (proxy !== '' && previousTargets.some(prev => isOwnLoopbackTarget(prev) && proxyTargetsMatch(proxy, prev))))
-        if (isStaleServeHost(hostKey, currentDnsName)) state.staleHostHandlers.push({ hostKey, proxy, ours })
+        const stale = isStaleServeHost(hostKey, currentDnsName)
+        const matchesPrevious = proxy !== '' && previousTargets.some(prev => isOwnLoopbackTarget(prev) && proxyTargetsMatch(proxy, prev))
+        const ours = mount === '/' && (matchesPrevious || (matchesCurrent && !stale))
+        if (stale) state.staleHostHandlers.push({ hostKey, proxy, ours })
         if (mount === '/') state.slashHandlers.push({ hostKey, proxy, matchesCurrent, ours })
       }
     }
@@ -538,9 +540,7 @@ export class TailscaleServeBridge {
     }
     const state = analyzeServePort(config, this.servePort, this.ownTarget(), this.previousTargets, this.currentDnsName)
     this.staleServeHosts = [...new Set(state.staleHostHandlers.map(entry => entry.hostKey))]
-    const oldOwnedNames = new Set(state.staleHostHandlers
-      .filter(entry => entry.ours && this.previousTargets.some(target => proxyTargetsMatch(target, entry.proxy)))
-      .map(entry => serveHostName(entry.hostKey)))
+    const oldOwnedNames = new Set(state.staleHostHandlers.filter(entry => entry.ours).map(entry => serveHostName(entry.hostKey)))
     if (oldOwnedNames.size === 1) this.previousDnsName = oldOwnedNames.values().next().value
     if (state.funnelEnabled) {
       throw new Error(`Tailscale Funnel is enabled on port ${this.servePort}; pick a different port or disable Funnel on that port first`)

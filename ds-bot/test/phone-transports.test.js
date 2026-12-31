@@ -572,6 +572,7 @@ test('TailscaleServeBridge resets an exclusively owned old-hostname mapping befo
     currentDnsName: 'DESK.TAIL99.TS.NET.',
     servePort: 8443,
     localPort: 18789,
+    previousTargets: [proxy],
     execFileFn: fake.execFileFn,
     onBeforeWrite: target => writes.push(target),
   })
@@ -583,6 +584,24 @@ test('TailscaleServeBridge resets an exclusively owned old-hostname mapping befo
   assert.deepEqual(Object.keys(fake.state.config.Web), ['desk.tail99.ts.net:8443'])
   await bridge.stop()
   assert.equal(fake.state.config.Web, undefined)
+})
+
+test('TailscaleServeBridge does not reset a matching old-hostname proxy without saved ownership', async () => {
+  const oldKey = 'old.tail99.ts.net:8443'
+  const config = {
+    TCP: { '8443': { HTTPS: true } },
+    Web: { [oldKey]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:18789' } } } },
+  }
+  const fake = makeFakeTailscale({ config })
+  const bridge = new TailscaleServeBridge({
+    cliPath: 'tailscale', currentDnsName: 'desk.tail99.ts.net', servePort: 8443,
+    localPort: 18789, execFileFn: fake.execFileFn,
+  })
+  await assert.rejects(bridge.start(), /another app/)
+  await bridge.stop()
+  assert.deepEqual(bridge.staleServeHosts, [oldKey])
+  assert.deepEqual(serveCallsOnly(fake.state), [['serve', 'status', '--json']])
+  assert.deepEqual(fake.state.config, config)
 })
 
 test('TailscaleServeBridge preserves unrelated routes and reports stale hostname mappings', async (t) => {
@@ -620,6 +639,7 @@ test('TailscaleServeBridge leaves the stale warning and does not write a route w
   const fake = makeFakeTailscale({ config: { Web: { [oldKey]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:18789' } } } } } })
   const bridge = new TailscaleServeBridge({
     cliPath: 'tailscale', currentDnsName: 'desk.tail99.ts.net', servePort: 8443, localPort: 18789,
+    previousTargets: ['http://127.0.0.1:18789'],
     execFileFn: (bin, args) => args.includes('reset') ? Promise.reject(new Error('access denied')) : fake.execFileFn(bin, args),
   })
   await assert.rejects(bridge.start(), /Tailscale Serve reset failed: access denied/)
