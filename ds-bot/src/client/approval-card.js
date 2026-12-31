@@ -11,7 +11,7 @@ import { t } from './i18n.js'
 import { hasEscapeLayer } from './overlay-hooks.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
-import { WorkSource } from './work-source.js'
+import { WorkerFace, WorkSource } from './work-source.js'
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'shell'])
 const FILE_EDIT_TOOLS = new Set(['write', 'edit', 'apply_patch'])
@@ -169,7 +169,7 @@ export function ToolApprovalCard({
     dataAttrs: { 'data-approval-card': '' },
     role: allowShortcuts ? 'region' : 'group',
     tabIndex: allowShortcuts ? 0 : undefined,
-    icon,
+    icon: approval.workerLook ? h(WorkerFace, { id: approval.workerId, look: approval.workerLook, size: 36, state: 'alert' }) : icon,
     title: shownTitle,
     detail: source || shownDetail ? h(Fragment, null,
       source ? h(WorkSource, {

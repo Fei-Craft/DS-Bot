@@ -1,4 +1,5 @@
 import { splitRef } from './text.js'
+import { workerEffort } from '../shared/worker-effort.js'
 
 const text = value => typeof value === 'string' ? value.trim() : ''
 const modelRef = value => {
@@ -34,6 +35,31 @@ export function normalizeWorkerConfig(raw) {
   }
 }
 
+// One change from Settings, applied to the config as it is now, so two windows or two quick picks
+// never write back what the other one changed.
+export function changeWorkerConfig(config = {}, change) {
+  const profiles = config.profiles ?? []
+  if (change?.model !== undefined && change.effort !== undefined) {
+    // A level belongs to the model it was picked for, which may be gone by now.
+    return change.model === config.defaultModel ? normalizeWorkerConfig({ ...config, defaultEffort: change.effort }) : config
+  }
+  if (change?.model !== undefined) {
+    return change.model === config.defaultModel ? config
+      : normalizeWorkerConfig({ ...config, defaultModel: change.model, defaultEffort: undefined })
+  }
+  if (change?.add) return normalizeWorkerConfig({ ...config, profiles: [...profiles, change.add] })
+  if (change?.edit) {
+    const editId = text(change.edit.id).toLowerCase()
+    const known = editId !== '' && profiles.some(profile => profile.id === editId)
+    return normalizeWorkerConfig({ ...config, profiles: known ? profiles.map(profile => (profile.id === editId ? change.edit : profile)) : [...profiles, change.edit] })
+  }
+  if (change?.remove) {
+    const removeId = text(change.remove).toLowerCase()
+    return normalizeWorkerConfig({ ...config, profiles: profiles.filter(profile => profile.id !== removeId) })
+  }
+  throw new Error('Invalid Worker routing configuration')
+}
+
 // Resolve once at acceptance. Changing a profile must not silently move an
 // existing CLI conversation or its follow-ups onto a different executor.
 export function workerRoute(bot, config = {}, args = {}) {
@@ -48,8 +74,7 @@ export function workerRoute(bot, config = {}, args = {}) {
   return {
     model, profile: profile?.id,
     // null asks for the model's own level.
-    effort: args.effort !== undefined ? text(args.effort) || undefined : profile?.effort ?? (model === config.defaultModel ? config.defaultEffort : undefined)
-      ?? (model === primary ? bot.effort : undefined),
+    effort: args.effort !== undefined ? text(args.effort) || undefined : workerEffort({ profile, model, primary, bot, config }),
     agentPreset: profile?.agentPreset ?? (model === config.defaultModel ? config.defaultPreset : undefined),
   }
 }
