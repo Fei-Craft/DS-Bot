@@ -1478,3 +1478,20 @@ test('R6: a work id cannot replace missing membership of the issuing part', asyn
   assert.equal(rt.settleUnadmittedRoomCall('gb-2', callMessage.source), false)
   assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
 })
+
+test('R8: a claim on an archived part protects the call until pre-step forwards it', async t => {
+  const { host, callMessage, bare, work } = await switchedCall(t)
+  const { rt, agentOf, ctx } = host
+  host.finish('gb', '[PASS]')
+  const agent = agentOf('gb')
+  assert.ok(rt.noteOrphanedHandoffExchange('gb-2', bare))
+  for (const listener of ctx.listeners.get('agent/inbox/claimed') ?? []) listener({ agent, message: callMessage })
+  await rt.flushOrphanedHandoffExchanges('r1', 'b')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+  await preStep({ agent, step: 1, messages: [callMessage] }, () => assert.fail('old part must forward'))
+  const forwarded = agentOf('gb-2').inbox.nextTurn.shift()
+  assert.equal(forwarded.source.exchangeId, callMessage.source.exchangeId)
+  await rt.lateRoomReply('gb-2', forwarded.source, 'Forwarded result')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+})

@@ -4231,7 +4231,7 @@ export function install(rt) {
 
   ctx.on('agent/inbox/claimed', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
-    if (id === undefined || !rt.isBotSession(id)) return
+    if (id === undefined || (!rt.isBotSession(id) && !isGroupMemberSession(id))) return
     const source = message?.source
     if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
       const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
