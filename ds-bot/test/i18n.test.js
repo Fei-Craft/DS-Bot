@@ -1223,11 +1223,14 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
 
   // Compact delta module and runtime converter must stay small and decoupled.
   const zhTwRuntimeSrc = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8')
+  const zhTwRuntimeLf = zhTwRuntimeSrc.replace(/\r\n/g, '\n')
   assert.doesNotMatch(zhTwRuntimeSrc, /from\s+['"]\.\/zh\.js['"]/, 'zh-tw-runtime.js must not import ./zh.js')
   const zhTwSrc = readFileSync(ZH_TW_OUTPUT, 'utf8')
+  const zhTwLf = zhTwSrc.replace(/\r\n/g, '\n')
+  const zhTwCombinedBytes = Buffer.byteLength(zhTwRuntimeLf, 'utf8') + Buffer.byteLength(zhTwLf, 'utf8')
   assert.ok(
-    Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8') < 60_000,
-    `src/shared/locales/zh-tw*.js should stay compact (<60 KB combined), got ${Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
+    zhTwCombinedBytes < 60_000,
+    `src/shared/locales/zh-tw*.js should stay compact (<60 KB combined), got ${zhTwCombinedBytes} bytes`,
   )
 
   // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/賬).
@@ -1268,8 +1271,8 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   }
 
   // Generated zh-tw modules must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
-  assert.equal(zhTwRuntimeSrc.replace(/\r\n/g, '\n'), generateZhTwRuntimeModule(), 'src/shared/locales/zh-tw-runtime.js drifted from build-zh-tw.mjs')
-  assert.equal(zhTwSrc.replace(/\r\n/g, '\n'), generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
+  assert.equal(zhTwRuntimeLf, generateZhTwRuntimeModule(), 'src/shared/locales/zh-tw-runtime.js drifted from build-zh-tw.mjs')
+  assert.equal(zhTwLf, generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
   for (const blockName of ['DELTA_HOST_ERRORS', 'DELTA_LOCAL_AGENT_HOST_ERRORS']) {
     const match = zhTwSrc.match(new RegExp(`const ${blockName} = (\\{[\\s\\S]*?\\n\\})`))
     assert.ok(match, `expected ${blockName} declaration in zh-tw.js`)

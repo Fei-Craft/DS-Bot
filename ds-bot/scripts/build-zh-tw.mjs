@@ -856,7 +856,7 @@ export function generateZhTwModule() {
     'export { convertDict, convertHostErrors, toTraditional }',
     '',
     '// Compact OpenCC (s2twp) + override deltas relative to `toTraditional(ZH)`.',
-    `const DELTA_DICT = ${JSON.stringify(deltaDict, null, 2)}`,
+    `const DELTA_DICT = ${JSON.stringify(deltaDict)}`,
     '',
     `const DELTA_HOST_ERRORS = ${JSON.stringify(deltaHostErrors, null, 2)}`,
     '',
