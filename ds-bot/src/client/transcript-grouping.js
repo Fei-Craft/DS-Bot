@@ -759,6 +759,10 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const baseQuietToken = quietToken ?? roomToken
   const quietExtra = [quietWorkToken || '', wakeNonce > 0 ? `w${wakeNonce}` : ''].filter(Boolean).join('|')
   const currentQuietToken = quietExtra ? `${baseQuietToken}|${quietExtra}` : baseQuietToken
+  const currentQuietTokenRef = useRef(currentQuietToken)
+  useEffect(() => {
+    currentQuietTokenRef.current = currentQuietToken
+  }, [currentQuietToken])
   const quietKey = quiet ? currentQuietToken : undefined
   useEffect(() => {
     if (rowsKey === undefined) return undefined
@@ -782,7 +786,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     const pendingRows = new Set()
     const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
-      const reqToken = quietKey ?? currentQuietToken
+      const reqToken = quietKey ?? currentQuietTokenRef.current
       const req = groupRowsOnce(actions, sessionId, range, scopeKey)
       pendingRows.add(req)
       try {

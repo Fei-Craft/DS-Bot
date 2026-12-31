@@ -4130,7 +4130,7 @@ export function install(rt) {
         && (line.kind === 'notice' || KIND_RESIDUE.has(line.kind)))
       for (const line of [...afterBooked, ...afterRefused]) {
         const row = rowOf(projectRoomLine(room, line))
-        if (row === null || typeof row.botId !== 'string' || row.botId === '') continue
+        if (!row || typeof row.botId !== 'string' || row.botId === '') continue
         if (row.kind === undefined || row.kind === 'failed' || row.kind === 'done' || row.kind === 'working'
           || row.kind === 'resumed' || row.kind === 'stopped' || row.kind === 'approval' || row.kind === 'cut' || row.kind === 'lookup') {
           resolved.add(row.botId)

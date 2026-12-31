@@ -74,8 +74,8 @@ const mod = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module: mod,
   exports: mod.exports,
-  setTimeout,
-  clearTimeout,
+  setTimeout: (...args) => globalThis.setTimeout(...args),
+  clearTimeout: (...args) => globalThis.clearTimeout(...args),
   URL,
   URLSearchParams,
   navigator: { clipboard: { writeText: async () => {} } },
@@ -971,6 +971,78 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
   await flush()
   assert.equal(quietCalls, callsBeforeWake + 2, 'Continue resolution must wake quiet open-round segment')
+
+  // Case 7: Active-to-quiet polling transition must record the latest currentQuietToken (not the stale
+  // token captured when the active polling effect started), avoiding a redundant groupRows RPC on transition.
+  let transitionCalls = 0
+  let transitionView = {
+    rows: [{ kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 200 }],
+    open: true,
+    active: true,
+    roundOpen: true,
+    roundActive: true,
+    speaking: ['b1'],
+  }
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  const scheduled = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof ms === 'number' && ms >= 100) {
+      scheduled.push(fn)
+      return scheduled.length
+    }
+    return origSetTimeout(fn, ms, ...args)
+  }
+  globalThis.clearTimeout = (id) => origClearTimeout(id)
+  const cleanups = []
+  const runEffectsKeepAlive = async () => {
+    for (const fn of pendingEffects.splice(0)) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+    await new Promise(resolve => origSetTimeout(resolve, 0))
+  }
+  try {
+    stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+    const renderTransition = (revision, seq) => {
+      const r = makeQuietRoster(revision, seq)
+      scope = ''; cursor = 0
+      return expand(react.createElement(GroupReplies, {
+        sessionId: 'room-1',
+        callId: 'c-transition',
+        done: true,
+        content: [{ type: 'text', text: JSON.stringify({ from: 70, anchor: 'a-trans-1' }) }],
+        roster: r,
+        useRoster: select => select(r),
+        useWork: select => select({ rooms: {} }),
+        actions: {
+          roomProgress: async () => [],
+          groupRows: async () => { transitionCalls += 1; return { ...transitionView } },
+        },
+        parts,
+      }))
+    }
+    // 1. Mount while round is active at seq=20.
+    renderTransition(1, 20)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 1, 'initial active mount fetches groupRows once')
+    assert.equal(scheduled.length, 1, 'active round schedules next poll tick')
+    // 2. While active, room.seq advances to 21 and component re-renders (quiet is still false).
+    renderTransition(2, 21)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 1, 'active re-render with updated seq does not restart effect')
+    // 3. Next poll tick resolves with roundActive=false; quiet flips true with seq=21.
+    transitionView = { ...transitionView, active: false, roundActive: false, speaking: [] }
+    const pollTick = scheduled.shift()
+    await pollTick()
+    renderTransition(2, 21)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 2, 'transitioning active->quiet at seq=21 must NOT trigger a redundant third groupRows call')
+  } finally {
+    for (const cleanup of cleanups) cleanup()
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
 
   // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
   assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)

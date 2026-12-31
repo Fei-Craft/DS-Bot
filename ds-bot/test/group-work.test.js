@@ -6098,6 +6098,10 @@ test('multi-anchor group-rows keeps roundOpen/roundActive on earlier segments of
   host.finish('gc', '第二句写好了。')
   await settle(() => rt.roomRounds('r1').length === 0)
 
+  // An unknown notice reason in the later segment (where rowOf returns undefined) must not throw in resolvedBots scanning.
+  const r1 = rt.roomOf('r1')
+  const unknownSeq = (r1.seq ?? 0) + 100
+  r1.log.push({ seq: unknownSeq, kind: 'notice', reason: 'future-unknown-notice', who: 'b', time: Date.now() })
   const afterFinish = (await host.call('group-rows', { roomId: 'r1', from: seg1.from, anchor: seg1.anchor })).value
   assert.equal(afterFinish.open, false)
   assert.equal(afterFinish.roundOpen, true, 'earlier segment stays open until a newer round starts')
