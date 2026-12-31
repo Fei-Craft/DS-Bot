@@ -59984,23 +59984,7 @@ function foregroundApprovalsOf(approvals, botId, sessionId = null, subagentSessi
   return EMPTY_APPROVALS;
 }
 
-// src/client/tool-labels.js
-init_i18n();
-var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "vault_shell", "shell", "run_command", "execute_command", "terminal"]);
-var FILE_EDIT_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "apply_patch", "write_file", "edit_file", "create_file", "str_replace", "str_replace_editor", "notebook_edit"]);
-var FILE_READ_TOOLS = /* @__PURE__ */ new Set(["read", "read_file", "view_file", "cat", "open_file"]);
-var FILE_SEARCH_TOOLS = /* @__PURE__ */ new Set(["glob", "grep", "find_files", "search_files", "list_dir", "ls", "ripgrep"]);
-var WEB_SEARCH_TOOLS = /* @__PURE__ */ new Set(["web_search", "web_search_v2", "search_web", "google_search", "bing_search", "tavily_search"]);
-var WEB_FETCH_TOOLS = /* @__PURE__ */ new Set(["fetch", "web_fetch", "fetch_url", "http_fetch", "http_request", "download_url"]);
-var BROWSER_TOOLS = /* @__PURE__ */ new Set(["browser", "open_url", "navigate", "browser_navigate", "browser_click", "browser_type", "browser_screenshot", "browser_eval", "browser_open"]);
-var COMPUTER_TOOLS = /* @__PURE__ */ new Set(["computer", "computer_use", "screenshot", "mouse_click", "keyboard_type"]);
-var CODE_RUN_TOOLS = /* @__PURE__ */ new Set(["code_mode", "run_code", "eval_js", "execute_code", "python"]);
-var MAIL_READ_TOOLS = /* @__PURE__ */ new Set(["read_email", "list_emails", "search_emails", "get_email", "mail_read", "mail_search", "mail_list"]);
-var MAIL_DRAFT_TOOLS = /* @__PURE__ */ new Set(["draft_email", "mail_draft"]);
-var MAIL_SEND_TOOLS = /* @__PURE__ */ new Set(["send_email", "reply_email", "mail_send"]);
-var MEMORY_READ_TOOLS = /* @__PURE__ */ new Set(["read_memory", "search_memory"]);
-var MEMORY_WRITE_TOOLS = /* @__PURE__ */ new Set(["memory", "save_memory", "update_memory"]);
-var SCHEDULE_TOOLS = /* @__PURE__ */ new Set(["schedule", "schedule_task", "create_schedule", "delete_schedule"]);
+// src/client/tool-id.js
 var ACRONYMS = /* @__PURE__ */ new Map([
   ["api", "API"],
   ["cli", "CLI"],
@@ -60038,15 +60022,11 @@ var ACRONYMS = /* @__PURE__ */ new Map([
   ["xml", "XML"],
   ["yaml", "YAML"]
 ]);
-function cleanText(value) {
+function cleanToolText(value) {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : "";
 }
-function rawToolId(approvalOrTool) {
-  if (typeof approvalOrTool === "string") return cleanText(approvalOrTool);
-  return cleanText(approvalOrTool?.tool) || cleanText(approvalOrTool?.toolName);
-}
-function stripNamespace(toolId) {
-  const raw = cleanText(toolId);
+function stripToolNamespace(toolId) {
+  const raw = cleanToolText(toolId);
   if (!raw) return { namespace: "", local: "", isMcp: false };
   if (raw.length > 5 && raw.slice(0, 5).toLowerCase() === "mcp__") {
     const rest = raw.slice(5);
@@ -60076,9 +60056,9 @@ function formatWord(word, capitalizeFirst) {
   return lower;
 }
 function humanizeToolId(toolId) {
-  const raw = cleanText(toolId);
+  const raw = cleanToolText(toolId);
   if (!raw) return "";
-  const { namespace, local, isMcp } = stripNamespace(raw);
+  const { namespace, local, isMcp } = stripToolNamespace(raw);
   const localWords = splitWords(local);
   const localText = localWords.map((w) => formatWord(w, false)).join(" ");
   const nsLower = namespace.toLowerCase();
@@ -60091,10 +60071,32 @@ function humanizeToolId(toolId) {
   if (!localText) return nsText;
   return `${nsText}: ${localText}`;
 }
+
+// src/client/tool-labels.js
+init_i18n();
+var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "vault_shell", "shell", "run_command", "execute_command", "terminal"]);
+var FILE_EDIT_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "apply_patch", "write_file", "edit_file", "create_file", "str_replace", "str_replace_editor", "notebook_edit"]);
+var FILE_READ_TOOLS = /* @__PURE__ */ new Set(["read", "read_file", "view_file", "cat", "open_file"]);
+var FILE_SEARCH_TOOLS = /* @__PURE__ */ new Set(["glob", "grep", "find_files", "search_files", "list_dir", "ls", "ripgrep"]);
+var WEB_SEARCH_TOOLS = /* @__PURE__ */ new Set(["web_search", "web_search_v2", "search_web", "google_search", "bing_search", "tavily_search"]);
+var WEB_FETCH_TOOLS = /* @__PURE__ */ new Set(["fetch", "web_fetch", "fetch_url", "http_fetch", "http_request", "download_url"]);
+var BROWSER_TOOLS = /* @__PURE__ */ new Set(["browser", "open_url", "navigate", "browser_navigate", "browser_click", "browser_type", "browser_screenshot", "browser_eval", "browser_open"]);
+var COMPUTER_TOOLS = /* @__PURE__ */ new Set(["computer", "computer_use", "screenshot", "mouse_click", "keyboard_type"]);
+var CODE_RUN_TOOLS = /* @__PURE__ */ new Set(["code_mode", "run_code", "eval_js", "execute_code", "python"]);
+var MAIL_READ_TOOLS = /* @__PURE__ */ new Set(["read_email", "list_emails", "search_emails", "get_email", "mail_read", "mail_search", "mail_list"]);
+var MAIL_DRAFT_TOOLS = /* @__PURE__ */ new Set(["draft_email", "mail_draft"]);
+var MAIL_SEND_TOOLS = /* @__PURE__ */ new Set(["send_email", "reply_email", "mail_send"]);
+var MEMORY_READ_TOOLS = /* @__PURE__ */ new Set(["read_memory", "search_memory"]);
+var MEMORY_WRITE_TOOLS = /* @__PURE__ */ new Set(["memory", "save_memory", "update_memory"]);
+var SCHEDULE_TOOLS = /* @__PURE__ */ new Set(["schedule", "schedule_task", "create_schedule", "delete_schedule"]);
+function rawToolId(approvalOrTool) {
+  if (typeof approvalOrTool === "string") return cleanToolText(approvalOrTool);
+  return cleanToolText(approvalOrTool?.tool) || cleanToolText(approvalOrTool?.toolName);
+}
 function classifyTool(toolId) {
-  const raw = cleanText(toolId);
+  const raw = cleanToolText(toolId);
   if (!raw) return null;
-  const { namespace, local, isMcp } = stripNamespace(raw);
+  const { namespace, local, isMcp } = stripToolNamespace(raw);
   if (isMcp) return null;
   const key = local.toLowerCase().replace(/_v\d+$/, "");
   const ns = namespace.toLowerCase();
@@ -60117,8 +60119,8 @@ function classifyTool(toolId) {
   return null;
 }
 function formatToolApprovalTitle(toolId, botName = "") {
-  const raw = cleanText(toolId);
-  const name = cleanText(botName);
+  const raw = cleanToolText(toolId);
+  const name = cleanToolText(botName);
   const kind = classifyTool(raw);
   switch (kind) {
     case "shell":
@@ -133711,8 +133713,8 @@ function createCascadeLiveSession({
           const triggeredAt = browserUtteranceAt || endedAt;
           browserBargeIn = false;
           browserUtteranceAt = 0;
-          const cleanText2 = text.trim();
-          if (phase === "speaking" && cleanText2 && (hadBargeIn || !isLikelyEcho(cleanText2, spokenWindow))) {
+          const cleanText = text.trim();
+          if (phase === "speaking" && cleanText && (hadBargeIn || !isLikelyEcho(cleanText, spokenWindow))) {
             stopPlayback({ silenceCurrent: true, at: endedAt });
             emitPhase("transcribing");
           }
@@ -150690,7 +150692,7 @@ function noticeApprovals({ work, roster, shownSession, chatCovered = () => false
       const room2 = entry.roomId ? roomsById[entry.roomId] : void 0;
       const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : agentDisplayName();
       const note = new Notification(t("{name} is waiting for your approval", { name }), {
-        body: [room2?.name, entry.tool].filter(Boolean).join(" · "),
+        body: [room2?.name, humanizeToolId(entry.tool)].filter(Boolean).join(" · "),
         tag: `ds-bot-approval-${entry.id}`
       });
       note.onclick = () => {
