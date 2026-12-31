@@ -633,7 +633,6 @@ export class TailscaleServeBridge {
         || state.nonHttpsWeb
         || state.funnelEnabled
         || state.foregroundOccupied
-        || state.staleHostHandlers.some(entry => !entry.ours)
       ) return
       if (currentHandlers.length > 0) {
         if (currentHandlers.some(entry => !entry.matchesCurrent)) {

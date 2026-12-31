@@ -630,6 +630,8 @@ test('TailscaleServeBridge preserves unrelated routes and reports stale hostname
       assert.deepEqual(fake.state.config.Web[oldKey], config.Web[oldKey])
       if (name !== 'a foreign root') assert.deepEqual(fake.state.config.Web['desk.tail99.ts.net:8443'].Handlers['/'], { Proxy: proxy })
       await bridge.stop()
+      assert.equal(fake.state.config.Web['desk.tail99.ts.net:8443'], undefined)
+      assert.deepEqual(fake.state.config.Web[oldKey], config.Web[oldKey], 'stop must preserve the old-hostname routes')
     })
   }
 })
