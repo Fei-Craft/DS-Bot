@@ -3115,16 +3115,19 @@ export function install(rt) {
     await rm(join(dir, safe), { force: true }).catch(() => {})
   }
 
-  function isDeletedAvatarReferenced(fileName) {
+  function isDeletedAvatarReferenced(fileName, excludePendingRecord) {
     if (typeof fileName !== 'string' || fileName === '') return false
     if ((state.deletedBots ?? []).some(item => item?.avatarImageFile === fileName)) return true
-    if ((state.pendingPurges ?? []).some(item => item?.avatarImageFile === fileName)) return true
+    if ((state.pendingPurges ?? []).some(item =>
+      (excludePendingRecord === undefined || !samePendingPurge(item, excludePendingRecord))
+      && item?.avatarImageFile === fileName,
+    )) return true
     return false
   }
 
-  async function removeDeletedAvatarIfUnreferenced(fileName) {
+  async function removeDeletedAvatarIfUnreferenced(fileName, excludePendingRecord) {
     if (typeof fileName !== 'string' || fileName === '') return
-    if (isDeletedAvatarReferenced(fileName)) return
+    if (isDeletedAvatarReferenced(fileName, excludePendingRecord)) return
     await removeDeletedAvatarImage(fileName)
   }
 
@@ -3334,6 +3337,10 @@ export function install(rt) {
           createdBy: stillThere.createdBy ?? null,
           capabilities: initialCaps.capabilities,
           packs: initialCaps.packs,
+        }
+        if (restoredName !== stillThere.name && typeof stillThere.name === 'string' && stillThere.name.trim() !== '') {
+          const renamedUntil = Number.isFinite(stillThere.deletedAt) ? stillThere.deletedAt : Date.now()
+          bot.mentionNames = [...(bot.mentionNames ?? []), { name: stillThere.name, until: renamedUntil }]
         }
         if (stillThere.sectionId !== undefined && !sectionExists) {
           delete bot.sectionId
@@ -3662,7 +3669,7 @@ export function install(rt) {
     }
   }
 
-  function collectReferencedSegmentSessionIds() {
+  function collectReferencedSegmentSessionIds(excludePendingRecord) {
     const refs = new Set()
     const addId = (sid) => {
       if (typeof sid === 'string' && sid !== '') refs.add(sid)
@@ -3694,6 +3701,17 @@ export function install(rt) {
         addId(task?.sessionId)
         addSegments(task?.inheritedSegments)
         addSegments(task?.segments)
+      }
+    }
+    for (const pending of state.pendingPurges ?? []) {
+      if (!pending || typeof pending !== 'object') continue
+      if (excludePendingRecord !== undefined && samePendingPurge(pending, excludePendingRecord)) continue
+      addId(pending.id)
+      if (Array.isArray(pending.sessionIds)) {
+        for (const sid of pending.sessionIds) addId(sid)
+      }
+      if (Array.isArray(pending.pendingCleanup?.archiveSessions)) {
+        for (const sid of pending.pendingCleanup.archiveSessions) addId(sid)
       }
     }
     for (const room of Object.values(state.rooms ?? {})) {
@@ -3968,6 +3986,24 @@ export function install(rt) {
         return
       }
     }
+    // Run idempotent ancillary file cleanups BEFORE removing `pendingPurges` from
+    // `state.json`, so a crash mid-cleanup still retries avatar/note deletion on restart.
+    if (record.avatarImageFile !== undefined) {
+      await removeDeletedAvatarIfUnreferenced(record.avatarImageFile, record)
+      if (!isSameLease(lease)) return
+    }
+    if (sessionIds.length > 0) {
+      const stillReferencedBeforeNotes = collectReferencedSegmentSessionIds(record)
+      const unreferencedForNotes = sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferencedBeforeNotes.has(sid))
+      if (unreferencedForNotes.length > 0) {
+        await Promise.allSettled([
+          rt.deleteSegmentNotes?.(unreferencedForNotes),
+          rt.deleteRestNote?.(unreferencedForNotes),
+          rt.deleteResolvedViews?.(unreferencedForNotes),
+        ])
+        if (!isSameLease(lease)) return
+      }
+    }
     removePendingPurge(record)
     clearPurgedPrivateArchivePaths(purgedEntries)
     const unreferencedSessionIds = sessionIds.length > 0
@@ -3992,22 +4028,6 @@ export function install(rt) {
     }
     await rt.save(lease === undefined ? undefined : { lease })
       .catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
-    if (!isSameLease(lease)) return
-    if (record.avatarImageFile !== undefined) {
-      await removeDeletedAvatarIfUnreferenced(record.avatarImageFile)
-    }
-    if (!isSameLease(lease)) return
-    if (unreferencedSessionIds.length > 0) {
-      const stillReferenced = collectReferencedSegmentSessionIds()
-      const unreferenced = unreferencedSessionIds.filter(sid => !stillReferenced.has(sid))
-      if (unreferenced.length > 0) {
-        await Promise.allSettled([
-          rt.deleteSegmentNotes?.(unreferenced),
-          rt.deleteRestNote?.(unreferenced),
-          rt.deleteResolvedViews?.(unreferenced),
-        ])
-      }
-    }
   }
 
   // Persists the removal of a single recycle-bin entry (along with a durable pending-purge

@@ -374,19 +374,30 @@ export function install(rt) {
         throw rmError
       }
     }
-    try {
-      await purgeStagedDirsForBot(dirname(activeDir), false, botId, lease)
-      await purgeStagedDirsForBot(resolve(join(root, 'archive')), true, botId, lease)
-    } catch (stagedCleanupError) {
-      if (stagedCleanupError?.code === 'bot/stale-lease') throw stagedCleanupError
+    const stagedCleanupErrors = []
+    for (const [parentDir, isArchive] of [
+      [dirname(activeDir), false],
+      [resolve(join(root, 'archive')), true],
+    ]) {
+      try {
+        await purgeStagedDirsForBot(parentDir, isArchive, botId, lease)
+      } catch (stagedCleanupError) {
+        if (stagedCleanupError?.code === 'bot/stale-lease') throw stagedCleanupError
+        stagedCleanupErrors.push(stagedCleanupError)
+      }
+    }
+    if (stagedCleanupErrors.length > 0) {
       // `targetArchive` has already been removed (or was absent); do not let a leftover
       // `.purging-*` cleanup failure trigger a rollback of `state.deletedBots` with a
       // dangling `archivePath`. Mark `stagedPurgePending` so `pendingPurges` and
       // `privateArchives` remain intact while background retry finishes removal.
       scheduleStagedPurgeRetry()
+      const cause = stagedCleanupErrors.length === 1
+        ? stagedCleanupErrors[0]
+        : new AggregateError(stagedCleanupErrors, stagedCleanupErrors.map(err => err?.message ?? String(err)).join('; '))
       const stagedError = new Error(
-        `Could not remove leftover staged memory for ${botId}: ${stagedCleanupError?.message ?? stagedCleanupError}`,
-        { cause: stagedCleanupError },
+        `Could not remove leftover staged memory for ${botId}: ${cause?.message ?? cause}`,
+        { cause },
       )
       stagedError.stagedPurgePending = true
       throw stagedError
@@ -639,6 +650,11 @@ export function install(rt) {
       stagedPurgeRetryTimer = undefined
       if (disposed) return
       const run = sweepStagedPurgeDirs()
+        .then(() => {
+          if (!disposed && Array.isArray(state.pendingPurges) && state.pendingPurges.length > 0) {
+            return rt.purgeExpiredDeletedBots?.({ background: true })
+          }
+        })
         .catch(error => safeWarn('ds-bot: staged purge retry failed: %s', error?.message ?? error))
         .finally(() => activeSweeps.delete(run))
       activeSweeps.add(run)
@@ -796,6 +812,7 @@ export function install(rt) {
           await discardPendingForBot(botId, lease)
         } catch (pendingError) {
           if (pendingError?.code === 'bot/stale-lease') throw pendingError
+          scheduleStagedPurgeRetry()
           const stagedError = new Error(
             `Could not discard pending memory journal for ${botId} after archive removal: ${pendingError?.message ?? pendingError}`,
             { cause: pendingError },
@@ -2593,6 +2610,7 @@ export function install(rt) {
         await discardPendingForBot(botId, lease)
       } catch (pendingError) {
         if (pendingError?.code === 'bot/stale-lease') throw pendingError
+        scheduleStagedPurgeRetry()
         const stagedError = new Error(
           `Could not discard pending memory journal for ${botId} after archive removal: ${pendingError?.message ?? pendingError}`,
           { cause: pendingError },

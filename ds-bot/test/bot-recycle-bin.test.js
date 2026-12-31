@@ -10,6 +10,7 @@ import { teamActions } from '../src/client/team-core/actions.js'
 import { KeptPrivateSection } from '../src/client/kept-private.js'
 import { collectWorkspaceContext } from '../src/client/live/context-collector.js'
 import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
+import { historicalMentionSpans } from '../src/shared/mentions.js'
 
 function startHost(initialState, { home: existingHome, ...config } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-recycle-bin-'))
@@ -6475,6 +6476,159 @@ test('purgeBotMemory returns staged when trailing purgeStagedDirsForBot fails af
     host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath,
     undefined,
     'privateArchives.archivePath should clear once leftover staged dir is removed',
+  )
+})
+
+test('purgeBotMemoryDirs cleans archive/.purging-* even when bots/.purging-* fails and returns staged', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-independent-staged-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  let lockedActiveDir
+  t.after(async () => {
+    if (lockedActiveDir) {
+      try { chmodSync(lockedActiveDir, 0o700) } catch { /* ignore */ }
+    }
+    await host.stop()
+  })
+  await host.rt.load()
+  await host.rt.whenMemoryReady?.()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(activeMemDir, { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Secret\n')
+  await host.rt.deleteBot('vault')
+
+  // Create a locked leftover `.purging-vault-*` under `memory/bots/` AND an unlocked leftover
+  // `.purging-vault-*` under `memory/archive/`. Even when the first fails, the second must be removed immediately.
+  const leftoverActive = join(host.home, 'memory', 'bots', '.purging-vault-active')
+  lockedActiveDir = join(leftoverActive, 'nested')
+  mkdirSync(lockedActiveDir, { recursive: true })
+  writeFileSync(join(lockedActiveDir, 'old.md'), '# Locked\n')
+  chmodSync(lockedActiveDir, 0o500)
+
+  const leftoverArchive = join(host.home, 'memory', 'archive', '.purging-vault-arch')
+  mkdirSync(leftoverArchive, { recursive: true })
+  writeFileSync(join(leftoverArchive, 'old.md'), '# Archive leftover\n')
+
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('vault'),
+    (err) => /Removed Vault from Recently deleted.*background/.test(err?.message ?? ''),
+  )
+  assert.equal(existsSync(leftoverArchive), false, 'archive/.purging-* must be cleaned even when bots/.purging-* fails')
+  assert.equal(existsSync(leftoverActive), true, 'locked bots/.purging-* remains until unlocked')
+  assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'vault'), true)
+
+  chmodSync(lockedActiveDir, 0o700)
+  lockedActiveDir = undefined
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(existsSync(leftoverActive), false)
+  assert.equal((host.rt.state.pendingPurges ?? []).some(item => item.id === 'vault'), false)
+})
+
+test('restoreBot appends previous name to mentionNames on name collision for historical mentions', async (t) => {
+  const createdBefore = 1_700_000_000_000
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', createdAt: createdBefore, capabilities: [], packs: [] },
+      alice: { id: 'alice', name: 'Alice', role: 'Writer', instructions: '', createdAt: createdBefore, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('alice')
+  const deletedEntry = host.rt.state.deletedBots.find(item => item.id === 'alice')
+  assert.ok(deletedEntry)
+  const deletedAt = deletedEntry.deletedAt
+
+  // Add a newer Bot occupying the name "Alice" after deletion.
+  const newer = {
+    id: 'alice-new',
+    name: 'Alice',
+    role: 'New',
+    instructions: '',
+    createdAt: deletedAt + 1000,
+    capabilities: [],
+    packs: [],
+  }
+  host.rt.state.bots[newer.id] = newer
+  await host.rt.save()
+
+  const restored = await host.rt.restoreBot('alice')
+  assert.equal(restored.renamed, true)
+  assert.equal(restored.bot.name, 'Alice 2')
+  assert.deepEqual(restored.bot.mentionNames, [{ name: 'Alice', until: deletedAt }])
+
+  const bots = Object.values(host.rt.state.bots)
+  const beforeSpans = historicalMentionSpans('Hi @Alice', bots, deletedAt - 1)
+  assert.equal(beforeSpans.length, 1)
+  assert.equal(beforeSpans[0].bot.id, 'alice', 'pre-deletion @Alice must resolve to restored Bot')
+  assert.equal(beforeSpans[0].renamed, true)
+
+  const afterSpans = historicalMentionSpans('Hi @Alice', bots, deletedAt + 2000)
+  assert.equal(afterSpans.length, 1)
+  assert.equal(afterSpans[0].bot.id, newer.id, 'post-deletion @Alice must resolve to newer Bot')
+  assert.equal(afterSpans[0].renamed, false)
+})
+
+test('finishPurgeCleanup cleans ancillary notes before removing pendingPurges and respects other pendingPurges session references', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      alpha: { id: 'alpha', name: 'Alpha', role: 'A', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('alpha')
+  const deletedAlpha = host.rt.state.deletedBots.find(item => item.id === 'alpha')
+  assert.ok(deletedAlpha)
+  deletedAlpha.sessionIds = ['alpha-only-seg', 'shared-pending-seg']
+
+  // Another Bot already in state.pendingPurges still references `shared-pending-seg`.
+  host.rt.state.pendingPurges = [{
+    id: 'other-bot',
+    deletedAt: Date.now() - 5000,
+    sessionIds: ['shared-pending-seg'],
+  }]
+  await host.rt.save()
+
+  const deletedNotes = []
+  let alphaStillInPendingPurgesDuringNoteCleanup = false
+  host.rt.deleteSegmentNotes = async (sids) => {
+    alphaStillInPendingPurgesDuringNoteCleanup = (host.rt.state.pendingPurges ?? []).some(item => item.id === 'alpha')
+    deletedNotes.push(...sids)
+  }
+
+  await host.rt.purgeDeletedBot('alpha')
+
+  assert.equal(
+    alphaStillInPendingPurgesDuringNoteCleanup,
+    true,
+    'pendingPurges must still hold alpha while ancillary segment notes are being deleted',
+  )
+  assert.deepEqual(
+    deletedNotes,
+    ['alpha-only-seg'],
+    'collectReferencedSegmentSessionIds must protect sessions referenced by other pendingPurges entries',
+  )
+  assert.equal(
+    (host.rt.state.pendingPurges ?? []).some(item => item.id === 'alpha'),
+    false,
+    'alpha must be removed from pendingPurges once finishPurgeCleanup completes',
   )
 })
 
