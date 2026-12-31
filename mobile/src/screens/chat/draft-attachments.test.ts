@@ -1172,7 +1172,7 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /if \(abort\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)/)
   assert.match(src, /markOutboxAttachmentStaged\(att, stagedId\)/)
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
-  assert.match(src, /void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
+  assert.match(src, /if \(isRetryAttempt\)[\s\S]*?void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)[\s\S]*?releaseOutboxAttachments\(entry\.attachments\)/)
   assert.match(src, /if \(entry\.item\.local === 'sending'\) return/)
   assert.match(src, /const teamReady = team !== null\s*useEffect\(\(\) => \{\s*if \(!teamReady \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
   assert.match(src, /code === 'bot\/stale'/)
@@ -2420,5 +2420,82 @@ test('pendingHostAborts overflowing 64 quota-bearing entries conservatively bloc
     clearPendingHostAborts()
   }
 })
+
+test('retry-send success transfers outbox quota reservation to abortOutboxStagedTarget before releaseOutboxAttachments', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+
+  const hostId = 'host-retry-send-quota'
+  const chatA = `${hostId}:bot:chief`
+  const chatB = `${hostId}:bot:other`
+  const filesA = Array.from({ length: 10 }, (_, idx) => makeItem(`retry-a-${idx}`, { size: 512 * 1024 }))
+  const unsubA = subscribeDraftAttachments(chatA, () => {})
+  try {
+    let stageSeq = 0
+    enqueueDraftAttachments(chatA, filesA, {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 16 * 1024 * 1024,
+      maxFileBytes: 64 * 1024 * 1024,
+      uploadFn: async (item) => ({ id: `staged-retry-${++stageSeq}`, kind: item.kind, size: item.size }),
+    })
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+    const taken = takeDraftAttachments(chatA)
+    assert.equal(taken.length, 10)
+    assert.equal(hostAttachmentCount(hostId, 'file'), 10)
+    assert.equal(hostAttachmentBytes(hostId, 'disk'), 10 * 512 * 1024)
+
+    // Simulate Chat.tsx `isRetryAttempt` success path when the link drops right as
+    // `stage-upload-abort` is issued: abortOutboxStagedTarget runs BEFORE
+    // releaseOutboxAttachments so host quota stays reserved in pendingHostAborts.
+    const failingCall: AttachmentCall = async () => { throw new Error('link/offline') }
+    const aborts = taken.map(att => abortOutboxStagedTarget(hostId, att, { id: att.stagedId! }, failingCall, true))
+    releaseOutboxAttachments(taken)
+    assert.equal(hostOutboxAttachmentCount(hostId), 0)
+    // While in-flight, quota is seamlessly held without double-counting.
+    assert.equal(hostAttachmentCount(hostId, 'file'), 10)
+    assert.equal(hostAttachmentBytes(hostId, 'disk'), 10 * 512 * 1024)
+
+    await Promise.all(aborts)
+    // After the offline failure, pendingHostAborts still holds all 10 slots & bytes.
+    assert.equal(pendingHostAbortCount(hostId), 10)
+    assert.equal(hostAttachmentCount(hostId, 'file'), 10)
+    assert.equal(hostAttachmentBytes(hostId, 'disk'), 10 * 512 * 1024)
+
+    // Another chat trying to enqueue 15 files must be rejected instead of overflowing host's 20-slot cap.
+    const filesB = Array.from({ length: 15 }, (_, idx) => makeItem(`retry-b-${idx}`, { size: 512 * 1024 }))
+    const rejected = enqueueDraftAttachments(chatB, filesB, {
+      call: failingCall,
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 16 * 1024 * 1024,
+      maxFileBytes: 64 * 1024 * 1024,
+      uploadFn: async (item) => ({ id: `staged-b-${item.id}`, kind: item.kind, size: item.size }),
+    })
+    assert.equal(rejected.accepted.length, 0)
+    assert.ok(rejected.error !== null)
+
+    // Once reconnect flushes the pending aborts (including any in-flight flush triggered on rejection), quota drops to 0.
+    await flushAndAwaitHostAborts(hostId, async () => ({}))
+    assert.equal(pendingHostAbortCount(hostId), 0)
+    assert.equal(hostAttachmentCount(hostId, 'file'), 0)
+    assert.equal(hostAttachmentBytes(hostId, 'disk'), 0)
+
+    // Structural guard: Chat.tsx must call abortOutboxStagedTarget before releaseOutboxAttachments on retry.
+    const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
+    const retryBlockIdx = chatSrc.indexOf('if (isRetryAttempt)')
+    const abortCallIdx = chatSrc.indexOf('abortOutboxStagedTarget(hostId, att, { id: stagedId }, call, canChunkUpload)', retryBlockIdx)
+    const releaseCallIdx = chatSrc.indexOf('releaseOutboxAttachments(entry.attachments)', retryBlockIdx)
+    assert.ok(retryBlockIdx > 0 && abortCallIdx > retryBlockIdx && releaseCallIdx > abortCallIdx)
+  } finally {
+    unsubA()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+  }
+})
+
 
 

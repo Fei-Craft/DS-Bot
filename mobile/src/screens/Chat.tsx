@@ -36,7 +36,6 @@ import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-v
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import {
-  abortHostStagedAttachment,
   abortOutboxAttachments,
   abortOutboxStagedTarget,
   flushAndAwaitHostAborts,
@@ -777,18 +776,22 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
       })
+      // On duplicate-requestId retries (`alreadyAdmitted` + `restoreClaimed`), best-effort
+      // abort the restored staged copies BEFORE releasing outbox tracking so host quota
+      // stays reserved until the host confirms the abort (or queues for reconnect retry).
+      // Normal first-attempt sends already consumed them on the host, so skip the extra RPCs.
+      if (isRetryAttempt) {
+        for (const att of entry.attachments) {
+          const stagedId = att.handle?.stagedId ?? att.stagedId
+          if (stagedId) {
+            void abortOutboxStagedTarget(hostId, att, { id: stagedId }, call, canChunkUpload)
+          }
+        }
+      }
       releaseOutboxAttachments(entry.attachments)
       for (const att of entry.attachments) {
         att.stagedId = undefined
         if (att.handle !== undefined) att.handle.stagedId = undefined
-      }
-      // On duplicate-requestId retries (`alreadyAdmitted` + `restoreClaimed`), best-effort
-      // abort the restored staged copies (queuing for reconnect retry if the link drops).
-      // Normal first-attempt sends already consumed them on the host, so skip the extra RPCs.
-      if (isRetryAttempt) {
-        for (const stagedId of [...images, ...files]) {
-          void abortHostStagedAttachment(hostId, { id: stagedId }, call)
-        }
       }
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)

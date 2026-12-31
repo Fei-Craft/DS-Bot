@@ -718,6 +718,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
   assert.equal(fileUnmount.cleaned, true)
 
+  resetCloudAccountTrackingFn()
   await clearAllDraftAttachments()
   clearPendingHostAborts()
   clearAllChatDrafts()
@@ -725,6 +726,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
 })
 
 test('TeamProvider onBeforeClose skips clearing drafts and staged attachments on same-host reconnect', async () => {
+  resetCloudAccountTrackingFn()
   await clearAllDraftAttachments()
   clearPendingHostAborts()
   clearAllChatDrafts()
@@ -1632,4 +1634,109 @@ test('TeamProvider tracks DSH account identity, aborts DSH host uploads on passi
     clearAllDraftText()
   }
 })
+
+test('TeamProvider reconciles stale persisted cloud and DSH account keys against active sessions on mount', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const host: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: 'host-reconcile',
+    hostKey: 'k-rec',
+    name: 'Reconcile Mac',
+  }
+  const chatKey = `${host.hostDeviceId}:bot:chief`
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+
+  // Simulate an interrupted/failed persistence write on previous run: SecureStore still holds
+  // Account A while the active sessions loaded on startup belong to Account B.
+  runtime.storage.set('dsbot.lastCloudAccount', 'https://auth.dsbot.app|user-a')
+  runtime.storage.set('dsbot.lastDshAccount', 'https://dsh.r2049.cn|alice@example.com')
+  runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-b' } }
+  runtime.dshSession = { serverUrl: 'https://dsh.r2049.cn', account: 'bob@example.com' }
+
+  const staleFile = makeItem('stale-a-file')
+  const unsubAtt = subscribeDraftAttachments(chatKey, () => {})
+  enqueueDraftAttachments(chatKey, [staleFile], {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    canChunkUpload: true,
+    maxImageBytes: 1024 * 1024,
+    maxFileBytes: 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-stale-a', kind: 'file', size: 512 }),
+  })
+  draftsForChat(chatKey).set('question:s1:q1/custom', 'stale draft A')
+  keepDraftText(chatKey, 'stale text A')
+  await new Promise<void>(resolve => setTimeout(resolve, 15))
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+    runtime.index = 0
+    TeamProviderFn({ computer: host, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+
+    // Mount reconciliation must wipe stale Account A data and align SecureStore to Account B.
+    assert.ok(clearOutboxCalls >= 1, 'mount reconciliation must wipe stale outbox on persisted-vs-active mismatch')
+    assert.equal(draftAttachmentsOf(chatKey).length, 0)
+    assert.equal(staleFile.cleaned, true)
+    assert.equal(hasChatDrafts(chatKey), false)
+    assert.equal(draftTextOf(chatKey), '')
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|user-b')
+    assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|bob@example.com')
+
+    // Now Account B creates drafts, experiences passive cloud expiry, and re-signs in as B:
+    // drafts MUST be preserved (not falsely wiped against stale A).
+    keepDraftText(chatKey, 'user-b-text')
+    const wipesBeforeExpiry = clearOutboxCalls
+    runtime.cloudSession = null
+    await latestHooks?.onBeforeClose?.(host.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: true, authSource: 'cloud' })
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-b' } }
+    await latestHooks?.onBeforeClose?.(host.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: true, authSource: 'cloud' })
+    assert.equal(clearOutboxCalls, wipesBeforeExpiry, 'same-account B re-login after mount reconciliation must preserve drafts')
+    assert.equal(draftTextOf(chatKey), 'user-b-text')
+
+    // Switching back to Account A MUST wipe Account B's drafts (not be mistaken for same account).
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-a' } }
+    await latestHooks?.onBeforeClose?.(host.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: true, authSource: 'cloud' })
+    assert.equal(clearOutboxCalls, wipesBeforeExpiry + 1, 'switching from B back to A must wipe B drafts')
+    assert.equal(draftTextOf(chatKey), '')
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|user-a')
+  } finally {
+    unsubAtt()
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
 
