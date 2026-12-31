@@ -673,3 +673,51 @@ for (const endType of ['pointercancel', 'lostpointercapture']) {
     })
   })
 }
+
+test('Issue #4456 R9 P1: zero-move pointerup click does not commit width, pref, yield or rail collapse', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, widthCalls, prefCalls, pref, frame }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const column = grip?.parentElement
+    assert.ok(grip && column)
+    assert.equal(column.style.width, '280px')
+
+    // 1. Pure click at the same x position without any pointermove.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 280, bubbles: true }))
+      flushRaf(16)
+    })
+    assert.deepEqual(widthCalls, [], 'zero-move click must not persist sidebar width')
+    assert.deepEqual(prefCalls, [], 'zero-move click must not write sidebar pref')
+    assert.equal(pref.getSnapshot(), 'open', 'zero-move click must keep open pref')
+    assert.equal(frame.getSnapshot().sidebarWidth, 280, 'committed frame width stays 280')
+    assert.equal(column.style.width, '280px', 'inline width stays declarative 280px')
+
+    // 2. Zero-move release at low/zero clientX must not collapse sidebar to rail.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 0, bubbles: true }))
+      flushRaf(32)
+    })
+    assert.deepEqual(widthCalls, [], 'zero-move click at clientX=0 must not persist width')
+    assert.deepEqual(prefCalls, [], 'zero-move click at clientX=0 must not collapse pref to rail')
+    assert.equal(pref.getSnapshot(), 'open')
+    assert.equal(column.style.width, '280px', 'inline width must stay 280px rather than rail 57px')
+  })
+})
+
+test('Issue #4456 R9 P1 benign: drag with pointermove then pointerup still commits width and pref once', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, widthCalls, prefCalls, pref }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    assert.ok(grip)
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 350, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 350, bubbles: true }))
+      flushRaf(64)
+    })
+    assert.deepEqual(widthCalls, [350], 'drag with real move still commits latest width once')
+    assert.deepEqual(prefCalls, ['open'], 'drag with real move commits open pref once')
+    assert.equal(pref.getSnapshot(), 'open')
+  })
+})

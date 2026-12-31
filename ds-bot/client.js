@@ -94451,13 +94451,14 @@ function TeamSidebar(props) {
         return;
       }
       done = true;
+      const hadMove = pendingX !== null || last !== null;
       cancelMoveRaf();
-      track(end.clientX);
+      if (chatRoom.isLeftOwner(roomOwner.current) && hadMove && Number.isFinite(end.clientX)) track(end.clientX);
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
       setDrag(null);
       if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
-        dragState.cancel(false);
+        dragState.cancel(false, true);
         return;
       }
       chatRoom.finishPanes(roomOwner.current, { restore: false });

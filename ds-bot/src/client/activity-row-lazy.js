@@ -2,7 +2,7 @@
 // The header ActivityIndicator loads in its own chunk after first paint; reducedMotion stays eager.
 import { lazy, createElement as h, Suspense } from 'react'
 
-const CHUNK_RE = /\/activity-row(?:-[^/?#]+)?\.js(?:$|[?#])/i
+const CHUNK_RE = /\/activity-row(?:-(?!lazy(?:$|[.-]))[^/?#]+)?\.js(?:$|[?#])/i
 let attempt = 0
 let lastFailedUrl = null
 let modPromise = null

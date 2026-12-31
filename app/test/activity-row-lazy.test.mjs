@@ -233,3 +233,98 @@ test('#4456 R8b: chat switch remount busts URL discovered from performance resou
     container.remove()
   }
 })
+
+test('#4456 R9 P1: CHUNK_RE skips wrapper URLs in resource timeline and busts the real activity chunk URL', async () => {
+  const { React, createRoot } = setupReactDom()
+  const { ActivityIndicator, reducedMotion } = await loadBundledLazyFresh()
+  assert.equal(typeof reducedMotion, 'function')
+
+  const lazySelf = 'dsh-app://app/assets/activity-row-lazy.js'
+  const lazyHash = 'dsh-app://app/assets/activity-row-lazy-AbCd12.js'
+  const chunkUrl = 'dsh-app://app/assets/activity-row-Xy98.js'
+  const RealIndicator = props => React.createElement('span', { className: 'activity-indicator', 'data-state': props.state ?? 'live' }, 'activity')
+  const importedUrls = []
+  let shouldFail = true
+  globalThis.__TEST_IMPORT_ACTIVITY_ROW__ = (url) => {
+    importedUrls.push(url)
+    if (shouldFail) return Promise.reject(new Error('Module script fetch failed (no url in message)'))
+    return Promise.resolve({ ActivityIndicator: RealIndicator })
+  }
+  const restorePerf = mockResourceEntries(['dsh-app://app/assets/main-index.js', chunkUrl, lazySelf, lazyHash])
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const boundaryRef = React.createRef()
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(TestBoundary, { ref: boundaryRef }, React.createElement(ActivityIndicator, { state: 'r9-a' })))
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.deepEqual(importedUrls, ['./activity-row.js'])
+
+    shouldFail = false
+    await React.act(async () => {
+      boundaryRef.current.setState({ error: null })
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.equal(importedUrls.length, 2, 'retry must invoke import exactly once more')
+    assert.equal(importedUrls[1], `${chunkUrl}?retry=1`, 'retry must pick the real activity-row chunk URL rather than a newer activity-row-lazy wrapper URL')
+    assert.ok(!importedUrls[1].includes('activity-row-lazy'), 'retry must never import activity-row-lazy wrapper itself')
+    assert.equal(container.querySelector('.activity-indicator')?.getAttribute('data-state'), 'r9-a')
+  } finally {
+    console.error = origErr
+    restorePerf()
+    delete globalThis.__TEST_IMPORT_ACTIVITY_ROW__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('#4456 R9 P1: CHUNK_RE ignores wrapper URLs in error text and wrapper-only timelines so retry falls back to literal import', async () => {
+  const { React, createRoot } = setupReactDom()
+  const { ActivityIndicator } = await loadBundledLazyFresh()
+
+  const lazySelf = 'dsh-app://app/assets/activity-row-lazy.js'
+  const lazyHash = 'dsh-app://app/assets/activity-row-lazy-AbCd12.js'
+  const RealIndicator = props => React.createElement('span', { className: 'activity-indicator', 'data-state': props.state ?? 'live' }, 'activity')
+  const importedUrls = []
+  let shouldFail = true
+  globalThis.__TEST_IMPORT_ACTIVITY_ROW__ = (url) => {
+    importedUrls.push(url)
+    if (shouldFail) return Promise.reject(new Error(`Failed to fetch dynamically imported module: ${lazySelf}`))
+    return Promise.resolve({ ActivityIndicator: RealIndicator })
+  }
+  const restorePerf = mockResourceEntries([lazyHash, lazySelf])
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const boundaryRef = React.createRef()
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(TestBoundary, { ref: boundaryRef }, React.createElement(ActivityIndicator, { state: 'r9-b' })))
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.deepEqual(importedUrls, ['./activity-row.js'])
+
+    shouldFail = false
+    await React.act(async () => {
+      boundaryRef.current.setState({ error: null })
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.deepEqual(importedUrls, ['./activity-row.js', './activity-row.js'], 'when only wrapper URLs exist retry must fall back to literal import instead of self-importing activity-row-lazy')
+    assert.ok(!importedUrls.some(u => u.includes('activity-row-lazy')), 'never import activity-row-lazy wrapper during recovery')
+    assert.equal(container.querySelector('.activity-indicator')?.getAttribute('data-state'), 'r9-b')
+  } finally {
+    console.error = origErr
+    restorePerf()
+    delete globalThis.__TEST_IMPORT_ACTIVITY_ROW__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})

@@ -1518,12 +1518,13 @@ export function TeamSidebar(props) {
       // Non-pointerup endings abort and roll back rather than committing an older rAF frame's last.
       if (end.type !== 'pointerup') { dragState.cancel(false, true); return }
       done = true
+      const hadMove = pendingX !== null || last !== null
       cancelMoveRaf()
-      track(end.clientX)
+      if (chatRoom.isLeftOwner(roomOwner.current) && hadMove && Number.isFinite(end.clientX)) track(end.clientX)
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
       setDrag(null)
-      if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) { dragState.cancel(false); return }
+      if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) { dragState.cancel(false, true); return }
       // The drag is the latest explicit gesture: it takes back a yielded panel's room.
       // Clear transient pane rollback tracking as soon as the drag commits so a
       // remount during the settle animation cannot revert React's committed left.
