@@ -50,6 +50,45 @@ function enumType(values) {
   return undefined
 }
 
+// Pick the first usable non-null branch of a union: prefer a branch that resolves
+// to a concrete type so an unresolvable $ref/$dynamicRef or broken pointer stripped
+// to `{}` never poisons a valid sibling branch; otherwise keep the first non-empty
+// non-null branch, then any non-null branch, and under `not` fall back to null.
+function selectUnionBranch(list, { negated, inheritedEnum }) {
+  if (!Array.isArray(list)) return undefined
+  let fallbackNonEmpty
+  let fallbackAny
+  for (const branch of list) {
+    if (!isSchemaObject(branch) || nullBranch(branch)) continue
+    const resolved = typed(branch, {
+      negated,
+      enumValues: Array.isArray(branch.enum) ? undefined : inheritedEnum,
+    })
+    if (resolved.type !== undefined) return { branch, resolved }
+    if (fallbackNonEmpty === undefined && Object.keys(resolved).length > 0) {
+      fallbackNonEmpty = { branch, resolved }
+    }
+    if (fallbackAny === undefined) {
+      fallbackAny = { branch, resolved }
+    }
+  }
+  if (fallbackNonEmpty !== undefined) return fallbackNonEmpty
+  if (fallbackAny !== undefined) return fallbackAny
+  if (negated) {
+    const nullCandidate = list.find(branch => branch?.type === 'null' || (Array.isArray(branch?.type) && branch.type.includes('null')))
+    if (nullCandidate !== undefined) {
+      return {
+        branch: nullCandidate,
+        resolved: typed(nullCandidate, {
+          negated,
+          enumValues: Array.isArray(nullCandidate.enum) ? undefined : inheritedEnum,
+        }),
+      }
+    }
+  }
+  return undefined
+}
+
 // A schema with a type on every node it can name one for, and no null left in a
 // scalar enum: the two things a strict provider rejects in an otherwise valid schema.
 function typed(node, { negated = false, enumValues } = {}) {
@@ -60,15 +99,24 @@ function typed(node, { negated = false, enumValues } = {}) {
   let narrowedType = false
   for (const key of SCHEMA_UNION_KEYS) {
     const list = node[key]
-    const first = list?.find?.(branch => !nullBranch(branch))
-      ?? (negated && Array.isArray(list)
-        ? list.find(branch => branch?.type === 'null' || (Array.isArray(branch?.type) && branch.type.includes('null')))
-        : undefined)
+    const inheritedEnum = Array.isArray(out.enum) ? out.enum : enumValues
+    const chosen = selectUnionBranch(list, { negated, inheritedEnum })
     delete out[key]
-    if (first !== undefined) {
-      const inheritedEnum = Array.isArray(out.enum) ? out.enum : enumValues
-      if (Array.isArray(first.type) && Array.isArray(inheritedEnum)) narrowedType = true
-      Object.assign(out, typed(first, { negated, enumValues: Array.isArray(first.enum) ? undefined : inheritedEnum }))
+    if (chosen !== undefined) {
+      if (Array.isArray(chosen.branch.type) && Array.isArray(inheritedEnum)) narrowedType = true
+      const prevProps = isSchemaObject(out.properties) ? out.properties : undefined
+      const prevReq = Array.isArray(out.required) ? out.required : undefined
+      const outerMeta = {}
+      for (const metaKey of ['description', 'title', 'default']) {
+        if (Object.hasOwn(out, metaKey) && out[metaKey] !== undefined) outerMeta[metaKey] = out[metaKey]
+      }
+      Object.assign(out, chosen.resolved, outerMeta)
+      if (prevProps !== undefined && isSchemaObject(chosen.resolved.properties)) {
+        out.properties = { ...chosen.resolved.properties, ...prevProps }
+      }
+      if (prevReq !== undefined && Array.isArray(chosen.resolved.required)) {
+        out.required = [...new Set([...chosen.resolved.required, ...prevReq])]
+      }
     }
   }
   // A type union collapses to its first non-null type that admits an enum value (or the
@@ -361,9 +409,11 @@ export function compactToolSchema(parameters) {
   return compactNode(parameters, undefined, new WeakSet())
 }
 
-// One tool's parameters, plain enough for any provider: unions collapsed to their
-// first non-null branch, array type unions collapsed to one string, no refs or const,
-// every object typed, null out of a scalar enum. The input is never changed.
+// One tool's parameters, plain enough for any provider: acyclic local $ref/$defs
+// inlined first (with recursive cycles and depth/expansion limits safely broken),
+// unions collapsed to their first usable non-null branch, array type unions
+// collapsed to one string, no refs or const, every object typed, null out of a
+// scalar enum. The input is never changed.
 export function plainToolSchema(parameters) {
-  return typed(parameters ?? {})
+  return typed(inlineToolSchemaRefs(parameters ?? {}))
 }
