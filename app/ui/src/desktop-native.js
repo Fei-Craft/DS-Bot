@@ -74,7 +74,7 @@ export function primeFocusModality(doc = globalThis.document) {
       root.setAttribute('data-bt-kbd', '')
       return
     }
-    if ((el && !editable) || (isCombo && COMBO_NAV_RE.test(key))) {
+    if (!editable || (isCombo && COMBO_NAV_RE.test(key))) {
       root.setAttribute('data-bt-kbd', '')
     }
   }

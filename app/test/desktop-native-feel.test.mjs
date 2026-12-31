@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { installFocusModality } from '../../ds-bot/src/client/focus-modality.js'
 import { applyShortInputSpellcheck, installShortInputSpellcheck, primeFocusModality } from '../ui/src/desktop-native.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -168,7 +169,10 @@ test('primeFocusModality captures cold-start Tab/F6 and hands off without cleari
   }
   const stop = primeFocusModality(doc)
   assert.equal(doc.documentElement.hasAttribute('data-bt-modality'), true)
+  // Targetless / synthetic non-modifier keydown matches focus-modality.js (!editable -> true).
   dispatch('keydown', { key: 'a' })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  dispatch('pointerdown', {})
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
   // Typing or standard edit shortcuts inside editable fields stay in pointer modality.
   dispatch('keydown', { key: 'a', target: { tagName: 'INPUT', type: 'text' } })
@@ -275,5 +279,64 @@ test('primeFocusModality aligns editable shortcut exemptions with focus-modality
     dispatch('keydown', { key: 'k', ctrlKey: true, target: textarea })
     assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
     stop()
+  }
+
+  // Matrix parity: primeFocusModality and installFocusModality must agree on every platform/target/event.
+  const targets = [
+    ['none', undefined],
+    ['null', null],
+    ['textarea', { tagName: 'TEXTAREA' }],
+    ['input-text', { tagName: 'INPUT', type: 'text' }],
+    ['input-checkbox', { tagName: 'INPUT', type: 'checkbox' }],
+    ['combobox', { tagName: 'INPUT', type: 'text', getAttribute: () => 'combobox' }],
+    ['contenteditable', { tagName: 'DIV', isContentEditable: true }],
+    ['button', { tagName: 'BUTTON' }],
+    ['shadow-input', { tagName: 'DIV', composedTarget: { tagName: 'INPUT', type: 'search' } }],
+  ]
+  const events = [
+    { key: 'Shift' },
+    { key: 'Dead' },
+    { key: 'Process' },
+    { key: 'Unidentified' },
+    { key: 'Tab' },
+    { key: 'F6' },
+    { key: 'a' },
+    { key: 'ArrowDown' },
+    { key: 'Home' },
+    { key: 'a', metaKey: true },
+    { key: 'k', metaKey: true },
+    { key: 'k', ctrlKey: true },
+    { key: 'e', ctrlKey: true },
+    { key: 'd', altKey: true },
+    { key: 'é', altKey: true },
+    { key: '@', ctrlKey: true, altKey: true },
+    { key: '@', altKey: true, getModifierState: m => m === 'AltGraph' },
+    { key: 'Backspace', ctrlKey: true },
+    { key: 'ArrowLeft', altKey: true },
+    { key: 'ArrowUp', metaKey: true },
+  ]
+  for (const platform of ['MacIntel', 'Win32', 'Linux x86_64']) {
+    const a = makeDoc(platform)
+    const b = makeDoc(platform)
+    const stopA = primeFocusModality(a.doc)
+    const stopB = installFocusModality(b.doc)
+    for (const [tName, tObj] of targets) {
+      for (const baseEv of events) {
+        a.dispatch('pointerdown', {})
+        b.dispatch('pointerdown', {})
+        const ev = tObj?.composedTarget
+          ? { ...baseEv, target: { tagName: tObj.tagName }, composedPath: () => [tObj.composedTarget, { tagName: tObj.tagName }] }
+          : (tObj === undefined ? { ...baseEv } : { ...baseEv, target: tObj })
+        a.dispatch('keydown', ev)
+        b.dispatch('keydown', ev)
+        assert.equal(
+          a.doc.documentElement.hasAttribute('data-bt-kbd'),
+          b.doc.documentElement.hasAttribute('data-bt-kbd'),
+          `parity mismatch on ${platform} / ${tName} / ${JSON.stringify(baseEv)}`,
+        )
+      }
+    }
+    stopA()
+    stopB()
   }
 })

@@ -1226,7 +1226,9 @@ function extractHasFocusInnerSelectors(compound) {
 function isInteractiveSelector(sel, allowModality = true) {
   const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality).trim()
   if (!clean) return false
-  const subject = stripNegationAndHas(subjectCompound(clean)).trim()
+  const rawSubject = subjectCompound(clean)
+  if (extractHasFocusInnerSelectors(rawSubject).some(inner => isInteractiveSelector(inner, allowModality))) return true
+  const subject = stripNegationAndHas(rawSubject).trim()
   if (!subject) return false
   if (/^(?:input|textarea|select|button)(?:[.#[:]|$)/i.test(subject)) return true
   if (/\[(?:contenteditable|role=["']?(?:textbox|searchbox|combobox|button|listbox)["']?)/i.test(subject)) return true
@@ -1281,6 +1283,31 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
     return { border, outline }
   }
 
+  const isContainerReplacementOverridden = (fr, fs, fBranch, childBase, ancState) => {
+    const fSpec = selectorSpecificity(fs)
+    const fBase = fBranch.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+    for (const orRule of rules) {
+      for (const os of orRule.selectors) {
+        if (!scopeCovers(orRule.atScopes, os, fr.atScopes, fs)) continue
+        const specCmp = compareSpecificity(selectorSpecificity(os), fSpec)
+        if (specCmp < 0 || (specCmp === 0 && orRule.order <= fr.order)) continue
+        const oClean = stripModalityPrefix(unwrapPseudo(os), allowModality)
+        for (const oBranch of expandSelectorBranches(oClean)) {
+          const oSubject = splitCombinators(oBranch).at(-1)?.compound ?? ''
+          const oFocusWithin = /:focus-within\b/.test(oSubject)
+          const oHasFocusInners = extractHasFocusInnerSelectors(oSubject)
+          if (FOCUS_PSEUDO_RE.test(oSubject) && !oFocusWithin && oHasFocusInners.length === 0) continue
+          if (oHasFocusInners.length > 0 && !oHasFocusInners.some(inner => selectorCovers(inner, childBase))) continue
+          const oBase = oBranch.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+          if (!selectorCovers(oBase, fBase)) continue
+          const combined = describeFocusStyle([...fr.decls, ...orRule.decls], ancState.border, ancState.outline)
+          if (!combined.visible) return true
+        }
+      }
+    }
+    return false
+  }
+
   const hasReplacementFor = (rule, origSel, branchSel) => {
     const clean = stripModalityPrefix(unwrapPseudo(branchSel), allowModality)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
@@ -1288,6 +1315,7 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
     const baseState = baseStateFor(base)
     const segments = splitCombinators(base)
     const subject = segments.at(-1)?.compound ?? ''
+    const branchHasFocusInners = extractHasFocusInnerSelectors(subjectCompound(clean))
     const subjectClasses = compoundClasses(subject)
     const lastSubjectClass = subjectClasses.at(-1) ?? ''
     const ancestors = []
@@ -1322,7 +1350,10 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
         if (!scopeCovers(fr.atScopes, fs, rule.atScopes, branchSel)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-        const directMatch = /:(?:focus-visible|focus)(?!-within)\b/.test(fs) && selectorCovers(fBase, base)
+        const fDirectHasInners = extractHasFocusInnerSelectors(subjectCompound(fClean))
+        const hasInnerMatch = branchHasFocusInners.length === 0
+          || (fDirectHasInners.length > 0 && branchHasFocusInners.every(bInner => fDirectHasInners.some(fInner => selectorCovers(fInner, bInner))))
+        const directMatch = /:(?:focus-visible|focus)(?!-within)\b/.test(fs) && hasInnerMatch && selectorCovers(fBase, base)
         if (directMatch) {
           const style = describeFocusStyle(fr.decls, baseState.border, baseState.outline)
           if (style.visible) {
@@ -1343,7 +1374,10 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
             if (!fAncSubjectClasses.includes(anc)) continue
             if (fPre.length > 0 && !prefixCovers(fPre, prefixSegs)) continue
             const ancState = baseStateFor(anc)
-            if (hasVisibleFocusStyle(fr.decls, ancState.border, ancState.outline)) return true
+            if (
+              hasVisibleFocusStyle(fr.decls, ancState.border, ancState.outline)
+              && !isContainerReplacementOverridden(fr, fs, fBranch, base, ancState)
+            ) return true
           }
         }
       }

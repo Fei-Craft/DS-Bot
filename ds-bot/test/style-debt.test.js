@@ -420,4 +420,55 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     `, { isJs: true }),
     ['.bt-foo-input'],
   )
+  // Container :has(:focus-visible) / :focus-within replacements overridden by later or higher-specificity resets must fail.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.bt-foo:has(input:focus-visible){outline:none}',
+    ),
+    ['.bt-foo input', '.bt-foo:has(input:focus-visible)'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:focus-within{outline:2px solid var(--bt-accent)}.bt-foo:focus-within{outline:none}',
+    ),
+    ['.bt-foo input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.wrap .bt-foo:has(input:focus-visible){outline:none}',
+    ),
+    ['.wrap .bt-foo:has(input:focus-visible)'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.bt-foo:has(input:focus-visible){outline-color:transparent}',
+    ),
+    ['.bt-foo input', '.bt-foo:has(input:focus-visible)'],
+  )
+  // Overriding container outline with a visible non-outline indicator or restoring it later still passes.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.bt-foo:has(input:focus-visible){outline:none;box-shadow:0 0 0 2px var(--bt-accent)}',
+    ),
+    [],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.bt-foo:has(input:focus-visible){outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}',
+    ),
+    [],
+  )
+  // A :has(textarea:focus-visible) reset must not cancel a :has(input:focus-visible) replacement, nor replace a :has(input:focus-visible) reset.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}.bt-foo:has(textarea:focus-visible){outline:none;box-shadow:0 0 0 2px var(--bt-accent)}',
+    ),
+    [],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(
+      '.bt-foo:has(input:focus-visible){outline:none}.bt-foo:has(textarea:focus-visible){outline:2px solid var(--bt-accent)}',
+    ),
+    ['.bt-foo:has(input:focus-visible)'],
+  )
 })
