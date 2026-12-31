@@ -1049,6 +1049,16 @@ export function install(rt) {
     },
   })
   registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
+  registerChannelRoutes('agents', {
+    'agent-open': {
+      // Read-only hosts can select a surviving Session, but cannot create or prune one.
+      readOnly: true,
+      handler: async ({ body, signal }) => {
+        await rt.load()
+        return rt.openAgentSession(String(body.agentId ?? ''), body.sessionId, signal)
+      },
+    },
+  })
   registerChannelRoutes('sidebar', {
     'pin-order': {
       handler: async ({ body }) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { agentSessionToReuse, singleFlight } from '../src/client/agent-new.js'
+import { agentSessionToReuse, preferredFlight, singleFlight } from '../src/client/agent-new.js'
 
 test('reuse the just-created Session until the DSH list can decide whether it is blank', () => {
   const existing = { blank: false, displayTitle: 'Fix the build' }
@@ -47,4 +47,38 @@ test('two Agents create their own Sessions at the same time', async () => {
     singleFlight(map, 'agent-2', async () => 'two'),
   ])
   assert.deepEqual(created, ['one', 'two'])
+})
+
+test('preferredFlight reuses identical preferences and forwards a newer preferredId', async () => {
+  const map = new Map()
+  const seen = []
+  const firstGate = Promise.withResolvers()
+  const secondGate = Promise.withResolvers()
+  const p1 = preferredFlight(map, 'a1', 'old', async (id) => {
+    seen.push(id)
+    return firstGate.promise
+  })
+  const p1Same = preferredFlight(map, 'a1', 'old', async (id) => {
+    seen.push(`dup:${id}`)
+    return 'wrong'
+  })
+  const p1Empty = preferredFlight(map, 'a1', undefined, async (id) => {
+    seen.push(`empty:${id}`)
+    return 'wrong'
+  })
+  assert.equal(p1, p1Same)
+  assert.equal(p1, p1Empty)
+  const p2 = preferredFlight(map, 'a1', 'new', async (id) => {
+    seen.push(id)
+    return secondGate.promise
+  })
+  assert.notEqual(p2, p1)
+  await Promise.resolve()
+  assert.deepEqual(seen, ['old', 'new'])
+  firstGate.resolve('first')
+  await p1
+  assert.equal(map.has('a1'), true, 'entry must stay tracked until the latest preference settles')
+  secondGate.resolve('second')
+  assert.equal(await p2, 'second')
+  assert.equal(map.size, 0)
 })
