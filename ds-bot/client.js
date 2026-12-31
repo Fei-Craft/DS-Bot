@@ -85785,6 +85785,7 @@ var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
   "dsh-ui",
+  "ui",
   ...DEEP_VIEW_FENCE_LANGUAGES,
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES
 ]);
