@@ -49927,6 +49927,93 @@ function scaleCss(css) {
   return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
 }
 
+// src/client/style-install.js
+var PLUGIN_ID = "ds-bot";
+var lastSheet = null;
+var tailSheets = /* @__PURE__ */ new Set();
+function syncTailOrder() {
+  for (const sheet of tailSheets) {
+    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
+  }
+  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
+}
+function installStyles(text, tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  style.textContent = scaleCss(text);
+  document.head.appendChild(style);
+  syncTailOrder();
+  return style;
+}
+function installLastStyles(tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  document.head.appendChild(style);
+  lastSheet = style;
+  return style;
+}
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
 // src/client/style-compile.js
 var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
 var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
@@ -50052,93 +50139,6 @@ function installCompiledStyles(source, tag) {
     syncHeadWatchers();
     style.remove();
   };
-}
-
-// src/client/style-install.js
-var PLUGIN_ID = "ds-bot";
-var lastSheet = null;
-var tailSheets = /* @__PURE__ */ new Set();
-function syncTailOrder() {
-  for (const sheet of tailSheets) {
-    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
-  }
-  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
-}
-function installStyles(text, tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
-  document.head.appendChild(style);
-  syncTailOrder();
-  return style;
-}
-function installLastStyles(tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  document.head.appendChild(style);
-  lastSheet = style;
-  return style;
-}
-
-// src/client/managed-style.js
-var PLUGIN_ID2 = "ds-bot";
-var managedDocs = /* @__PURE__ */ new WeakMap();
-function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
-  if (typeof document === "undefined" || !document.head) return null;
-  let map = managedDocs.get(document);
-  if (!map) {
-    map = /* @__PURE__ */ new Map();
-    managedDocs.set(document, map);
-  }
-  let entry = map.get(tag);
-  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
-    return entry.style;
-  }
-  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
-  const isNew = !entry;
-  const wasAfterLazy = Boolean(entry?.afterLazy);
-  if (!entry) {
-    let style = null;
-    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
-      if (node.dataset?.dshBot === tag) {
-        style = node;
-        break;
-      }
-    }
-    if (!style) {
-      style = document.createElement("style");
-      style.dataset.dshBot = tag;
-      style.dataset.plugin = PLUGIN_ID2;
-    }
-    entry = { style, raw: text, scaled, afterLazy };
-    map.set(tag, entry);
-  } else {
-    entry.raw = text;
-    entry.scaled = scaled;
-    entry.afterLazy = afterLazy;
-  }
-  if (afterLazy) tailSheets.add(entry.style);
-  else tailSheets.delete(entry.style);
-  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
-  if (!entry.style.isConnected) {
-    document.head.appendChild(entry.style);
-    syncTailOrder();
-  } else if (afterLazy && (isNew || !wasAfterLazy)) {
-    syncTailOrder();
-  }
-  return entry.style;
-}
-function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
-  if (!doc) return;
-  const map = managedDocs.get(doc);
-  if (!map) return;
-  for (const entry of map.values()) {
-    tailSheets.delete(entry.style);
-    entry.style.remove();
-  }
-  map.clear();
 }
 
 // src/client/styles.js
@@ -116266,6 +116266,113 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-base.js
+function isMacPlatform() {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
+var MOUSE_BACK_CODE = "MouseBack";
+var MOUSE_FORWARD_CODE = "MouseForward";
+var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
+var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
+var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
+var MODIFIER_CODES = /* @__PURE__ */ new Set([
+  "ShiftLeft",
+  "ShiftRight",
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+  "CapsLock"
+]);
+var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
+var NAMED_KEY_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
+var KEY_TO_CODE = {
+  "`": "Backquote",
+  "~": "Backquote",
+  "-": "Minus",
+  "_": "Minus",
+  "=": "Equal",
+  "+": "Equal",
+  "[": "BracketLeft",
+  "{": "BracketLeft",
+  "]": "BracketRight",
+  "}": "BracketRight",
+  "\\": "Backslash",
+  "|": "Backslash",
+  ";": "Semicolon",
+  ":": "Semicolon",
+  "'": "Quote",
+  '"': "Quote",
+  ",": "Comma",
+  "<": "Comma",
+  ".": "Period",
+  ">": "Period",
+  "/": "Slash",
+  "?": "Slash",
+  " ": "Space"
+};
+function codeOfEvent(event) {
+  if (!event) return "";
+  if (typeof event.code === "string" && event.code !== "") return event.code;
+  const key = String(event.key ?? "");
+  if (key.length === 1) {
+    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+    if (/^[0-9]$/.test(key)) return `Digit${key}`;
+    if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
+  }
+  if (FUNCTION_CODE.test(key)) return key;
+  if (NAMED_KEY_CODES.has(key)) return key;
+  return "";
+}
+function resolveModifiers(binding, mac = isMacPlatform()) {
+  if (!binding) return null;
+  const meta = mac ? Boolean(binding.mod) : false;
+  const ctrl = mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl);
+  return {
+    meta,
+    ctrl,
+    alt: Boolean(binding.alt),
+    shift: Boolean(binding.shift)
+  };
+}
+function isAltGraph(event) {
+  if (!event) return false;
+  return Boolean(event.getModifierState?.("AltGraph")) || event.key === "AltGraph";
+}
+
 // src/client/shortcuts-format.js
 var SHORTCUT_GROUPS = [
   { id: "navigation", label: "Navigation" },
@@ -116303,19 +116410,6 @@ var CODE_LABELS = {
   MouseBack: "Mouse Back",
   MouseForward: "Mouse Forward"
 };
-var MODIFIER_CODES = /* @__PURE__ */ new Set([
-  "ShiftLeft",
-  "ShiftRight",
-  "ControlLeft",
-  "ControlRight",
-  "AltLeft",
-  "AltRight",
-  "MetaLeft",
-  "MetaRight",
-  "OSLeft",
-  "OSRight",
-  "CapsLock"
-]);
 function bindingToDshModifiers(binding) {
   if (!binding) return [];
   const mods = [];
@@ -116398,15 +116492,6 @@ function eventToBinding(event, mac = isMacPlatform()) {
 init_brand();
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
-function isMacPlatform() {
-  if (typeof navigator === "undefined") return false;
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
-}
-var MOUSE_BACK_CODE = "MouseBack";
-var MOUSE_FORWARD_CODE = "MouseForward";
-var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
-var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
-var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -116499,19 +116584,6 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-var MODIFIER_CODES2 = /* @__PURE__ */ new Set([
-  "ShiftLeft",
-  "ShiftRight",
-  "ControlLeft",
-  "ControlRight",
-  "AltLeft",
-  "AltRight",
-  "MetaLeft",
-  "MetaRight",
-  "OSLeft",
-  "OSRight",
-  "CapsLock"
-]);
 var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
   "KeyC",
   "KeyV",
@@ -116527,89 +116599,10 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
   "NumpadSubtract"
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
-var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var NAMED_KEY_CODES = /* @__PURE__ */ new Set([
-  "Backquote",
-  "Minus",
-  "Equal",
-  "BracketLeft",
-  "BracketRight",
-  "Backslash",
-  "Semicolon",
-  "Quote",
-  "Comma",
-  "Period",
-  "Slash",
-  "Space",
-  "Enter",
-  "Tab",
-  "Backspace",
-  "Delete",
-  "Escape",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "MouseBack",
-  "MouseForward"
-]);
-var KEY_TO_CODE = {
-  "`": "Backquote",
-  "~": "Backquote",
-  "-": "Minus",
-  "_": "Minus",
-  "=": "Equal",
-  "+": "Equal",
-  "[": "BracketLeft",
-  "{": "BracketLeft",
-  "]": "BracketRight",
-  "}": "BracketRight",
-  "\\": "Backslash",
-  "|": "Backslash",
-  ";": "Semicolon",
-  ":": "Semicolon",
-  "'": "Quote",
-  '"': "Quote",
-  ",": "Comma",
-  "<": "Comma",
-  ".": "Period",
-  ">": "Period",
-  "/": "Slash",
-  "?": "Slash",
-  " ": "Space"
-};
-function codeOfEvent(event) {
-  if (!event) return "";
-  if (typeof event.code === "string" && event.code !== "") return event.code;
-  const key = String(event.key ?? "");
-  if (key.length === 1) {
-    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
-    if (/^[0-9]$/.test(key)) return `Digit${key}`;
-    if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
-  }
-  if (FUNCTION_CODE.test(key)) return key;
-  if (NAMED_KEY_CODES.has(key)) return key;
-  return "";
-}
-function resolveModifiers(binding, mac = isMacPlatform()) {
-  if (!binding) return null;
-  const meta = mac ? Boolean(binding.mod) : false;
-  const ctrl = mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl);
-  return {
-    meta,
-    ctrl,
-    alt: Boolean(binding.alt),
-    shift: Boolean(binding.shift)
-  };
-}
 function normalizeBinding(raw) {
   if (raw === null) return null;
   if (!raw || typeof raw !== "object" || typeof raw.code !== "string" || raw.code === "") return void 0;
-  if (MODIFIER_CODES2.has(raw.code)) return void 0;
+  if (MODIFIER_CODES.has(raw.code)) return void 0;
   return {
     code: raw.code,
     mod: Boolean(raw.mod),
@@ -116651,10 +116644,6 @@ function isCommandAvailable(def, {
   if (def.requiresGroupSearch && !hasGroupSearch) return false;
   return true;
 }
-function isAltGraph(event) {
-  if (!event) return false;
-  return Boolean(event.getModifierState?.("AltGraph")) || event.key === "AltGraph";
-}
 function isReservedZoomKeyEvent(event, mac = isMacPlatform()) {
   if (mac || !event) return false;
   const ctrlKey = Boolean(event.ctrlKey ?? event.control);
@@ -116693,7 +116682,7 @@ function mouseEventToBinding(event, mac = isMacPlatform()) {
   };
 }
 function validateBinding(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || MODIFIER_CODES2.has(binding.code)) {
+  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
     return { ok: false, reason: "modifier-only" };
   }
   const mods = resolveModifiers(binding, mac);
@@ -116938,7 +116927,7 @@ function matchShortcutEvent(event, {
   if (isReservedZoomKeyEvent(event, mac)) return null;
   if (!ignoreRecording && isShortcutRecording()) return null;
   const code = codeOfEvent(event);
-  if (!code || MODIFIER_CODES2.has(code)) return null;
+  if (!code || MODIFIER_CODES.has(code)) return null;
   const metaKey = Boolean(event.metaKey ?? event.meta);
   const ctrlKey = Boolean(event.ctrlKey ?? event.control);
   const altKey = Boolean(event.altKey ?? event.alt);

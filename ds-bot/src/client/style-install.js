@@ -37,5 +37,3 @@ export function installLastStyles(tag) {
   lastSheet = style
   return style
 }
-
-export { installCompiledStyles } from './style-compile.js'

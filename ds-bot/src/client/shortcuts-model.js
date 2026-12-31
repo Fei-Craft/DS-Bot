@@ -5,19 +5,31 @@ import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { STORAGE } from './storage.js'
+import {
+  FUNCTION_CODE,
+  MODIFIER_CODES,
+  MOUSE_BACK_CODE,
+  MOUSE_FORWARD_CODE,
+  codeOfEvent,
+  isAltGraph,
+  isMacPlatform,
+  isMouseBinding,
+  isMouseBindingCode,
+  resolveModifiers,
+} from './shortcuts-base.js'
 
 const STORAGE_KEY = STORAGE.shortcuts
 
-export function isMacPlatform() {
-  if (typeof navigator === 'undefined') return false
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
+export {
+  MOUSE_BACK_CODE,
+  MOUSE_FORWARD_CODE,
+  codeOfEvent,
+  isAltGraph,
+  isMacPlatform,
+  isMouseBinding,
+  isMouseBindingCode,
+  resolveModifiers,
 }
-
-export const MOUSE_BACK_CODE = 'MouseBack'
-export const MOUSE_FORWARD_CODE = 'MouseForward'
-const MOUSE_CODES = new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE])
-export const isMouseBindingCode = code => MOUSE_CODES.has(code)
-export const isMouseBinding = binding => Boolean(binding && MOUSE_CODES.has(binding.code))
 
 export {
   SHORTCUT_GROUPS,
@@ -148,12 +160,6 @@ export function shortcutsForHost(host = 'desktop') {
   return SHORTCUT_DEFS.filter(def => Array.isArray(def.hosts) && def.hosts.includes(host))
 }
 
-// Modifier-only keys cannot form a standalone shortcut.
-const MODIFIER_CODES = new Set([
-  'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
-  'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
-])
-
 // Reserved OS / standard text-editing / physical window-zoom combos that must never be stolen globally.
 // On Windows/Linux, main-row `-`/`=`/`+` zoom keys are character-based (zoom-keys.mjs) so non-US
 // physical Minus/Equal keys like German Ctrl+ß stay assignable; macOS reserves Cmd+-/= in its menu.
@@ -163,73 +169,6 @@ const RESERVED_MOD_CODES = new Set([
 ])
 // Additional macOS native Cocoa menu accelerators (Minimize / Reload / Zoom Out / Zoom In).
 const RESERVED_MAC_MOD_CODES = new Set(['KeyM', 'KeyR', 'Minus', 'Equal'])
-
-const FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/
-
-const NAMED_KEY_CODES = new Set([
-  'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash',
-  'Semicolon', 'Quote', 'Comma', 'Period', 'Slash', 'Space', 'Enter', 'Tab',
-  'Backspace', 'Delete', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'Home', 'End', 'PageUp', 'PageDown', 'MouseBack', 'MouseForward',
-])
-
-const KEY_TO_CODE = {
-  '`': 'Backquote',
-  '~': 'Backquote',
-  '-': 'Minus',
-  '_': 'Minus',
-  '=': 'Equal',
-  '+': 'Equal',
-  '[': 'BracketLeft',
-  '{': 'BracketLeft',
-  ']': 'BracketRight',
-  '}': 'BracketRight',
-  '\\': 'Backslash',
-  '|': 'Backslash',
-  ';': 'Semicolon',
-  ':': 'Semicolon',
-  "'": 'Quote',
-  '"': 'Quote',
-  ',': 'Comma',
-  '<': 'Comma',
-  '.': 'Period',
-  '>': 'Period',
-  '/': 'Slash',
-  '?': 'Slash',
-  ' ': 'Space',
-}
-
-/**
- * Resolves a physical `code` from a KeyboardEvent or synthetic event object.
- */
-export function codeOfEvent(event) {
-  if (!event) return ''
-  if (typeof event.code === 'string' && event.code !== '') return event.code
-  const key = String(event.key ?? '')
-  if (key.length === 1) {
-    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`
-    if (/^[0-9]$/.test(key)) return `Digit${key}`
-    if (KEY_TO_CODE[key]) return KEY_TO_CODE[key]
-  }
-  if (FUNCTION_CODE.test(key)) return key
-  if (NAMED_KEY_CODES.has(key)) return key
-  return ''
-}
-
-/**
- * Resolves platform-specific effective modifiers `{ meta, ctrl, alt, shift }` for a binding.
- */
-export function resolveModifiers(binding, mac = isMacPlatform()) {
-  if (!binding) return null
-  const meta = mac ? Boolean(binding.mod) : false
-  const ctrl = mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl)
-  return {
-    meta,
-    ctrl,
-    alt: Boolean(binding.alt),
-    shift: Boolean(binding.shift),
-  }
-}
 
 export function normalizeBinding(raw) {
   if (raw === null) return null
@@ -281,11 +220,6 @@ export function isCommandAvailable(def, {
   if (def.requiresMemory && !hasMemory) return false
   if (def.requiresGroupSearch && !hasGroupSearch) return false
   return true
-}
-
-export function isAltGraph(event) {
-  if (!event) return false
-  return Boolean(event.getModifierState?.('AltGraph')) || event.key === 'AltGraph'
 }
 
 /**

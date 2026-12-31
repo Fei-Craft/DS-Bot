@@ -4,12 +4,13 @@
 // Palette, and DSH plugin callers.
 import { isImeComposing } from './enter-key.js'
 import {
+  MODIFIER_CODES,
   codeOfEvent,
   isAltGraph,
   isMacPlatform,
   isMouseBindingCode,
   resolveModifiers,
-} from './shortcuts-model.js'
+} from './shortcuts-base.js'
 
 export const SHORTCUT_GROUPS = [
   { id: 'navigation', label: 'Navigation' },
@@ -48,11 +49,6 @@ export const CODE_LABELS = {
   MouseBack: 'Mouse Back',
   MouseForward: 'Mouse Forward',
 }
-
-const MODIFIER_CODES = new Set([
-  'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
-  'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
-])
 
 /**
  * Converts a normalized shortcut binding into DSH ShortcutRegistry modifier tokens.

@@ -1,6 +1,7 @@
 // On-demand fragment-selector compiler for DSH plugin / lazy card stylesheets.
 // Kept separate from `style-install.js` so desktop cold-start eager JS only bundles
-// `installStyles` / `installLastStyles` while `style-install.js` re-exports `installCompiledStyles`.
+// `installStyles` / `installLastStyles`; callers of `installCompiledStyles` import
+// from `style-compile.js` (or `styles.js`).
 import { scaleCss } from './css-scale.js'
 import { installStyles } from './style-install.js'
 
