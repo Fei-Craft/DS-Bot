@@ -2706,3 +2706,74 @@ test('useTeamLink optimistic write hitting bot/read-only triggers only one full-
   assert.ok(h.render(host).team?.readOnly, 'readOnly flag is preserved after rollback and full-state poll')
 })
 
+test('useTeamLink queued optimistic write aborts on read-only do not trigger redundant rebuild/poll cycles', async (t) => {
+  const host = { server: 's-ro-queued', hostDeviceId: 'host-ro-queued', hostKey: 'kroq', name: 'Mac RO Queued' }
+  const statePolls: { since?: unknown }[] = []
+  let pollCount = 0
+  let releaseFirstWrite!: () => void
+  let releaseReadOnlyPoll!: () => void
+  let writeRpcCalls = 0
+
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      pollCount += 1
+      statePolls.push({ since: (payload as { since?: unknown } | undefined)?.since })
+      if (pollCount === 1) {
+        return {
+          revision: 1,
+          bots: [{ id: 'b1', name: 'Alpha', model: 'm0' }],
+        } as TeamState
+      }
+      if (pollCount === 2) {
+        await new Promise<void>(resolve => { releaseReadOnlyPoll = resolve })
+      }
+      return {
+        revision: 1,
+        readOnly: 'Opened in another window',
+        bots: [{ id: 'b1', name: 'Alpha', model: 'm0' }],
+      } as TeamState
+    },
+    async onCallBotState(endpoint) {
+      if (endpoint === 'update-bot') {
+        writeRpcCalls += 1
+        await new Promise<void>(resolve => { releaseFirstWrite = resolve })
+        throw Object.assign(new Error('Opened in another window'), { code: 'bot/read-only' })
+      }
+      return { value: true }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(statePolls.length, 1, 'initial connect performs one full-state poll')
+  statePolls.length = 0
+
+  // Queue 3 optimistic writes on the same target (update-bot:b1).
+  const w1 = h.render(host).call('update-bot', { id: 'b1', model: 'm1' }).catch((err: unknown) => err)
+  const w2 = h.render(host).call('update-bot', { id: 'b1', model: 'm2' }).catch((err: unknown) => err)
+  const w3 = h.render(host).call('update-bot', { id: 'b1', model: 'm3' }).catch((err: unknown) => err)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(writeRpcCalls, 1, 'only the head write hits the wire while queued writes wait')
+
+  // Reject the head write with bot/read-only; queued w2 and w3 wake up and abort locally.
+  releaseFirstWrite()
+  const [e1, e2, e3] = await Promise.all([w1, w2, w3]) as { code?: string }[]
+  assert.equal(e1?.code, 'bot/read-only')
+  assert.equal(e2?.code, 'READ_ONLY')
+  assert.equal(e3?.code, 'READ_ONLY')
+  assert.equal(writeRpcCalls, 1, 'queued writes must not hit the wire after read-only is detected')
+
+  // Now let the single in-flight read-only poll resolve; it must NOT be discarded by a bumped baselineGen.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(statePolls.length, 1, 'only one full-state poll should be started while queued writes drain')
+  releaseReadOnlyPoll()
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.equal(statePolls.length, 1, 'queued read-only aborts must not trigger extra rebuild/poll cycles')
+  assert.equal(statePolls[0].since, -1)
+  assert.equal(h.render(host).team?.bots[0]?.model, 'm0', 'all optimistic guesses are rolled back')
+  assert.ok(h.render(host).team?.readOnly, 'readOnly flag is preserved')
+})
+
+

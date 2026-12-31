@@ -604,8 +604,8 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
                             <Pressable
                               key={item.ref}
                               accessibilityRole="radio"
-                              accessibilityState={{ checked, disabled: savingKey !== null }}
-                              disabled={savingKey !== null}
+                              accessibilityState={{ checked, disabled: savingKey !== null || readOnly }}
+                              disabled={savingKey !== null || readOnly}
                               onPress={() => handlePick(item.ref)}
                               style={({ pressed }) => [styles.row, styles.modelRow, pressed && { backgroundColor: p.hover }]}
                             >
@@ -682,8 +682,8 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
                                 <Pressable
                                   key={item.ref}
                                   accessibilityRole="radio"
-                                  accessibilityState={{ checked, disabled: savingKey !== null }}
-                                  disabled={savingKey !== null}
+                                  accessibilityState={{ checked, disabled: savingKey !== null || readOnly }}
+                                  disabled={savingKey !== null || readOnly}
                                   onPress={() => handlePick(item.ref, agent)}
                                   style={({ pressed }) => [styles.row, styles.cliModelRow, pressed && { backgroundColor: p.hover }]}
                                 >
@@ -714,7 +714,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
                 <EffortBar
                   reasoning={reasoning}
                   current={reasoning?.efforts?.some(e => e.id === bot?.effort) ? bot?.effort : undefined}
-                  disabled={savingKey !== null}
+                  disabled={savingKey !== null || readOnly}
                   resetToken={effortReset}
                   onPick={effort => { void persist({ effort: effort ?? null }, `effort:${effort ?? 'default'}`, false) }}
                 />

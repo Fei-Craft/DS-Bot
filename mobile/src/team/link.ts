@@ -356,6 +356,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       try {
         if (clientRef.current !== client) throw offline()
         if (waitedForPrev && isOptimistic && readOnly.current) {
+          handledReadOnly = true
+          readOnlyTriggered = true
           throw Object.assign(new Error(t('Opened in another window')), { code: 'READ_ONLY' })
         }
         const asked = ask()
@@ -385,8 +387,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         return answer.value
       } catch (writeFailure) {
-        handledReadOnly = true
-        readOnlyTriggered = markReadOnly(client, writeFailure)
+        if (!handledReadOnly) {
+          handledReadOnly = true
+          readOnlyTriggered = markReadOnly(client, writeFailure)
+        }
         throw writeFailure
       } finally {
         writes.current = writes.current.filter(entry => entry !== write)

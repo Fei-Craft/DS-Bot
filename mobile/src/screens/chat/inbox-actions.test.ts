@@ -1829,6 +1829,12 @@ test('BlockedBody and FailureBody disable Pick another model in readOnly mode an
   assert.match(modelMenuSrc, /const readOnly = content\.bot !== undefined && Boolean\(team\?\.readOnly\)/)
   assert.match(modelMenuSrc, /if \(visible && readOnly\) onClose\(\)/)
   assert.match(modelMenuSrc, /<BottomSheet visible=\{visible && !readOnly\} locked=\{busy\} onClose=\{onClose\}>/)
+  assert.equal(
+    (modelMenuSrc.match(/accessibilityState=\{\{ checked, disabled: savingKey !== null \|\| readOnly \}\}\s*disabled=\{savingKey !== null \|\| readOnly\}/g) ?? []).length,
+    2,
+    'ModelSheetContent modelRow and cliModelRow both disable on savingKey !== null || readOnly',
+  )
+  assert.match(modelMenuSrc, /<EffortBar[\s\S]*?disabled=\{savingKey !== null \|\| readOnly\}/)
 })
 
 test('QuestionBody.send guards in-flight double-tap and mountedRef prevents post-unmount setState', async () => {
