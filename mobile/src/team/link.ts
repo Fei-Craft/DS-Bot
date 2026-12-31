@@ -162,7 +162,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     hostDeviceId: string,
     reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
     server: string = computerRef.current.server,
-    authSource?: AuthChangeSource,
+    authSources?: AuthChangeSource | AuthChangeSource[],
   ): Promise<void> => {
     const existing = closingClientsRef.current.get(client)
     if (existing !== undefined) return existing
@@ -173,19 +173,28 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     } else {
       const rawCall = (endpoint: string, payload: unknown = {}) => callBot(client, endpoint, payload)
       const usesCloudAuth = linkUsesCloudAuth(client, hostDeviceId, server)
-      const closeInfo: TeamLinkCloseInfo | undefined = usesCloudAuth === undefined && authSource === undefined
-        ? undefined
-        : {
-            ...(usesCloudAuth === undefined ? {} : { usesCloudAuth }),
-            ...(authSource === undefined ? {} : { authSource }),
-          }
-      let pending: Promise<void> | void
-      try {
-        pending = beforeClose(hostDeviceId, rawCall, reason, closeInfo)
-      } catch {
-        pending = undefined
+      const sources: (AuthChangeSource | undefined)[] = Array.isArray(authSources)
+        ? (authSources.length > 0 ? authSources : [undefined])
+        : [authSources]
+      const pendingList: Promise<void>[] = []
+      for (const authSource of sources) {
+        const closeInfo: TeamLinkCloseInfo | undefined = usesCloudAuth === undefined && authSource === undefined
+          ? undefined
+          : {
+              ...(usesCloudAuth === undefined ? {} : { usesCloudAuth }),
+              ...(authSource === undefined ? {} : { authSource }),
+            }
+        let pending: Promise<void> | void
+        try {
+          pending = beforeClose(hostDeviceId, rawCall, reason, closeInfo)
+        } catch {
+          pending = undefined
+        }
+        if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+          pendingList.push(pending)
+        }
       }
-      if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+      if (pendingList.length > 0) {
         done = new Promise<void>(resolve => {
           let closed = false
           const finish = () => {
@@ -198,7 +207,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (typeof (timer as { unref?: () => void }).unref === 'function') {
             ;(timer as { unref: () => void }).unref()
           }
-          void Promise.resolve(pending).catch(() => {}).finally(finish)
+          void Promise.allSettled(pendingList).finally(finish)
         })
       } else {
         done = Promise.resolve(client.close()).catch(() => {})
@@ -549,7 +558,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
-    let reconnectAfterConnect: AuthChangeSource | undefined
+    const pendingAuthSources = new Set<AuthChangeSource>()
+    const drainPendingAuthSources = (): AuthChangeSource[] => {
+      if (pendingAuthSources.size === 0) return []
+      const sources = [...pendingAuthSources]
+      pendingAuthSources.clear()
+      return sources
+    }
+    const runBeforeCloseOfflineAll = (
+      hostDeviceId: string,
+      reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
+      server: string,
+      sources: AuthChangeSource[],
+    ): Promise<void> => Promise.allSettled(
+      sources.map(source => runBeforeCloseOffline(hostDeviceId, reason, server, source)),
+    ).then(() => {})
     let pendingReconnect = false
     let leftForeground = false
     let hadLink = false
@@ -635,16 +658,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const client = activeClient
       if (client === undefined) {
         if (connecting) {
-          const authSource = reconnectAfterConnect
+          const authSources = drainPendingAuthSources()
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = undefined
           bgDisconnected = true
-          if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         }
         return
       }
@@ -787,27 +809,25 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setLinked(false)
           setSupportsBinary(false)
           if (reasonRejected) {
-            const authSource = reconnectAfterConnect
+            const authSources = drainPendingAuthSources()
             setError(errorText(reason))
             setAuthError(null)
             pendingReconnect = false
-            reconnectAfterConnect = undefined
             clearTimeout(timer)
             setTeam(null)
             hooksRef.current?.onDisconnected?.()
-            if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
+            if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
             return
           }
           if (reasonConfigBlocked) {
-            const authSource = reconnectAfterConnect
+            const authSources = drainPendingAuthSources()
             setError(errorText(reason))
             setAuthError(null)
             configBlocked = true
             pendingReconnect = false
-            reconnectAfterConnect = undefined
             clearTimeout(timer)
             hooksRef.current?.onDisconnected?.()
-            if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
+            if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
             return
           }
           if (reasonAuth || reasonCapacity) {
@@ -977,23 +997,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
-          // would honor `reconnectAfterConnect` and dial again at once.
-          const authSource = reconnectAfterConnect
+          // would honor `pendingAuthSources` and dial again at once.
+          const authSources = drainPendingAuthSources()
           pendingReconnect = false
-          reconnectAfterConnect = undefined
           clearTimeout(timer)
           setTeam(null)
-          if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         } else if (nonRetryableConfigError(effectiveFailure)) {
           // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
           // the user re-pairs; stop retrying without wiping saved team state.
-          const authSource = reconnectAfterConnect
+          const authSources = drainPendingAuthSources()
           configBlocked = true
           pendingReconnect = false
-          reconnectAfterConnect = undefined
           clearTimeout(timer)
-          if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
-        } else if (!closedAlready && reconnectAfterConnect === undefined && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
+        } else if (!closedAlready && pendingAuthSources.size === 0 && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
@@ -1015,9 +1033,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (myAttempt !== connectAttempt) return
         connecting = false
         hooksRef.current?.onDialState?.(false)
-        if (reconnectAfterConnect !== undefined && !stopped) {
-          const authSource = reconnectAfterConnect
-          reconnectAfterConnect = undefined
+        if (pendingAuthSources.size > 0 && !stopped) {
+          const authSources = drainPendingAuthSources()
           pendingReconnect = false
           failStreak = 0
           capacityStreak = 0
@@ -1032,7 +1049,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setSupportsBinary(false)
             hooksRef.current?.onDisconnected?.()
             const gen = connectAttempt
-            void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth', computer.server, authSource).then(() => {
+            void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth', computer.server, authSources).then(() => {
               if (stopped || configBlocked || gen !== connectAttempt) return
               if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
                 void connect()
@@ -1040,7 +1057,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             })
           } else {
             const gen = connectAttempt
-            void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource).then(() => {
+            void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources).then(() => {
               if (stopped || configBlocked || gen !== connectAttempt) return
               if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
                 void connect()
@@ -1068,9 +1085,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       linkedAt = 0
       clearTimeout(timer)
       if (connecting) {
-        if (source === 'cloud' || reconnectAfterConnect === undefined) {
-          reconnectAfterConnect = source
-        }
+        pendingAuthSources.add(source)
         return
       }
       const current = activeClient
@@ -1129,15 +1144,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (connecting && resumedFromBg) {
           // Abort and supersede any pre-background dial so it cannot finish later
           // and evict the new foreground socket with CONNECTION_REPLACED.
-          const authSource = reconnectAfterConnect
+          const authSources = drainPendingAuthSources()
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = undefined
-          if (authSource !== undefined) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, authSource)
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         }
         // The app is awake again: bound this fresh dial, as waking is when a dial stalls. A dial
         // still in flight keeps the budget it started with, so only the replacement armed above

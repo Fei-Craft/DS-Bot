@@ -2732,18 +2732,18 @@ test('useTeamLink forwards linkUsesCloudAuth status to onBeforeClose on cloud-au
   ])
 })
 
-test('useTeamLink forwards authSource to onBeforeClose and upgrades dsh to cloud when both fire while connecting', async (t) => {
+test('useTeamLink forwards authSource to onBeforeClose and preserves both cloud and dsh when both fire while connecting', async (t) => {
   const host = { server: 'https://dsh.r2049.cn', hostDeviceId: 'host-dsh', hostKey: 'kd', name: 'DSH Host' }
   let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
-  let resolveFirstOpen: (() => void) | undefined
+  const pendingOpens: Array<() => void> = []
   const received: Array<{ reason: string; authSource?: string }> = []
   let openCount = 0
 
   const h = mountUseTeamLink({
     async onOpen() {
       openCount += 1
-      if (openCount === 1) {
-        await new Promise<void>(resolve => { resolveFirstOpen = resolve })
+      if (openCount === 1 || openCount === 2) {
+        await new Promise<void>(resolve => { pendingOpens.push(resolve) })
       }
     },
     async onStateCall() {
@@ -2766,10 +2766,17 @@ test('useTeamLink forwards authSource to onBeforeClose and upgrades dsh to cloud
   assert.ok(authListener, 'auth listener should be registered')
 
   // While connecting (first openLink in flight), DSH fires first and cloud fires second:
-  // reconnectAfterConnect must preserve 'cloud' rather than downgrading to 'dsh'.
+  // both 'dsh' and 'cloud' must be delivered to onBeforeClose without dropping either.
   authListener('dsh')
   authListener('cloud')
-  resolveFirstOpen?.()
+  pendingOpens.shift()?.()
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // While connecting on the second attempt, cloud fires first and DSH fires second:
+  // both 'cloud' and 'dsh' must again be delivered.
+  authListener('cloud')
+  authListener('dsh')
+  pendingOpens.shift()?.()
   await new Promise(resolve => setTimeout(resolve, 40))
 
   // Once connected, a standalone 'dsh' event must forward authSource: 'dsh'.
@@ -2777,7 +2784,10 @@ test('useTeamLink forwards authSource to onBeforeClose and upgrades dsh to cloud
   await new Promise(resolve => setTimeout(resolve, 40))
 
   assert.deepEqual(received, [
+    { reason: 'cloud-auth', authSource: 'dsh' },
     { reason: 'cloud-auth', authSource: 'cloud' },
+    { reason: 'cloud-auth', authSource: 'cloud' },
+    { reason: 'cloud-auth', authSource: 'dsh' },
     { reason: 'cloud-auth', authSource: 'dsh' },
   ])
 })

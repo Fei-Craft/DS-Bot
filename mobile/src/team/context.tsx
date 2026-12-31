@@ -7,7 +7,7 @@ import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
 import { isOfficialRelayUrl } from './cloud-auth-core.ts'
-import { DEFAULT_DSH_SERVER, isDshComputer, loadDshSession, onDshAuthChange } from './dsh-auth.ts'
+import { DEFAULT_DSH_SERVER, isDshComputer, loadDshSession, normalizeDshServerUrl, onDshAuthChange } from './dsh-auth.ts'
 import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushAndAwaitHostAborts, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
@@ -145,7 +145,166 @@ function createAccountTracker(storageKey: string): AccountTracker {
 }
 
 const cloudAccountTracker = createAccountTracker(LAST_CLOUD_ACCOUNT_KEY)
-const dshAccountTracker = createAccountTracker(LAST_DSH_ACCOUNT_KEY)
+
+function normalizeDshServerKey(server: string): string {
+  try {
+    return normalizeDshServerUrl(server)
+  } catch {
+    return server.trim().replace(/\/+$/, '')
+  }
+}
+
+interface PerServerAccountTrackerStore {
+  forServer: (server: string) => AccountTracker
+  resetForTests: () => void
+}
+
+function createPerServerAccountTracker(storageKey: string): PerServerAccountTrackerStore {
+  interface ServerEntry {
+    key: string | undefined
+    expiredOrUnknown: boolean
+    dirty: boolean
+  }
+  const servers = new Map<string, ServerEntry>()
+  let hydrated = false
+  let hydratePromise: Promise<void> | undefined
+  let persistedJson: string | undefined
+  let persistSeq = 0
+
+  const getEntry = (server: string): ServerEntry => {
+    let entry = servers.get(server)
+    if (entry === undefined) {
+      entry = { key: undefined, expiredOrUnknown: false, dirty: false }
+      servers.set(server, entry)
+    }
+    return entry
+  }
+
+  const serialize = (): string => {
+    const record: Record<string, string> = {}
+    for (const [server, entry] of servers.entries()) {
+      if (entry.key !== undefined) {
+        record[server] = entry.key
+      } else if (entry.expiredOrUnknown) {
+        record[server] = UNKNOWN_ACCOUNT
+      }
+    }
+    return JSON.stringify(record)
+  }
+
+  const persist = (): void => {
+    const serialized = serialize()
+    if (persistedJson === serialized) return
+    const seq = ++persistSeq
+    void SecureStore.setItemAsync(storageKey, serialized, LOCAL_STORE)
+      .then(() => {
+        if (seq === persistSeq) persistedJson = serialized
+      })
+      .catch(() => {
+        if (seq === persistSeq && persistedJson === serialized) persistedJson = undefined
+      })
+  }
+
+  const applyStoredEntry = (server: string, value: unknown): void => {
+    if (typeof value !== 'string' || value === '') return
+    const normalized = normalizeDshServerKey(server)
+    if (normalized === '') return
+    const entry = getEntry(normalized)
+    if (entry.dirty) return
+    if (value === UNKNOWN_ACCOUNT) {
+      if (entry.key === undefined) entry.expiredOrUnknown = true
+    } else if (entry.key === undefined) {
+      entry.key = value
+    }
+  }
+
+  const hydrate = async (): Promise<void> => {
+    if (hydrated) return
+    if (hydratePromise === undefined) {
+      hydratePromise = SecureStore.getItemAsync(storageKey, LOCAL_STORE)
+        .then(stored => {
+          hydrated = true
+          if (typeof stored !== 'string' || stored === '') return
+          if (stored.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(stored)
+              if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                for (const [server, value] of Object.entries(parsed as Record<string, unknown>)) {
+                  applyStoredEntry(server, value)
+                }
+                if (persistSeq === 0) persistedJson = stored
+                return
+              }
+            } catch {
+              // Fall through to legacy scalar handling.
+            }
+          }
+          // Backward-compatible hydration of a legacy scalar string (`server|account` or UNKNOWN_ACCOUNT).
+          if (stored === UNKNOWN_ACCOUNT) {
+            applyStoredEntry(DEFAULT_DSH_SERVER, UNKNOWN_ACCOUNT)
+          } else {
+            const sep = stored.indexOf('|')
+            const legacyServer = sep > 0 ? stored.slice(0, sep) : DEFAULT_DSH_SERVER
+            applyStoredEntry(legacyServer, stored)
+          }
+        })
+        .catch(() => {
+          // Leave `hydrated = false` so a transient SecureStore read failure on
+          // startup can be retried on a subsequent hydrate() call.
+        })
+        .finally(() => {
+          hydratePromise = undefined
+        })
+    }
+    await hydratePromise
+  }
+
+  const forServer = (server: string): AccountTracker => {
+    const normalized = normalizeDshServerKey(server)
+    return {
+      hydrate,
+      markExpired: () => {
+        const entry = getEntry(normalized)
+        entry.dirty = true
+        entry.expiredOrUnknown = true
+        if (entry.key === undefined) persist()
+      },
+      reconcileActiveSession: (nextAccountKey: string | undefined): boolean => {
+        const entry = getEntry(normalized)
+        const shouldWipeAll = (
+          (entry.key !== undefined && nextAccountKey !== undefined && nextAccountKey !== entry.key)
+          || (nextAccountKey === undefined && (entry.key !== undefined || entry.expiredOrUnknown))
+          || (entry.key === undefined && entry.expiredOrUnknown)
+        )
+        entry.dirty = true
+        if (nextAccountKey !== undefined) {
+          entry.key = nextAccountKey
+          entry.expiredOrUnknown = false
+        } else {
+          entry.key = undefined
+          entry.expiredOrUnknown = true
+        }
+        persist()
+        return shouldWipeAll
+      },
+      resetForTests: () => {
+        servers.delete(normalized)
+      },
+    }
+  }
+
+  const resetForTests = (): void => {
+    servers.clear()
+    hydrated = false
+    hydratePromise = undefined
+    persistedJson = undefined
+    persistSeq = 0
+  }
+
+  return { forServer, resetForTests }
+}
+
+const dshAccountTrackers = createPerServerAccountTracker(LAST_DSH_ACCOUNT_KEY)
 
 function cloudAccountKey(session: { issuer?: string; user?: { id?: string | null } | null } | null): string | undefined {
   if (session === null) return undefined
@@ -162,7 +321,7 @@ function dshAccountKey(session: { serverUrl?: string; account?: string | null } 
   const account = typeof session.account === 'string' && session.account.trim() !== '' ? session.account.trim() : undefined
   if (account === undefined) return undefined
   const server = typeof session.serverUrl === 'string' && session.serverUrl.trim() !== ''
-    ? session.serverUrl.trim().replace(/\/+$/, '')
+    ? normalizeDshServerKey(session.serverUrl)
     : ''
   return `${server}|${account}`
 }
@@ -183,13 +342,13 @@ function wipeAllDraftsAndOutbox(
 
 export function resetCloudAccountTrackingForTests(): void {
   cloudAccountTracker.resetForTests()
-  dshAccountTracker.resetForTests()
+  dshAccountTrackers.resetForTests()
 }
 
 export function TeamProvider({ computer, identity, children }: { computer: SavedComputer; identity: PhoneIdentity; children: ReactNode }) {
   const keepAliveBg = useRef(false)
   const isDshHost = isDshComputer(computer)
-  const dshServer = isDshHost ? computer.server : DEFAULT_DSH_SERVER
+  const dshServer = isDshHost ? normalizeDshServerKey(computer.server) : DEFAULT_DSH_SERVER
   useEffect(() => {
     void cloudAccountTracker.hydrate().then(() => loadCloudSession()).then(session => {
       if (session === null) return
@@ -199,13 +358,15 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     }).catch(() => {})
   }, [])
   useEffect(() => {
-    void dshAccountTracker.hydrate().then(() => loadDshSession(dshServer)).then(session => {
+    if (!isDshHost) return
+    const tracker = dshAccountTrackers.forServer(dshServer)
+    void tracker.hydrate().then(() => loadDshSession(dshServer)).then(session => {
       if (session === null) return
-      if (dshAccountTracker.reconcileActiveSession(dshAccountKey(session))) {
+      if (tracker.reconcileActiveSession(dshAccountKey(session))) {
         void wipeAllDraftsAndOutbox()
       }
     }).catch(() => {})
-  }, [dshServer])
+  }, [isDshHost, dshServer])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const sync = () => void readPrefs().then(prefs => {
@@ -242,7 +403,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
         const isDsh = info?.authSource === 'dsh'
-        const tracker = isDsh ? dshAccountTracker : cloudAccountTracker
+        const tracker = isDsh ? dshAccountTrackers.forServer(dshServer) : cloudAccountTracker
         const loadSession = isDsh
           ? () => loadDshSession(dshServer).then(s => (s === null ? null : { key: dshAccountKey(s) }))
           : () => loadCloudSession().then(s => (s === null ? null : { key: cloudAccountKey(s) }))

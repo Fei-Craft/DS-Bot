@@ -1174,7 +1174,10 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
   assert.match(src, /if \(isRetryAttempt\)[\s\S]*?void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)[\s\S]*?releaseOutboxAttachments\(entry\.attachments\)/)
   assert.match(src, /if \(entry\.item\.local === 'sending'\) return/)
-  assert.match(src, /const teamReady = team !== null\s*useEffect\(\(\) => \{\s*if \(!teamReady \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
+  assert.match(src, /const helloReady = hello != null/)
+  assert.match(src, /if \(!helloReady && attachments\.some\(/)
+  assert.match(src, /throw offline\(\)/)
+  assert.match(src, /const teamReady = team !== null\s*const pageReady = page !== null\s*useEffect\(\(\) => \{\s*if \(!teamReady \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
   assert.match(src, /code === 'bot\/stale'/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
 
@@ -2414,6 +2417,144 @@ test('pendingHostAborts overflowing 64 quota-bearing entries conservatively bloc
     assert.equal(allowed.error, null)
     await new Promise<void>(resolve => setTimeout(resolve, 15))
     assert.equal(draftAttachmentsOf(chatKey)[0]?.stagedId, 'st-ov-recovered')
+  } finally {
+    unsub()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+  }
+})
+
+test('isHostQuotaDegraded stays active while flushPendingHostAborts is in flight and after a failed flush', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+
+  const hostId = 'host-overflow-inflight'
+  const chatKey = `${hostId}:bot:chief`
+  const unsub = subscribeDraftAttachments(chatKey, () => {})
+  try {
+    const firstImg = makeItem('ov-if-img-0', { kind: 'image', size: 1024 })
+    await abortOutboxStagedTarget(hostId, { item: firstImg, status: 'ready', progress: 1, handle: { stagedId: 'st-ov-if-img-0' } }, { id: 'st-ov-if-img-0' }, undefined, true)
+    for (let i = 0; i < 64; i += 1) {
+      const f = makeItem(`ov-if-file-${i}`, { kind: 'file', size: 1024 })
+      await abortOutboxStagedTarget(hostId, { item: f, status: 'ready', progress: 1, handle: { stagedId: `st-ov-if-file-${i}` } }, { id: `st-ov-if-file-${i}` }, undefined, true)
+    }
+    assert.equal(pendingHostAbortCount(hostId), 64)
+
+    // Start a flush whose abort RPCs hang in flight; pendingHostAborts is synchronously
+    // emptied, but hostQuotaDegradedUntil must NOT clear while aborts are in flight.
+    const resolvers: Array<() => void> = []
+    const rejecters: Array<(err: Error) => void> = []
+    const flush1 = flushPendingHostAborts(hostId, () => new Promise<unknown>((resolve, reject) => {
+      resolvers.push(() => resolve({}))
+      rejecters.push(reject)
+    }))
+    assert.equal(pendingHostAbortCount(hostId), 0)
+    assert.equal(hasPendingOrInflightHostAborts(hostId), true)
+
+    const midFlushImg = makeItem('ov-if-mid', { kind: 'image', size: 1024 })
+    const midFlush = enqueueDraftAttachments(chatKey, [midFlushImg], {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+      uploadFn: async () => ({ id: 'should-not-upload-mid', kind: 'image', size: 1024 }),
+    })
+    assert.equal(midFlush.accepted.length, 0)
+    assert.ok(midFlush.error !== null)
+
+    // Reject all in-flight aborts: they re-enqueue and degraded state must stay active.
+    for (const reject of rejecters) reject(new Error('offline'))
+    await flush1
+    assert.equal(pendingHostAbortCount(hostId), 64)
+
+    // Now flush with a succeeding call: once all settle with 0 pending/in-flight, uploads resume.
+    await flushPendingHostAborts(hostId, async () => ({}))
+    assert.equal(hasPendingOrInflightHostAborts(hostId), false)
+
+    const recoveredImg = makeItem('ov-if-ok', { kind: 'image', size: 1024 })
+    const recovered = enqueueDraftAttachments(chatKey, [recoveredImg], {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+      uploadFn: async () => ({ id: 'st-ov-if-recovered', kind: 'image', size: 1024 }),
+    })
+    assert.equal(recovered.accepted.length, 1)
+    assert.equal(recovered.error, null)
+  } finally {
+    unsub()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+  }
+})
+
+test('stale aborted upload settlement does not wipe handle.uploadId or handle.promise of a retried upload', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+
+  const hostId = 'host-stale-handle'
+  const chatKey = `${hostId}:bot:chief`
+  const unsub = subscribeDraftAttachments(chatKey, () => {})
+  try {
+    const uploads: Array<{
+      resolve: (stage: UploadedStage) => void
+      reject: (err: Error) => void
+      options: UploadOptions
+    }> = []
+    const transport = {
+      call: async () => ({}),
+      canAttachImages: true,
+      canAttachFiles: true,
+      canChunkUpload: true,
+      maxImageBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+      uploadFn: (_item: PickedAttachment, options: UploadOptions) => new Promise<UploadedStage>((resolve, reject) => {
+        uploads.push({ resolve, reject, options })
+      }),
+    }
+
+    const item = makeItem('retry-handle-1', { kind: 'file', size: 1024 * 1024 })
+    enqueueDraftAttachments(chatKey, [item], transport)
+    await flush()
+    assert.equal(uploads.length, 1)
+    uploads[0].options.onUploadId?.('U1')
+    const handle = draftAttachmentsOf(chatKey)[0].handle
+    assert.equal(handle.uploadId, 'U1')
+
+    // Passive auth expiry aborts upload #1 while keeping the DraftAttachment (and handle) for retry.
+    await abortHostStagedAttachments(hostId, async () => ({}))
+    assert.equal(draftAttachmentsOf(chatKey)[0].status, 'error')
+    assert.equal(handle.uploadId, undefined)
+
+    // User retries before upload #1's network promise settles: upload #2 reuses `handle`.
+    const retried = retryDraftAttachment(chatKey, item.id, transport)
+    assert.equal(retried.ok, true)
+    await flush()
+    assert.equal(uploads.length, 2)
+    uploads[1].options.onUploadId?.('U2')
+    const promise2 = handle.promise
+    assert.equal(handle.uploadId, 'U2')
+    assert.ok(promise2 !== undefined)
+
+    // Upload #1's stale callbacks and rejection arrive late: must NOT clobber U2 / promise2.
+    uploads[0].options.onUploadId?.('U1-late')
+    uploads[0].options.onProgress?.(500, 1000)
+    uploads[0].reject(new Error('aborted #1'))
+    await flush()
+
+    assert.equal(handle.uploadId, 'U2', 'stale upload #1 rejection must not wipe retry handle.uploadId')
+    assert.equal(handle.promise, promise2, 'stale upload #1 rejection must not wipe retry handle.promise')
+    assert.equal(draftAttachmentsOf(chatKey)[0].status, 'uploading')
+
+    // Upload #2 completes cleanly.
+    uploads[1].resolve({ id: 'staged-u2', kind: 'file', size: 1024 * 1024 })
+    await flush()
+    assert.equal(handle.stagedId, 'staged-u2')
+    assert.equal(draftAttachmentsOf(chatKey)[0].status, 'ready')
   } finally {
     unsub()
     await clearAllDraftAttachments()

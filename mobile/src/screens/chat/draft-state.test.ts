@@ -367,7 +367,7 @@ test('display-only view drafts use display-view: prefix so keepDrafts(view:) and
 
   const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   const needsYouSrc = readFileSync(new URL('../NeedsYou.tsx', import.meta.url), 'utf8')
-  assert.match(chatSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, archived, drafts, questionsSig, viewsSig\]/)
+  assert.match(chatSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, archived, pageReady, hasKeylessWaitingView, drafts, questionsSig, viewsSig\]/)
   assert.match(needsYouSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, hostId, drafts, questionDraftSig, viewDraftSig\]/)
 })
 
@@ -432,6 +432,6 @@ test('migrateDraftPrefix preserves keyless pending view drafts when upgrading fr
   assert.equal(drafts.has('view:s1:tail'), false)
 
   const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
-  assert.match(chatSrc, /for \(const \{ from, to \} of keylessInlineMigrations\) \{\s*migrateDraftPrefix\(drafts, from, to\)\s*\}\s*keepDrafts\(drafts, 'view:', waitingViewKeys\)/)
+  assert.match(chatSrc, /for \(const \{ from, to \} of keylessInlineMigrations\) \{\s*migrateDraftPrefix\(drafts, from, to\)\s*\}\s*if \(pageReady \|\| !hasKeylessWaitingView\) \{\s*keepDrafts\(drafts, 'view:', waitingViewKeys\)\s*\}/)
 })
 

@@ -14,6 +14,7 @@ import { connectorCanConnectOnMobile } from '../team/connectors.ts'
 import { onPrefsChange, peekPrefs, readPrefs } from '../store.ts'
 import { enterMode, sendsOnEnter } from './chat/enter-key.ts'
 import { useTeam } from '../team/context.tsx'
+import { offline } from '../team/link.ts'
 import { Sheet } from '../nav/sheet.tsx'
 import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pending.ts'
 import { markSeen } from '../team/seen.ts'
@@ -630,11 +631,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const botMax = chatWidth === 0 ? 0 : Math.round(Math.min(botSpan * (narrow ? 0.93 : width / 100), botSpan - (narrow ? 8 : 40)))
   const userMax = Math.round(chatWidth * (narrow ? 0.86 : width / 100))
 
+  const helloReady = hello != null
   const canAttachImages = hello?.capabilities?.includes('send-images') === true
   const canAttachFiles = hello?.capabilities?.includes('stage-file') === true
     || hello?.capabilities?.includes('send-files') === true
     || hello?.capabilities?.includes('stage-upload-chunks') === true
   const canChunkUpload = hello?.capabilities?.includes('stage-upload-chunks') === true
+  const trackCanChunkUpload = helloReady ? canChunkUpload : undefined
 
   // Sending: the message shows at once and the composer clears; attachments reuse
   // pre-staged ids or stream over chunked binary RPC, then `send` names them. It stays
@@ -646,13 +649,16 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const tornDown = () => hostTeardownGeneration(hostId) !== startGen
     const mark = (local: ChatItem['local']) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local } } : o))
     const trackWithAbortFlush = async (attachments: DraftAttachment[]) => {
-      let tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload, translate: t })
+      if (!helloReady && attachments.some(att => (att.handle?.stagedId ?? att.stagedId) === undefined && (att.handle?.promise ?? att.promise) === undefined)) {
+        throw offline()
+      }
+      let tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload: trackCanChunkUpload, translate: t })
       if (!tracked.ok && hasPendingOrInflightHostAborts(hostId)) {
         await flushAndAwaitHostAborts(hostId, call)
         if (tornDown() || !outboxOf(key).some(o => o.item.localId === localId)) {
           throw new Error('Cancelled')
         }
-        tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload, translate: t })
+        tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload: trackCanChunkUpload, translate: t })
       }
       if (!tracked.ok) {
         throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
@@ -842,7 +848,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       mark('failed')
       if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
     }
-  }, [call, callBinary, canChunkUpload, hostId, kind, id])
+  }, [call, callBinary, canChunkUpload, helloReady, trackCanChunkUpload, hostId, kind, id])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
   const startedPart = useRef<{ key: string; sessionId: string } | null>(null)
@@ -1144,17 +1150,25 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
     return migrations
   }, [inlineViews, tailViews])
+  const hasKeylessWaitingView = useMemo(
+    () => inlineViews.some(entry => viewDraftIdentity(entry.view) === undefined)
+      || tailViews.some(entry => viewDraftIdentity(entry.view) === undefined),
+    [inlineViews, tailViews],
+  )
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
   const viewsSig = waitingViewKeys.join()
   const teamReady = team !== null
+  const pageReady = page !== null
   useEffect(() => {
     if (!teamReady || archived) return
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
     for (const { from, to } of keylessInlineMigrations) {
       migrateDraftPrefix(drafts, from, to)
     }
-    keepDrafts(drafts, 'view:', waitingViewKeys)
-  }, [teamReady, archived, drafts, questionsSig, viewsSig])
+    if (pageReady || !hasKeylessWaitingView) {
+      keepDrafts(drafts, 'view:', waitingViewKeys)
+    }
+  }, [teamReady, archived, pageReady, hasKeylessWaitingView, drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)
   rowsRef.current = rows

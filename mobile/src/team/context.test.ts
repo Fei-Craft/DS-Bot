@@ -43,6 +43,7 @@ interface RenderRuntime {
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
   cloudSession: { issuer?: string; token?: string; user?: { id: string } | null } | null
   dshSession: { serverUrl?: string; account?: string | null } | null
+  dshSessions?: Record<string, { serverUrl?: string; account?: string | null } | null>
   cloudAuthListeners: Set<() => void>
   dshAuthListeners: Set<() => void>
   storage: Map<string, string>
@@ -281,12 +282,20 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const DEFAULT_DSH_SERVER = 'https://dsh.r2049.cn'
+            export const normalizeDshServerUrl = (server) => (typeof server === 'string' ? server.trim().replace(/\\/+$/, '').toLowerCase() : '')
             export const isDshComputer = (computer) => {
               if (!computer) return false
               if (computer.protocol === 'dsh-remote') return true
               return typeof computer.server === 'string' && /^https?:\\/\\//i.test(computer.server.trim())
             }
-            export const loadDshSession = async () => globalThis.__teamCtxTest.dshSession ?? null
+            export const loadDshSession = async (server) => {
+              const map = globalThis.__teamCtxTest.dshSessions
+              if (map) {
+                const key = normalizeDshServerUrl(server ?? DEFAULT_DSH_SERVER)
+                return map[key] ?? null
+              }
+              return globalThis.__teamCtxTest.dshSession ?? null
+            }
             export const onDshAuthChange = (fn) => {
               globalThis.__teamCtxTest.dshAuthListeners.add(fn)
               return () => { globalThis.__teamCtxTest.dshAuthListeners.delete(fn) }
@@ -1561,7 +1570,9 @@ test('TeamProvider tracks DSH account identity, aborts DSH host uploads on passi
   TeamProviderFn({ computer: dshHost, identity, children: null })
   commitEffects(runtime)
   await new Promise<void>(resolve => setTimeout(resolve, 15))
-  assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|alice@example.com')
+  assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+    'https://dsh.r2049.cn': 'https://dsh.r2049.cn|alice@example.com',
+  })
   assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
 
   const fileDsh = makeItem('dsh-file-1')
@@ -1625,7 +1636,9 @@ test('TeamProvider tracks DSH account identity, aborts DSH host uploads on passi
     assert.equal(hasChatDrafts(chatOther), false)
     assert.equal(draftTextOf(chatDsh), '')
     assert.equal(draftTextOf(chatOther), '')
-    assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|bob@example.com')
+    assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+      'https://dsh.r2049.cn': 'https://dsh.r2049.cn|bob@example.com',
+    })
     assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), undefined)
   } finally {
     unsubDsh()
@@ -1713,7 +1726,9 @@ test('TeamProvider reconciles stale persisted cloud and DSH account keys against
     assert.equal(hasChatDrafts(chatKey), false)
     assert.equal(draftTextOf(chatKey), '')
     assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|user-b')
-    assert.equal(runtime.storage.get('dsbot.lastDshAccount'), 'https://dsh.r2049.cn|bob@example.com')
+    assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+      'https://dsh.r2049.cn': 'https://dsh.r2049.cn|bob@example.com',
+    })
 
     // Now Account B creates drafts, experiences passive cloud expiry, and re-signs in as B:
     // drafts MUST be preserved (not falsely wiped against stale A).
@@ -1840,6 +1855,134 @@ test('TeamProvider retries SecureStore hydration after transient startup read fa
     assert.equal(readCount, 2, 'subsequent hydrate() should retry after initial read failure')
     assert.equal(clearOutboxCalls, wipesBefore, 'stale __unknown__ read after active session reconcile must not trigger false wipe')
     assert.equal(draftTextOf(chatKey), 'account-b-live-draft')
+  } finally {
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
+test('TeamProvider tracks DSH accounts per server so switching across custom DSH, default DSH, and non-DSH hosts preserves drafts and outbox', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const corpDshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://corp.dsh.example',
+    hostDeviceId: 'host-corp-dsh',
+    hostKey: 'k-corp',
+    name: 'Corp DSH',
+  }
+  const defaultDshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: 'host-default-dsh',
+    hostKey: 'k-def',
+    name: 'Default DSH',
+  }
+  const lanHost: SavedComputer = {
+    server: 'ws://192.168.1.20:3000',
+    hostDeviceId: 'host-lan',
+    hostKey: 'k-lan',
+    name: 'LAN Host',
+  }
+  const chatCorp = `${corpDshHost.hostDeviceId}:bot:chief`
+  const chatDef = `${defaultDshHost.hostDeviceId}:bot:chief`
+  const chatLan = `${lanHost.hostDeviceId}:bot:chief`
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = null
+  runtime.dshSessions = {
+    'https://corp.dsh.example': { serverUrl: 'https://corp.dsh.example', account: 'alice@corp.example' },
+    'https://dsh.r2049.cn': { serverUrl: 'https://dsh.r2049.cn', account: 'alice@default.example' },
+  }
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+
+    // 1. Mount on custom DSH server and create drafts on all three hosts.
+    runtime.index = 0
+    TeamProviderFn({ computer: corpDshHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+
+    keepDraftText(chatCorp, 'corp draft')
+    keepDraftText(chatDef, 'default draft')
+    keepDraftText(chatLan, 'lan draft')
+    draftsForChat(chatDef).set('question:s1:q1/custom', 'default card draft')
+
+    // 2. Switch to default DSH server computer: must NOT wipe any drafts or outbox.
+    runtime.index = 0
+    TeamProviderFn({ computer: defaultDshHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+
+    assert.equal(clearOutboxCalls, 0, 'switching from custom DSH server to default DSH server must not wipe outbox')
+    assert.equal(draftTextOf(chatCorp), 'corp draft')
+    assert.equal(draftTextOf(chatDef), 'default draft')
+    assert.equal(draftTextOf(chatLan), 'lan draft')
+    assert.equal(hasChatDrafts(chatDef), true)
+
+    // 3. Switch to non-DSH LAN host and back to custom DSH host: must NOT wipe drafts or outbox.
+    runtime.index = 0
+    TeamProviderFn({ computer: lanHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 0)
+    assert.equal(draftTextOf(chatCorp), 'corp draft')
+    assert.equal(draftTextOf(chatLan), 'lan draft')
+
+    runtime.index = 0
+    TeamProviderFn({ computer: corpDshHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 0)
+    assert.equal(draftTextOf(chatCorp), 'corp draft')
+    assert.equal(draftTextOf(chatDef), 'default draft')
+    assert.equal(draftTextOf(chatLan), 'lan draft')
+
+    assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+      'https://corp.dsh.example': 'https://corp.dsh.example|alice@corp.example',
+      'https://dsh.r2049.cn': 'https://dsh.r2049.cn|alice@default.example',
+    })
+
+    // 4. Switching accounts on the SAME custom DSH server MUST wipe all drafts and outbox.
+    runtime.dshSessions['https://corp.dsh.example'] = { serverUrl: 'https://corp.dsh.example', account: 'bob@corp.example' }
+    await latestHooks?.onBeforeClose?.(corpDshHost.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: false, authSource: 'dsh' })
+    assert.equal(clearOutboxCalls, 1, 'real account switch on the same DSH server must wipe all drafts/outbox')
+    assert.equal(draftTextOf(chatCorp), '')
+    assert.equal(draftTextOf(chatDef), '')
+    assert.equal(draftTextOf(chatLan), '')
+    assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+      'https://corp.dsh.example': 'https://corp.dsh.example|bob@corp.example',
+      'https://dsh.r2049.cn': 'https://dsh.r2049.cn|alice@default.example',
+    })
   } finally {
     unsubClear()
     unmountRuntime(runtime)

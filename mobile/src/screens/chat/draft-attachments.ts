@@ -695,7 +695,7 @@ export function pendingHostAbortCount(hostId: string): number {
 function isHostQuotaDegraded(hostId: string, now = Date.now()): boolean {
   const until = hostQuotaDegradedUntil.get(hostId)
   if (until === undefined) return false
-  if (until <= now || pendingHostAbortCount(hostId) === 0) {
+  if (until <= now || !hasPendingOrInflightHostAborts(hostId)) {
     hostQuotaDegradedUntil.delete(hostId)
     return false
   }
@@ -766,6 +766,15 @@ export async function flushAndAwaitHostAborts(
 export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Promise<void> {
   const queued = pendingHostAborts.get(hostId)
   if (queued === undefined || queued.length === 0) {
+    const inflight = inflightAbortPromises.get(hostId)
+    if (inflight !== undefined && inflight.size > 0) {
+      return Promise.allSettled([...inflight]).then(() => {
+        if (pendingHostAbortCount(hostId) > 0) {
+          return flushPendingHostAborts(hostId, call)
+        }
+        cancelPendingAbortRetry(hostId, true)
+      })
+    }
     cancelPendingAbortRetry(hostId, true)
     return Promise.resolve()
   }
@@ -1255,10 +1264,12 @@ function pumpUploads(): void {
       ),
       onUploadId: (uploadId) => {
         uploadIdForAbort = uploadId
+        if (abort.signal.aborted || handle.abort !== abort) return
         handle.uploadId = uploadId
         patchAttachment(job.chatKey, job.id, { uploadId })
       },
       onProgress: (loaded, total) => {
+        if (abort.signal.aborted || handle.abort !== abort) return
         const pct = total > 0 ? Math.min(1, loaded / total) : 1
         patchAttachment(job.chatKey, job.id, { progress: pct })
       },
@@ -1275,8 +1286,11 @@ function pumpUploads(): void {
     })
 
     void promise.then((staged) => {
-      handle.uploadId = undefined
-      if (abort.signal.aborted) {
+      if (abort.signal.aborted || handle.promise !== promise) {
+        if (handle.promise === promise) {
+          handle.uploadId = undefined
+          handle.promise = undefined
+        }
         if (staged.id) {
           void sendAbortWithRetry(
             chatEntry.hostId,
@@ -1296,6 +1310,7 @@ function pumpUploads(): void {
         }
         return
       }
+      handle.uploadId = undefined
       const committedAt = Date.now()
       handle.stagedId = staged.id
       handle.stagedAt = committedAt
@@ -1309,9 +1324,11 @@ function pumpUploads(): void {
       }
       patchAttachment(job.chatKey, job.id, { status: 'ready', progress: 1, stagedId: staged.id, uploadId: undefined })
     }, (failure) => {
-      handle.uploadId = undefined
-      handle.promise = undefined
-      if (abort.signal.aborted) return
+      if (handle.promise === promise) {
+        handle.uploadId = undefined
+        handle.promise = undefined
+      }
+      if (abort.signal.aborted || handle.abort !== abort) return
       const msg = failure instanceof Error ? failure.message : String(failure)
       patchAttachment(job.chatKey, job.id, {
         status: 'error',
