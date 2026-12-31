@@ -124,10 +124,49 @@ test('StatusIndicator sets aria-hidden when decorative or unlabeled to avoid dup
   assert.equal(deco.props.role, undefined)
   assert.equal(deco.props['aria-label'], undefined)
 
+  const decoWithNative = expand(react.createElement(StatusIndicator, {
+    state: 'alert',
+    decorative: true,
+    role: 'status',
+    'aria-label': 'Alert',
+    'aria-labelledby': 'lbl-1',
+  }))
+  assert.equal(decoWithNative.props['aria-hidden'], true)
+  assert.equal(decoWithNative.props.role, undefined)
+  assert.equal(decoWithNative.props['aria-label'], undefined)
+  assert.equal(decoWithNative.props['aria-labelledby'], undefined)
+
   const unlabeled = expand(react.createElement(StatusIndicator, { state: 'unread' }))
   assert.equal(unlabeled.props['aria-hidden'], true)
   assert.equal(unlabeled.props.role, undefined)
   assert.equal(unlabeled.props['aria-label'], undefined)
+
+  // Native role / aria-label / aria-labelledby passed via ...rest are preserved
+  // instead of being silently hidden by aria-hidden="true".
+  const nativeStatus = expand(react.createElement(StatusIndicator, {
+    state: 'alert',
+    role: 'status',
+    'aria-label': 'Alert',
+  }))
+  assert.equal(nativeStatus.props['aria-hidden'], undefined)
+  assert.equal(nativeStatus.props.role, 'status')
+  assert.equal(nativeStatus.props['aria-label'], 'Alert')
+
+  const nativeLabelOnly = expand(react.createElement(StatusIndicator, {
+    state: 'alert',
+    'aria-label': 'Alert only',
+  }))
+  assert.equal(nativeLabelOnly.props['aria-hidden'], undefined)
+  assert.equal(nativeLabelOnly.props.role, 'img')
+  assert.equal(nativeLabelOnly.props['aria-label'], 'Alert only')
+
+  const nativeLabelledBy = expand(react.createElement(StatusIndicator, {
+    state: 'alert',
+    'aria-labelledby': 'status-heading',
+  }))
+  assert.equal(nativeLabelledBy.props['aria-hidden'], undefined)
+  assert.equal(nativeLabelledBy.props.role, 'img')
+  assert.equal(nativeLabelledBy.props['aria-labelledby'], 'status-heading')
 })
 
 test('DeepViewRow maps running, isError, tone, and completed states to StatusIndicator glyphs', () => {

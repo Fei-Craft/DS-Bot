@@ -442,7 +442,10 @@ function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
   const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))
+    const pillTone = status === 'completed' || status === 'done' ? 'ok'
+      : status === 'failed' ? 'danger'
+        : status === 'paused' || status === 'cancelled' ? 'warn' : undefined
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': pillTone }, status))
   }
   if (action && action !== status) badges.push(h('span', { key: 'act', className: 'dsb-tool-pill' }, action))
 
@@ -502,7 +505,10 @@ function TeamTaskToolView({ toolName, block, phase, useDisclosure }) {
   const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))
+    const pillTone = status === 'completed' || status === 'done' ? 'ok'
+      : status === 'failed' || status === 'blocked' ? 'danger'
+        : status === 'in_progress' ? 'warn' : undefined
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': pillTone }, status))
   }
   if (owner) badges.push(h('span', { key: 'own', className: 'dsb-tool-pill' }, owner))
 

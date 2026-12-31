@@ -28,12 +28,20 @@ const GLYPHS = {
 // enclosing button already carries the status in its accessible name.
 export function StatusIndicator({ state = 'muted', size = 'sm', label, decorative = false, className = '', ...rest }) {
   const safeState = Object.hasOwn(GLYPHS, state) ? state : 'muted'
+  const effectiveLabel = label || rest['aria-label']
+  const hasNativeName = Boolean(effectiveLabel || rest['aria-labelledby'])
+  const ariaProps = decorative || !hasNativeName
+    ? { role: undefined, 'aria-label': undefined, 'aria-labelledby': undefined, 'aria-hidden': true }
+    : {
+      role: rest.role ?? 'img',
+      ...(effectiveLabel ? { 'aria-label': effectiveLabel } : {}),
+    }
   return h('span', {
     ...rest,
     className: className || 'bt-status-ind',
     'data-status-ind': '',
     'data-state': safeState,
     'data-size': size === 'md' ? 'md' : 'sm',
-    ...(decorative || !label ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label }),
+    ...ariaProps,
   }, h('svg', SVG_PROPS, ...GLYPHS[safeState].map(([tag, props], key) => h(tag, { key, ...props }))))
 }

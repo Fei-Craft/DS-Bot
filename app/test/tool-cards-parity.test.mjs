@@ -1450,24 +1450,24 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
 
     // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, prefer result JSON status over request args when phase === 'result', and keep frozen active/running/in_progress snapshots non-spinning ('muted') while in-flight calls still show 'working'.
     const extraCases = [
-      ['get_goal', {}, { status: 'failed' }, 'error'],
-      ['get_goal', {}, { status: 'running' }, 'muted'],
-      ['create_goal', {}, { status: 'active' }, 'muted'],
-      ['get_goal', {}, { status: 'paused' }, 'alert'],
-      ['get_goal', {}, { status: 'pending' }, 'muted'],
-      ['get_goal', {}, { status: 'cancelled' }, 'muted'],
-      ['get_goal', {}, { status: 'completed' }, 'ok'],
-      ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert'],
-      ['team_task_get', {}, { status: 'failed' }, 'error'],
-      ['team_task_get', {}, { status: 'blocked' }, 'error'],
-      ['team_task_get', {}, { status: 'in_progress' }, 'muted'],
-      ['team_task_get', {}, { status: 'paused' }, 'alert'],
-      ['team_task_get', {}, { status: 'pending' }, 'muted'],
-      ['team_task_get', {}, { status: 'cancelled' }, 'muted'],
-      ['team_task_get', {}, { status: 'completed' }, 'ok'],
-      ['team_task_update', { status: 'completed' }, { status: 'blocked' }, 'error'],
+      ['get_goal', {}, { status: 'failed' }, 'error', 'danger'],
+      ['get_goal', {}, { status: 'running' }, 'muted', undefined],
+      ['create_goal', {}, { status: 'active' }, 'muted', undefined],
+      ['get_goal', {}, { status: 'paused' }, 'alert', 'warn'],
+      ['get_goal', {}, { status: 'pending' }, 'muted', undefined],
+      ['get_goal', {}, { status: 'cancelled' }, 'muted', 'warn'],
+      ['get_goal', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert', 'warn'],
+      ['team_task_get', {}, { status: 'failed' }, 'error', 'danger'],
+      ['team_task_get', {}, { status: 'blocked' }, 'error', 'danger'],
+      ['team_task_get', {}, { status: 'in_progress' }, 'muted', 'warn'],
+      ['team_task_get', {}, { status: 'paused' }, 'alert', undefined],
+      ['team_task_get', {}, { status: 'pending' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'cancelled' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['team_task_update', { status: 'completed' }, { status: 'blocked' }, 'error', 'danger'],
     ]
-    for (const [toolName, args, payload, expectedState] of extraCases) {
+    for (const [toolName, args, payload, expectedState, expectedPillTone] of extraCases) {
       const inst = h.mount(ToolCallCard, {
         registry,
         entry: {
@@ -1479,8 +1479,11 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
         },
         cwd: '/ws',
       })
-      const [dot] = h.all(inst.render(), n => n.props?.['data-status-ind'] !== undefined)
+      const rendered = inst.render()
+      const [dot] = h.all(rendered, n => n.props?.['data-status-ind'] !== undefined)
       assert.equal(dot?.props?.['data-state'], expectedState, `${toolName} (${payload.status}) should map to ${expectedState}`)
+      const [statusPill] = h.all(rendered, n => n.props?.className === 'dsb-tool-pill' && h.textOf(n) === payload.status)
+      assert.equal(statusPill?.props?.['data-tone'], expectedPillTone, `${toolName} (${payload.status}) pill tone should remain ${String(expectedPillTone)}`)
       inst.unmount()
     }
     const inFlightGoal = h.mount(ToolCallCard, {
