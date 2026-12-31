@@ -817,23 +817,27 @@ export function install(rt) {
   const buildBotTails = () => {
     const previous = domainCache.botTails?.value
     const token = liveTokenOf('botTails')
-    const rows = Object.create(null)
-    const patch = Object.create(null)
+    const entries = []
+    const changed = []
     for (const { id } of Object.values(state.bots)) {
       const row = botTailOf(id)
       if (!((row.lastAt ?? 0) > 0 || (row.preview ?? '') !== ''
         || row.lastBotAt !== undefined || row.latestTurn !== undefined)) continue
-      const old = previous?.[id]
+      const old = previous && Object.hasOwn(previous, id) ? previous[id] : undefined
       if (old && Object.is(old.lastAt, row.lastAt) && Object.is(old.preview, row.preview)
         && Object.is(old.lastBotAt, row.lastBotAt) && Object.is(old.latestTurn, row.latestTurn)) {
-        rows[id] = old
+        entries.push([id, old])
       } else {
-        rows[id] = patch[id] = row
+        const entry = [id, row]
+        entries.push(entry)
+        changed.push(entry)
       }
     }
+    // Keep the plain object contract for in-process callers, including arbitrary own keys.
+    const rows = Object.fromEntries(entries)
     // A replacement may remove a key even if the table size stays constant.
     tailDelta = previous && tailToken !== token && Object.keys(previous).every(id => Object.hasOwn(rows, id))
-      ? { base: tailToken, patch } : undefined
+      ? { base: tailToken, patch: Object.fromEntries(changed) } : undefined
     tailToken = token
     return rows
   }

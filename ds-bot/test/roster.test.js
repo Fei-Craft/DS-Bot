@@ -3705,6 +3705,7 @@ test('versioned tail updates require the exact table and keep remote filtering (
   rt.bumpLive('botTails', 'sessionQueues', 'telemetryPrompt', 'work')
   const next = await read(prev)
   assert.equal(next.botTails, undefined)
+  assert.equal(Object.getPrototypeOf(next.tailPatch), Object.prototype)
   assert.equal(next.tailPatch[bot.id].preview, 'second')
   assert.deepEqual((await read(prev)).tailPatch, next.tailPatch)
   const phone = await read(prev, {}, true)
