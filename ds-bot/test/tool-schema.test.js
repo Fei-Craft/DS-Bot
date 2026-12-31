@@ -75,17 +75,19 @@ test('a nullable union keeps the type of its non-null branch and loses the null 
   assert.deepEqual(plain.properties.tag, { type: 'integer', enum: [1] })
 })
 
-test('refs and const are removed, as the local agent bridge already did', () => {
+test('local refs are inlined before $defs and const are removed (#4985)', () => {
   const plain = plainToolSchema({
     type: 'object',
     $defs: { name: { type: 'string' } },
     properties: {
       name: { $ref: '#/$defs/name' },
+      missing: { $ref: '#/$defs/missing' },
       kind: { const: 'row' },
     },
   })
   assert.equal(plain.$defs, undefined)
-  assert.deepEqual(plain.properties.name, {})
+  assert.deepEqual(plain.properties.name, { type: 'string' })
+  assert.deepEqual(plain.properties.missing, {})
   assert.deepEqual(plain.properties.kind, {})
 })
 
@@ -500,7 +502,11 @@ test('inlineToolSchemaRefs bounds exponential diamond DAG expansion without thro
   assert.deepEqual(findSchemaRefKeywords(out), [])
 })
 
-test('plainToolSchema strips recursive $defs/$ref/$dynamicRef from Notion-style MCP connector schemas (#2657)', () => {
+// #2657 / #4985: plainToolSchema inlines local $ref/$defs before flattening so the
+// top-level Notion Filter structure (property/and/or) is preserved while recursive
+// self-refs are truncated to {} and unresolvable $dynamicRef branches do not poison
+// valid sibling union branches.
+test('plainToolSchema inlines Notion-style recursive $defs/$ref while breaking cycles and stripping $dynamicRef (#2657, #4985)', () => {
   const notionQuery = {
     type: 'object',
     $defs: {
@@ -524,6 +530,19 @@ test('plainToolSchema strips recursive $defs/$ref/$dynamicRef from Notion-style 
   assert.deepEqual(findSchemaRefKeywords(plain), [])
   assert.equal(plain.type, 'object')
   assert.equal(plain.properties.data_source_id.type, 'string')
-  assert.deepEqual(plain.properties.filter, {})
-  assert.deepEqual(plain.properties.sorts, { type: 'array', items: {} })
+  assert.deepEqual(plain.properties.filter, {
+    type: 'object',
+    properties: {
+      property: { type: 'string' },
+      and: { type: 'array', items: {} },
+      or: { type: 'array', items: {} },
+    },
+  })
+  assert.deepEqual(plain.properties.sorts, {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: { property: { type: 'string' } },
+    },
+  })
 })
