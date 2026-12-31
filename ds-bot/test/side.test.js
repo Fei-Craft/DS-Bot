@@ -1031,3 +1031,44 @@ test('a scoped side-chat clear recovers stale answering entries before caching t
   assert.equal(file[0].entries[0].error, 'DS Bot restarted before this answer finished.')
   assert.equal(chatsOf(rt, 'b2')[0].entries[0].status, 'failed', 'the cached list holds the recovered entry')
 })
+
+test('a deferred scoped side-chat clear shares the live list with a concurrent sideNew', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2fresh', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2fresh', 'b2')
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'old', botId: 'b2', sessionId: 's-b2old', createdAt: 1, updatedAt: 2, entries: [] },
+  ]))
+  const [cleared, created] = await Promise.all([
+    rt.clearBotSideChats('b2', ['s-b2old']),
+    rt.sideNew({ sessionId: 's-b2fresh' }),
+  ])
+  assert.equal(cleared, true)
+  assert.ok(created.chatId)
+  const file = chatsFile(home, 'b2')
+  assert.deepEqual(file.map(chat => chat.id), [created.chatId], 'the fresh chat survives the deferred clear on disk')
+  assert.equal(file[0].sessionId, 's-b2fresh')
+  assert.deepEqual(chatsOf(rt, 'b2').map(chat => chat.id), [created.chatId], 'the fresh chat stays in the live list')
+})
+
+test('legacy side chats without a sessionId are retired while a clear is pending, and kept otherwise', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'legacy', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['legacy'], 'a legacy chat stays visible before any clear')
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  assert.deepEqual(chatsOf(rt, 'b1'), [], 'the legacy chat is hidden while retired sessions exist')
+  const refused = await rt.sideAsk({ sessionId: 's-now', chatId: 'legacy', text: 'follow-up' }).then(() => null, error => error)
+  assert.ok(refused, 'the legacy chat is refused while a clear is pending')
+  assert.match(refused.message, /no longer here/)
+  assert.equal(chatsFile(home)[0].entries.length, 1, 'the legacy chat takes no new entry')
+  delete rt.state.bots.b1.retiredChatSessions
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['legacy'], 'the legacy chat is visible again with no retired sessions')
+})

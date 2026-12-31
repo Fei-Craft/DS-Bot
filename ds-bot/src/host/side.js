@@ -187,7 +187,7 @@ export function install(rt) {
       // A cleared chat's side chats fail to delete may be restored in memory for a retry;
       // keep them out of the panel while their Session is retired.
       const retired = retiredSessionsOf(botId)
-      const list = (chats.get(botId) ?? []).filter(chat => !(typeof chat?.sessionId === 'string' && retired.has(chat.sessionId)))
+      const list = (chats.get(botId) ?? []).filter(chat => !isRetiredSideChat(chat, retired))
       if (list.length > 0) view[botId] = [...list].sort((a, b) => (a?.createdAt ?? 0) - (b?.createdAt ?? 0))
     }
     return view
@@ -197,6 +197,10 @@ export function install(rt) {
     const retired = state?.bots?.[botId]?.retiredChatSessions
     return new Set(Array.isArray(retired) ? retired : [])
   }
+  // While a Bot has retired Sessions from a clear, legacy chats saved before parts
+  // recorded a Session are treated as retired too (they are what scoped clears remove).
+  const isRetiredSideChat = (chat, retired) => retired.size > 0
+    && (typeof chat?.sessionId !== 'string' || chat.sessionId === '' || retired.has(chat.sessionId))
   const abandoned = botId => disposing || dropped.has(botId) || rt.botOf(botId) === undefined
   const stopError = (botId) => new Error(disposing && !dropped.has(botId) && rt.botOf(botId) !== undefined ? 'DS Bot is stopping.' : 'Unknown Bot')
 
@@ -329,9 +333,10 @@ export function install(rt) {
     if (typeof chatId === 'string' && chatId !== '') {
       chat = list.find(item => item.id === chatId)
       if (chat === undefined) throw new Error(CHAT_ERROR)
-      // A chat restored from a failed clear while its Session is retired must not take
-      // new entries: the retry will remove it again.
-      if (typeof chat.sessionId === 'string' && chat.sessionId !== '' && retired.has(chat.sessionId)) throw new Error(CHAT_ERROR)
+      // A chat restored from a failed clear while its Session is retired (including a
+      // legacy chat without a bound Session) must not take new entries: the retry will
+      // remove it again.
+      if (isRetiredSideChat(chat, retired)) throw new Error(CHAT_ERROR)
       if (answering(chat)) throw new Error(BUSY_ERROR)
     } else if (recent === true) {
       // `/side` reuses the freshest chat bound to a live Session whose last entry is
@@ -427,7 +432,8 @@ export function install(rt) {
       await drain(ids)
       const current = chats.get(botId)
       if (current !== undefined && current.includes(chat)) {
-        chats.set(botId, current.filter(item => item !== chat))
+        const index = current.indexOf(chat)
+        if (index !== -1) current.splice(index, 1)
         await persist(botId)
       }
       return {}
@@ -491,12 +497,18 @@ export function install(rt) {
     const pendingRead = reading.get(botId)
     if (pendingRead !== undefined) await pendingRead.catch(() => {})
     let list = chats.get(botId)
-    // The Bot's clear holds isClearingBot, which makes readBot() return an empty list;
-    // read the saved file directly so the on-disk chats are still filtered and removed.
-    if (list === undefined && sideDir !== undefined) {
-      list = await readBotFile(botId)
-      // Match readBot's restart recovery before this list is cached and written.
-      if (writes()) recoverStaleAnswering(list)
+    if (list === undefined) {
+      if (rt.isClearingBot?.(botId) === true && sideDir !== undefined) {
+        // The Bot's clear holds isClearingBot, which makes readBot() return an empty
+        // list; read the saved file directly so the on-disk chats are still filtered.
+        list = await readBotFile(botId)
+        // Match readBot's restart recovery before this list is cached and written.
+        if (writes()) recoverStaleAnswering(list)
+      } else {
+        // Deferred replay after the clear finished: go through readBot so concurrent
+        // sideNew/sideAsk share the same cached list and this load is registered.
+        list = await readBot(botId)
+      }
     }
     if (!Array.isArray(list)) return true
     const removedEntries = []
@@ -540,8 +552,16 @@ export function install(rt) {
       }
     }
     if (sideDir !== undefined && writes()) {
-      try {
+      // Serialize the delete with side-chat writes and re-check the live list inside the
+      // queue: a concurrent sideNew/sideAsk may have added a fresh chat meanwhile.
+      const run = writing.then(async () => {
+        if (!writes() || dropped.has(botId) || rt.botOf(botId) === undefined) return
+        if (chats.get(botId) !== list || list.length > 0) return
         await rm(botFile(botId), { force: true })
+      })
+      writing = run.catch(() => {})
+      try {
+        await run
       } catch (error) {
         rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
         // The whole list is gone from memory: overwrite the file even when scoped so

@@ -160,6 +160,9 @@ export function install(rt) {
   // Archive rollback intents whose pending row must not be journaled or used as a
   // cutoff until the rollback finishes (keyed by row id).
   const unresolvedRollbackIntents = new Map()
+  // Bot memory directories whose rollback intent has not restored the directory yet;
+  // writes must not create a fresh directory over the archived memory meanwhile.
+  const unresolvedRollbackDirs = new Map()
   const mergeArchiveRows = (...lists) => {
     const rows = []
     const seen = new Set()
@@ -279,6 +282,7 @@ export function install(rt) {
       // The intent is on disk from here: register it so in-memory queues and the
       // reported outcome stay aligned with what recovery would do.
       unresolvedRollbackIntents.set(row.id, file)
+      unresolvedRollbackDirs.set(row.id, resolve(dir))
       await syncDir(archiveRollbacksDir)
       assertWriteLease(lease, 'memory/archive/rollback-intent')
       return file
@@ -291,6 +295,7 @@ export function install(rt) {
           await unlink(file).catch(cleanupError => { if (cleanupError?.code !== 'ENOENT') throw cleanupError })
           await syncDir(archiveRollbacksDir).catch(() => {})
           unresolvedRollbackIntents.delete(row.id)
+          unresolvedRollbackDirs.delete(row.id)
           rt.warn('ds-bot: archive rollback intent for %s not kept: %s', row.id, error)
           return undefined
         } catch (cleanupError) {
@@ -309,6 +314,7 @@ export function install(rt) {
       await unlink(file).catch(error => { if (error?.code !== 'ENOENT') throw error })
       await syncDir(archiveRollbacksDir).catch(error => { if (error?.code !== 'ENOENT') throw error })
       unresolvedRollbackIntents.delete(id)
+      unresolvedRollbackDirs.delete(id)
       return true
     } catch (error) {
       rt.warn('ds-bot: archive rollback intent for %s could not be cleared: %s', id, error)
@@ -329,6 +335,7 @@ export function install(rt) {
       temp = undefined
       await syncDir(archiveRollbacksDir)
       unresolvedRollbackIntents.delete(id)
+      unresolvedRollbackDirs.delete(id)
       return true
     } catch (error) {
       if (temp !== undefined) await unlink(temp).catch(() => {})
@@ -364,23 +371,45 @@ export function install(rt) {
         intent = undefined
       }
       if (intent?.cancelled === true) {
-        if (typeof intent.id === 'string') unresolvedRollbackIntents.delete(intent.id)
+        if (typeof intent.id === 'string') {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
         await unlink(file).catch(() => {})
         continue
       }
       if (typeof intent?.id !== 'string' || typeof intent?.dir !== 'string'
         || (typeof intent.archive !== 'string' && typeof intent.archiveHash !== 'string')) {
-        if (typeof intent?.id === 'string') unresolvedRollbackIntents.delete(intent.id)
+        if (typeof intent?.id === 'string') {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
         await unlink(file).catch(() => {})
         continue
       }
+      let dir
+      try {
+        dir = inside(root, intent.dir)
+      } catch {
+        unresolvedRollbackIntents.delete(intent.id)
+        unresolvedRollbackDirs.delete(intent.id)
+        await unlink(file).catch(() => {})
+        continue
+      }
+      // Register as soon as the intent is parsed: until the file is removed, its row
+      // must stay suppressed and writes to the rollback directory must wait.
+      unresolvedRollbackIntents.set(intent.id, file)
+      unresolvedRollbackDirs.set(intent.id, resolve(dir))
       try {
         assertWriteLease(lease, 'memory/recover')
-        const dir = inside(root, intent.dir)
         if (!await existsAsync(dir)) {
           const archive = await resolveRollbackArchivePath(intent)
           if (archive === undefined || !await existsAsync(archive)) {
+            // Neither the live directory nor its archive exists: the intent can never
+            // restore anything, so drop it instead of suppressing the cutoff forever.
+            await unlink(file).catch(() => {})
             unresolvedRollbackIntents.delete(intent.id)
+            unresolvedRollbackDirs.delete(intent.id)
             continue
           }
           await mkdir(dirname(dir), { recursive: true })
@@ -394,12 +423,9 @@ export function install(rt) {
             await syncDir(dirname(archive))
           }
         }
-        if (!await existsAsync(dir)) {
-          unresolvedRollbackIntents.delete(intent.id)
-          continue
-        }
-        // Only now is the memory active again: suppress its pending row until removed.
-        unresolvedRollbackIntents.set(intent.id, file)
+        if (!await existsAsync(dir)) continue
+        // The memory directory is active again: allow writes and drop the pending row.
+        unresolvedRollbackDirs.delete(intent.id)
         assertWriteLease(lease, 'memory/recover')
         const cleaned = await removePendingArchiveRowFromDisk({ id: intent.id, op: 'archive' })
         if (!cleaned) continue
@@ -408,7 +434,8 @@ export function install(rt) {
         await syncDir(archiveRollbacksDir).catch(() => {})
         unresolvedRollbackIntents.delete(intent.id)
       } catch (error) {
-        unresolvedRollbackIntents.delete(intent.id)
+        // The intent file is still on disk and actionable: keep its row suppressed and
+        // the directory blocked until a later recovery restores it.
         rt.warn('ds-bot: memory archive rollback of %s did not finish: %s', intent.id, error)
       }
     }
@@ -1442,10 +1469,11 @@ export function install(rt) {
     }
   }
 
-  async function droppedInFileAsync(path, cutoff, kind, key) {
+  async function droppedInFileAsync(path, cutoff, kind, key, pendingCutoff) {
     const sig = await signatureOfAsync(path)
     if (sig === undefined) return []
-    const cached = droppedCache.get(`${path}::${key ?? ''}`)
+    const cacheKey = `${path}::${key ?? ''}::${pendingCutoff ?? ''}`
+    const cached = droppedCache.get(cacheKey)
     if (cached?.sig === sig && cached.window === cutoff) return cached.entries
     let scanned = []
     try {
@@ -1493,13 +1521,17 @@ export function install(rt) {
       }
     } else {
       for (const row of scanned) {
-        if (row.op !== 'remove' || !fresh(row) || restored.has(row.id)) continue
         if (key !== undefined && row.scope !== undefined && row.scope !== key) continue
+        // An archive row (or a pending archive cutoff) ends this scope's history: what
+        // was removed before the memory was cleared is not a recent removal any more.
+        if (row.op === 'archive' && (key === undefined || row.scope === key)) break
+        if (row.op !== 'remove' || !fresh(row) || restored.has(row.id)) continue
+        if (pendingCutoff !== undefined && typeof row.time === 'string' && row.time !== '' && row.time <= pendingCutoff) continue
         note(row.before, undefined)
       }
     }
     if (droppedCache.size > 64) droppedCache.clear()
-    droppedCache.set(`${path}::${key ?? ''}`, { sig, window: cutoff, entries })
+    droppedCache.set(cacheKey, { sig, window: cutoff, entries })
     return entries
   }
 
@@ -1509,8 +1541,16 @@ export function install(rt) {
     const key = scopeKey(scope)
     const paths = new Set(await botJournalPathsAsync(key.startsWith('bot:') ? key.slice(4) : undefined))
     const retired = join(dirOf(scope), 'retired.jsonl')
+    const pendingCutoffs = new Map()
+    for (const row of await pendingArchiveCutoffs()) {
+      const time = String(row.time ?? '')
+      if (time === '' || typeof row.scope !== 'string') continue
+      const prior = pendingCutoffs.get(row.scope)
+      if (prior === undefined || time > prior) pendingCutoffs.set(row.scope, time)
+    }
+    const pendingCutoff = pendingCutoffs.get(key)
     const tasks = [
-      ...[...paths].map(path => droppedInFileAsync(path, cutoff, 'journal', path === journalPath ? key : undefined).catch(() => [])),
+      ...[...paths].map(path => droppedInFileAsync(path, cutoff, 'journal', path === journalPath ? key : undefined, pendingCutoff).catch(() => [])),
       droppedInFileAsync(retired, cutoff, 'retired').catch(() => []),
     ]
     return (await Promise.all(tasks)).flat()
@@ -1740,6 +1780,14 @@ export function install(rt) {
     const gone = [scope.kind === 'bot' ? scope.botId : undefined, botActor].some(id => id !== undefined && rt.botOf(id) === undefined)
     if (gone) throw Object.assign(new Error('That Bot has been deleted'), { code: GONE })
     if (scope.kind === 'group' && rt.roomOf(scope.roomId) === undefined) throw Object.assign(new Error('That group chat has been deleted'), { code: GONE })
+    if (scope.kind === 'bot' && unresolvedRollbackDirs.size > 0) {
+      const target = resolve(dirOf(scope))
+      for (const pending of unresolvedRollbackDirs.values()) {
+        if (resolve(pending) === target) {
+          throw Object.assign(new Error('This Bot\'s memory is waiting for an interrupted rollback. Try again shortly.'), { code: REFUSED })
+        }
+      }
+    }
     const denied = botActor === undefined ? undefined : writeDenied(scope, botActor)
     if (denied !== undefined) throw Object.assign(new Error(denied), { code: DENIED })
   }
@@ -2224,6 +2272,7 @@ export function install(rt) {
           }
           if (rolledBack) {
             unresolvedRollbackIntents.set(archiveRow.id, archiveRollbackPathOf(archiveRow.id))
+            unresolvedRollbackDirs.delete(archiveRow.id)
             forgetPendingArchiveRow(archiveRow)
             mainCache.delete(dir)
             recallCache.delete(dir)

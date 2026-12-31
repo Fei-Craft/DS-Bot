@@ -413,3 +413,20 @@ test('history drops pre-archive rows that surface after the archive row in a sec
   assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_HIST_LEGACY')), false, 'the archived memory own-log rows leave the page')
   assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_HIST_SHARED')), false, 'the archived memory shared-log rows leave the page')
 })
+
+test('a non-private Bot can remember again a fact removed before its memory was cleared', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt } = h
+  await rt.load()
+  const tool = (name, args, sessionId) => rt.teamTools.find(entry => entry.name === name).execute(args, { agent: { id: sessionId } })
+  await tool('bot_remember', { text: 'CANARY_READD_FACT Prefers window seats' }, 'dm-2')
+  await tool('bot_forget', { entry: 'CANARY_READD_FACT' }, 'dm-2')
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  const freshId = reply.value.sessionId
+  const saved = await tool('bot_remember', { text: 'CANARY_READD_FACT Prefers window seats' }, freshId)
+  assert.match(saved, /Saved to/, 'the cleared memory accepts the fact again instead of citing a pre-clear removal')
+  const view = await rt.channelCall('memory-view', { botId: 'b1' })
+  assert.ok(view.value.entries.some(entry => entry.text.includes('CANARY_READD_FACT')))
+})
