@@ -86,7 +86,9 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
+export const WORKER_TOOLS = ['worker_start', 'worker_batch', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report', 'worker_ask_router']
 export const TEAM_TOOLS = [
+  ...WORKER_TOOLS,
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
@@ -94,7 +96,7 @@ export const TEAM_TOOLS = [
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'mcp_search', 'mcp_call',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
   'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
@@ -103,7 +105,7 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat',
+  'read_own_chat', 'read_group_chat', 'come_back',
   'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
   'list_watches', 'read_event', 'tool_search',
 ])
@@ -137,6 +139,11 @@ export const isSilentTurnText = text => {
 // "测试过了吗？" may legitimately be answered "pass".
 const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
 export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
+
+// What a Bot found in its own time and closed with `[PASS]` is not for the user: the word takes
+// back what stands above it. Elsewhere that text can be an answer somebody waits for.
+const PASS_LAST = /\n\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isTakenBack = (text, role) => role === 'own-time' && PASS_LAST.test(String(text ?? ''))
 
 // Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
 // only on Bot-triggered turns. `botTriggered` must already exclude human turns.
@@ -193,12 +200,14 @@ export const GROUP_ONLY_TOOLS = [
 // packs currently loaded in the session.
 export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
+export const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
+export const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'computer_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 
 // Team tools unconditionally refused inside legacy background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.
@@ -275,4 +284,3 @@ export const safeSendConfirmErrorCode = (errorOrCode) => {
 // this idle grace period and resume transparently from disk on next use.
 export const SESSION_IDLE_UNLOAD_MS = 5 * 60_000
 export const SESSION_IDLE_SWEEP_MS = 60_000
-

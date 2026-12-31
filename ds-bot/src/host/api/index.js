@@ -57,6 +57,7 @@ export function install(rt, deps = {}) {
   let boundPort = null
   let lastError = null
   let startedAt = null
+  const bumpApi = () => rt.bumpLive?.('api')
   // Lifecycle state machine: every start/stop/dispose transition is serialized
   // through `lifecycle` so a stop can never run concurrently with an in-flight
   // start. Supersession is fenced by DESIRED STATE, not by a generation counter:
@@ -174,6 +175,7 @@ export function install(rt, deps = {}) {
     boundPort = null
     startedAt = null
     removeOwnEndpointFile()
+    if (running !== null) bumpApi()
     if (running === null) return
     await closeQuietly(running)
   }
@@ -245,6 +247,7 @@ export function install(rt, deps = {}) {
       startedAt = new Date().toISOString()
       runs.attachListeners()
       writeOwnEndpointFile(host, actualPort)
+      bumpApi()
     } finally {
       if (inFlightStart === token) inFlightStart = null
     }
@@ -266,7 +269,10 @@ export function install(rt, deps = {}) {
       const readOnly = rt.readOnly?.() !== undefined
       if (!cfg.enabled || readOnly) {
         await stopServerLocked()
-        if (!cfg.enabled) lastError = null
+        if (!cfg.enabled && lastError !== null) {
+          lastError = null
+          bumpApi()
+        }
         return
       }
       const sameBind = server !== null && boundHost === cfg.host && (cfg.port === 0 || boundPort === cfg.port)
@@ -284,6 +290,7 @@ export function install(rt, deps = {}) {
         lastError = error?.code === 'EADDRINUSE'
           ? `Port ${latest.port} on ${latest.host} is already in use`
           : (error?.message ?? String(error))
+        bumpApi()
         rt.warn?.('ds-bot: external API server could not bind %s:%s: %s', latest.host, latest.port, lastError)
       }
     })
@@ -336,19 +343,23 @@ export function install(rt, deps = {}) {
     switch (endpoint) {
       case 'api-set': {
         auth.updateConfig(body)
+        bumpApi()
         await reconcile()
         return apiView()
       }
       case 'api-token-create': {
         const created = auth.createToken(body)
+        bumpApi()
         return { ...created, view: apiView() }
       }
       case 'api-token-update': {
         const meta = auth.updateToken(body.keyId, body)
+        bumpApi()
         return { meta, view: apiView() }
       }
       case 'api-token-revoke': {
         auth.revokeToken(body.keyId)
+        bumpApi()
         return { view: apiView() }
       }
       case 'api-audit': {

@@ -387,14 +387,14 @@ function classifyExtractedBuffer(rawBytes, memberName, memberPath, { maxTextByte
   }
 }
 
-function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
+async function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
   if (!bytes || (!NATIVE_DOC_EXTS.has(ext) && !NATIVE_PRES_EXTS.has(ext))) return null
   try {
     if (ext === '.docx') {
-      return { ...parseDocxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseDocxBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.odt') {
-      return { ...parseOdtBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseOdtBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.rtf') {
       const parsed = parseRtfBuffer(bytes)
@@ -402,10 +402,10 @@ function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
       return { ...parsed, previewMode: 'native', ext, name: fileName, path: relPath, size, ...(sourceText !== undefined ? { text: sourceText } : {}) }
     }
     if (ext === '.pptx') {
-      return { ...parsePptxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parsePptxBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.odp') {
-      return { ...parseOdpBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseOdpBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
   } catch {
     return null
@@ -3197,6 +3197,18 @@ export function install(rt, hooks = {}) {
     }
   }
 
+  // A path a Session recorded is relative to the folder it worked in. The chat may have moved
+  // to another folder since, where the same path can be a different file. A Session in a
+  // repository's subfolder records changes beside it as `../`; those are held to the same
+  // rules as any other absolute path.
+  async function recordedPath(sessionId, path) {
+    if (typeof path !== 'string' || path === '' || path.includes('\0') || isAbsolute(expandReadPath(path, false))) return path
+    if (typeof rt.readSessionFolder !== 'function') return path
+    const folder = await rt.readSessionFolder(sessionId).catch(() => undefined)
+    if (typeof folder !== 'string' || folder === '') throw notFound('Workspace folder does not exist')
+    return resolve(folder, path)
+  }
+
   async function workspaceEndpoint(name, body = {}, signal, meta = {}) {
     if (name === 'changes') return changesDetail(body, signal)
     if (name === 'unwatch') return unwatchWorkspace(body)
@@ -3204,9 +3216,10 @@ export function install(rt, hooks = {}) {
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const botIdHint = typeof body.botId === 'string' ? body.botId.trim() : ''
     const requestedRoot = typeof body.root === 'string' ? body.root.trim() : ''
-    const targetHint = (name === 'read' || name === 'open') && typeof body.path === 'string' ? body.path : ''
     const hasExpectedRoot = typeof body.expectedRoot === 'string' && body.expectedRoot !== ''
     const hasExplicitRoot = requestedRoot !== '' || hasExpectedRoot
+    if (name === 'read' && body.check === true && !hasExplicitRoot) body = { ...body, path: await recordedPath(sessionId, body.path) }
+    const targetHint = (name === 'read' || name === 'open') && typeof body.path === 'string' ? body.path : ''
     const allowOutside = canAccessOutsideWorkspace(meta)
     const allowMissingPrimaryOutside = allowOutside
       && (name === 'read' || (name === 'open' && body.action !== 'open'))
@@ -3403,6 +3416,13 @@ export function install(rt, hooks = {}) {
       try {
         const fileSize = opened.size
         const mtimeMs = opened.mtimeMs
+        // Only whether the file can be read, before any format is parsed or converted. The path
+        // is the one to open it by; a relative one is read in the chat's main folder.
+        if (body.check === true) {
+          const mainRoot = roots.find(entry => entry.primary)?.path
+          const path = !outsideWorkspace && mainRoot !== undefined && sameRootPath(targetRoot, mainRoot) ? relPath : target
+          return withRoot({ kind: 'file', name: fileName, path, size: fileSize, mtimeMs })
+        }
         const makeMediaUrl = (mime, kind, { downloadOnly = false } = {}) => {
           const token = mintMediaToken({
             target,
@@ -3584,7 +3604,7 @@ export function install(rt, hooks = {}) {
                 })
               }
               const memberBytes = isZip
-                ? readZipEntryBuffer(bytes, member)
+                ? await readZipEntryBuffer(bytes, member)
                 : tarBytes.subarray(member.dataStart, member.dataEnd)
               const memberName = posixPath.basename(wantedEntry) || wantedEntry
               return withRoot(classifyExtractedBuffer(memberBytes, memberName, wantedEntry, {
@@ -3650,7 +3670,7 @@ export function install(rt, hooks = {}) {
             const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES, 0, fileSize)
             if (!truncated) {
               return withRoot({
-                ...parseEpubBuffer(bytes),
+                ...(await parseEpubBuffer(bytes)),
                 ext,
                 name: fileName,
                 path: relPath,
@@ -3755,7 +3775,7 @@ export function install(rt, hooks = {}) {
               if (truncated) {
                 return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
               }
-              const parsed = XLSX_EXTS.has(ext) ? await parseXlsxBuffer(bytes) : parseOdsBuffer(bytes)
+              const parsed = XLSX_EXTS.has(ext) ? await parseXlsxBuffer(bytes) : await parseOdsBuffer(bytes)
               return withRoot({
                 kind: 'spreadsheet',
                 ext,
@@ -3773,7 +3793,7 @@ export function install(rt, hooks = {}) {
           if (body.format === 'native') {
             const { bytes, truncated } = await ensureOfficeBytes()
             if (!truncated) {
-              const nativeDoc = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeDoc = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeDoc) return withRoot({ ...nativeDoc, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
           }
@@ -3798,13 +3818,13 @@ export function install(rt, hooks = {}) {
               })
             }
             if (converted.status === 'too-large') {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
               return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes, downloadUrl: makeDownloadUrl() })
             }
             const reason = converted.reason ?? classifyOfficeError(converted.error)
             if (reason !== 'encrypted') {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
             return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), ...(converted.error ? { error: converted.error } : {}) })
@@ -3812,7 +3832,7 @@ export function install(rt, hooks = {}) {
             if (error?.code === 'bot/aborted') throw error
             const reason = classifyOfficeError(error)
             if (reason !== 'encrypted' && officeBytes !== null && !officeTruncated) {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(officeBytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(officeBytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
             return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), error: error?.message ?? String(error) })

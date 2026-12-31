@@ -507,7 +507,9 @@ const PLAIN_BUTTON = 'button:not([aria-haspopup]):not([aria-pressed]):not([role]
 // A live row keeps the rest of its page beside it, out of sight.
 const firstFocusable = (item) => {
   const all = [...item.querySelectorAll(FOCUSABLE)]
-  return all.find(node => node.getClientRects().length > 0) ?? all[0]
+  const shown = all.filter(node => node.getClientRects().length > 0)
+  // The setting's own control before the button that only explains it.
+  return shown.find(node => !node.classList.contains('bt-info-btn')) ?? shown[0] ?? all[0]
 }
 
 /**
@@ -961,7 +963,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
-.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
+.bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width var(--bt-spring-slide)}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}
 .bt-intent-lead>.bt-round{width:30px;height:30px;margin:0 -7px}
@@ -973,7 +975,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
-.bt-intent .bt-intent-go:active{scale:.92}
+.bt-intent .bt-intent-go:active{scale:var(--bt-press-icon)}
 @keyframes bt-intent-pop{from{scale:.4}}
 .bt-intent-body{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;padding:0 8px 8px}
 .bt-intent-item{animation:bt-intent-row ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .22s ease-out backwards;animation-delay:calc(70ms + min(var(--i,0),8)*34ms)}

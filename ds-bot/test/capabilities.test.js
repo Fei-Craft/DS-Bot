@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
@@ -220,6 +220,38 @@ test('use_pack tools report empty packs, always-on entries, failures and known c
   assert.match(await tool('use_pack').execute({ name: 'echo' }, {}), /Only Bots/)
 })
 
+test('use_pack resolves mounted MCP schemas via toolSchemasOf on DSH 0.4 CodeModeRegistry hosts lacking tools.schemas()', async t => {
+  const { codeModeRegistries } = await import('../src/host/code-mode/registry-view.js')
+  const { renderDeltaBindings } = await import('../src/host/code-mode/sdk-gen.js')
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt, mounts, skills } = env
+  const agent = testAgent('chief', mounts, skills)
+  const runCodeTool = { name: 'run_code', description: 'run', parameters: {} }
+  const mountedEchoTool = {
+    name: 'mcp__echo__ping',
+    description: 'Ping echo server.',
+    parameters: { type: 'object', properties: { msg: { type: 'string' } }, required: ['msg'] },
+  }
+  const fakeRegistry = {
+    registrations: () => [mountedEchoTool, { name: 'other', description: 'Other tool', parameters: {} }],
+    visibleTools: list => list,
+  }
+  codeModeRegistries.set(runCodeTool, fakeRegistry)
+  t.after(() => codeModeRegistries.delete(runCodeTool))
+  // DSH 0.4 exposes getAll() (without legacy tools.schemas()), and CodeModeRegistry hides mcp__* from getAll().
+  agent.ctx.tools = { getAll: () => [runCodeTool, { name: 'use_pack', description: 'use pack', parameters: {} }] }
+  rt.resolveAgent = async () => agent
+  rt.codeModeDeltaFor = (_sid, schemas) => renderDeltaBindings(schemas)
+  await created(env)({ agent })
+  await rt.capabilitySave(mcp('echo'), { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'echo', mode: 'catalog' }, 'chief')
+  const out = await rt.usePack('chief', 'echo')
+  assert.match(out, /^echo: ready\n\nScript tools loaded:/)
+  assert.match(out, /ping\(/)
+  assert.doesNotMatch(out, /\bother\(/)
+})
+
 test('use_pack returns approval, mount error and bounded timeout statuses', async t => {
   const env = await setup()
   t.after(() => env.dispose())
@@ -360,7 +392,7 @@ test('queued turns exclude consecutive dropped packs while the first disposal is
   root.on('session/event', (session, event) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) if (listener.length >= 2) void listener(session, event)
   })
-  agent = await root.agentLoop.create(SessionId('chief'), { provider: 'packs-test', model: 'test' })
+  agent = await createTestAgent(root, SessionId('chief'), { provider: 'packs-test', model: 'test' })
   rt.resolveAgent = async () => agent
   await created(env)({ agent })
   for (const name of ['slow', 'guide']) {
@@ -380,7 +412,7 @@ test('queued turns exclude consecutive dropped packs while the first disposal is
   assert.deepEqual(seen[2], [], 'the third turn must not advertise either dropped pack')
   assert.equal(cleanupFinished, false)
   registerLate()
-  assert.deepEqual(root.tools.schemas(agent).map(tool => tool.name).filter(name => name.startsWith('mcp__')), ['mcp__anchor__ping'])
+  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name).filter(name => name.startsWith('mcp__')), ['mcp__anchor__ping'])
   rt.capabilityEnsureTimeoutMs = 5
   let timer
   try {
@@ -1961,9 +1993,10 @@ test('list_capabilities never mutates a real live DSH Agent Session while inspec
   // A real production Agent whose Session was created without a project directory:
   // its workingDirectory projection is uninitialized (state null, header cwd undefined),
   // exactly the shape under which workingDirectory.ensure() would append working-directory/change.
-  const agent = await root.agentLoop.create(SessionId('worker'), { provider: 'wd-test', model: 'test' })
+  const agent = await createTestAgent(root, SessionId('worker'), { provider: 'wd-test', model: 'test' })
   assert.equal(agent.session.header.cwd, undefined, 'the fixture Session starts without a project directory')
-  assert.equal(agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change').length, 0)
+  const directoryChanges = () => agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change' || event?.type === 'workspace-root/change')
+  assert.equal(directoryChanges().length, 0)
 
   // Bridge the real services into the fake runtime ctx so the inspection goes through
   // the direct ctx.skills registry path against the live Agent.
@@ -1994,15 +2027,14 @@ test('list_capabilities never mutates a real live DSH Agent Session while inspec
   const view = await list({ bot: 'Worker' }, 'chief')
   assert.match(view, /- workspace-probe — Probe skill from the host registry/, 'the read-only scan still lists the live session skills')
   assert.deepEqual(ensureCalls, [], 'a read-only peer inspection must never call workingDirectory.ensure()')
-  const wdChanges = agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change')
-  assert.equal(wdChanges.length, 0, 'no working-directory/change event may be appended to the inspected Session')
+  assert.equal(directoryChanges().length, 0, 'no directory-change event may be appended to the inspected Session')
   assert.equal(agent.session.snapshotEvents().length, eventsBefore, 'the inspected Session gains no events at all')
 
   // Negative control: the fixture really is the uninitialized shape — a real ensure()
   // would have appended exactly the event the read-only inspection must not append.
   await realWorkingDirectory.ensure(agent)
   assert.equal(
-    agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change').length,
+    directoryChanges().length,
     1,
     'control: ensure() mutates the uninitialized Session, proving the inspection would have regressed without the fix',
   )
