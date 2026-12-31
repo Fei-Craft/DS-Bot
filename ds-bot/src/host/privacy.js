@@ -3164,7 +3164,7 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
-function parseShellFlow(text) {
+function parseShellFlow(text, flowMeta = null) {
   const events = []
   let current = []
   let buf = ''
@@ -3174,6 +3174,7 @@ function parseShellFlow(text) {
   let tokenUnquotedHash = false
   let nextRedir = false
   let quote = null
+  let unquotedBackslash = false
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
@@ -3238,6 +3239,7 @@ function parseShellFlow(text) {
       }
       continue
     }
+    if (ch === '\\') unquotedBackslash = true
     if (ch === "'" || ch === '"') {
       startToken()
       tokenQuoted = true
@@ -3313,6 +3315,10 @@ function parseShellFlow(text) {
     buf += ch
   }
   flushSegment('')
+  if (flowMeta !== null) {
+    flowMeta.unquotedBackslash = unquotedBackslash
+    flowMeta.unclosedQuote = quote !== null
+  }
   return events
 }
 
@@ -4895,7 +4901,8 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
   }
 
-  const events = parseShellFlow(rawText)
+  const flowMeta = {}
+  const events = parseShellFlow(rawText, flowMeta)
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
@@ -5070,7 +5077,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     const allowLiteralBrace = depth === 0 && initialPrevBases === undefined
-      && events.length === 1 && !inPipeline
+      && events.length === 1 && !inPipeline && !flowMeta.unclosedQuote && !flowMeta.unquotedBackslash
       && cmdIdx === 0 && tokens.length === rawTokens.length
       && LITERAL_BRACE_SAFE_COMMANDS.has(tokens[0].value.toLowerCase())
       && !tokens.some(t => t.redir)

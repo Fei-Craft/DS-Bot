@@ -267,3 +267,75 @@ test('R3: standalone printf/Write-Host literal braces stay allowed and large fil
   const s = '}' + '{,'.repeat(2047)
   await assert.doesNotReject(run('bash', 'cat ' + s, outside))
 })
+
+test('R4 P0: unquoted backslash-double-quote cannot spoof allowLiteralBrace for xargs and secret paths', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const bs = String.fromCharCode(92)
+  await assert.rejects(run('bash', 'echo ' + bs + '" ; echo a | xargs -I {} cat \'' + H + '/{}pi-tokens.json\'', outside), REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + '" ; echo s | xargs -I {} cat \'' + H + '/{}ecrets.json\'', outside), REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + '" ; echo s | xargs -I {} cat \'' + H + '/{}ecret-refs/x\'', outside), SECRET_REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + bs + bs + '" ; echo a | xargs -I {} cat \'' + H + '/{}pi-tokens.json\'', outside), REFUSED_RE)
+})
+
+test('R4 P1: unquoted backslash-single-quote cannot spoof allowLiteralBrace for xargs -I {} and -I {x}', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const bs = String.fromCharCode(92)
+  await assert.rejects(run('bash', 'echo ' + bs + "' ; echo s | xargs -I {} cat \"" + H + '/{}ecrets.json"', outside), REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + "' ; echo a | xargs -I {} cat \"" + H + '/{}pi-tokens.json"', outside), REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + "' ; echo s | xargs -I {} cat \"" + H + '/{}ecret-refs/x"', outside), SECRET_REFUSED_RE)
+  await assert.rejects(run('bash', 'echo ' + bs + "' ; echo p | xargs -I {x} cat \"" + H + '/{x}pi-tokens.json"', outside), REFUSED_RE)
+})
+
+test('R4 P1: unquoted backslash-single-quote with xargs -I {} cannot bypass Private Bot guardFiles isolation', async (t) => {
+  const { wsRoot, outside, run } = makeGuard(t, { privateBot: true })
+  const bs = String.fromCharCode(92)
+  await assert.rejects(run('bash', 'echo ' + bs + "' ; echo p | xargs -I {} cat \"" + wsRoot + '/{}riv/secret.txt"', outside), PRIVATE_REFUSED_RE)
+})
+
+test('R4 conservative flags: unquoted backslash without unclosed quote and unclosed quote without backslash stay fail-closed', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const bs = String.fromCharCode(92)
+  await assert.rejects(run('bash', 'echo a' + bs + " b '{}pi-tokens.json'", H), REFUSED_RE)
+  await assert.rejects(run('bash', "echo ' ; cat \"" + H + '/{}ecrets.json" ', outside), REFUSED_RE)
+})
+
+test('R4: backslashes inside balanced quotes and original #4587 literal braces stay allowed', async (t) => {
+  const { outside, run } = makeGuard(t)
+  const bs = String.fromCharCode(92)
+  await assert.doesNotReject(run('bash', "echo 'a" + bs + "\"b{c}'", outside))
+  await assert.doesNotReject(run('bash', "echo '{b}" + bs + "'", outside))
+  await assert.doesNotReject(run('bash', 'echo "a' + bs + bs + 'b{c}"', outside))
+})
+
+test('R4: backslash and quote flow-flag tracking stays linear on large single-token input', async () => {
+  const { install: installPriv } = await import('../src/host/privacy.js')
+  const bs = String.fromCharCode(92)
+  const unit = "'" + bs + '"x\''
+  const s = 'echo ' + unit.repeat(4000) + '{b}'
+  const t0 = process.cpuUsage()
+  // Exercise analyzeShellFlow through the public guard hook with a minimal runtime
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsbot-braces-r4-cpu-')))
+  const home = join(root, '.ds-bot')
+  const outside = join(root, 'outside')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  let handler
+  const rt = {
+    ctx: { on: (ev, fn) => { if (ev === 'tools/execute') handler = fn } },
+    state: { bots: { 'bot-self': { id: 'bot-self', name: 'Self', sessionId: 'sess-self' } }, rooms: {} },
+    home, dshHome: join(root, 'dsh-home'), statePath: join(home, 'state.json'),
+    realBeyond: async p => p, real: async p => p, sessionFolder: () => outside,
+    selfOf: () => 'bot-self', botOf: () => undefined, chatOf: id => join(home, 'chats', id),
+    workDirOf: () => null, teamFolder: () => join(home, 'team'), defaultTeamFolder: () => join(home, 'team'),
+    isMain: () => false, groupSessionsOf: () => [], inData: async () => false, existingCoordDb: () => null,
+  }
+  installPriv(rt)
+  try {
+    await handler({ name: 'bash', arguments: { command: s }, agent: { id: 'sess-self', session: { id: 'sess-self' } } }, async () => ({ ok: true }))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  const used = process.cpuUsage(t0)
+  const cpuMs = (used.user + used.system) / 1000
+  assert.ok(cpuMs < 600, `${cpuMs} CPU milliseconds for 24000-char quoted-backslash token`)
+})
