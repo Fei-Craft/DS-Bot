@@ -2976,3 +2976,59 @@ test('#3456 withdrawing a queued member relay wakes the deferred goal check', as
   await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 1000)
   assert.equal(host.takeGoal()?.source.goal, 'nudge')
 })
+
+test('#3457 R8 a goal check that settles while resume saves cannot replace the resume relay', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const control = action => rt.goalControl(room.id, { action, goalId: room.goal.id })
+  await control('pause')
+
+  const saveEntered = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  const driveEntered = Promise.withResolvers()
+  const releaseDrive = Promise.withResolvers()
+  t.after(() => { releaseSave.resolve(); releaseDrive.resolve() })
+  const realSave = rt.save
+  let saves = 0
+  rt.save = async (...args) => {
+    saves += 1
+    if (saves === 1) { saveEntered.resolve(); await releaseSave.promise }
+    else if (saves === 2) { driveEntered.resolve(); await releaseDrive.promise }
+    return realSave.apply(rt, args)
+  }
+
+  // Hold the resume's agent lookup so the competing check can register its relay
+  // before the resume relay reaches its canSend() check.
+  const resolveGate = Promise.withResolvers()
+  const realResolveAgent = rt.resolveAgent
+  let resolves = 0
+  rt.resolveAgent = async id => {
+    resolves += 1
+    if (resolves === 1) await resolveGate.promise
+    return realResolveAgent(id)
+  }
+
+  const resuming = control('resume')
+  await saveEntered.promise
+  // A finishing member turn settles the goal while goalControl('resume') awaits its save.
+  const settling = rt.goalSettled(room)
+  await Promise.race([driveEntered.promise, new Promise(resolve => setTimeout(resolve, 100))])
+  const driveHeld = saves >= 2
+  releaseSave.resolve()
+  await settle(() => rt.hasQueuedRoomRelay(room.id), 1000)
+  if (driveHeld) {
+    releaseDrive.resolve()
+    await settle(() => resolves >= 2, 1000)
+  }
+  resolveGate.resolve()
+  await Promise.all([resuming, settling])
+  rt.save = realSave
+  rt.resolveAgent = realResolveAgent
+
+  const resumed = host.takeGoal()
+  assert.equal(resumed?.source.goal, 'resume', 'the resume relay owns the next wake')
+  assert.equal(text(resumed), '[Goal resumed]')
+  assert.equal(room.goal.nudges, 0, 'the deferred check did not spend an attempt')
+})

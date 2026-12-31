@@ -315,6 +315,9 @@ export function passGoal(room, input, by, now = Date.now()) {
 // An ended helper's job may finish without waking a turn or retaining its parent.
 const deferredGoalChecks = new WeakMap()
 const lostRelays = new WeakMap()
+// A resume registers its relay only after saving the goal. A check that settles in
+// that window must defer instead of queueing a nudge that could replace the resume.
+const resumingGoals = new WeakSet()
 
 export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.now()) {
   const goal = room.goal
@@ -590,6 +593,17 @@ export function install(rt) {
         || room.goal?.status !== 'active')
     )
     if (isStaleGoalRelay()) return
+    if (nudge && resumingGoals.has(goal)) {
+      // A resume owns the next relay while it is still saving and registering it.
+      // Do not overwrite latestGoalRelay with a nudge; give the attempt back.
+      if (canDriveGoal(room, goal) && goal.nudges > 0) {
+        goal.nudges -= 1
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        await rt.save()
+      }
+      return
+    }
     const stillQueued = kind === 'draft' ? undefined
       : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goalId : undefined, goal)
     const canSend = () => !isStaleGoalRelay() && stillQueued?.() !== false
@@ -628,7 +642,13 @@ export function install(rt) {
     } finally {
       if (!queued) {
         if (nudge) rt.roomRelayTaken?.(room.id, exchangeId, { refundGoalCheck: true })
-        else if (kind === 'resume') rt.roomRelayTaken?.(room.id, exchangeId)
+        else if (kind === 'resume') {
+          rt.roomRelayTaken?.(room.id, exchangeId)
+          // A resume withdrawn unsent must not strand the check that deferred to it.
+          if (canDriveGoal(room, goal) && deferredGoalChecks.has(goal)) {
+            void goalSettled(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+          }
+        }
       }
     }
   }
@@ -727,11 +747,21 @@ export function install(rt) {
       if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
       const goalId = goal.id
-      const result = resumeGoal(room, 'user')
-      rt.clearRoomIdleStreak?.(room.id)
-      announce(room, result.reply)
-      await rt.save()
-      await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
+      resumingGoals.add(goal)
+      try {
+        const result = resumeGoal(room, 'user')
+        rt.clearRoomIdleStreak?.(room.id)
+        announce(room, result.reply)
+        await rt.save()
+        await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
+      } finally {
+        resumingGoals.delete(goal)
+      }
+      // A goal settle that arrived while this resume was saving deferred to us.
+      // Retry once the resume relay is registered so that check is not lost.
+      if (deferredGoalChecks.has(goal)) {
+        void goalSettled(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+      }
       return {}
     }
     if (action === 'stop') {
@@ -800,6 +830,7 @@ export function install(rt) {
       || rt.roomHasPendingPosts?.(room.id) === true
       || rt.roomHasPendingPost?.(room.id) === true
       || rt.hasQueuedRoomRelay?.(room.id, excludeExchangeId) === true
+      || resumingGoals.has(goal)
       || jobOwners.size > 0
     if (!busy) return false
     // Keep subscriptions to earlier owners until their queued terminal events arrive.
