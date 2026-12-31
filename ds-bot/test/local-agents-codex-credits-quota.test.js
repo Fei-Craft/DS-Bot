@@ -119,10 +119,34 @@ test('window-only live update past the credits TTL drops credits when windows pr
   const probes = new QuotaProbes(() => time)
   probes.ingestLive(route, parse(exhausted).groups[0].windows, { creditsAvailable: true })
   time += QUOTA_TTL_MS
-  const view = probes.ingestLive(route, [{ window: '5h', remainingFraction: 0.5 }])
+  const view = probes.ingestLive(route, [
+    { window: '5h', remainingFraction: 0.5 },
+    { window: 'weekly', remainingFraction: 0.5 },
+  ])
   assert.equal(view.creditsAvailable, undefined)
   assert.notEqual(view.stale, true)
   assert.equal(view.groups[0].windows.find(w => w.window === '5h').remainingFraction, 0.5)
+})
+
+test('R4 partial window recovery past the credits TTL keeps credits stale and does not stretch 429s', async () => {
+  for (const partial of [
+    [{ window: '5h', remainingFraction: 0 }, { window: 'weekly', remainingFraction: 0.5 }],
+    [{ window: '5h', remainingFraction: 0.5 }, { window: 'weekly', remainingFraction: 0 }],
+  ]) {
+    let time = start
+    let calls = 0
+    const probes = new QuotaProbes(() => time)
+    probes.ingestLive(route, parse(exhausted).groups[0].windows, { creditsAvailable: true })
+    time += QUOTA_TTL_MS
+    const view = probes.ingestLive(route, partial)
+    assert.equal(view.creditsAvailable, true)
+    assert.equal(view.stale, true)
+    assert.equal(probes.peek(route).stale, true)
+    const tracker = new QuotaCooldownTracker({ now: () => time })
+    assert.equal(tracker.markExhausted(route, { quotaView: view }).remainingMs, DEFAULT_COOLDOWN_MS)
+    await probes.read(route, { probe: () => { calls++; return parse({ ...exhausted, credits: null }) } })
+    assert.equal(calls, 1)
+  }
 })
 
 test('live credits expire even if an API-key probe falls back to the live reading', async () => {

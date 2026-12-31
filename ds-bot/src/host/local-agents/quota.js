@@ -2932,7 +2932,8 @@ export class QuotaProbes {
       if (creditsAvailable) good.creditsAt = checkedAt
     } else if (prev?.creditsAvailable === true && prev.creditsAt !== undefined) {
       const expired = checkedAt >= prev.creditsAt + QUOTA_TTL_MS
-      const healthy = mergedWindows.some(w => w?.disabled !== true && typeof w?.remainingFraction === 'number' && Number.isFinite(w.remainingFraction) && w.remainingFraction > 0)
+      const active = mergedWindows.filter(w => w?.disabled !== true && typeof w?.remainingFraction === 'number' && Number.isFinite(w.remainingFraction))
+      const healthy = active.length > 0 && active.every(w => w.remainingFraction > 0)
       if (!expired || !healthy) {
         good.creditsAvailable = true
         good.creditsAt = prev.creditsAt
