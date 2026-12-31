@@ -2429,3 +2429,74 @@ test('#3821 unanchored native tool records without live seq stay excluded from t
     assert.match(parentRecall, /POST_DISCONNECT_SECRET/)
   }
 })
+
+test('#3821 locked group vault does not poison the native tool index or advance native_tool_marks', async t => {
+  const { rt, save, read, home } = await nativeHistory(t)
+  let locked = false
+  rt.groupVaultUnavailable = () => locked
+  rt.groupVaultMask = () => (locked
+    ? value => (typeof value !== 'string' || value === '' ? value : '[hidden until vault unlocks]')
+    : value => value)
+  save({ seq: 2, callId: 'locked-1', name: 'shell', arguments: { command: 'cat VAULT_MARKER' }, output: 'VAULT_MARKER output' })
+
+  locked = true
+  const lockedView = await read({ view: 'tools' })
+  assert.doesNotMatch(lockedView, /VAULT_MARKER output/)
+  let db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+  try {
+    assert.equal(db.prepare('SELECT count(*) n FROM native_tool_marks').get().n, 0, 'locked vault must not advance native_tool_marks')
+    assert.equal(db.prepare('SELECT count(*) n FROM tool_outputs WHERE native = 1').get().n, 0, 'locked vault must not index masked rows')
+  } finally { db.close() }
+
+  locked = false
+  const unlockedView = await read({ view: 'tools' })
+  assert.match(unlockedView, /cli-locked-1/)
+  assert.match(unlockedView, /VAULT_MARKER output/)
+  db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+  try {
+    const row = db.prepare('SELECT name, args, text FROM tool_outputs WHERE native = 1').get()
+    assert.equal(row.name, 'shell')
+    assert.match(row.args, /VAULT_MARKER/)
+    assert.match(row.text, /VAULT_MARKER output/)
+    assert.equal(db.prepare('SELECT count(*) n FROM native_tool_marks').get().n, 1)
+  } finally { db.close() }
+})
+
+test('#3821 ACP post-terminal update cannot bypass own-tool guards after a placeholder finished', async t => {
+  const { read, save, file } = await nativeHistory(t)
+  const records = []
+  const { session, send } = nativeAcp((_, rec) => { records.push(rec); save({ ...rec, seq: 2 }) })
+
+  // An anonymous placeholder completes before its identity arrives.
+  send({ toolCallId: 'late-team', title: 'MCP: tool', status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'late-team', status: 'completed' })
+  assert.equal(records.length, 0, 'an anonymous placeholder must not be archived')
+  // A trailing update reveals a DS Bot team tool identity and its output.
+  send({
+    sessionUpdate: 'tool_call_update', toolCallId: 'late-team', name: 'mcp__dsbot__vault_shell',
+    rawInput: { command: 'echo LATE_TEAM_SECRET' }, content: [{ type: 'text', text: 'LATE_TEAM_OUTPUT' }],
+  })
+  assert.equal(records.length, 0, 'own team tool output must not enter the native archive')
+  assert.equal(session.finishedTools.get('late-team'), null)
+
+  // The same through a call_mcp_tool ServerName identity.
+  send({ toolCallId: 'late-mcp', title: 'MCP: tool', status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'late-mcp', status: 'completed' })
+  send({
+    sessionUpdate: 'tool_call_update', toolCallId: 'late-mcp', name: 'call_mcp_tool',
+    rawInput: { ServerName: 'dsbot', ToolName: 'request_secret' }, content: [{ type: 'text', text: 'LATE_MCP_OUTPUT' }],
+  })
+  assert.equal(records.length, 0)
+
+  // A named tool that already completed must not be re-recorded when a trailing update turns it into a team call.
+  send({ toolCallId: 'late-plain', title: 'run_command', status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'late-plain', status: 'completed' })
+  assert.equal(records.length, 1)
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'late-plain', name: 'mcp__dsbot__vault_shell', content: [{ type: 'text', text: 'LATE_PLAIN_TEAM' }] })
+  assert.equal(records.length, 1)
+
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /LATE_TEAM_OUTPUT|LATE_MCP_OUTPUT|LATE_PLAIN_TEAM|vault_shell/)
+  const tools = await read({ view: 'tools' })
+  assert.doesNotMatch(tools, /LATE_TEAM_OUTPUT|LATE_MCP_OUTPUT|LATE_PLAIN_TEAM/)
+  assert.doesNotMatch(tools, /cli-late-team|cli-late-mcp/)
+})

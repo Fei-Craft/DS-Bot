@@ -905,8 +905,11 @@ export class AcpEngine {
   reportNativeToolRecord(session, call, update) {
     if (typeof this.onToolRecord !== 'function' || typeof session?.dshSessionId !== 'string' || session.dshSessionId === '') return
     try {
+      const ownOpts = this.ownToolOptions(session)
+      // A late update can reveal team identity after a placeholder finished; never archive own tools.
+      if (call?.[NATIVE_TEAM] || ownToolCall(call, ownOpts)) return
       const record = buildNativeToolRecord(call, update)
-      if (call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, this.ownToolOptions(session))) record.team = false
+      if (call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, ownOpts)) record.team = false
       this.onToolRecord(session.dshSessionId, record)
     } catch {
       // A malformed optional archive record must not suppress the turn's terminal event.
@@ -997,7 +1000,14 @@ export class AcpEngine {
         const finished = session.finishedTools?.get(id)
         if (finished !== undefined) {
           if (finished !== null && (update.content != null || update.rawOutput != null || update.output != null || update.error != null)) {
-            this.reportNativeToolRecord(session, mergeCall(finished, update), update)
+            const merged = mergeCall(finished, update)
+            const finishedOpts = this.ownToolOptions(session)
+            if (ownToolCall(merged, finishedOpts)) {
+              session.finishedTools.set(id, null)
+              break
+            }
+            if (isAnonymousMcpPlaceholder(merged, finishedOpts)) break
+            this.reportNativeToolRecord(session, merged, update)
           }
           break
         }
@@ -1107,7 +1117,7 @@ export class AcpEngine {
           session.finishedTools.set(id, team ? null : nativeIdentity(call, ownOpts))
           if (session.finishedTools.size > REPORTED_TOOL_CALLS_MAX) session.finishedTools.delete(session.finishedTools.keys().next().value)
         }
-        if (terminal && !team) {
+        if (terminal && !team && !isAnonymousMcpPlaceholder(call, ownOpts)) {
           this.reportNativeToolRecord(session, call, update)
         }
         if (terminal && session.toolCalls.size === 0 && !session.overflowTools?.size) {

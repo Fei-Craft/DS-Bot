@@ -876,6 +876,14 @@ export function install(rt) {
   // Unified decoder for direct (`tool/call` + `tool/result`) and programmatic `run_code`
   // (`tool/ptc-dispatch-start` + `tool/ptc-dispatch`, keyed by `subCallId`) tool events.
   const redactForSession = sessionId => rt.groupVaultMask?.(sessionId) ?? redactText
+  // A locked group vault only exposes a total-mask placeholder; indexing those masked
+  // rows would overwrite the real sidecar records and advance native_tool_marks to EOF.
+  const groupVaultLocked = sessionId => {
+    if (typeof rt.groupVaultMask !== 'function') return false
+    if (rt.groupVaultMask(sessionId) === undefined) return false
+    if (typeof rt.groupVaultUnavailable === 'function' && rt.groupVaultUnavailable(sessionId) === true) return true
+    return rt.groupVaultMask(sessionId, undefined, undefined, { storage: true }) === undefined
+  }
   let nativeRecordSeq = 0
   const nativeToolLogPath = (sessionId) => {
     if (typeof rt.home !== 'string' || rt.home === '' || typeof sessionId !== 'string' || sessionId === '') return undefined
@@ -1068,6 +1076,7 @@ export function install(rt) {
   }
 
   function syncNativeToolsInTx(index, sessionId) {
+    if (groupVaultLocked(sessionId)) return false
     const nativeMark = index.nativeToolMark.get(sessionId)
     const fromOffset = nativeMark?.offset ?? 0
     const savedMeta = nativeMark === undefined ? undefined : { dev: nativeMark.dev, ino: nativeMark.ino, headHash: nativeMark.head_hash }
@@ -1296,6 +1305,7 @@ export function install(rt) {
       const mark = index.toolMark.get(part.sessionId)
       const gen = forgetGen.get(part.sessionId) ?? 0
       if (mark?.sealed) {
+        if (groupVaultLocked(part.sessionId)) return { rolledBack: false }
         const nativeMark = index.nativeToolMark.get(part.sessionId)
         const savedMeta = nativeMark === undefined ? undefined : { dev: nativeMark.dev, ino: nativeMark.ino, headHash: nativeMark.head_hash }
         const { records, nextOffset, rewound } = readNativeToolRecords(part.sessionId, { fromOffset: nativeMark?.offset ?? 0, savedMeta })
