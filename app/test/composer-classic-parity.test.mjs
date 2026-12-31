@@ -1088,12 +1088,12 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     await tick()
     assert.deepEqual(plain(queueCalls[2]), { sid: 'b1', itemId: 'q2', action: { kind: 'steer' } })
 
-    // Sending while running places optimistic row inside DesktopQueueDock (`Sending…`) rather than PendingUserRows!
+    // Sending while running places optimistic row inside DesktopQueueDock (`Sending…`) rather than the transcript!
     ta().props.onChange({ target: { value: 'third queued in flight', selectionStart: 22 } })
     tree = inst.render()
     all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0, 'running send does not flash in transcript PendingUserRows')
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0, 'running send does not flash in the transcript')
     assert.equal(all(tree, n => String(n.props?.className ?? '').includes('bt-queue-pending')).length, 1, 'running send renders as pending row inside QueueDock')
 
     // Sending a second identical message (`queued second`) while `q2` (`queued second`) is ALREADY in `queues`

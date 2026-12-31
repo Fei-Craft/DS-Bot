@@ -22,6 +22,8 @@ export const UserImageThumb = createCompactLazy({
   pick: m => m.UserImageThumb,
   getFallback: (props) => {
     const name = props?.attachment?.name || t('Image')
+    const src = props?.attachment?.previewUrl
+    if (src) return h('span', { className: 'dsb-uimg-btn' }, h('img', { className: 'dsb-uimg', src, alt: name }))
     return h('span', { className: 'bt-ufile', title: name },
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
   },

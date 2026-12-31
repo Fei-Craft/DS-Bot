@@ -144,9 +144,15 @@ function quotaEligibleRoutesOf(viewData) {
   return routes
 }
 
-export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota: savedAutoQuota = false, onAutoQuotaChange }) {
+export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota: savedAutoQuota = false, onAutoQuotaChange, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(null) // 'new' | custom.id | 'add:' + CLI route | 'profile:' + route
+  const addingAgent = editing === 'new'
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('local-agents', addingAgent)
+    return () => onLocalSubview('local-agents', false)
+  }, [onLocalSubview, addingAgent])
   const [ask, setAsk] = useState(null) // what the confirmation asks: { title, name?, detail?, action, act }
   const [failed, setFailed] = useState(false)
   const [loginOpenRoutes, setLoginOpenRoutes] = useState(() => new Set())
@@ -302,6 +308,7 @@ export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota: save
   if (view.available === false) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot register local agent routes.'))
   const edit = (key) => {
     if (readOnly) return
+    if (key === 'new') onDismissTour?.()
     dropSignIn()
     setEditing(key)
   }
