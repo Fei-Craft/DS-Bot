@@ -540,6 +540,17 @@ const asShell = (path) => {
 }
 
 const SHELL_GLOB_RE = /[*?[{`$]/
+const SHELL_PATH_GLOB_RE = /[*?[`$]/
+const hasShellBraceExpand = (text) => {
+  const open = text.indexOf('{')
+  if (open < 0) return false
+  const close = text.lastIndexOf('}')
+  if (close <= open + 1) return false
+  const comma = text.indexOf(',', open + 1)
+  if (comma >= 0 && comma < close) return true
+  const dots = text.indexOf('..', open + 1)
+  return dots >= 0 && dots + 1 < close
+}
 const SHELL_VAR_UNSET = Symbol('shell-var-unset')
 const SHELL_VAR_INDETERMINATE = Symbol('shell-var-indeterminate')
 const PS_ENV_VAR_STICKY_RE = /env:([A-Za-z_][A-Za-z0-9_]*)/iy
@@ -567,6 +578,11 @@ const NON_FILE_SHELL_COMMANDS = new Set([
   'return', 'export', 'unset', 'readonly', 'declare', 'typeset',
   'local', 'alias', 'unalias', 'kill', 'write-output', 'write-host',
 ])
+const LITERAL_BRACE_SAFE_COMMANDS = new Set([
+  'echo', 'printf', 'write-output', 'write-host',
+])
+// PowerShell treats U+2018-U+201F as quotes and U+0085/U+2028/U+2029 as line breaks.
+const PS_SMART_QUOTE_RE = /[\u2018-\u201f\u0085\u2028\u2029]/
 const IMPLICIT_CWD_COMMANDS = new Set([
   'ls', 'll', 'la', 'dir', 'find', 'fd', 'fdfind', 'du', 'tree',
   'rg', 'ag', 'ack', 'get-childitem', 'gci',
@@ -3150,7 +3166,7 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
-function parseShellFlow(text) {
+function parseShellFlow(text, flowMeta = null) {
   const events = []
   let current = []
   let buf = ''
@@ -3160,6 +3176,8 @@ function parseShellFlow(text) {
   let tokenUnquotedHash = false
   let nextRedir = false
   let quote = null
+  let unquotedBackslash = false
+  let dqEscapedQuote = false
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
@@ -3205,6 +3223,7 @@ function parseShellFlow(text) {
         quote = null
       } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
         startToken()
+        if (text[i + 1] !== '\\') dqEscapedQuote = true
         buf += text[i + 1]
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
@@ -3224,6 +3243,7 @@ function parseShellFlow(text) {
       }
       continue
     }
+    if (ch === '\\') unquotedBackslash = true
     if (ch === "'" || ch === '"') {
       startToken()
       tokenQuoted = true
@@ -3299,6 +3319,11 @@ function parseShellFlow(text) {
     buf += ch
   }
   flushSegment('')
+  if (flowMeta !== null) {
+    flowMeta.unquotedBackslash = unquotedBackslash
+    flowMeta.unclosedQuote = quote !== null
+    flowMeta.dqEscapedQuote = dqEscapedQuote
+  }
   return events
 }
 
@@ -4862,13 +4887,15 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, allowLiteralBrace = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
     for (const expanded of meta.values) {
-      const isGlob = SHELL_GLOB_RE.test(expanded)
+      const isGlob = allowLiteralBrace
+        ? (SHELL_PATH_GLOB_RE.test(expanded) || hasShellBraceExpand(expanded))
+        : SHELL_GLOB_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true)
@@ -4879,7 +4906,8 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
   }
 
-  const events = parseShellFlow(rawText)
+  const flowMeta = {}
+  const events = parseShellFlow(rawText, flowMeta)
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
@@ -5053,6 +5081,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       }
     }
 
+    const allowLiteralBrace = depth === 0 && initialPrevBases === undefined
+      && events.length === 1 && !inPipeline && !flowMeta.unclosedQuote && !flowMeta.unquotedBackslash
+      && !flowMeta.dqEscapedQuote && !PS_SMART_QUOTE_RE.test(rawText)
+      && cmdIdx === 0 && tokens.length === rawTokens.length
+      && LITERAL_BRACE_SAFE_COMMANDS.has(tokens[0].value.toLowerCase())
+      && !tokens.some(t => t.redir) && !rawTokens.some(t => t.unquotedHash) && !rawText.includes("$'")
+
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -5081,7 +5116,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         pieces.push(inlinePath)
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, allowLiteralBrace)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
