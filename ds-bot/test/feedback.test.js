@@ -106,7 +106,7 @@ test('in an embedded host that denies about:blank on reserve, go() still calls w
   assert.ok(opened[1].startsWith(`${ISSUES}?template=bug.yml`))
 })
 
-function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initialClientError = null, windowOpen = () => null }) {
+function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initialClientError = null, windowOpen = () => null, clipboardWrite = null }) {
   const states = new Map()
   const effects = new Map()
   let path = ''
@@ -169,7 +169,14 @@ function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initi
   const window = { open: windowOpen, addEventListener: () => {}, removeEventListener: () => {} }
   runInNewContext(bundle.outputFiles[0].text, {
     module, exports: module.exports, window, URL, URLSearchParams, setTimeout, clearTimeout,
-    navigator: { clipboard: { writeText: (text) => { copiedTexts.push(text); return Promise.resolve() } } },
+    navigator: {
+      clipboard: {
+        writeText: (text) => {
+          copiedTexts.push(text)
+          return clipboardWrite ? clipboardWrite(text) : Promise.resolve()
+        },
+      },
+    },
     require: (name) => {
       if (name === 'react') return react
       if (name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives') return {}
@@ -664,5 +671,102 @@ test('FeedbackPage clears stale loadError while Copy retries initial diagnostics
     assert.ok(findNodes(tree, n => n.type === 'button' && nodeText(n) === 'Retry')[0])
   } finally {
     missing.unmount()
+  }
+})
+
+test('FeedbackPage aborts openIssue and copyReport if superseded or unmounted while clipboard write is pending', async () => {
+  const deferred = []
+  const clipboardDeferred = []
+  const reservedWindows = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+    windowOpen: () => {
+      const win = { opener: 'initial', location: { href: '' }, closed: false, close() { this.closed = true } }
+      reservedWindows.push(win)
+      return win
+    },
+    clipboardWrite: () => new Promise((resolve, reject) => { clipboardDeferred.push({ resolve, reject }) }),
+  })
+  try {
+    mounted.draw()
+    deferred[0].resolve({
+      markdown: '| pre-clear |',
+      issuesUrl: ISSUES,
+      entries: [{ time: new Date().toISOString(), level: 'error', source: 'host', text: 'Pre-clear error' }],
+      total: 1,
+    })
+    await new Promise(r => setTimeout(r, 0))
+    const loadedTree = mounted.draw()
+
+    // 1. openIssue superseded by Clear while await copy(...) is still pending: must close reserved window and not navigate.
+    const reportBtn = findNodes(loadedTree, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    const clearBtn = findNodes(loadedTree, n => n.type === 'button' && nodeText(n) === 'Clear')[0]
+    assert.ok(reportBtn && clearBtn)
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 1)
+    assert.equal(deferred.length, 2)
+    deferred[1].resolve({ markdown: '| STALE-ISSUE-COPY |', issuesUrl: ISSUES, entries: [], total: 1 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(clipboardDeferred.length, 1, 'openIssue must pause at pending clipboard write')
+
+    clearBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(deferred.length, 3, 'Clear triggers a newer diagnostics fetch advancing latestRef')
+    deferred[2].resolve({
+      markdown: '| post-clear |',
+      issuesUrl: ISSUES,
+      entries: [{ time: new Date().toISOString(), level: 'error', source: 'host', text: 'Follow-up error' }],
+      total: 1,
+    })
+    await new Promise(r => setTimeout(r, 0))
+
+    clipboardDeferred[0].resolve()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[0].closed, true, 'superseded openIssue must close reserved window after pending clipboard write settles')
+    assert.equal(reservedWindows[0].location.href, '', 'superseded openIssue must not navigate to GitHub after pending clipboard write settles')
+    const afterOpenRace = mounted.draw()
+    assert.match(nodeText(afterOpenRace), /Cleared the error log\./)
+    assert.doesNotMatch(nodeText(afterOpenRace), /Opened a new GitHub issue/)
+
+    // 2. copyReport superseded by Clear while await copy(...) is still pending: must not overwrite note or open preview.
+    const copyBtn = findNodes(afterOpenRace, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    const clearBtn2 = findNodes(afterOpenRace, n => n.type === 'button' && nodeText(n) === 'Clear')[0]
+    copyBtn.props.onClick()
+    assert.equal(deferred.length, 4)
+    deferred[3].resolve({ markdown: '| STALE-COPY |', issuesUrl: ISSUES, entries: [], total: 1 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(clipboardDeferred.length, 2)
+
+    clearBtn2.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(deferred.length, 5)
+    deferred[4].resolve({ markdown: '| post-clear-2 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+
+    // Reject clipboard write so copy() resolves false; stale copyReport must still ignore it and not set note/preview.
+    clipboardDeferred[1].reject(new Error('Clipboard denied'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterCopyRace = mounted.draw()
+    assert.match(nodeText(afterCopyRace), /Cleared the error log\./)
+    assert.doesNotMatch(nodeText(afterCopyRace), /Could not copy/)
+    assert.equal(findNodes(afterCopyRace, n => n.type === 'pre').length, 0, 'superseded copyReport must not open diagnostics preview')
+
+    // 3. openIssue unmounted while await copy(...) is still pending: must close reserved window and not navigate.
+    const reportBtn2 = findNodes(afterCopyRace, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    reportBtn2.props.onClick()
+    assert.equal(reservedWindows.length, 2)
+    assert.equal(deferred.length, 6)
+    deferred[5].resolve({ markdown: '| UNMOUNT-ISSUE |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(clipboardDeferred.length, 3)
+
+    mounted.unmount()
+    clipboardDeferred[2].resolve()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[1].closed, true, 'unmounted openIssue must close reserved window after pending clipboard write settles')
+    assert.equal(reservedWindows[1].location.href, '')
+    assert.equal(mounted.runErrors.length, 0)
+  } finally {
+    mounted.unmount()
   }
 })

@@ -95620,22 +95620,31 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   (0, import_react84.useEffect)(() => {
     void loadInitial();
   }, []);
-  const copyReport = () => run2(fetchReport().then(async (next) => {
-    if (!next) return;
-    const copied = await copy(next.markdown);
-    setNote(copied ? t("Copied the diagnostics.") : t("Could not copy. Select the text below and copy it."));
-    if (!copied) setPreview(true);
-  }));
+  const copyReport = () => {
+    const ticket = ++latestRef.current;
+    return run2(fetchReport(ticket).then(async (next) => {
+      if (!next || !aliveRef.current || ticket !== latestRef.current) return;
+      const copied = await copy(next.markdown);
+      if (!aliveRef.current || ticket !== latestRef.current) return;
+      setNote(copied ? t("Copied the diagnostics.") : t("Could not copy. Select the text below and copy it."));
+      if (!copied) setPreview(true);
+    }));
+  };
   const [issueLink, setIssueLink] = (0, import_react84.useState)(null);
   const openIssue = () => {
     const target = issueWindow();
+    const ticket = ++latestRef.current;
     let navigated = false;
-    run2(fetchReport().then(async (next) => {
-      if (!next) {
+    run2(fetchReport(ticket).then(async (next) => {
+      if (!next || !aliveRef.current || ticket !== latestRef.current) {
         target.close();
         return;
       }
       const copied = await copy(next.markdown);
+      if (!aliveRef.current || ticket !== latestRef.current) {
+        target.close();
+        return;
+      }
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown });
       if (target.go(url)) {
         navigated = true;
