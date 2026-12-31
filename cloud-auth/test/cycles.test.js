@@ -27,7 +27,7 @@ function listJsFiles(dir, out = []) {
 
 function stripComments(source) {
   return source
-    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
     .replace(/(^|[^:\\])\/\/[^\r\n]*/gu, '$1')
 }
 
@@ -35,8 +35,8 @@ function extractRelativeImports(source) {
   const cleaned = stripComments(source)
   const specs = new Set()
   const patterns = [
-    /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/gu,
-    /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/gu,
+    /\b(?:import|export)\b\s*(?:[^'";]*?\bfrom\b\s*)?['"](\.\.?\/[^'"]+)['"]/gu,
+    /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*(?:,|\))/gu,
   ]
   for (const re of patterns) {
     for (const match of cleaned.matchAll(re)) specs.add(match[1])
@@ -130,10 +130,10 @@ test('cloud-auth cycle guard extracts imports and detects synthetic cycles', () 
   try {
     const tmpSrc = join(tmpRoot, 'src')
     mkdirSync(tmpSrc, { recursive: true })
-    writeFileSync(join(tmpSrc, 'a.js'), '// import "./ignored.js"\r\nimport { b } from "./b.js"\r\n')
-    writeFileSync(join(tmpSrc, 'b.js'), 'export { c } from "./c"\r\n')
-    writeFileSync(join(tmpSrc, 'c.js'), '/* import "./ignored.js" */\r\nexport const load = () => import("./a.js")\r\n')
-    writeFileSync(join(tmpSrc, 'ignored.js'), 'export const ignored = true\r\n')
+    writeFileSync(join(tmpSrc, 'a.js'), '// import "./ignored.js"\r\nimport{b}from"./b.js"\r\nconst importFoo = () => "./ignored.js"\r\n')
+    writeFileSync(join(tmpSrc, 'b.js'), 'export/*c*/{c}/*c*/from"./c"\r\nexport const p = "./ignored.js"\r\n')
+    writeFileSync(join(tmpSrc, 'c.js'), '/* import "./ignored.js" */\r\nexport const load = () => import("./a.js", { with: { type: "json" } })\r\n')
+    writeFileSync(join(tmpSrc, 'ignored.js'), 'import "./a.js"\r\nexport const ignored = true\r\n')
 
     const { cycles } = scanCycles(tmpRoot, tmpSrc)
     assert.deepEqual(cycles, [['src/a.js', 'src/b.js', 'src/c.js']])
