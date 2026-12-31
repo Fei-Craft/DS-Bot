@@ -594,7 +594,7 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
   const host = await createRealDshWebHost(t, { holdStreamFor: 'hold the first turn' })
   const { body: { value: state } } = await host.postBot('state', {})
   const chief = state.bots.find(bot => bot.id === state.mainBotId)
-  const send = (requestId, text) => host.postBot('send', { sessionId: chief.id, requestId, text, mode: 'queue', timeZone: ' Asia/Shanghai ' })
+  const send = (requestId, text, fresh = false) => host.postBot('send', { sessionId: chief.id, requestId, text, fresh, mode: 'queue', timeZone: ' Asia/Shanghai ' })
   assert.equal((await send(randomUUID(), 'hold the first turn')).body.ok, true)
   await host.holdStarted.promise
 
@@ -627,7 +627,8 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
     return sendUser(args)
   }
   const conflicts = []
-  const first = send(requestId, 'one delivery')
+  // The desktop marks only the first attempt fresh. A retry omits the hint.
+  const first = send(requestId, 'one delivery', true)
   let retry
   let unrelated
   try {
@@ -635,7 +636,7 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
     // The Bot id and its current part are aliases of the same logical chat.
     retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', liveContext: { active: false } })
     for (const change of [{ text: 'changed' }, { files: ['not-staged'] }, { images: ['unknown'] },
-      { mode: 'steer' }, { fresh: true }, { timeZone: 'UTC' },
+      { mode: 'steer' }, { timeZone: 'UTC' },
       { liveContext: { active: true, workspace: { filePath: 'other.txt' } } }]) {
       conflicts.push(host.postBot('send', {
         sessionId: chief.id, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', ...change,
@@ -666,6 +667,86 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
   const evidence = await restarted.rt.readSessionEvidence(chief.sessionId)
   const copies = evidence.events.flatMap(ev => ev.type === 'agent/inbox/spliced' ? ev.data.inserted ?? [] : [])
   assert.equal(copies.filter(msg => msg.source?.rpcId === requestId).length, 1)
+})
+
+test('pending Web admission survives a DM part switch while the first send owns its staged file', async t => {
+  const host = await createRealDshWebHost(t)
+  const { body: { value: state } } = await host.postBot('state', {})
+  const chief = state.bots.find(bot => bot.id === state.mainBotId)
+  const file = await host.postBot('stage-file', { name: 'note.txt', data: Buffer.from('note').toString('base64') })
+  const payload = { sessionId: chief.id, requestId: randomUUID(), files: [file.body.value.id] }
+  const { sendUser } = host.rt
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let admissions = 0
+  host.rt.sendUser = async args => {
+    admissions++
+    entered.resolve()
+    await release.promise
+    return sendUser(args)
+  }
+  const first = host.postBot('send', payload)
+  let retry
+  try {
+    await entered.promise
+    const next = await host.rt.recoverNewPart(chief.id, chief.sessionId, { manual: true, clean: true })
+    assert.notEqual(next.sessionId, chief.sessionId)
+    retry = host.postBot('send', { ...payload, sessionId: next.sessionId })
+    const changed = await host.postBot('send', { ...payload, text: 'different' })
+    assert.equal(changed.body.error.code, 'bot/invalid')
+  } finally {
+    release.resolve()
+    host.rt.sendUser = sendUser
+  }
+  for (const result of await Promise.all([first, retry])) assert.deepEqual(result.body, { ok: true, value: true })
+  assert.equal(admissions, 1)
+})
+
+test('pending Web admission lets a phone retry abort or time out without cancelling the owner', async t => {
+  const host = await createRealDshWebHost(t)
+  const { body: { value: state } } = await host.postBot('state', {})
+  const payload = { sessionId: state.mainBotId, requestId: randomUUID(), text: 'one admission' }
+  const { sendUser, sendAdmissionKey } = host.rt
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let admissions = 0
+  let lookups = 0
+  host.rt.sendAdmissionKey = (...args) => {
+    lookups++
+    return sendAdmissionKey(...args)
+  }
+  host.rt.sendUser = async args => {
+    admissions++
+    entered.resolve()
+    await release.promise
+    return sendUser(args)
+  }
+  const send = signal => host.rt.channelCall('send', payload, signal, { remote: true, ownerComposer: true })
+  const first = send()
+  let surviving
+  try {
+    await entered.promise
+    const controller = new AbortController()
+    const aborted = send(controller.signal)
+    await settle(() => lookups === 2)
+    controller.abort()
+    host.rt.sendConfirmWaitMs = 50
+    const timedOut = send()
+    for (const waiting of [aborted, timedOut]) {
+      const result = await Promise.race([waiting, delay(2000, null, { ref: false })])
+      assert.equal(result?.error?.code, 'bot/unavailable')
+      assert.equal(result.error.details.requestId, payload.requestId)
+    }
+    delete host.rt.sendConfirmWaitMs
+    surviving = send()
+    await settle(() => lookups === 4)
+    assert.equal(admissions, 1)
+  } finally {
+    delete host.rt.sendConfirmWaitMs
+    release.resolve()
+    Object.assign(host.rt, { sendUser, sendAdmissionKey })
+  }
+  for (const result of await Promise.all([first, surviving])) assert.deepEqual(result, { ok: true, value: true })
 })
 
 test('a pending Web retry shares the claimed file and releases its key on prompt failure', async t => {
@@ -3063,15 +3144,17 @@ test('Issue #3442 / PR #3554 R2 P1: flush resolving after absolute deadline befo
       return origFlush(session)
     }
     holdFlushTimers = true
-    host.rt.sendConfirmWaitMs = 150
+    // Windows CI can spend longer than 150ms between claiming the prompt and logging its receipt.
+    const sendBudgetMs = 2_000
+    host.rt.sendConfirmWaitMs = sendBudgetMs
     const pending1 = host.postBot('send', { sessionId: chief.id, requestId: rid1, text: body1 })
     await flush1Entered.promise
     await settle(() => heldTimers.length === 1, 2000, 'flush timer was not armed')
-    assert.ok(heldTimers[0].ms > 0 && heldTimers[0].ms <= 150, `expected timer delay <= 150ms, got ${heldTimers[0].ms}ms`)
+    assert.ok(heldTimers[0].ms > 0 && heldTimers[0].ms <= sendBudgetMs, `expected timer delay <= ${sendBudgetMs}ms, got ${heldTimers[0].ms}ms`)
     assert.equal(heldTimers[0].cleared, false)
 
-    // Advance past the 150ms absolute deadline without firing the held timer callback, then resolve flush.
-    await delay(200)
+    // Advance past the absolute deadline without firing the held timer callback, then resolve flush.
+    await delay(sendBudgetMs + 50)
     flush1Deferred.resolve(true)
     const res1 = await pending1
     delete host.rt.sendConfirmWaitMs
@@ -3083,7 +3166,7 @@ test('Issue #3442 / PR #3554 R2 P1: flush resolving after absolute deadline befo
     assert.equal(heldTimers[0].cleared, true, 'flush timer must be cleared on post-deadline settlement')
     const entry1 = (await sendUnconfirmedEntries(host)).at(-1)
     assert.match(entry1.text, /reason=flush-timeout/)
-    assert.match(entry1.text, /limit=150ms/)
+    assert.match(entry1.text, new RegExp(`limit=${sendBudgetMs}ms`))
     const admitted1 = await host.rt.findAdmittedForSend({ ref: chief.id, sessionId: sid, requestId: rid1 })
     assert.equal(admitted1.admitted, true)
     assert.equal(admitted1.durable, false, 'expired flush settlement must not mark message durable')

@@ -322,6 +322,21 @@ export function install(rt) {
         set.delete(rpcId)
         if (set.size === 0) admittedRpcIds.delete(sessionId)
       }
+      const durability = sessionRpcDurability.get(sessionId)
+      if (durability !== undefined) {
+        const entry = durability.get(rpcId)
+        if (entry !== undefined && entry.userMessage !== true) {
+          durability.delete(rpcId)
+          if (durability.size === 0) sessionRpcDurability.delete(sessionId)
+        }
+      }
+    } else {
+      for (const [sid, durability] of sessionRpcDurability) {
+        const entry = durability.get(rpcId)
+        if (entry === undefined || entry.userMessage === true) continue
+        durability.delete(rpcId)
+        if (durability.size === 0) sessionRpcDurability.delete(sid)
+      }
     }
     for (const [ownerKey, logical] of admittedLogicalRpcIds) {
       if (!logical.has(rpcId)) continue
@@ -799,8 +814,10 @@ export function install(rt) {
             for (const msg of inserted) {
               if (matches(msg)) {
                 everInserted = true
-                claimedInTurn = false
-                turnError = undefined
+                // DSH 0.3+/0.4 returns an unopened claim to the inbox before turn/end.
+                // That re-insertion belongs to the still-open failed turn, so keep
+                // its claim attribution until turn/end reports the turn error.
+                if (!claimedInTurn) turnError = undefined
               }
               if (msg?.source?.kind === 'user') {
                 dropFrom(recoverableAborted, msg?.id)
@@ -1062,7 +1079,14 @@ export function install(rt) {
       const check = () => {
         if (holds()) return finish(true)
         if (hostStopped()) return finish(false)
-        if (inFlight()) sawInFlight = true
+        if (inFlight()) {
+          sawInFlight = true
+          return
+        }
+        // DSH 0.3+/0.4 returns a failed pre-step claim and its cleanup removes it
+        // before/after turn/end; once an observed in-flight prompt is gone
+        // without a user/message, it can never land on this flush wait.
+        if (sawInFlight) finish(false)
       }
       try {
         offs.push(ctx.on('session/event', (evSession, ev) => {
@@ -1881,7 +1905,7 @@ export function install(rt) {
       if (typeof src.exchangeId === 'string' && src.exchangeId !== '') {
         rt.forgetDelivery?.(src.exchangeId)
       }
-      if (src.role === 'post') {
+      if (src.role === 'post' || src.role === 'goal') {
         rt.roomRelayDiscarded?.(src, discardSid)
         return
       }
@@ -1998,7 +2022,7 @@ export function install(rt) {
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
     rt.releaseSession?.(id, { reason: 'task-pruned' })
-    return rt.deleteSegmentNotes?.([id])
+    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteRestNote?.(id), rt.deleteResolvedViews?.([id])]).then(() => {})
   }
   const sessionBusy = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
@@ -2360,9 +2384,17 @@ export function install(rt) {
     isSupersededPart,
     isDurableProofStillValid,
     isAdmittedOn,
-    // The channel has resolved aliases to the receiving Session. A room's
-    // main chat and each member share an owner but not a prompt destination.
-    sendAdmissionKey: (sessionId, requestId) => JSON.stringify([sessionId, requestId]),
+    // Current main chats can change physical parts while a file is being
+    // prepared. Private member and task sessions remain separate destinations.
+    sendAdmissionKey: (sessionId, requestId) => {
+      const roomId = rt.roomOwners?.get(sessionId)
+      const past = rt.pastOwners?.get(sessionId)
+      const privateSession = rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)
+        || (past?.roomId !== undefined && past.botId !== undefined)
+      const owner = roomId !== undefined ? { roomId } : logicalOwnerOf(sessionId)
+      const target = privateSession ? undefined : ownerKeyOf(owner)
+      return JSON.stringify([target ?? `session:${sessionId}`, requestId])
+    },
     isUserMessageDurable,
     findAdmittedForSend,
     isAdmittedForSend,

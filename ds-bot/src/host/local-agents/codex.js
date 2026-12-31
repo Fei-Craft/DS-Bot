@@ -4,7 +4,7 @@
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutableForLaunch, probeEnv, spawnAgent, terminateChild } from './discover.js'
 import { bareToolName, isMetaToolCall, sortEfforts } from './engines.js'
-import { stdioBridgePath } from './mcp-bridge.js'
+import { stdioBridgePath, windowsStdioBaseEnv } from './mcp-bridge.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
@@ -12,15 +12,17 @@ const CANCEL_ACK_TIMEOUT_MS = 3_000
 const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
 const POST_KILL_CLOSE_MS = 250
 
-function teamMcpConfig(mcp) {
+export function teamMcpConfig(mcp, options = undefined) {
   if (mcp === undefined) return {}
   // Codex loads ~/.codex/.env after spawning, overriding inherited proxy settings.
   // Only the bridge to DS Bot bypasses those settings; Codex's other traffic is untouched.
   const loopback = new URL(mcp.url).hostname
+  const baseEnv = Object.fromEntries(windowsStdioBaseEnv(options).map(({ name, value }) => [name, value]))
   return { config: { mcp_servers: { [MCP_SERVER]: {
     command: process.execPath,
     args: [stdioBridgePath(), '--no-notification-stream'],
     env: {
+      ...baseEnv,
       ELECTRON_RUN_AS_NODE: '1',
       DSBOT_MCP_URL: mcp.url,
       DSBOT_MCP_TOKEN: mcp.token,
@@ -202,6 +204,7 @@ export class CodexEngine {
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread)
+        thread.turnId = undefined
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
@@ -518,6 +521,7 @@ export class CodexEngine {
         // thread/resume takes the same params, plus the thread id. The instructions it
         // was started with stay: they are not sent again here.
         await peer.request('thread/resume', { threadId: thread.threadId, ...params }, { timeout: 30_000 })
+        thread.peer = peer
         thread.cwd = cwd
         thread.resumed = true
         return thread
@@ -535,6 +539,7 @@ export class CodexEngine {
     const resolvedInstructions = typeof instructions === 'function' ? instructions() : instructions
     const reply = await peer.request('thread/start', { ...params, ...(resolvedInstructions ? { developerInstructions: resolvedInstructions } : {}), ...(ephemeral ? { ephemeral: true } : {}) }, { timeout: 120_000 })
     thread.threadId = reply?.thread?.id ?? reply?.threadId
+    thread.peer = peer
     thread.cwd = cwd
     thread.resumed = false
     thread.awaitingFirstPrompt = false
@@ -545,9 +550,9 @@ export class CodexEngine {
   // Forks an existing Codex thread via `thread/fork` (Codex app-server v2) so a
   // background task can inherit the parent thread's working context natively.
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
-  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral } = {}) {
+  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, signal } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
-    const peer = await this.ensure()
+    if (signal?.aborted) return undefined
     const params = {
       threadId: sourceThreadId,
       approvalsReviewer: 'user',
@@ -559,13 +564,32 @@ export class CodexEngine {
       ...(ephemeral ? { ephemeral: true } : {}),
     }
     try {
-      const reply = await peer.request('thread/fork', params, { timeout: 60_000 })
+      let peer
+      if (signal === undefined) {
+        peer = await this.ensure()
+      } else {
+        let onAbort
+        const ensurePromise = this.ensure()
+        try {
+          peer = await new Promise((resolve, reject) => {
+            if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return }
+            onAbort = () => reject(signal.reason ?? new Error('aborted'))
+            signal.addEventListener('abort', onAbort, { once: true })
+            ensurePromise.then(resolve, reject)
+          })
+        } finally {
+          if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+        }
+      }
+      if (signal?.aborted || this.peer !== peer) return undefined
+      const reply = await peer.request('thread/fork', params, { timeout: 60_000, ...(signal === undefined ? {} : { signal }) })
+      if (signal?.aborted) return undefined
       const forkedId = reply?.thread?.id ?? reply?.threadId
       if (typeof forkedId !== 'string' || forkedId === '') return undefined
       this.forkSupported = true
       return { cliSessionId: forkedId }
     } catch (error) {
-      if (error?.code === -32601) this.forkSupported = false
+      if (!signal?.aborted && error?.code === -32601) this.forkSupported = false
       return undefined
     }
   }
@@ -574,7 +598,7 @@ export class CodexEngine {
   // Returns `{ ok, unsupported }` so callers only advance promptHash once delivered.
   async instruct(thread, text) {
     if (text === '') return { ok: true }
-    if (this.peer === undefined || thread?.threadId === undefined) return { ok: false, unsupported: false }
+    if (this.peer === undefined || this.threadDetached(thread) || thread?.threadId === undefined) return { ok: false, unsupported: false }
     try {
       await this.peer.request('thread/inject_items', { threadId: thread.threadId, items: [{ type: 'developerMessage', text }] }, { timeout: 15_000 })
       return { ok: true }
@@ -636,13 +660,26 @@ export class CodexEngine {
     }
   }
 
+  threadDetached(thread) {
+    return thread?.dead === true
+      || thread?.forgotten === true
+      || (thread?.peer !== undefined && this.peer !== thread.peer)
+  }
+
   async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     beforeDispatch?.()
     await this.waitForInterrupt(thread, signal)
+    signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const peer = await this.ensure()
     signal?.throwIfAborted()
-    if (thread.dead === true || thread.forgotten === true) {
+    if (this.threadDetached(thread) || (thread.peer !== undefined && peer !== thread.peer)) {
       throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
     }
     beforeDispatch?.(true)
@@ -714,7 +751,7 @@ export class CodexEngine {
   // a refused steer must reach the adapter: it starts a turn of its own instead of
   // dropping the user's answer. A thread with no live turn cannot be steered at all.
   canSteer(thread) {
-    return thread?.turnId !== undefined
+    return thread?.turnId !== undefined && !this.threadDetached(thread) && this.peer !== undefined
   }
 
   activateTurn(thread, turnId) {
@@ -745,10 +782,10 @@ export class CodexEngine {
 
   // The thread's own compaction: a turn of its own, which ends with turn/completed.
   compact(thread, { signal, beforeDispatch, onDispatch } = {}) {
-    if (this.peer === undefined) return false
+    if (this.peer === undefined || this.threadDetached(thread)) return false
     const startCompact = () => {
       signal?.throwIfAborted()
-      if (this.peer === undefined) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
+      if (this.peer === undefined || this.threadDetached(thread)) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
       beforeDispatch?.(true)
       thread.awaitingFirstPrompt = false
       thread.turnId = undefined
@@ -792,12 +829,22 @@ export class CodexEngine {
   async steer(thread, input, { signal, beforeDispatch } = {}) {
     signal?.throwIfAborted()
     beforeDispatch?.()
+    if (this.peer === undefined || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const expectedTurnId = thread?.turnId
     if (expectedTurnId === undefined) throw new Error('the turn this input steers has already ended')
     const blocks = Array.isArray(input) ? input : [{ type: 'text', text: input }]
     signal?.throwIfAborted()
+    const peer = this.peer
+    if (peer === undefined || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     beforeDispatch?.(true)
-    await this.peer?.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
+    if (this.peer !== peer || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    await peer.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
   }
 
   cancelTurnId(thread, turnId) {
@@ -935,6 +982,7 @@ export class CodexEngine {
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      thread.turnId = undefined
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false

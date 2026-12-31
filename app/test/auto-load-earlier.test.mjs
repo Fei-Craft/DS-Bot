@@ -438,7 +438,7 @@ test('group chat automatically loads earlier page while following when initial p
 
 test('group chat auto-fills underfilled viewport while following, pins tail, stops once filled, and resumes on ResizeObserver growth', async () => {
   defaultField = makeField()
-  const scroller = { ...makeField(), clientHeight: 600, scrollHeight: 180, scrollTop: 0 }
+  const scroller = { ...makeField(), clientHeight: 600, scrollHeight: 180, scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) }
   defaultField = scroller
   const resizeCallbacks = []
   const origRO = sandbox.ResizeObserver
