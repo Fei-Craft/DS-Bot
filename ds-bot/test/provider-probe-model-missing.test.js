@@ -4,10 +4,23 @@ import { createServer } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
-import { probeHttpModel, probeStreamModel } from '../src/host/provider-probe.js'
+import { probeHttpModel, probeStreamModel, statusFromError } from '../src/host/provider-probe.js'
 
 const model = { id: 'manual' }
 const cases = [
+  ['explicit model code in detail', 404, { detail: { code: 'model_not_found', message: 'unavailable' } }, true],
+  ['nested error detail', 400, { error: { detail: { type: 'not_found_error', message: 'model: manual' } } }, true],
+  ['wrapped HTTP code', 404, { error: { code: 'HTTP_403', message: 'model_not_found' } }, false],
+  ['past tense', 404, { error: { type: 'not_found_error', message: 'The requested model was not found.' } }, true],
+  ['explicit unknown code', 400, { error: { code: 'unknown_model', message: 'rejected' } }, true],
+  ['explicit missing code', 404, { code: 'no_such_model' }, true],
+  ['invalid model name', 400, { error: { message: 'Invalid model: manual' } }, true],
+  ['unknown model name', 400, { error: { message: 'Model manual is unknown' } }, true],
+  ['missing model name', 404, { message: 'No such model: manual' }, true],
+  ['model parameter', 400, { error: { param: 'model', code: 'invalid_value' } }, true],
+  ['unrelated parameter', 400, { error: { param: 'temperature', code: 'invalid_value' } }, false],
+  ['missing endpoint', 404, { message: 'The route for this model was not found.' }, false],
+  ['invalid model setting', 400, { message: 'Invalid model parameter: temperature' }, false],
   ['prefixed Anthropic error', 404, { type: 'error', error: { type: 'not_found_error', message: 'model: manual' } }, true],
   ['prefixed unknown model', 400, { error: 'unknown model' }, true],
   ['model-specific code', 404, { error: { code: 'model_not_found', message: 'unavailable' } }, true],
@@ -156,3 +169,47 @@ test('pinned Responses adapter matches direct HTTP diagnostics', async t => {
     }
   }
 })
+
+for (const [message, expected] of [
+  ['DeepSeek API error (404): {"error":{"type":"not_found_error","message":"model: manual"}}', true],
+  ['400 unknown model', true],
+  ['model_not_found', false],
+  ['500 model_not_found', false],
+  ['404 {"error":{"code":"server_error","message":"model_not_found"}}', false],
+]) {
+  test(`generic SERVER envelope respects the actual status: ${message}`, async () => {
+    const result = await probeStreamModel({ llm: { async *stream() {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message } } }
+    } }, provider: 'test', model })
+    assert.equal(result.modelMissing, expected ? true : undefined)
+  })
+}
+
+test('leading durations and counts are not HTTP statuses', () => {
+  for (const message of ['401 ms elapsed before abort', '404 items returned', '500 tokens exceeded']) {
+    assert.equal(statusFromError({ message }), undefined, message)
+  }
+  assert.equal(statusFromError({ message: '404 Not Found' }), 404)
+  assert.equal(statusFromError({ message: 'HTTP 500: internal error' }), 500)
+})
+
+for (const payload of [
+  { type: 'error', detail: { status: 403, message: 'model_not_found' } },
+  { type: 'error', detail: { type: 'rate_limit_error', message: 'model_not_found' } },
+  { error: { detail: { code: 'permission_denied', message: 'model_not_found' } } },
+  { error: { message: 'HTTP 403: model_not_found' } },
+  { error: { message: 'Upstream returned 500: model not found' } },
+]) {
+  test(`wrapped diagnostics take precedence in JSON and SSE: ${JSON.stringify(payload)}`, async () => {
+    const json = JSON.stringify(payload)
+    for (const sse of [true, false]) {
+      const result = await probeHttpModel({
+        baseURL: 'https://example.invalid/v1', api: 'openai-completions', model: model.id,
+        fetchImpl: async () => new Response(sse ? 'data: ' + json + '\n\n' : json,
+          { headers: { 'content-type': sse ? 'text/event-stream' : 'application/json' } }),
+      })
+      assert.equal(result.ok, false)
+      assert.equal(result.modelMissing, undefined)
+    }
+  })
+}

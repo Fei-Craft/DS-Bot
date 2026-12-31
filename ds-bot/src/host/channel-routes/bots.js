@@ -31,6 +31,12 @@ export function botRoutes(rt, ch) {
         return await rt.updateBot(body.id, body)
       },
     },
+    'set-all-work-mode': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.setAllWorkMode(body.workMode, { changeWorkMode: body.changeWorkMode === true })
+      },
+    },
     'duplicate-bot': {
       handler: async ({ body }) => {
         await rt.load()

@@ -1,10 +1,13 @@
 // One release, one ordered deck. Only the face-up card can commit a choice.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FOIL } from '../shared/release-foil.js'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useReleaseArc } from './release-arc.js'
+import { THEME_CARD_CSS } from './theme-card.js'
+import { ReleasePreview } from './release-previews.js'
 import { safeHttpsUrl } from '../shared/release-notes.js'
 import { t } from './i18n.js'
-import { ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, SlidersIcon, CheckIcon } from './icons.js'
-import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, spring } from './motion.js'
+import { ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, CheckIcon } from './icons.js'
+import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
 import { ReleaseFoil } from './release-foil.js'
 import { installCompiledStyles } from './style-install.js'
 import { Segmented, Switch } from './ui/controls.js'
@@ -86,7 +89,7 @@ function resolveActionBinding(action) {
   return binding
 }
 
-function FeatureCardSlide({ card, changelogHref, position, number, total, leaving, prefs, updateChannel, readOnly, actions, onClose }) {
+function FeatureCardSlide({ version, connectors, card, changelogHref, position, number, total, leaving, prefs, updateChannel, readOnly, actions, onClose }) {
   const active = position === 0
   const action = card.action ?? null
   const binding = resolveActionBinding(action)
@@ -191,79 +194,83 @@ function FeatureCardSlide({ card, changelogHref, position, number, total, leavin
     'data-card-id': card.id,
     'data-value': displayValue !== undefined ? String(displayValue) : undefined,
     'data-active': active ? 'true' : 'false',
-    'data-place': position < 0 ? 'drawn' : Math.min(3, position),
-    style: { zIndex: total - number },
     'aria-hidden': active ? undefined : true,
   },
   h('div', { className: 'bt-rn-card-panel' },
-    position >= -1 && position <= 2 ? h(ReleaseFoil, { preview: card.preview }) : null,
-    h('span', { className: 'bt-rn-number', 'aria-hidden': true },
-      String(number).padStart(2, '0'), ' / ', String(total).padStart(2, '0')),
-    settings ? h('button', {
-      type: 'button',
-      className: 'bt-rn-settings',
-      tabIndex,
-      disabled: readOnly || saving || typeof actions?.openSettings !== 'function',
-      'aria-label': t('Open settings'),
-      onClick: () => {
-        if (!active || leaving) return
-        onClose?.()
-        actions.openSettings('overview', null, { reopen: true })
-      },
-    }, displayValue === 'legacy' ? t('All settings') : t('What would you like to change?'), h(SlidersIcon)) : null,
-    h('div', { className: 'bt-rn-card-copy' },
+    h('div', { className: 'bt-rn-paper' },
       h('h3', { className: 'bt-rn-card-title' }, card.title),
-      card.summary ? h('p', { className: 'bt-rn-card-summary' }, card.summary) : null),
-    statusText ? h('span', { className: 'bt-rn-card-status' }, statusText) : null,
-    action?.type === 'navigate'
-      ? h('button', {
+      card.summary ? h('p', { className: 'bt-rn-card-summary' }, card.summary) : null,
+      h('div', { className: 'bt-rn-stage' }, h(ReleasePreview, {
+        preview: card.preview, connectors, prefs, actions: settings && canPersist ? actions : null, channel: displayValue,
+        disabled: !active || leaving || readOnly || saving,
+        setChannel: binding === FEATURE_ACTION_REGISTRY.updateChannel && canPersist ? commitValue : null,
+      })),
+      h('div', { className: 'bt-rn-actions' },
+        settings ? h('button', {
           type: 'button',
+          className: 'bt-rn-settings',
           tabIndex,
-          className: 'bt-soft bt-soft-sm bt-rn-card-cta',
-          disabled: !canNavigate,
-          onClick: handleNavigate,
-        }, h('span', null, action.label), h(ArrowUpRightIcon))
-      : null,
-    showFallbackLink
-      ? h('a', {
-          tabIndex,
-          className: 'bt-soft bt-soft-sm bt-rn-card-cta bt-rn-card-cta-link',
-          href: safeFallbackHref,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          onClick: (event) => { if (leaving || !active) event.preventDefault() },
-        }, h('span', null, t('View releases')), h(ArrowUpRightIcon))
-      : null,
-    showChoiceControl
-      ? h(Segmented, {
-          label: card.title,
-          value: displayValue,
-          className: 'bt-rn-card-seg',
-        }, action.options.map(option => h('button', {
-          key: option.value,
-          type: 'button',
-          tabIndex,
-          'aria-pressed': displayValue === option.value,
-          disabled: !canPersist || saving,
-          onClick: () => commitValue(option.value),
-        }, displayValue === option.value ? h(CheckIcon) : null, option.label)))
-      : null,
-    showToggleControl
-      ? h('div', { className: 'bt-rn-card-toggle' },
-          h('span', { className: 'bt-rn-card-toggle-label' },
-            displayValue ? (action.onLabel || t('Enabled')) : (action.offLabel || t('Disabled'))),
-          h(Switch, {
-            label: card.title,
-            on: Boolean(displayValue),
-            disabled: !active || !canPersist || saving,
-            onChange: next => commitValue(Boolean(next)),
-          }))
-      : null,
-    error ? h('p', { className: 'bt-rn-card-error', role: 'alert' }, error) : null))
+          disabled: readOnly || saving || typeof actions?.openSettings !== 'function',
+          'aria-label': t('Open settings'),
+          onClick: () => {
+            if (!active || leaving) return
+            onClose?.()
+            actions.openSettings('overview', null, { reopen: true })
+          },
+        }, t('Open settings'), h(ArrowUpRightIcon)) : null,
+        statusText ? h('span', { className: 'bt-rn-card-status' }, statusText) : null,
+        action?.type === 'navigate'
+          ? h('button', {
+              type: 'button',
+              tabIndex,
+              className: 'bt-soft bt-soft-sm bt-rn-card-cta',
+              disabled: !canNavigate,
+              onClick: handleNavigate,
+            }, h('span', null, action.label), h(ArrowUpRightIcon))
+          : null,
+        showFallbackLink
+          ? h('a', {
+              tabIndex,
+              className: 'bt-soft bt-soft-sm bt-rn-card-cta bt-rn-card-cta-link',
+              href: safeFallbackHref,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              onClick: (event) => { if (leaving || !active) event.preventDefault() },
+            }, h('span', null, t('View releases')), h(ArrowUpRightIcon))
+          : null,
+        showChoiceControl
+          ? h(Segmented, {
+              label: card.title,
+              value: displayValue,
+              className: 'bt-rn-card-seg',
+            }, action.options.map(option => h('button', {
+              key: option.value,
+              type: 'button',
+              tabIndex,
+              'aria-pressed': displayValue === option.value,
+              disabled: !canPersist || saving,
+              onClick: () => commitValue(option.value),
+            }, displayValue === option.value ? h(CheckIcon) : null, option.label)))
+          : null,
+        showToggleControl
+          ? h('div', { className: 'bt-rn-card-toggle' },
+              h('span', { className: 'bt-rn-card-toggle-label' },
+                displayValue ? (action.onLabel || t('Enabled')) : (action.offLabel || t('Disabled'))),
+              h(Switch, {
+                label: card.title,
+                on: Boolean(displayValue),
+                disabled: !active || !canPersist || saving,
+                onChange: next => commitValue(Boolean(next)),
+              }))
+          : null),
+      error ? h('p', { className: 'bt-rn-card-error', role: 'alert' }, error) : null),
+    h(ReleaseFoil, { number, total, version })))
 }
 
 export function ReleaseNotesCardCarousel({
   cards = [],
+  version = '',
+  connectors,
   focusRef,
   changelogHref = null,
   leaving = false,
@@ -275,15 +282,9 @@ export function ReleaseNotesCardCarousel({
 }) {
   useReleaseNotesCardsStyles()
   const count = cards.length
-  const [index, setIndex] = useState(0)
-  const safeIndex = count === 0 ? 0 : Math.min(index, count - 1)
+  const { index: safeIndex, ref, move: step } = useReleaseArc(cards, leaving)
   const localRef = useRef(null)
   const carouselRef = focusRef ?? localRef
-  const dragRef = useRef(null)
-
-  useEffect(() => {
-    setIndex(0)
-  }, [count, cards[0]?.id])
 
   // If keyboard or pointer navigation hides the slide that currently holds focus,
   // move focus into the newly active slide (or the carousel container) so Tab order stays intact.
@@ -293,33 +294,30 @@ export function ReleaseNotesCardCarousel({
     const dots = root.querySelector('.bt-rn-dots')
     const dot = dots?.querySelector('[aria-current=true]')
     if (dot && dots.scrollWidth > dots.clientWidth) dots.scrollLeft = dot.offsetLeft - (dots.clientWidth - dot.offsetWidth) / 2
-    const activeEl = document.activeElement
-    if (!activeEl || !root.contains(activeEl)) return
-    const hiddenSlide = activeEl.closest?.('.bt-rn-slide[data-active="false"]')
-    if (!hiddenSlide) return
-    const activeSlide = root.querySelector('.bt-rn-slide[data-active="true"]')
-    const nextFocusable = activeSlide?.querySelector('button:not(:disabled),a[href]')
-    if (nextFocusable && typeof nextFocusable.focus === 'function') {
-      nextFocusable.focus({ preventScroll: true })
-    } else if (typeof root.focus === 'function') {
-      root.focus({ preventScroll: true })
+    // Move focus before making the previous panel inert. Otherwise Chromium
+    // can drop focus onto the body before we know which slide owned it.
+    const activeSlide = root.querySelector('.bt-rn-slide[data-active=true]')
+    const panel = activeSlide?.querySelector('.bt-rn-card-panel')
+    if (panel) panel.inert = false
+    const focused = document.activeElement
+    if (root.contains(focused) && focused?.closest('.bt-rn-slide[data-active=false]')) {
+      const next = activeSlide?.querySelector('.bt-rn-actions button:not(:disabled),.bt-rn-actions a[href]')
+      const target = next ?? root
+      target.focus({ preventScroll: true })
     }
-  }, [safeIndex])
+    for (const hidden of root.querySelectorAll('.bt-rn-slide[data-active=false] .bt-rn-card-panel')) hidden.inert = true
+  }, [safeIndex, cards])
 
   if (count === 0) return null
 
   const hasMultiple = count > 1
-  const canPrev = safeIndex > 0
-  const canNext = safeIndex < count - 1
-
-  const step = (delta) => {
-    if (leaving) return
-    setIndex(current => Math.max(0, Math.min(count - 1, current + delta)))
-  }
+  const canPrev = count > 2 || safeIndex > 0
+  const canNext = count > 2 || safeIndex < count - 1
 
   const handleKeyDown = (event) => {
     if (leaving || !hasMultiple) return
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+    if (!event.currentTarget.contains(event.target) || event.target.closest('[role=listbox],[aria-expanded=true]')) return
     const tag = event.target?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
     if (event.key === 'ArrowLeft' && canPrev) {
@@ -329,63 +327,6 @@ export function ReleaseNotesCardCarousel({
       event.preventDefault()
       step(1)
     }
-  }
-
-  const handlePointerDown = (event) => {
-    if (leaving || !hasMultiple || dragRef.current || event.isPrimary === false) return
-    if (event.button !== undefined && event.button !== 0) return
-    if (event.target?.closest?.('button,a,input,select,textarea')) return
-    dragRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId }
-    if (event.pointerId !== undefined) {
-      try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* synthetic/unsupported */ }
-    }
-  }
-
-  const reflect = (event) => {
-    const drag = dragRef.current
-    if (leaving || reducedEffects() || (drag && event.pointerId !== drag.pointerId)) return
-    const node = event.currentTarget
-    const box = node.getBoundingClientRect()
-    if (!(box.width > 0) || !(box.height > 0)) return
-    const x = Math.max(-1, Math.min(1, 2 * (event.clientX - box.left) / box.width - 1))
-    const y = Math.max(-1, Math.min(1, 2 * (event.clientY - box.top) / box.height - 1))
-    node.style.setProperty('--rn-x', String(x))
-    node.style.setProperty('--rn-y', String(y))
-    if (!drag) return
-    const dx = event.clientX - drag.x
-    if (Math.abs(dx) <= Math.abs(event.clientY - drag.y)) return
-    const resistance = (dx < 0 ? canNext : canPrev) ? 1 : 0.14
-    node.style.setProperty('--rn-drag', String(Math.tanh(dx / box.width) * resistance))
-    node.dataset.dragging = ''
-  }
-
-  const resetLight = (node) => {
-    node.style.removeProperty('--rn-x')
-    node.style.removeProperty('--rn-y')
-  }
-  const matchesDrag = (drag, event) => (
-    Boolean(drag) && (drag.pointerId === undefined || event.pointerId === undefined || event.pointerId === drag.pointerId)
-  )
-  const clearDrag = (event) => {
-    const node = event.currentTarget
-    if (!matchesDrag(dragRef.current, event)) return
-    dragRef.current = null
-    delete node.dataset.dragging
-    node.style.removeProperty('--rn-drag')
-    resetLight(node)
-    if (event.pointerId !== undefined && node.hasPointerCapture?.(event.pointerId)) node.releasePointerCapture(event.pointerId)
-  }
-
-  const handlePointerUp = (event) => {
-    const start = dragRef.current
-    if (!matchesDrag(start, event)) return
-    clearDrag(event)
-    if (leaving || !hasMultiple) return
-    const dx = event.clientX - start.x
-    const dy = event.clientY - start.y
-    if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy) * 1.2) return
-    if (dx < 0 && canNext) step(1)
-    else if (dx > 0 && canPrev) step(-1)
   }
 
   return h('div', {
@@ -399,18 +340,15 @@ export function ReleaseNotesCardCarousel({
   },
   h('div', {
     className: 'bt-rn-carousel',
-    onPointerDown: handlePointerDown,
-    onPointerMove: reflect,
-    onPointerLeave: event => { if (!dragRef.current) resetLight(event.currentTarget) },
-    onPointerUp: handlePointerUp,
-    onPointerCancel: clearDrag,
-    onLostPointerCapture: clearDrag,
+    ref,
   },
   h('div', {
     className: 'bt-rn-track',
     'data-multiple': hasMultiple ? '' : undefined,
   }, cards.map((card, idx) => h(FeatureCardSlide, {
     key: card.id,
+    version,
+    connectors,
     card,
     changelogHref,
     position: idx - safeIndex,
@@ -441,102 +379,113 @@ export function ReleaseNotesCardCarousel({
             className: 'bt-rn-dot-btn',
             'aria-label': t('Slide {current} of {total}', { current: idx + 1, total: count }),
             'aria-current': idx === safeIndex ? 'true' : undefined,
-            onClick: () => { if (!leaving) setIndex(idx) },
+            onClick: () => {
+              const d = idx - safeIndex
+              step(Math.abs(d) > count / 2 ? d - Math.sign(d) * count : d)
+            },
           }, h('span', { className: 'bt-rn-dot-pill', 'aria-hidden': true })))),
         h('button', {
           type: 'button',
-          className: canNext ? 'bt-rn-nav bt-rn-nav-next' : 'bt-rn-nav bt-rn-nav-next bt-rn-ok',
-          title: canNext ? t('Next feature') : undefined,
-          onClick: () => {
-            if (canNext) step(1)
-            else if (!leaving) onClose?.()
-          },
-        }, canNext ? t('Draw next card') : t('Got it'), canNext ? h(ChevronRightIcon) : h(CheckIcon)))
+          className: 'bt-rn-nav bt-rn-nav-next',
+          'aria-label': t('Next feature'),
+          disabled: !canNext,
+          onClick: () => step(1),
+        }, h(ChevronRightIcon)))
     : null)
 }
 
-export const RELEASE_NOTES_CARDS_CSS = `
-.bt-rn-dialog-rich{width:min(458px,100%);max-height:min(740px,calc(100dvh - 48px))}
-.bt-rn-dialog-rich .bt-rn-body{padding:0 20px 12px;overflow-x:hidden}
-.bt-rn-dialog-rich .bt-rn-section{gap:6px;min-width:0}
-.bt-rn-dialog-rich .bt-rn-head{padding-bottom:4px}
-.bt-rn-more summary{cursor:pointer;text-align:center;color:var(--bt-ink-2);font-size:13px;line-height:30px}
-.bt-rn-more .bt-rn-section{gap:12px;padding:8px 2px 14px}
-.bt-rn-carousel-wrap{min-width:0;outline:none}
-.bt-rn-carousel{position:relative;touch-action:pan-y pinch-zoom;user-select:none;isolation:isolate}
-.bt-rn-track{display:grid;margin:auto;max-width:368px;padding:30px 0 18px;perspective:1100px}
-.bt-rn-track[data-multiple]{cursor:grab}
-.bt-rn-slide{position:relative;grid-area:1/1;min-width:0;display:flex;pointer-events:none;transform-origin:50% 86%;transition:${spring(SPRING_SLIDE,'transform')},opacity .18s ease}
-.bt-rn-slide[data-place="3"]{visibility:hidden}
-.bt-rn-slide[data-place="2"]{transform:translateY(-14px) rotate(4deg) scale(.963)}
-.bt-rn-slide[data-place="1"]{transform:translateY(-7px) rotate(-4deg) scale(.98)}
-.bt-rn-slide[data-place="0"]{pointer-events:auto;transform:translateX(calc(100% * var(--rn-drag,0))) rotate(calc(12deg * var(--rn-drag,0))) rotateY(calc(4deg * var(--rn-x,0))) rotateX(calc(-3deg * var(--rn-y,0)))}
-.bt-rn-slide[data-place=drawn]{opacity:0;transform:translate(-102%,-6%) rotate(-14deg)}
-.bt-rn-carousel[data-dragging] .bt-rn-slide[data-active=true]{transition:none;cursor:grabbing}
-.bt-rn-slide:is([data-place="1"],[data-place="2"]) .bt-rn-number{opacity:0}
+export const RELEASE_NOTES_CARDS_CSS = THEME_CARD_CSS + `
+.bt-rn-carousel-wrap{--rn-white:${FOIL.sun};--rn-stub:clamp(44px,13vw,58px);outline:none;min-width:0;overflow:hidden;margin:0 -20px;padding:6px 0 0;flex:none}
+.bt-rn-carousel{width:80%;position:relative;margin:auto;touch-action:pan-y pinch-zoom;user-select:none;cursor:grab}
+.bt-rn-carousel:has(.bt-rn-track:not([data-multiple])){width:calc(100% - 40px);cursor:default}
+.bt-rn-track{display:grid;isolation:isolate}
+.bt-rn-slide{grid-area:1/1;display:grid;min-width:0;filter:brightness(var(--rn-light,1)) drop-shadow(0 3px 5px rgba(0,0,0,.11))}
+.bt-rn-slide[data-active=false]{cursor:pointer}
+.bt-rn-slide[data-active=false]>*{pointer-events:none}
+.bt-rn-carousel[data-dragging] .bt-rn-slide{cursor:grabbing}
 .bt-rn-card-panel{
-  --bt-rn-gilt:linear-gradient(124deg,${FOIL.gold.join(',')},${FOIL.gold.join(',')});
-  --bt-rn-glint:${FOIL.glint};
-  --bt-rn-paper:var(--bt-solid-main,var(--bt-main));
-  position:relative;isolation:isolate;overflow:hidden;flex:1;min-width:0;display:flex;flex-direction:column;
-  border:2px solid transparent;border-radius:22px;padding:0 22px 22px;
-  background:linear-gradient(var(--bt-rn-paper),var(--bt-rn-paper)) padding-box,var(--bt-rn-gilt) border-box;
-  box-shadow:0 9px 15px -5px rgba(0,0,0,.17),0 2px 5px rgba(0,0,0,.12)}
-.bt-rn-card-panel::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.11;background:linear-gradient(113deg,transparent 16%,var(--bt-ink-sky) 35%,var(--bt-rn-glint) 50%,var(--bt-ink-violet) 62%,transparent 82%);mask:linear-gradient(transparent 50%,#000)}
-.bt-rn-card-panel::after{content:"";position:absolute;inset:6px;border-radius:16px;border:1px solid transparent;background:var(--bt-rn-gilt) border-box;mask:linear-gradient(currentColor 0 0) padding-box,linear-gradient(currentColor 0 0);mask-composite:exclude;pointer-events:none;opacity:.82}
-.bt-rn-print{position:relative;display:grid;place-items:center;margin:0 -22px;overflow:hidden;aspect-ratio:400/248;pointer-events:none}
-.bt-rn-print>svg,.bt-rn-print::after{position:absolute;inset:0;width:100%;height:100%}
-.bt-rn-print::after{content:"";height:calc(100% + 1px);background:linear-gradient(transparent 62%,var(--bt-rn-paper) 98%)}
-.bt-rn-cast{position:absolute;top:43.5%;display:flex;align-items:center;translate:calc(5px * var(--rn-x,0)) calc(-50% + 4px * var(--rn-y,0));transition:${spring(SPRING_SLIDE,'translate')};filter:drop-shadow(0 4px 3px rgba(0,0,0,.17))}
-.bt-rn-cast .bt-mark:only-child{rotate:-12deg}
-.bt-rn-cast .bt-mark:nth-child(2){translate:0 -18px;margin-inline:-10px;z-index:1}
-.bt-rn-shine{position:absolute;inset:-50%;mix-blend-mode:screen;opacity:.43;translate:calc(23% * var(--rn-x,0)) calc(15% * var(--rn-y,0));transition:${spring(SPRING_SLIDE,'translate')};background:repeating-linear-gradient(123deg,transparent 11%,${FOIL.spectrum.map((ink, i) => ink + ' ' + (16 + i * 1.7) + '%').join(',')},transparent 28%,transparent 33%);mask:linear-gradient(transparent 22%,#000 54%,rgba(0,0,0,.47) 78%)}
-.bt-rn-number{position:absolute;top:18px;left:22px;font:600 12px/18px var(--bt-mono,monospace);letter-spacing:.08em;color:var(--bt-rn-glint);text-shadow:0 1px 3px rgba(0,0,0,.5)}
-.bt-rn-settings{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-56px 6px 0;padding:0 15px 0 18px;min-height:46px;border-radius:999px;border:1px solid var(--bt-line);background:var(--bt-rn-paper);box-shadow:0 7px 19px -5px rgba(0,0,0,.17),0 2px 3px rgba(0,0,0,.08);color:var(--bt-ink-2);font:inherit;font-size:14px;cursor:pointer}
-.bt-rn-settings svg{width:20px;height:20px;flex:none}
-.bt-rn-settings:hover:not(:disabled){color:var(--bt-ink);border-color:var(--bt-line-2)}
-.bt-rn-settings:disabled{cursor:default}
-.bt-rn-card-copy{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;margin:16px 0 20px;text-wrap:balance;overflow-wrap:anywhere}
-.bt-rn-card-title{margin:0;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.02em;color:var(--bt-ink)}
-.bt-rn-card-summary{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+ --x:0;--y:0;
+ --rn-gold:linear-gradient(var(--rn-axis),${FOIL.gold.join(',')},${FOIL.gold.join(',')});
+ --rn-axis:calc(125deg + var(--y)*23deg);
+ --rn-turn:calc(55deg + var(--x)*93deg + var(--y)*54deg);
+ --rn-beam:calc(54% + var(--x)*38% + var(--y)*10%);
+ --rn-shine:calc(49% + var(--x)*21% + var(--y)*25%);
+ display:grid;grid-template-columns:minmax(0,1fr) var(--rn-stub);min-width:0;overflow:hidden;position:relative;
+ color:var(--bt-ink);background:var(--bt-main);border-radius:12px;box-shadow:inset 0 0 0 1px var(--bt-line);
+ mask:radial-gradient(circle 7px at calc(100% - var(--rn-stub)) 0,transparent 96%,#000) intersect,radial-gradient(circle 7px at calc(100% - var(--rn-stub)) 100%,transparent 96%,#000);
+ transition:${spring(SPRING_TAP,'transform')}
+}
+.bt-rn-carousel:not([data-dragging]) .bt-rn-slide[data-active=true] .bt-rn-card-panel{
+ --x:var(--rn-x,0);--y:var(--rn-y,0);transform:perspective(1450px) rotateX(calc(2.5deg * var(--y))) rotateY(calc(-3deg * var(--x)))
+}
+.bt-rn-paper{position:relative;min-width:0;display:flex;flex-direction:column;padding:14px 16px;isolation:isolate;box-shadow:inset 0 0 0 1px var(--bt-line);border-radius:12px 0 0 12px;
+ background:linear-gradient(120deg,color-mix(in srgb,var(--bt-accent) 5%,var(--bt-main)),var(--bt-main) 48%,color-mix(in srgb,var(--bt-accent) 2%,var(--bt-main)))}
+.bt-rn-paper::before,.bt-rn-paper::after{content:"";position:absolute;inset:0;pointer-events:none;
+ background:linear-gradient(var(--rn-axis),transparent calc(var(--rn-beam) - 26%),color-mix(in srgb,var(--bt-accent) 14%,transparent) calc(var(--rn-beam) - 10%),var(--rn-white) var(--rn-beam),color-mix(in srgb,${FOIL.gold[2]} 20%,transparent) calc(var(--rn-beam) + 8%),transparent calc(var(--rn-beam) + 20%))}
+.bt-rn-paper::before{z-index:-1;opacity:.65}
+body[data-ds-dark-theme] .bt-rn-paper::before{opacity:.13}
+.bt-rn-paper::after{opacity:.075}
+.bt-rn-actions,.bt-rn-row,.bt-rn-catalog{display:flex;align-items:center;gap:6px}
+.bt-rn-card-title{margin:0 0 4px;font-size:18px;line-height:23px;letter-spacing:-.02em;font-weight:600;overflow-wrap:anywhere}
+.bt-rn-card-summary{margin:0;line-height:18px;font-size:12px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-rn-stage{flex:1;display:grid;align-items:center;justify-items:center;min-width:0;min-height:58px;margin:9px 0;position:relative;border-radius:8px;background:color-mix(in srgb,var(--bt-sidebar) 94%,var(--bt-accent))}
+.bt-rn-stage::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:var(--rn-gold);padding:1px;mask:linear-gradient(currentColor 0 0) content-box exclude,linear-gradient(currentColor 0 0);opacity:.68}
+.bt-rn-surface{width:100%;min-width:0;box-sizing:border-box;padding:8px;font-size:12px}
+.bt-rn-surface .bt-look-themes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;max-height:98px;overflow:auto;padding:1px}
+.bt-rn-surface .bt-look-theme{min-width:0;opacity:1;border-radius:6px}
+.bt-rn-surface .bt-look-swatch{height:25px}
+.bt-rn-surface .bt-look-swatch span:last-child::before{height:5px;top:5px;left:4px}
+.bt-rn-surface .bt-look-swatch span:last-child::after{height:5px;bottom:5px;right:4px}
+.bt-rn-surface .bt-look-tname{display:block;font-size:8.5px;letter-spacing:-.02em;padding:1px;line-height:14px;text-align:center;width:100%;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rn-catalog{width:90%;justify-content:space-around;--bt-mark-ink:var(--bt-ink)}
+.bt-rn-catalog>span{display:grid;place-items:center;width:32px;height:32px;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:8px;color:var(--bt-ink)}
+.bt-rn-catalog svg{width:20px;height:20px}
+.bt-rn-row{justify-content:space-between;flex-wrap:wrap}
+.bt-rn-actions{flex-wrap:wrap;justify-content:space-between}
+.bt-rn-settings{order:1;border:0;background:none;font:inherit;color:var(--bt-ink);font-size:12px;display:flex;align-items:center;gap:2px;padding:4px 0;cursor:pointer}
+.bt-rn-settings svg{width:16px}
+.bt-rn-card-seg.bt-seg{max-width:100%;border-radius:12px;padding:3px}
+.bt-rn-actions .bt-rn-card-seg button{padding:4px 8px;font-size:12px;white-space:normal;overflow-wrap:anywhere;min-height:26px}
+.bt-rn-actions .bt-rn-card-seg button[aria-pressed=true],.bt-rn-actions .bt-rn-card-cta{border-radius:8px;background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-rn-card-status{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-.bt-rn-card-seg.bt-seg{width:100%;padding:3px;border-radius:12px}
-.bt-rn-card-seg.bt-seg button{flex:1 1 0;min-width:0;min-height:34px;line-height:18px;padding:5px 4px;white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
 .bt-rn-card-seg button svg{width:14px;height:14px;display:inline;vertical-align:-2px;margin-inline-end:4px}
 .bt-rn-card-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:8px;background:var(--bt-sidebar)}
 .bt-rn-card-toggle-label{font-size:13px;line-height:18px}
-.bt-rn-card-cta.bt-soft{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;text-decoration:none;font-size:13px}
+.bt-rn-card-cta.bt-soft{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;text-decoration:none;font-size:13px}
 .bt-rn-card-cta svg{width:15px;height:15px}
 .bt-rn-card-error{margin:6px 0 0;font-size:12px;line-height:16px;color:var(--bt-danger)}
-.bt-rn-controls{display:flex;align-items:center;justify-content:center;gap:12px}
-.bt-rn-nav,.bt-rn-dot-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:32px;padding:0;border-radius:20px;border:1px solid var(--bt-line-2);background:var(--bt-main);font:inherit;font-size:13px;color:var(--bt-ink);cursor:pointer;transition:background-color .15s ease,opacity .15s ease,${spring(SPRING_TAP,'scale')}}
-.bt-rn-nav.bt-rn-nav-next{padding:0 14px;min-width:104px;height:36px;white-space:nowrap;color:var(--bt-main);border-color:transparent;background:var(--bt-ink)}
-.bt-rn-nav.bt-rn-nav-next:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 85%,var(--bt-main))}
-.bt-rn-nav:hover:not(:disabled){background:var(--bt-hover)}
-.bt-rn-nav:active:not(:disabled){scale:.95}
-.bt-rn-nav:disabled{opacity:.35;cursor:default}
+.bt-rn-stub{display:flex;position:relative;flex-direction:column;align-items:center;justify-content:space-between;padding:13px 0;color:var(--bt-accent-ink);font:9px var(--bt-mono,monospace);letter-spacing:.12em;isolation:isolate;
+ background:linear-gradient(var(--rn-axis),transparent calc(var(--rn-shine) - 31%),rgba(0,0,0,.19) calc(var(--rn-shine) - 19%),transparent calc(var(--rn-shine) - 14%),color-mix(in srgb,${FOIL.spectrum[3]} 31%,transparent) calc(var(--rn-shine) - 9%),color-mix(in srgb,${FOIL.spectrum[0]} 46%,transparent) calc(var(--rn-shine) - 4%),color-mix(in srgb,var(--rn-white) 79%,transparent) var(--rn-shine),color-mix(in srgb,${FOIL.spectrum[1]} 50%,transparent) calc(var(--rn-shine) + 4%),transparent calc(var(--rn-shine) + 11%),rgba(0,0,0,.24) calc(var(--rn-shine) + 22%),transparent calc(var(--rn-shine) + 44%)),var(--bt-accent)}
+.bt-rn-stub::before{content:"";position:absolute;left:0;top:16px;bottom:16px;border-left:1px dashed;opacity:.48}
+.bt-rn-stub::after{content:"";position:absolute;inset:0;z-index:-1;background:repeating-linear-gradient(121deg,transparent 0 1px,currentColor 1.5px,transparent 2px 3px);opacity:.08}
+.bt-rn-number,.bt-rn-serial{display:flex;flex-direction:column;align-items:center;gap:4px;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+.bt-rn-number b{font:300 27px/.99 "Helvetica Neue",sans-serif;letter-spacing:-.07em}
+.bt-rn-seal{display:grid;place-items:center;position:relative;width:62%;max-width:86px;aspect-ratio:1;border-radius:50%;background:repeating-conic-gradient(from var(--rn-turn),${FOIL.gold.join(',')},${FOIL.gold[0]} 90deg);box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.bt-rn-seal>svg{position:absolute;inset:0;color:var(--bt-ink);opacity:.66}
+.bt-rn-seal .bt-mark{--bt-ink-deepseek:${FOIL.glint};background:var(--bt-accent);border-radius:50%}
+.bt-rn-seal::after{content:"";position:absolute;inset:0;border-radius:50%;mix-blend-mode:screen;background:linear-gradient(var(--rn-turn),transparent 20%,var(--rn-white) 47%,transparent 59%);opacity:.65}
+.bt-rn-serial{font-size:7px;letter-spacing:0}
+.bt-rn-serial svg{height:38px;width:28px}
+.bt-rn-controls{display:flex;align-items:center;justify-content:center;gap:8px;margin:7px auto 0;max-width:80%}
+.bt-rn-nav,.bt-rn-dot-btn{display:inline-grid;place-items:center;cursor:pointer;width:28px;height:28px;flex:none;padding:0;border-radius:50%;border:none;background:none;color:var(--bt-ink-2);transition:${spring(SPRING_TAP,'transform')}}
+.bt-rn-nav svg{width:16px}
+.bt-rn-nav:hover{background:var(--bt-hover)}
+.bt-rn-nav:disabled{opacity:.3;cursor:default}
+.bt-rn-dots{position:relative;display:flex;overflow-x:auto;scrollbar-width:thin;min-width:0}
+.bt-rn-dot-btn{width:22px;border-radius:0}
+.bt-rn-dot-pill{width:5px;height:5px;border-radius:999px;background:currentColor;opacity:.28;transition:${spring(SPRING_SHAPE,'width')}}
+.bt-rn-dot-btn[aria-current=true] .bt-rn-dot-pill{opacity:1;background:var(--bt-accent);width:16px}
 .bt-rn-carousel-wrap :is(button,a):focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-rn-nav svg{width:16px;height:16px}
-.bt-rn-dots{position:relative;display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:thin}
-.bt-rn-dot-btn{min-width:28px;border:0;background:transparent}
-.bt-rn-dot-pill{display:block;width:6px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 20%,transparent);transition:background-color .18s ease,${spring(SPRING_SHAPE,'width')}}
-.bt-rn-dot-btn:hover .bt-rn-dot-pill{background:color-mix(in srgb,var(--bt-ink) 38%,transparent)}
-.bt-rn-dot-btn[aria-current=true] .bt-rn-dot-pill{width:18px;background:var(--bt-ink)}
-@media (max-width:460px){
-  .bt-rn-dialog-rich .bt-rn-body{padding-inline:12px}
-  .bt-rn-track{width:90%}
-  .bt-rn-settings{font-size:13px;min-height:40px;margin:-42px 0 0;text-align:left;padding-inline:11px}
-  .bt-rn-cast{scale:.76;transform-origin:center}
-  .bt-rn-card-copy{margin:14px 0}
-  .bt-rn-controls{gap:6px}
-  .bt-rn-nav.bt-rn-nav-next{min-width:auto;padding-inline:10px}
-  .bt-rn-card-panel{padding-inline:16px}
-  .bt-rn-print{margin-inline:-16px}
-  .bt-rn-card-seg.bt-seg button{font-size:12px}
-  .bt-rn-number{font-size:11px;top:13px;left:15px}
+@media(max-width:480px){
+ .bt-rn-carousel{width:86%}
+ .bt-rn-paper{padding:12px}
+ .bt-rn-actions .bt-rn-card-seg button{padding-inline:5px}
+ .bt-rn-settings{font-size:0}
+ .bt-rn-surface .bt-look-tname{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .bt-rn-surface .bt-look-swatch{height:34px}
 }
-body[data-bt-effects=off] :is(.bt-rn-slide,.bt-rn-nav,.bt-rn-dot-pill,.bt-rn-cast,.bt-rn-shine),body[data-bt-effects=reduced] :is(.bt-rn-slide,.bt-rn-nav,.bt-rn-dot-pill,.bt-rn-cast,.bt-rn-shine){transition:none}
-@media (prefers-reduced-motion:reduce){
-  .bt-rn-slide,.bt-rn-nav,.bt-rn-dot-pill,.bt-rn-cast,.bt-rn-shine{transition:none}
+body:is([data-bt-effects=off],[data-bt-effects=reduced]) :is(.bt-rn-card-panel,.bt-rn-nav,.bt-rn-dot-pill){transition:none}
+@media(prefers-reduced-motion:reduce){
+ .bt-rn-card-panel,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
 }
 `

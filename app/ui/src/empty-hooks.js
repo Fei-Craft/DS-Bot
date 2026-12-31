@@ -1,0 +1,10 @@
+// What a chat view reads where its host leaves out a hook.
+export const EMPTY_OBJ = Object.freeze({})
+export const EMPTY_LIST = Object.freeze([])
+export const EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ, rooms: EMPTY_OBJ, approvals: EMPTY_LIST })
+export const EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST, byId: EMPTY_OBJ })
+export const CONNECTED_STATE = Object.freeze({ status: 'connected' })
+export const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
+export const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
+export const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
+export const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)

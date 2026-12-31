@@ -758,6 +758,20 @@ test('desktop window claims user-questions/request, handles timed attachWait, pl
   await Promise.all([disposeCheck, disposeTimedCheck])
 })
 
+test('queued rows say when their chat is moving to a new part', async (t) => {
+  const h = makeHarness({
+    ownWindow: true,
+    inboxBySession: {
+      'classic-1': [{ id: 'q-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'r-1' } }],
+    },
+  })
+  t.after(h.stop)
+  const row = async () => (await h.call('state', {})).body.value.sessionQueues['classic-1'][0]
+  assert.equal('moving' in await row(), false)
+  h.rt.isSwitchingPart = id => id === 'classic-1'
+  assert.equal((await row()).moving, true)
+})
+
 test('remote state strips userQuestions and sessionQueues across channel, phone, and remote browser paths', async (t) => {
   const h = makeHarness({
     ownWindow: true,
@@ -1386,6 +1400,31 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(controlsRes.body.value.contextBreakdown.systemTokens, 4000)
   assert.equal(controlsRes.body.value.contextBreakdown.toolsTokens, 12000)
 
+  // 2b. A failed zero-usage attempt that zeroes contextPressure.pressureTokens recovers from tokenMeter.
+  const prevMeasure = h.rt.contextRuntime.measure
+  h.rt.contextRuntime.measure = () => ({ kind: 'model', isLocal: false, workingTokens: 152_000, logTokens: 152_000, stale: false })
+  projectionsSvc.snapshot = (session) => {
+    const base = origSnapshot(session)
+    return {
+      ...base,
+      values: {
+        ...base.values,
+        contextPressure: { pressureTokens: 0, projectedTokens: 0, contextWindow: 400_000 },
+      },
+    }
+  }
+  try {
+    const recoveredRes = await h.call('session-controls', { sessionId: 'classic-1' })
+    assert.equal(recoveredRes.body.ok, true)
+    assert.deepEqual(recoveredRes.body.value.contextPressure, {
+      pressureTokens: 152_000,
+      projectedTokens: 152_000,
+      contextWindow: 400_000,
+    })
+  } finally {
+    h.rt.contextRuntime.measure = prevMeasure
+  }
+
   // 3. session-feedback records feedback through sessionFeedback service (falling back to /feedback).
   const feedbackRecords = []
   const origGet = h.ctx.get.bind(h.ctx)
@@ -1626,4 +1665,33 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.equal(failed.body.ok, false)
   assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
   botAgent.send = origSend
+})
+
+test('session-skills deduplicates repeated, case-variant, leading-slash, and blank skills (#4950)', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'iOS Group', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+
+  const catalog = h.ctx.get('sessionSkillCatalog')
+  catalog.list = async () => ({
+    skills: [
+      { name: '', description: 'empty' },
+      { name: ' / ', description: 'slash only' },
+      { name: 'ios-feature-dev', description: 'First description' },
+      { name: 'ios-feature-dev', description: 'Exact duplicate' },
+      { name: 'IOS-Feature-Dev', description: 'Case duplicate' },
+      { name: '/my-code-safety-audit', description: 'Leading slash' },
+      { name: 'my-code-safety-audit', description: 'Duplicate after slash strip' },
+      { name: 'sim-use', description: 'Simulator helper' },
+    ],
+  })
+
+  const roomRes = await h.call('session-skills', { sessionId: 'r1' })
+  assert.equal(roomRes.body.ok, true)
+  assert.deepEqual(roomRes.body.value.skills, [
+    { name: 'ios-feature-dev', description: 'First description' },
+    { name: '/my-code-safety-audit', description: 'Leading slash' },
+    { name: 'sim-use', description: 'Simulator helper' },
+  ])
 })
