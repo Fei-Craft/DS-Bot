@@ -396,8 +396,6 @@ export interface HostRuntime {
   clearRunawayGuard: any
   /** @owner src/host/roster.js */
   clearSentKickoff: any
-  /** @owner src/host/local-agents/index.js */
-  clearSessionQuotaFailover: any
   /** @owner src/host/parts.js */
   clearToolHistoryRecovery: any
   /** @owner src/host/parts.js */
@@ -1828,6 +1826,8 @@ export interface HostRuntime {
   saveProviderModels: any
   /** @owner src/host/roster.js */
   saveSection: any
+  /** @owner src/host/groups.js */
+  sayWorkerStarted: any
   /** @owner src/host/handoffs.js */
   scanDuplicateAdmission: any
   /** @owner src/host/groups.js */

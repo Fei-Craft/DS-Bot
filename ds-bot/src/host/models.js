@@ -809,9 +809,8 @@ export function install(rt) {
     // If the Bot's model was switched to a different route while this failed request
     // was running, never retry the step on the old (e.g. exhausted) model.
     if (!signal?.aborted && rt.isBotSession(agent.id) && modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
-    // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
-    // healthy same-engine sibling account (or after partial output already streamed);
-    // never let a DSH retry policy spin on an exhausted pool.
+    // LOCAL_AGENT_QUOTA indicates the bound local-agent account is rate-limited
+    // or out of quota; never let a DSH retry policy spin on it.
     if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
@@ -1302,7 +1301,11 @@ export function install(rt) {
     const entries = base.entries.map(entry => ({ ...entry }))
     const failed = new Set(base.failed)
     if (base.disposed || llm() === undefined) return { entries: answerable(entries), failed }
-    const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
+    const workers = state.prefs?.workerConfig
+    const used = new Set([
+      ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel, bot.workerModel]),
+      workers?.defaultModel, ...(workers?.profiles ?? []).map(profile => profile.model),
+    ].filter(Boolean))
     if (!localReasoning) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
     }

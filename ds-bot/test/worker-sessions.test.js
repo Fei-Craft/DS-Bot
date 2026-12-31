@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -27,6 +27,11 @@ const done = { status: 'completed', summary: 'Drafted.' }
 const begin = (db, key, sid) => {
   const { worker } = db.workers.accept(brief, key)
   return db.workers.change(worker, ['queued'], { sessionId: sid, status: 'running' })
+}
+const tempDir = (t, prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  return dir
 }
 
 function runtime(ctx, db, patch = {}) {
@@ -56,9 +61,9 @@ test('team profiles and the Bot override select only configured executors', () =
   assert.throws(() => normalizeWorkerConfig({ profiles: [coding, { ...coding, id: 'Coding' }] }), /Duplicate/)
 })
 
-test('a waiting sibling survives restart, a late result cannot wake twice, and an ordinary follow-up is not another batch', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-batch-'))
-  let db = openCoordinationDb({ home: dir.path })
+test('a waiting sibling survives restart, a late result cannot wake twice, and an ordinary follow-up is not another batch', async (t) => {
+  const dir = tempDir(t, 'dsb-worker-batch-')
+  let db = openCoordinationDb({ home: dir })
   const ctx = new Context()
   try {
     const tasks = [{ ...brief, title: 'A' }, { ...brief, title: 'B' }]
@@ -71,7 +76,7 @@ test('a waiting sibling survives restart, a late result cannot wake twice, and a
     const follow = db.workers.amend(waiting, 'B', 'answer').worker
     const revision = db.workers.change(follow, ['queued'], { status: 'running', sessionId: 'ws' })
     db.close()
-    db = openCoordinationDb({ home: dir.path })
+    db = openCoordinationDb({ home: dir })
     const rt = runtime(ctx, db, { readSessionEvidence: async () => ({ status: 'ok', events: [
       { type: 'user/message', data: { source: { idempotencyKey: revision.runId } } },
       { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Selected B' }] } } },
@@ -374,12 +379,13 @@ test('a Worker result wakes the Bot to report unless the dispatch asked for a ca
   }
 })
 
-test('the user starts a Worker on any model: once per request, with a card and without waking the Bot', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-user-'))
-  const db = openCoordinationDb({ home: dir.path })
+test('the user starts a Worker on any model: once per request, with a card and without waking the Bot', async (t) => {
+  const dir = tempDir(t, 'dsb-worker-user-')
+  const db = openCoordinationDb({ home: dir })
   try {
     const rt = runtime(new Context(), db, { chatTail: () => ({ latestTurn: 4 }) })
     const row = rt.startUserWorker('b', { goal: ' Fix login\nKeep the API ', model: 'other/model' }, 'k')
+    assert.deepEqual(rt.startUserWorker('b', { goal: 'Fix login', model: 'other/model' }, 'k').look, row.look, 'a Worker keeps its color')
     assert.equal(rt.startUserWorker('b', { goal: 'Fix login', model: 'other/model' }, 'k').id, row.id)
     assert.deepEqual([row.title, row.model, row.delivery, row.parentSessionId], ['Fix login', 'other/model', 'direct', 'dm'])
     assert.equal(row.parentTurn, 4, 'a chat not opened since a restart still has its last turn')
@@ -387,6 +393,8 @@ test('the user starts a Worker on any model: once per request, with a card and w
     assert.equal(rt.startUserWorker('b', { goal: 'x', model: 'other/model', effort: 'max' }, 'k4').effort, 'max')
     assert.equal(rt.startUserWorker('b', { goal: 'x', effort: null }, 'k5').effort, undefined, 'null is the level of the model itself')
     assert.throws(() => rt.startUserWorker('b', { goal: ' ' }, 'k2'), /needs a goal/)
+    for (const model of ['bad-ref', 'other/', 'other/ ', 7]) assert.throws(() => rt.startUserWorker('b', { goal: 'x', model }, 'k6'), /Choose a Worker model/)
+    assert.equal(rt.startUserWorker('b', { goal: 'x', model: 'other/My Model' }, 'k7').model, 'other/My Model')
     assert.throws(() => rt.startUserWorker('nobody', { goal: 'x' }, 'k3'), /Unknown Bot/)
     const settle = () => {
       const w = db.workers.get(row.id)
@@ -907,9 +915,9 @@ test('an in-turn nonzero exit contradicts a successful job launch and an optimis
 for (const [status, edit, answer] of [
   ['needs_input', 'Use report-new.md', 'Use the corrected path'],
   ['blocked', 'Use bullet points', 'Read report.md'],
-]) test(`a queued edit survives restart without hiding a ${status} question after a tool error`, async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-question-'))
-  let db = openCoordinationDb({ home: dir.path })
+]) test(`a queued edit survives restart without hiding a ${status} question after a tool error`, async (t) => {
+  const dir = tempDir(t, 'dsb-worker-question-')
+  let db = openCoordinationDb({ home: dir })
   try {
     const w = begin(db, 'read-report', 'ws-read')
     db.workers.amend(w, edit, 'edit')
@@ -922,7 +930,7 @@ for (const [status, edit, answer] of [
     db.workers.settle(w, report, row => published.push(row.report.summary))
     assert.deepEqual(published, ['Which report?'])
     db.close()
-    db = openCoordinationDb({ home: dir.path })
+    db = openCoordinationDb({ home: dir })
     const waiting = db.workers.get(w.id)
     assert.equal(waiting.status, status)
     assert.deepEqual(waiting.edits, [edit])
@@ -1060,6 +1068,45 @@ test('Stop all cancels only the targeted group snapshot, including waiting and q
   for (const w of [waiting, queued]) assert.equal(journal.get(w.id).status, 'stopped')
   for (const w of [dm, other]) assert.equal(journal.get(w.id).status, 'running')
   await settle(() => !journal.pendingRooms().length)
+})
+
+test('a started Worker is announced in its group once, and stays in the earlier chat', async t => {
+  const host = await createRealDshWebHost(t)
+  const { rt } = host
+  const state = (await host.postBot('state', {})).body.value
+  const owner = rt.botOf(state.mainBotId)
+  owner.workMode = 'router'
+  owner.workerModel = 'durability-test/m1'
+  const peer = (await host.postBot('create-bot', { name: 'Peer', role: 'Writer' })).body.value
+  const created = (await host.postBot('create-room', { name: 'Launch', members: [owner.id, peer.id], admin: owner.id })).body.value
+  const room = rt.roomOf(created.id)
+  room.sessions = { ...room.sessions, [owner.id]: 'member' }
+  rt.groupOwners.set('member', { botId: owner.id, roomId: room.id })
+  const start = (callId, args = {}) => rt.teamTools.find(tool => tool.name === 'worker_start').execute({ title: 'Draft', goal: 'Write it', ...args }, {
+    agent: { id: 'member', session: { snapshotEvents: () => [] } }, callId,
+  })
+  const result = await start('once')
+  await start('once')
+  const { id } = JSON.parse(result)
+  const said = room.log.filter(line => line.kind === 'worker')
+  assert.deepEqual(said.map(line => [line.botId, line.workerId, line.text]), [[owner.id, id, 'Draft']])
+  const [row] = rt.groupRows(room.id, said[0].seq, said[0].seq)
+  assert.equal(row.kind, 'worker')
+  assert.equal(row.workerId, id)
+  await rt.stopWorker(owner.id, id, room.id)
+
+  const events = (name, text) => [
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'tool/call', seq: 2, data: { turn: 1, callId: 'c', name, arguments: {} } },
+    { type: 'tool/result', seq: 3, time: 9, data: { turn: 1, message: { toolCallId: 'c', content: [{ type: 'text', text }] } } },
+  ]
+  const items = (...args) => rt.displayItems(rt.chatOf(owner.id), events(...args)).map(item => item.reply?.workers)
+  assert.deepEqual(items('worker_start', result), [[{ id, title: 'Draft' }]])
+  assert.deepEqual(items('worker_start', 'Error: no'), [[]], 'a failed start is said too')
+  assert.deepEqual(items('worker_list', result), [])
+  const reused = [...events('worker_start', result), ...events('read', 'plain text').map(event => ({ ...event, seq: event.seq + 3, data: { ...event.data, turn: 2 } }))]
+  assert.equal(rt.displayItems(rt.chatOf(owner.id), reused).length, 1, 'a reused call ID is not taken for a second start')
+  assert.equal(rt.displayItems(rt.chatOf(owner.id), [reused[0], reused[1], ...reused.slice(3)]).length, 0, 'nor when the first call never returned')
 })
 
 test('a failed ledger fsync leaves the receipt in the outbox until the same row is durable and drawn once', async t => {
@@ -1316,17 +1363,23 @@ test('cold adoption shares one team budget across Bots, skipping a saturated own
   }
 })
 
-test('a read-only window discovers the Worker tables after another window upgrades the database', () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-reader-'))
-  const path = join(dir.path, 'shared.sqlite')
-  using writer = new DatabaseSync(path)
-  using reader = new DatabaseSync(path, { readOnly: true })
-  const view = workerJournal(reader, assert.fail)
-  assert.deepEqual(view.page(bot.id), [])
-  writer.exec(WORKER_SCHEMA)
-  const { worker } = workerJournal(writer, fn => fn()).accept(brief, 'accepted')
-  assert.equal(view.page(bot.id)[0].id, worker.id)
-  assert.equal(view.get(worker.id).status, 'queued')
+test('a read-only window discovers the Worker tables after another window upgrades the database', (t) => {
+  const dir = tempDir(t, 'dsb-worker-reader-')
+  const path = join(dir, 'shared.sqlite')
+  const writer = new DatabaseSync(path)
+  let reader
+  try {
+    reader = new DatabaseSync(path, { readOnly: true })
+    const view = workerJournal(reader, assert.fail)
+    assert.deepEqual(view.page(bot.id), [])
+    writer.exec(WORKER_SCHEMA)
+    const { worker } = workerJournal(writer, fn => fn()).accept(brief, 'accepted')
+    assert.equal(view.page(bot.id)[0].id, worker.id)
+    assert.equal(view.get(worker.id).status, 'queued')
+  } finally {
+    reader?.close()
+    writer.close()
+  }
 })
 
 test('read-only group history pages by visible members, even with a full page of former members', async t => {
@@ -1372,9 +1425,9 @@ test('read-only Worker history uses the existing journal and checks room members
   assert.ok(db.workers.get(worker.id), 'only the writer retires missing owners')
 })
 
-test('cold adoption reclaims orphaned slots without waking a deleted Bot or former room member', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-orphans-'))
-  let db = openCoordinationDb({ home: dir.path })
+test('cold adoption reclaims orphaned slots without waking a deleted Bot or former room member', async (t) => {
+  const dir = tempDir(t, 'dsb-worker-orphans-')
+  let db = openCoordinationDb({ home: dir })
   const ctx = new Context()
   const archived = []
   const closed = []
@@ -1397,7 +1450,7 @@ test('cold adoption reclaims orphaned slots without waking a deleted Bot or form
     const keep = db.workers.accept(brief, 'keep').worker
     db.workers.settle(keep, done, () => {})
     db.close()
-    db = openCoordinationDb({ home: dir.path })
+    db = openCoordinationDb({ home: dir })
     const rt = runtime(ctx, db, {
       roomOf: id => id === room.id ? room : undefined,
       closeLocalAgentSession: async id => closed.push(id),
@@ -1614,10 +1667,10 @@ test('a launch failure before or after binding cannot consume the brief before t
   assert.equal(dispatched.length, 1)
 })
 
-for (const status of ['stopped', 'needs_verification']) test(`a fresh session gets the original brief as history after ${status}, never abandoned edits`, async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-brief-'))
+for (const status of ['stopped', 'needs_verification']) test(`a fresh session gets the original brief as history after ${status}, never abandoned edits`, async (t) => {
+  const dir = tempDir(t, 'dsb-worker-brief-')
   const ctx = new Context()
-  let db = openCoordinationDb({ home: dir.path })
+  let db = openCoordinationDb({ home: dir })
   try {
     const attachment = { type: 'file', attachment: { name: 'source.txt', id: 'source' } }
     const { worker } = db.workers.accept({
@@ -1627,7 +1680,7 @@ for (const status of ['stopped', 'needs_verification']) test(`a fresh session ge
     db.workers.amend(running, 'discarded instruction', 'old')
     db.workers.settle(running, { status, summary: 'Interrupted' }, () => {})
     db.close()
-    db = openCoordinationDb({ home: dir.path })
+    db = openCoordinationDb({ home: dir })
     const dispatched = []
     const rt = runtime(ctx, db, {
       resolveModel: async ref => ref, createSession: async () => 'fresh',
@@ -1711,21 +1764,24 @@ test('failed and uncertain runs keep abandoned edits inspectable but never execu
   }
 })
 
-test('production startup reconciles a cold Worker journal and flushes its group outbox without manual recovery', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-startup-'))
-  const home = dir.path
+test('production startup reconciles a cold Worker journal and flushes its group outbox without manual recovery', async (t) => {
+  const home = tempDir(t, 'dsb-worker-startup-')
   const room = { id: 'r', name: 'Ops', members: [bot.id, 'peer'], admin: bot.id, mode: 'admin', sessions: {}, seq: 0, log: [], seen: {} }
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, revision: 1, mainBotIds: [bot.id], bots: { b: bot, peer: { id: 'peer', sessionId: 'peer', name: 'Peer' } },
     rooms: { r: room }, prefs: {}, exchanges: [], exchangeTurns: {}, questions: {},
   }))
   const db = openCoordinationDb({ home })
-  const completed = begin(db, 'done', 'finished')
-  const uncertain = begin(db, 'unknown', 'interrupted')
-  const queued = db.workers.accept({ ...brief, workDir: join(home, 'missing-folder') }, 'queued').worker
-  const group = db.workers.accept({ ...brief, roomId: room.id }, 'group').worker
-  db.workers.settle(group, done, assert.fail)
-  db.close()
+  let completed, uncertain, queued, group
+  try {
+    completed = begin(db, 'done', 'finished')
+    uncertain = begin(db, 'unknown', 'interrupted')
+    queued = db.workers.accept({ ...brief, workDir: join(home, 'missing-folder') }, 'queued').worker
+    group = db.workers.accept({ ...brief, roomId: room.id }, 'group').worker
+    db.workers.settle(group, done, assert.fail)
+  } finally {
+    db.close()
+  }
   for (let restart = 0; restart < 2; restart++) {
     const ctx = fakeContext({ services: { sessionQuery: {
       observeSession: async id => ({ source: 'prepared', events: id === completed.sessionId ? [
@@ -1752,12 +1808,16 @@ test('production startup reconciles a cold Worker journal and flushes its group 
   }
 })
 
-test('cold restart pauses uncertain effects; never replays a command or posts a second note', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-restart-'))
-  const db = openCoordinationDb({ home: dir.path })
-  const run = begin(db, 'once', 'worker')
-  db.close()
-  const reopened = openCoordinationDb({ home: dir.path })
+test('cold restart pauses uncertain effects; never replays a command or posts a second note', async (t) => {
+  const dir = tempDir(t, 'dsb-worker-restart-')
+  const db = openCoordinationDb({ home: dir })
+  let run
+  try {
+    run = begin(db, 'once', 'worker')
+  } finally {
+    db.close()
+  }
+  const reopened = openCoordinationDb({ home: dir })
   const ctx = new Context()
   try {
     const rt = runtime(ctx, reopened, { readSessionEvidence: async () => ({ status: 'not_found', events: [] }), createSession: assert.fail })
@@ -1782,25 +1842,26 @@ test('cold restart pauses uncertain effects; never replays a command or posts a 
   }
 })
 
-test('Router hands off to a real DSH loop and ACP adapter, independent of its own model and context', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-acp-'))
-  const db = openCoordinationDb({ home: dir.path })
+test('Router hands off to a real DSH loop and ACP adapter, independent of its own model and context', async (t) => {
+  const dir = tempDir(t, 'dsb-worker-acp-')
+  const db = openCoordinationDb({ home: dir })
   const ctx = new Context()
   const records = new Map()
-  const trace = join(dir.path, 'trace.jsonl')
+  const trace = join(dir, 'trace.jsonl')
   const fixture = join(import.meta.dirname, 'fixtures/fake-acp.mjs')
-  await mountAgentLoopTestDependencies(ctx)
-  const adapter = new LocalAgentAdapter({
-    rt: { ctx, warn() {} },
-    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [] }],
-    findExecutable: path => path,
-    spawnEngine: (_, route, spec) => new AcpEngine(route, {
-      ...spec, command: process.execPath, args: [fixture, '--record', trace],
-    }, { findExecutable: path => path }),
-    record: id => records.get(id), saveRecord: (id, record) => records.set(id, record),
-    presetFor: () => 'read-only', cwdFor: async () => dir.path, probeCwd: () => dir.path, toolsFor: () => [],
-  })
+  let adapter
   try {
+    await mountAgentLoopTestDependencies(ctx)
+    adapter = new LocalAgentAdapter({
+      rt: { ctx, warn() {} },
+      customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [] }],
+      findExecutable: path => path,
+      spawnEngine: (_, route, spec) => new AcpEngine(route, {
+        ...spec, command: process.execPath, args: [fixture, '--record', trace],
+      }, { findExecutable: path => path }),
+      record: id => records.get(id), saveRecord: (id, record) => records.set(id, record),
+      presetFor: () => 'read-only', cwdFor: async () => dir, probeCwd: () => dir, toolsFor: () => [],
+    })
     ctx.llm.registerAdapter(['local-acp-fake'], adapter)
     await mountAgentLoopTestHarness(ctx)
     const agents = new Map()
@@ -1809,7 +1870,7 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
       resolveModel: async model => model,
       createSession: async () => {
         await gate.promise
-        const agent = await createTestAgent(ctx, SessionId(`ws-${agents.size}`), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir.path })
+        const agent = await createTestAgent(ctx, SessionId(`ws-${agents.size}`), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir })
         agents.set(agent.id, agent)
         return agent.id
       },
@@ -1873,7 +1934,7 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     assert.equal(records.get(second.sessionId).cliSessionId, prompts[2].params.sessionId)
     assert.equal(traceRows.filter(c => c.method === 'session/new').length, 2)
   } finally {
-    await adapter.dispose()
+    await adapter?.dispose()
     await ctx.fiber.dispose()
     db.close()
   }
