@@ -2494,16 +2494,17 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    const keep = measuredHeightsRef.current.map
+    const measured = measuredHeightsRef.current
     if (classic) {
-      // Thinking visibility can change both the folded groups and their time separators.
-      keep.clear()
+      // Restore this mode before laying out the window. Measuring the mounted
+      // slice first would leave offscreen rows at their estimated heights.
+      measured.map = readCachedRowHeights(sessionId, measured.width, rowModeKey) ?? new Map()
     } else {
       for (const row of [...rowParts.committed, ...rowParts.live]) {
-        if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+        if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) measured.map.delete(row.key)
       }
     }
-    measuredHeightsRef.current.modeKey = rowModeKey
+    measured.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = true
   }
