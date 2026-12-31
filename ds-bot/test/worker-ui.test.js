@@ -12,7 +12,7 @@ import { FAILURE_SHORT_LABELS } from '../src/shared/failure-reason.js'
 import { endedSteps, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from '../src/client/worker-model.js'
 
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/client/worker-result.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkMode } from './src/client/work-mode.js'; export { GoalIsland } from './src/client/goal.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export * from './src/client/worker-result.js'; export { RelayEvent } from './src/client/transcript-grouping.js'; export { WorkerDispatch } from './src/client/worker-dispatch.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkMode } from './src/client/work-mode.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
   external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
 })
@@ -20,7 +20,7 @@ const load = createRequire(import.meta.url)
 const host = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : name === 'MarkdownText' ? ({ text }) => text : () => null) })
 const client = { exports: {} }
 new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), client, client.exports)
-const { GoalIsland, WorkMode, WorkerDetail, WorkerPane, WorkerFiles, WorkerInspectorView, WorkerIslandPod, WorkerQuestionTail, WorkerRoutingSection, WorkerTurnTail } = client.exports
+const { RelayEvent, WorkMode, WorkerDetail, WorkerDispatch, WorkerPane, WorkerFiles, WorkerInspectorView, WorkerPillStatus, WorkerQuestionTail, WorkerRoutingSection, WorkerTurnTail } = client.exports
 
 const render = (type, props) => renderToStaticMarkup(h(type, props))
 const row = patch => ({ id: 'w', botId: 'b', title: 'Draft', status: 'running', model: 'p/m', revision: 1, updatedAt: 1, pending: 0, ...patch })
@@ -29,36 +29,43 @@ const owner = { id: 'b', name: 'Ada', sessionId: 'dm', workMode: 'router' }
 const actions = { openWorker() {}, stopWorker: async () => {}, sendWorker: async () => {}, inspectWorker: async () => [] }
 const rosterOf = bot => ({ byId: { b: bot, dm: bot }, roomsById: {}, models: [], prefs: {} })
 const workOf = work => select => select(work)
-const island = (workers, work = {}, open = false, inline = false) => {
-  const bot = { ...owner, workers }
-  return render(WorkerIslandPod, { bot, roster: rosterOf(bot), actions, useWork: workOf(work), open, inline, onToggle() {}, onClose() {} })
-}
+const pill = (workers, work = {}) => render(WorkerPillStatus, { id: 's', bot: { ...owner, workers }, useWork: workOf(work) })
 
-test('the island shows only work under way and leads with what needs the user', () => {
-  assert.equal(island([settled('a', 'completed'), settled('b', 'failed')]), '')
-  const one = island([row({})], { workers: { w: { note: 'Reading the brief' } } })
-  assert.match(one, /Draft · Reading the brief…/)
-  assert.doesNotMatch(one, /aria-expanded/)
-  const several = island([row({}), settled('ask', 'needs_input')], {}, true)
-  assert.match(several, /ask · Waiting for your answer/)
-  assert.match(several, /aria-expanded="true"/)
-  assert.ok(several.indexOf('data-worker-id="ask"') < several.indexOf('data-worker-id="w"'))
+test('the pill shows only work under way and leads with what needs the user', () => {
+  assert.equal(pill([settled('a', 'completed'), settled('b', 'failed')]), '')
+  const one = pill([row({})], { workers: { w: { note: 'Reading the brief' } } })
+  assert.match(one, /id="s"[^>]*data-tone="live".*Draft · Reading the brief…/)
+  assert.doesNotMatch(one, /bt-pill-work-count|<button/)
+  const several = pill([row({}), settled('ask', 'needs_input')])
+  assert.match(several, /data-tone="ask".*ask · Waiting for your answer.*bt-pill-work-count">2</)
 })
 
-test('beside the pill\'s name one Worker opens directly and several open a list', () => {
-  const work = { workers: { w: { note: 'Reading the brief' } } }
-  const one = island([row({})], work, false, true)
-  assert.match(one, /aria-label="Workers · Draft · Reading the brief…"/)
-  assert.doesNotMatch(one, /aria-expanded|bt-mw-go/)
-  assert.match(island([row({}), settled('ask', 'needs_input')], work, true, true), /aria-expanded="true".*data-worker-id="w"/)
+test('a Worker shows its own face wherever it speaks, and the motion of its state', () => {
+  const look = { shape: 'whale', color: 'green' }
+  const list = work => render(WorkerInspectorView, { bot: { ...owner, workers: [row({ look })] }, roster: rosterOf(owner), actions, useWork: workOf(work) })
+  assert.match(list({}), /data-shape="whale" data-state="working".*--bt-ink-green/)
+  assert.match(list({ approvals: [{ id: 'ap', workerId: 'w' }] }), /data-state="alert"/)
+  const detail = render(WorkerDetail, { worker: row({ look, status: 'failed', report: { summary: 'x' } }), owner, roster: rosterOf(owner), actions })
+  assert.match(detail, /data-state="failed".*--bt-ink-green/)
 })
 
-test('only a lone inline status shares the pill\'s row', () => {
-  const pod = { id: 'a', inline: true, node: ({ inline }) => (inline ? 'mark' : 'row') }
-  const html = pods => render(GoalIsland, { pill: 'Ada', view: null, extraPods: pods, actions })
-  assert.match(html([pod]), /data-inline="true".*mark/)
-  assert.match(html([pod, { id: 'b', node: 'other' }]), /^<div class="bt-island"[^>]*>.*row.*other/)
-  assert.doesNotMatch(html([pod, { id: 'b', node: 'other' }]), /data-inline/)
+test('the chat says where work was handed on, and to which Workers', () => {
+  const look = { shape: 'whale', color: 'green' }
+  const sent = result => render(WorkerDispatch, { call: { content: [{ type: 'text', text: result }] }, roster: rosterOf({ ...owner, workers: [row({ look })] }), sessionId: 'dm', actions })
+  assert.match(sent(JSON.stringify({ worker_id: 'w', title: 'Draft' })), /Started Worker Session.*--bt-ink-green.*Draft/)
+  const batch = sent(JSON.stringify([{ worker_id: 'w', title: 'Draft' }, { worker_id: 'old', title: 'Audit' }]))
+  assert.match(batch, /Started 2 Worker Sessions.*Draft.*Audit/)
+  assert.equal(batch.match(/bt-wk-face/g).length, 1, 'one past the listed page keeps its name')
+  assert.match(sent('Error: Unknown Worker profile'), /start the Worker Session/)
+  const said = reply => render(RelayEvent, { reply: { kind: 'worker', ...reply }, bot: { name: 'Chief' }, roster: { byId: {}, roomsById: { room: { workers: [row({ look })] } } }, sessionId: 'room', actions })
+  assert.match(said({ workerId: 'w', text: 'Draft' }), /Chief.*Started Worker Session.*--bt-ink-green.*Draft/, 'a group names who started it')
+  assert.doesNotMatch(said({ text: 'Draft' }), /<button|start the Worker/, 'a line without its Worker opens nothing')
+  assert.doesNotMatch(said({ workers: [{ id: 'w', title: 'Draft' }] }), /Chief/)
+})
+
+test('a listed Worker names the model that runs it', () => {
+  const roster = { ...rosterOf(owner), models: [{ ref: 'p/m', name: 'Model M', provider: 'p' }] }
+  assert.match(render(WorkerInspectorView, { bot: { ...owner, workers: [row({})] }, roster, actions }), /Model M/)
 })
 
 test('a new Worker starts from the model and level its Bot would use', () => {
@@ -84,7 +91,7 @@ test('a line DS Bot itself wrote about a run is translated, what the run wrote i
 
 test('a Worker that waits for an approval never reads as working', () => {
   const approvals = [{ workerId: 'w' }]
-  assert.match(island([row({})], { approvals }), /Draft · Waiting for your approval/)
+  assert.match(pill([row({})], { approvals }), /Draft · Waiting for your approval/)
   assert.deepEqual(groupWorkers([row({})], approvals).map(group => group.label), ['Needs you'])
 })
 
@@ -215,6 +222,8 @@ test('live activity follows the current run and ends with its turn', () => {
   live.local(run, undefined, true)
   live.local(run, undefined)
   assert.equal(changes, 5)
+  live.local(run, undefined, true, 'npm test')
+  assert.equal(changes, 6, 'a step shows even when the CLI says nothing about what it does')
   live.event(run, { type: 'turn/end' })
   assert.deepEqual(live.of(run), {})
   live.event(run, { type: 'user/message', time: 7 })

@@ -15,6 +15,7 @@ import {
   projectMessagesFromScriptRuns,
 } from './code-mode/projection.js'
 import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { serviceOf } from './services.js'
 import { estimateTokens } from './text.js'
 import { isHiddenPeerTurnFor } from './steer.js'
@@ -24,7 +25,6 @@ import { currentSession, isActiveTask } from './threads.js'
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
 const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
-const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
 // Only irreversible deletion / part-rollover / task-retirement reasons may delete script-logs;
 // reversible/transient reasons ('idle-unload', 'archived', 'agent-archived', 'replace', 'shutdown', etc.)
 // keep logs intact so unarchiving or remounting never loses spilled output pointers.
@@ -37,15 +37,12 @@ const PERMANENT_LOG_CLEANUP_REASONS = new Set([
   'task-pruned',
 ])
 
-function emptyStopRetryReminder(mode, declaredTools) {
+function emptyStopRetryReminder(declaredTools) {
   const hasToolSearch = Array.isArray(declaredTools) && declaredTools.some(tool => tool?.name === 'tool_search')
   const discoverHint = hasToolSearch
     ? 'or use tool_search / searchTools(...) inside run_code to find them'
     : 'or use searchTools(...) inside run_code to find them'
-  const scope = mode === 'hybrid' || mode === 'script'
-    ? 'Tools that are not top-level must be called'
-    : 'Workspace, shell, chat-history, and MCP tools are not top-level tools here — call them'
-  return `[code-mode] Your previous response ended and no tool call arrived. ${scope} inside run_code via tools.<name>(args) (${discoverHint}). If you did not mean to call a tool, finish as you intended.`
+  return `[code-mode] Your previous response ended and no tool call arrived. Workspace, shell, chat-history, and MCP tools are not top-level tools here — call them inside run_code via tools.<name>(args) (${discoverHint}). If you did not mean to call a tool, finish as you intended.`
 }
 
 // Fewest unexplained output tokens that count as a tool call the provider dropped.
@@ -188,17 +185,18 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   // A peer request changes which tools this turn may use, not the executor
   // installed on the underlying DM or group member Session.
+  // Host-level `config.codeMode.enabled: false` (`!defaultOn`) is an authoritative kill switch.
+  const defaultOn = defaultEnabled !== false && config?.mode !== 'off'
   const routerSession = id => rt.isRouterPrimarySession?.(id, { includePeerTurns: true })
   const effectiveModeFor = id => {
+    if (!defaultOn) return 'off'
     if (!rt.isBotSession(id)) return 'off'
     if (routerSession(id) || rt.workerOwners?.has(id)) return 'off'
     const self = rt.selfOf?.(id)
     const bot = self === undefined ? undefined : rt.botOf?.(self)
     if (bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return 'off'
-    if (bot?.codeMode === 'off') return 'off'
-    if (ACTIVE_MODES.has(bot?.codeMode)) return bot.codeMode
-    if (!defaultEnabled) return 'off'
-    return ACTIVE_MODES.has(config.mode) ? config.mode : 'layered'
+    if (bot?.codeMode === 'off' || bot?.codeMode === false) return 'off'
+    return 'on'
   }
 
   const getUnloadedPacks = sessionId => {
@@ -607,7 +605,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       restoring.set(agent, ready)
       return ready
     }
-    if (held?.agent === agent && held.mode === mode) {
+    if (held?.agent === agent) {
       // Policy changes (Main Bot promotion/demotion, hidden tools, connector revocations)
       // must invalidate the static SDK cache without tearing down active script runs.
       const nextPolicyFp = policyFingerprintFor(id)
@@ -619,7 +617,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
     if (held !== undefined) {
       // Synchronously detach prior executor before re-mounting on the same agent key;
-      // the session's ScriptRunManager stays intact so active/background runs survive hot-switches.
+      // the session's ScriptRunManager stays intact so active/background runs survive agent replacements.
       scopes.delete(id)
       const priorSettled = trackPendingSettlement(id, held.executor?.settled)
       try {
@@ -639,7 +637,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const scope = createScope(scopeCtx, key)
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
-    const effectiveConfig = { ...config, mode }
+    const effectiveConfig = { ...config }
     const canYieldOnSteer = (sessionId) => {
       if (sessionId === undefined || rt.readOnly?.() !== undefined) return false
       if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
@@ -668,7 +666,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         onBackgroundComplete,
         onNotify,
       })
-      scopes.set(id, { agent, key, scope, mode, executor, policyFingerprint })
+      scopes.set(id, { agent, key, scope, executor, policyFingerprint })
     } catch (error) {
       if (!hadManager) disposeSessionManager(id)
       void Promise.resolve().then(() => scope.dispose()).catch(disposeError => {
@@ -681,10 +679,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const projectCodeModeHistory = (messages, events) => projectMessagesFromScriptRuns(messages, events)
   rt.scopeCodeMode = scopeCodeMode
   rt.codeModeFor = effectiveModeFor
+  rt.codeModeDefault = defaultOn
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
-    const mode = effectiveModeFor(sessionId)
-    if (mode === 'off' || !Array.isArray(newToolSchemas) || newToolSchemas.length === 0) return ''
-    return renderDeltaBindings(visibleToolsOf(sessionId, newToolSchemas), mode)
+    if (effectiveModeFor(sessionId) === 'off' || !Array.isArray(newToolSchemas) || newToolSchemas.length === 0) return ''
+    return renderDeltaBindings(visibleToolsOf(sessionId, newToolSchemas))
   }
   rt.projectCodeModeHistory = projectCodeModeHistory
 
@@ -742,7 +740,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       if (!isCompaction) legacyCallTurns.add(sessionId)
     }
     if (!isCompaction && hasRunCode && pendingEmptyStopRetries.has(sessionId)) {
-      const reminderText = emptyStopRetryReminder(mode, declaredTools)
+      const reminderText = emptyStopRetryReminder(declaredTools)
       const tail = nextMessages.at(-1)
       if (tail?.source?.kind === 'code-mode' && tail?.source?.emptyStopRetry === true) {
         if (tail.content?.[0]?.text !== reminderText) {
@@ -788,7 +786,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const incoming = options?.messages
     const isReusableCompaction = isPrefixReusableCompaction(options)
     if (
-      rt.isCacheAffinityRewritten?.(options)
+      isProviderGateRewritten(options)
+      || rt.isCacheAffinityRewritten?.(options)
       || options?.sessionId === undefined
       || (!isReusableCompaction && (options?.purpose !== undefined || rt.ownRequest?.(options)))
       || !Array.isArray(incoming)
@@ -1027,9 +1026,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     stepHadRunCode.clear()
     legacyCallTurns.clear()
     fallbackKeys.clear()
+    const ownsRt = rt.codeModeFor === effectiveModeFor
     if (rt.scopeCodeMode === scopeCodeMode) rt.scopeCodeMode = undefined
-    if (rt.codeModeFor === effectiveModeFor) rt.codeModeFor = undefined
-    if (rt.codeModeDeltaFor !== undefined) rt.codeModeDeltaFor = undefined
+    if (ownsRt) {
+      rt.codeModeFor = undefined
+      rt.codeModeDefault = undefined
+      rt.codeModeDeltaFor = undefined
+    }
     if (rt.projectCodeModeHistory === projectCodeModeHistory) rt.projectCodeModeHistory = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true, disposeManager: true })))
