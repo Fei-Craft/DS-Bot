@@ -418,6 +418,101 @@ test('an orphanOnly downgrade of a cleared replay keeps the Bot cleanup marker',
   assert.equal(existsSync(join(home, 'side', 'b1.json')), true)
 })
 
+test('heldBack shares the Bot cleanup marker across sibling cleared parts so a crash cannot wipe the fresh chat twice', async (t) => {
+  const team = baseTeam({
+    switching: {
+      'part-2': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 },
+      'part-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 },
+    },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['part-1', 'part-2']
+  const h = openHost(t, {
+    team,
+    events: { 'part-1': dmEvents('p1', 100), 'part-2': dmEvents('p2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let releasePart2
+  const part2Gate = new Promise(resolve => { releasePart2 = resolve })
+  let enteredPart2
+  const part2Started = new Promise(resolve => { enteredPart2 = resolve })
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (id === 'part-2') {
+      enteredPart2()
+      await part2Gate
+    }
+    return origArchive(id, opts)
+  }
+  const pending = rt.heldBack()
+  await part2Started
+  assert.equal(rt.state.switching['part-1']?.botCleanupDone, true, 'the sibling cleared part learns the Bot sweep ran')
+  assert.equal(readJson(join(home, 'state.json')).switching['part-1']?.botCleanupDone, true, 'the shared marker is persisted before the archive retry')
+  mkdirSync(join(home, 'btw', 'b1'), { recursive: true })
+  writeFileSync(join(home, 'btw', 'b1', 'fresh-2.json'), JSON.stringify([{ id: 'card-new', botId: 'b1', partId: 'fresh-2', atSeq: 1, question: 'CANARY_BTW_NEW', answer: 'a', status: 'done', createdAt: 2, finishedAt: 3 }]))
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b1.json'), JSON.stringify([{ id: 'side-new', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'entry-new', question: 'CANARY_SIDE_NEW', answer: 'a', status: 'done' }] }]))
+  mkdirSync(join(home, 'chat-tails'), { recursive: true })
+  writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: 'fresh-2', lastAt: 2000, preview: 'CANARY_TAIL_NEW' }))
+  releasePart2()
+  await pending
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('part-2') && archived.includes('part-1'), 'both retired parts archive')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'fresh-2.json')), true, 'new aside cards survive the second part replay')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true, 'new side chats survive the second part replay')
+  assert.equal(readJson(join(home, 'chat-tails', 'b1.json')).preview, 'CANARY_TAIL_NEW', 'the new chat tail survives the second part replay')
+})
+
+test('a clear calls the schedule finish callback even when the prior orphan fresh part stays pending', async (t) => {
+  const h = openClearingHost(t, {
+    team: baseTeam({ switching: { 'dm-1': { botId: 'b1', freshId: 'orphan-9', orphanOnly: true, stalled: true, since: 1 } } }),
+  })
+  const { rt } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (id === 'orphan-9') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const finished = []
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = async (from, to, opts) => {
+    await origMove?.call(rt, from, to, opts)
+    return async () => { finished.push(from) }
+  }
+  const reply = await rt.clearBotHistory('b1')
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(rt.state.switching['dm-1']?.orphanOnly, true)
+  assert.deepEqual(finished, ['dm-2', 'dm-1'], 'the schedule finish callback runs for the orphan pending part too')
+})
+
+test('heldBack calls the schedule finish callback before downgrading a cleared record to orphanOnly', async (t) => {
+  const h = openHost(t, {
+    team: baseTeam({ switching: { 'dm-1': { botId: 'b1', archiveOnly: true, cleared: true, freshId: 'orphan-9', since: 1 } } }),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+  })
+  const { rt } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (id === 'orphan-9') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const finished = []
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = async (from, to, opts) => {
+    await origMove?.call(rt, from, to, opts)
+    return async () => { finished.push(from) }
+  }
+  await rt.heldBack()
+  assert.equal(rt.state.switching['dm-1']?.orphanOnly, true)
+  assert.deepEqual(finished, ['dm-1'], 'finishSchedules runs before the orphanOnly downgrade')
+})
+
 test('a legacy stalled cleared cleanup record is retried by the default heldBack pass', async (t) => {
   const team = baseTeam({
     switching: { 'dm-1': { botId: 'b1', archiveOnly: true, stalled: true, attempts: 5, since: Date.now() - 60_000 } },

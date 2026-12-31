@@ -183,10 +183,13 @@ export function install(rt) {
       return unreadable(pendingArchiveRowsPath, error)
     }
   }
+  // Returns whether the pending rows are now durable on disk. On failure the in-memory
+  // queue (and any file already on disk) is left as it was, so the next recovery or
+  // persist retries the same rows instead of dropping them.
   const persistPendingArchiveRows = async () => {
-    const rows = await readPendingArchiveRows()
     let temp
     try {
+      const rows = await readPendingArchiveRows()
       if (rows.length === 0) {
         await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
         await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -198,9 +201,11 @@ export function install(rt) {
         temp = undefined
         await syncDir(root)
       }
+      return true
     } catch (error) {
       if (temp !== undefined) await unlink(temp).catch(() => {})
       rt.warn('ds-bot: pending memory archive rows not saved: %s', error)
+      return false
     }
   }
   const dayFormat = new Intl.DateTimeFormat('en-CA', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -1816,12 +1821,18 @@ export function install(rt) {
       await mkdir(join(root, 'archive'), { recursive: true })
       assertWriteLease(lease, 'memory/archive')
       await rename(dir, join(root, 'archive', name))
+      const archivePath = join(root, 'archive', name)
       mainCache.delete(dir)
       recallCache.delete(dir)
       tailsRead.delete(join(dir, 'journal.jsonl'))
-      await pruneSnapshotsAsync()
-      // The memory is in the archive from here: a log row that cannot be written must not
-      // hide where it went, which the privacy guard needs to keep a private archive closed.
+      // The memory is in the archive from here: a log row or snapshot cleanup that
+      // cannot finish must not hide where it went, which the privacy guard needs to
+      // keep a private archive closed.
+      try {
+        await pruneSnapshotsAsync()
+      } catch (error) {
+        rt.warn('ds-bot: memory snapshot cleanup after archiving %s failed: %s', bot?.name ?? botId, error)
+      }
       // A private Bot's row keeps only its scope: the shared log never names it or its folder.
       const archiveRow = {
         id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user',
@@ -1833,13 +1844,20 @@ export function install(rt) {
         // The move stands, so the caller still learns where the memory went; the cutoff
         // row is queued and flushed by the next recovery, which every history and
         // restore read runs first — the row needs only the shared log, not the moved
-        // directory.
-        const pendingRows = await readPendingArchiveRows()
-        pendingRows.push(archiveRow)
-        await persistPendingArchiveRows()
+        // directory. The row stays in the in-memory queue if the queue file cannot be
+        // written, so a later recovery in this process still lands it.
+        let queued = false
+        try {
+          const pendingRows = await readPendingArchiveRows()
+          pendingRows.push(archiveRow)
+          queued = await persistPendingArchiveRows()
+        } catch (queueError) {
+          rt.warn('ds-bot: archive cutoff row of %s could not be queued: %s', bot?.name ?? botId, queueError)
+        }
         rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
+        if (!queued) rt.warn('ds-bot: archive cutoff row of %s is held in memory only until the pending queue can be written', bot?.name ?? botId)
       }
-      return join(root, 'archive', name)
+      return archivePath
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
   }
 

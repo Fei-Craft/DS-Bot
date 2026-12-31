@@ -23,7 +23,7 @@ const addOwnMemory = async (rt, text) => {
   assert.equal(reply.ok, true, JSON.stringify(reply))
 }
 
-test('a private Bot without a memory never arms the archive guard', async (t) => {
+test('a private Bot without a memory still arms the archive guard and drops it after the empty archive', async (t) => {
   const h = openMemoryHost(t)
   const { rt, home } = h
   await rt.load()
@@ -39,9 +39,89 @@ test('a private Bot without a memory never arms the archive guard', async (t) =>
   rt.save = origSave
   assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
   assert.equal(reply.memoryCleared, true, 'nothing to clear counts as cleared')
-  assert.ok(!saves.includes(true), `no save may persist the guard without a memory: ${JSON.stringify(saves)}`)
+  assert.ok(saves.includes(true), `the guard is persisted before archiveBotMemory can race a new memory: ${JSON.stringify(saves)}`)
+  assert.equal(saves[saves.length - 1], false, 'the final save drops the guard again')
   const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-  assert.equal(disk.bots.b1.archiving, undefined, 'the stale guard never reaches disk')
+  assert.equal(disk.bots.b1.archiving, undefined, 'the guard does not survive on disk')
+})
+
+test('a private Bot with no memory yet persists the guard before archiveBotMemory and registers a raced move', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false, 'no memory directory at the probe')
+  const movedPath = join(home, 'memory', 'archive', 'b1-raced')
+  let diskGuardAtArchive
+  rt.archiveBotMemory = async () => {
+    // A concurrent writer creates the memory directory after the hadMemory probe.
+    mkdirSync(join(home, 'memory', 'bots', 'b1'), { recursive: true })
+    writeFileSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md'), '# Memory\n')
+    diskGuardAtArchive = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.b1.archiving
+    mkdirSync(movedPath, { recursive: true })
+    return movedPath
+  }
+  const reply = await rt.clearBotHistory('b1', { clearMemory: true })
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(diskGuardAtArchive, true, 'bot.archiving is on disk before the archive runs')
+  assert.equal(reply.memoryCleared, true)
+  assert.equal(rt.state.bots.b1.archivePath, movedPath, 'the raced move is registered on the Bot')
+  assert.ok(rt.state.bots.b1.archivePaths.includes(movedPath))
+  assert.equal(rt.state.bots.b1.archiving, undefined, 'the guard is dropped once the path is registered')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.bots.b1.archiving, undefined, 'the guard does not survive on disk')
+  assert.equal(disk.bots.b1.archivePath, movedPath)
+})
+
+test('a memory archive still returns and registers the moved path when snapshot pruning fails after the rename', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  await addOwnMemory(rt, 'CANARY_PRUNE_MEM Keep my notes')
+  const origPrune = rt.pruneLocalAgentSessions
+  rt.pruneLocalAgentSessions = () => { throw new Error('prune boom') }
+  const reply = await rt.clearBotHistory('b1', { clearMemory: true })
+  rt.pruneLocalAgentSessions = origPrune
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(reply.memoryCleared, true, 'the move stands even when the post-rename prune throws')
+  const archivePath = rt.state.bots.b1.archivePath
+  assert.ok(archivePath?.startsWith(join(home, 'memory', 'archive')), 'the moved archive path is registered')
+  assert.equal(existsSync(join(archivePath, 'MEMORY.md')), true)
+  assert.equal(rt.state.bots.b1.archiving, undefined, 'the guard is dropped after the registered move')
+  assert.ok(warnings.some(line => line.includes('prune boom')), warnings.join('\n'))
+})
+
+test('a cutoff row whose pending queue write fails stays queued in memory and lands on the next recovery', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  await addOwnMemory(rt, 'CANARY_QUEUE_MEM Ships on Fridays')
+  // Read the history once so the empty pending queue is cached before the file is blocked.
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  const journalPath = join(home, 'memory', 'journal.jsonl')
+  rmSync(journalPath, { force: true })
+  mkdirSync(journalPath, { recursive: true })
+  const pendingPath = join(home, 'memory', 'archive-rows-pending.json')
+  mkdirSync(pendingPath, { recursive: true })
+  writeFileSync(join(pendingPath, 'keep.txt'), 'blocked')
+  const reply = await rt.clearBotHistory('b1', { clearMemory: true })
+  assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
+  assert.equal(reply.memoryCleared, true, 'the memory itself did move')
+  assert.ok(rt.state.bots.b1.archivePath?.startsWith(join(home, 'memory', 'archive')), 'the moved archive path is registered despite the failed queue write')
+  assert.equal(readFileSync(join(pendingPath, 'keep.txt'), 'utf8'), 'blocked', 'existing pending content is left untouched')
+  assert.deepEqual(readdirSync(join(home, 'memory')).filter(name => name.endsWith('.tmp')), [], 'the failed atomic queue write leaves no temp file')
+  assert.ok(warnings.some(line => line.includes('pending memory archive rows not saved')), warnings.join('\n'))
+  assert.ok(warnings.some(line => line.includes('held in memory only')), warnings.join('\n'))
+  // Once the filesystem recovers, the next recovery flushes the in-memory row.
+  rmSync(journalPath, { recursive: true, force: true })
+  rmSync(pendingPath, { recursive: true, force: true })
+  await rt.archiveBotMemory('b1')
+  const rows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const landed = rows.filter(row => row.op === 'archive' && row.scope === 'bot:b1')
+  assert.equal(landed.length, 1, 'the queued cutoff row lands on the next recovery')
+  assert.equal(existsSync(pendingPath), false, 'no pending file remains after the row lands')
 })
 
 test('a guard whose second save fails is retried instead of diverging from the disk', async (t) => {

@@ -5356,17 +5356,35 @@ export function install(rt) {
                 try { await rt.moveSilentNotes?.(sessionId, cleanupTarget) } catch (error) { rt.warn('ds-bot: silent notes of retired cleared part %s not moved: %s', sessionId, error) }
               }
               const clearBot = ownerBotGone ? undefined : rt.botOf(owner.botId)
-              if (clearBot !== undefined && owner.botCleanupDone !== true) {
-                // One-shot gate: the Bot-level sweep is idempotent only on the old
-                // artifacts. Retrying it after the user already started a fresh chat
-                // would silently wipe the new side chats, aside cards and chat tail,
-                // so run it once and persist the marker before the archive retry.
-                try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
-                try { await clearOwnChatTail(clearBot.id, [sessionId, cleanupTarget]) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
-                try { await rt.clearBotChatCards?.(clearBot.id) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
-                try { await rt.clearBotSideChats?.(clearBot.id) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+              if (clearBot !== undefined) {
+                // The one-shot gate is per Bot, not per part: a multi-part clear leaves
+                // one cleared record per retired part. Any sibling carrying the marker
+                // proves the Bot-level sweep already ran; otherwise run it once and
+                // persist the marker on every sibling before the archive retry, or a
+                // later part would replay the sweep over artifacts the user created in
+                // the fresh chat since.
+                const siblings = Object.entries(state.switching ?? {}).filter(([sid, entry]) => (
+                  entry != null && sid !== sessionId && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)
+                ))
+                if (owner.botCleanupDone !== true && !siblings.some(([, entry]) => entry.botCleanupDone === true)) {
+                  // The Bot-level sweep is idempotent only on the old artifacts. Retrying
+                  // it after the user already started a fresh chat would silently wipe the
+                  // new side chats, aside cards and chat tail, so run it once and persist
+                  // the marker before the archive retry.
+                  try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
+                  try { await clearOwnChatTail(clearBot.id, [sessionId, cleanupTarget]) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { await rt.clearBotChatCards?.(clearBot.id) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { await rt.clearBotSideChats?.(clearBot.id) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                }
+                let cleanupMarked = owner.botCleanupDone !== true
                 owner.botCleanupDone = true
-                await rt.save().catch(() => {})
+                for (const [, sibling] of siblings) {
+                  if (sibling.botCleanupDone !== true) {
+                    sibling.botCleanupDone = true
+                    cleanupMarked = true
+                  }
+                }
+                if (cleanupMarked) await rt.save().catch(() => {})
               }
               if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
                 closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
@@ -5388,6 +5406,10 @@ export function install(rt) {
             if (typeof owner.freshId === 'string' && owner.freshId !== '' && owner.freshId !== sessionId) {
               const orphanPending = await retireOrphanFresh(sessionId, owner)
               if (orphanPending) {
+                // The schedules already moved off this part: finish their bookkeeping
+                // before the record degrades to orphanOnly, whose retries never call
+                // moveSchedules or finishSchedules again.
+                try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error) }
                 state.switching[sessionId] = {
                   botId: owner.botId,
                   ...(owner.roomId !== undefined ? { roomId: owner.roomId } : {}),
@@ -12449,10 +12471,12 @@ export function install(rt) {
         let guardFailed = false
         // The privacy state is fixed at entry: an update-bot flipping the Bot public
         // while the guard save or the move runs must never leave the guard set or the
-        // moved archive unregistered. The guard only pays its price when there is a
-        // memory to move at all.
+        // moved archive unregistered. The guard is armed even when no memory directory
+        // exists yet: a concurrent writer (a live task's bot_remember or the Memory
+        // panel) may create it behind the queued archive, and the move must never run
+        // without the guard already persisted on disk.
         const archivePrivate = bot.private === true
-        if (archivePrivate && hadMemory === true) {
+        if (archivePrivate) {
           bot.archiving = true
           try {
             await rt.save({ required: true })
@@ -12571,6 +12595,9 @@ export function install(rt) {
           if (prior !== undefined && typeof prior.freshId === 'string' && prior.freshId !== '' && prior.freshId !== oldSid) {
             orphanPending = await retireOrphanFresh(oldSid, prior)
             if (orphanPending) {
+              // Finish the schedule bookkeeping of the move that already ran before the
+              // record degrades to orphanOnly, whose retries never call finishSchedules.
+              try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of cleared part %s did not persist: %s', oldSid, error) }
               state.switching[oldSid] = {
                 botId: bot.id,
                 orphanOnly: true,
