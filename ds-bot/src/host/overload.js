@@ -258,12 +258,12 @@ export const isToolHistoryInvalidMessage = (message) => {
 export const MIN_LEARNED_WINDOW = 1_024
 
 export const RATE_LIMIT_TEXT = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd)(?![a-z0-9])/i
-const EXPLICIT_THROTTLE = /\b(?:rate[\s_-]*limit(?:ed|[\s_-]*(?:error|exception|reached|exceeded))|throttling[\s_-]*exception|too[\s_-]*many[\s_-]*requests|[tr]p[md][\s_-]+(?:limit[\s_-]+)?(?:reached|exceeded))\b/i
+const EXPLICIT_THROTTLE = /\b(?:rate[\s_-]*limit(?:ed|[\s_-]*(?:error|exception|reached|exceeded))|throttling[\s_-]*exception|too[\s_-]*many[\s_-]*requests|[tr]p[md][\s_-]+(?:limit[\s_-]+)?(?:reached|exceeded)|exceed(?:s|ed|ing)?\s+(?:your\s+|the\s+)?(?:organization'?s\s+)?(?:rate|tpm|rpm|tpd|rpd)[\s_-]*limit|rate[\s_-]*limit[:\s]+[^.\n;]{0,40}\bexceeded)\b/i
 const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate[\s_-]*limit(?:_error|_exceeded|error|exceeded|exception|ed)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tpm[\s_-]*limit(?:[\s_-]*exceeded)?|rpm[\s_-]*limit(?:[\s_-]*exceeded)?)$/i
 const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|limit)[\s_-]*exceeded|prompt[\s_-]*too[\s_-]*long|max[\s_-]*context[\s_-]*length[\s_-]*exceeded)$/i
 // Only explicit exhaustion should block the Bot. Rate-limit help often mentions billing.
-const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached)$/i
-const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance)|billing[\s_-]+(?:hard[\s_-]+limit|(?:limit|quota)[\s_-]+(?:reached|exceeded))|payment required|out of (?:quota|balance|credits?)|credit balance is too low)\b/i
+const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached|billing_error|billing_not_active)$/i
+const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance)|billing[\s_-]+(?:hard[\s_-]+limit|(?:limit|quota)[\s_-]+(?:reached|exceeded))|billing\s+(?:account|plan)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:suspended|inactive|disabled|past[ -]?due|closed)|payment required|out of (?:quota|balance|credits?)|credit\s+balance\s+(?:is\s+)?(?:too\s+low|exhausted|depleted|zero|empty))\b/i
 const BILLING_PERIOD_LIMIT = /\b(?:weekly|monthly|yearly|annual)\b|\bper\s+(?:\d+\s+)?(?:weeks?|months?|years?)\b|\/\s*(?:weeks?|months?|years?)\b/i
 const BILLING_PERIOD_EXHAUSTION = /\b(?:quota|usage\s+limit|(?:limit|cap)\b[^.\n;]{0,40}\b(?:reached|exceeded|exhausted)|(?:reached|exceeded|exhausted)\b[^.\n;]{0,40}\b(?:limit|cap|quota))\b/i
 // Only explicit short refill windows prove a transient rate-limit bucket; generic
@@ -646,7 +646,10 @@ function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
   // A separate RPM hint beside a real context overflow is only metadata.
   if (EXPLICIT_THROTTLE.test(message)) return 'RATE_LIMIT'
   if (!hasLimit(message)) return undefined
-  const overflow = message.split(/[.;\n]+/).some(clause =>
+  // A parenthetical throttle note is metadata beside a real overflow clause.
+  const clauses = message.replace(/\([^()]*\)/g, part =>
+    hasLimit(part) && !CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(part)) ? ' ' : part)
+  const overflow = clauses.split(/[.;\n]+/).some(clause =>
     !hasLimit(clause) && /\b(?:context(?:\b|[_-])|combined\b|total\b)|>\s*[\d,]+/i.test(clause)
     && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(clause)))
   return overflow ? undefined : 'RATE_LIMIT'

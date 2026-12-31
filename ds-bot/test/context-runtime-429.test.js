@@ -1168,3 +1168,63 @@ test('billing-period usage limits and quota_exceeded/rate_limit_exceeded behind 
   assert.equal(normalizeFailureCode(refillable), 'RATE_LIMIT')
   assert.equal(isTransientTurnFailure(refillable), true)
 })
+
+test('429 permanent billing-account and credit exhaustion stays non-retryable QUOTA', () => {
+  const hardCases = [
+    { code: 'RATE_LIMIT', status: 429, message: 'Your billing account has been suspended. Please update billing.' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your billing account is past due. Please update billing.' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your billing plan is inactive.' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your billing account has been closed.' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your credit balance is exhausted.' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your credit balance is depleted.' },
+    { code: 'RATE_LIMIT', status: 429, error: { type: 'billing_error', message: 'Your credit balance is exhausted.' } },
+    { code: 'RATE_LIMIT', status: 429, error: { code: 'billing_not_active', message: 'Billing is not active.' } },
+  ]
+  for (const failure of hardCases) {
+    assert.equal(normalizeFailureCode(failure), 'QUOTA', JSON.stringify(failure))
+    assert.equal(isPermanentTurnFailure(failure), true, JSON.stringify(failure))
+    assert.equal(isTransientTurnFailure(failure), false, JSON.stringify(failure))
+  }
+  // Billing help text without an exhaustion signal stays retryable.
+  for (const message of [
+    'Rate limit exceeded. See https://example.com/billing for higher limits',
+    '429 Rate limit exceeded. Check your billing settings for higher limits.',
+  ]) {
+    const failure = { code: 'RATE_LIMIT', status: 429, message }
+    assert.equal(normalizeFailureCode(failure), 'RATE_LIMIT', message)
+    assert.equal(isTransientTurnFailure(failure), true, message)
+  }
+})
+
+test('throttle wording before or after the noun still outranks a context-length sentence', () => {
+  const messages = [
+    "This request would exceed your organization's rate limit of 30,000 input tokens per minute. Maximum context length is 128000 tokens.",
+    'Rate limit: 30000 tokens per minute exceeded. Maximum context length is 128000 tokens.',
+    'Your request exceeds the TPM limit of 30000 tokens per minute. Maximum context length is 128000 tokens.',
+  ]
+  for (const message of messages) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message }
+    assert.equal(isRateLimitFailure(failure), true, message)
+    assert.equal(normalizeFailureCode(failure), 'RATE_LIMIT', message)
+    assert.equal(isContextOverflowMessage(message), false, message)
+    assert.equal(parseContextWindowLimit(message), undefined, message)
+    const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+    assert.equal(cr.learnWindowCeiling({ provider: 'gateway', model: 'shared' }, { error: failure, lastInputTokens: 210_500 }), undefined, message)
+    assert.equal(cr.learnedCeilingOf('gateway', 'shared'), undefined, message)
+  }
+})
+
+test('a single-sentence context overflow with a parenthetical throttle note stays an overflow', () => {
+  for (const message of [
+    'prompt is too long: 210000 tokens > 200000 maximum (rate limit is 500000 TPM)',
+  ]) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message }
+    assert.equal(isContextOverflowMessage(message), true, message)
+    assert.equal(parseContextWindowLimit(message), 200_000, message)
+    assert.equal(isRateLimitFailure(failure), false, message)
+    assert.equal(normalizeFailureCode(failure), 'CONTEXT_WINDOW_EXCEEDED', message)
+    assert.equal(isTokenContextOverflow(failure), true, message)
+    const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+    assert.equal(cr.learnWindowCeiling({ provider: 'gateway', model: 'shared' }, { error: failure, lastInputTokens: 210_000 }), 200_000, message)
+  }
+})
