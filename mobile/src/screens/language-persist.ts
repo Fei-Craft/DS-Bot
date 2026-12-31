@@ -1,5 +1,5 @@
 import { writePrefs } from '../store.ts'
-import { getLang, getLangLoadError, t, type LangPref } from '../ui/i18n.ts'
+import { getLang, getLangLoadError, selectLang, t, type LangPref } from '../ui/i18n.ts'
 
 export interface LanguageError {
   id: LangPref
@@ -100,5 +100,13 @@ export function persistLanguagePref(next: LangPref): Promise<boolean> {
     }
     queuedPersist = { next, seq, resolve }
     drainPersistQueue()
+  })
+}
+
+export function selectAndPersistLang(next: LangPref): Promise<boolean> {
+  return selectLang(next, {
+    onBeforeNotify: committed => {
+      void persistLanguagePref(committed)
+    },
   })
 }

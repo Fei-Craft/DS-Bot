@@ -439,6 +439,11 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh-TW'), '語音輸入')
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh_TW.UTF-8'), '語音輸入')
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh_HK@euro'), '語音輸入')
+  assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', 'zh-TW': '語音輸入（自訂）', zh: '语音输入' }, 'zh-Hant-TW'), '語音輸入（自訂）')
+  assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', 'zh-TW': '語音輸入（自訂）', zh: '语音输入' }, 'zh-HK'), '語音輸入（自訂）')
+  assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', 'zh-TW': '語音輸入（自訂）', zh: '语音输入' }, 'zh-MO'), '語音輸入（自訂）')
+  assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', 'zh-TW': '語音輸入（自訂）', zh: '语音输入' }, 'zh-TW-u-ca-roc'), '語音輸入（自訂）')
+  assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', 'zh-Hant': '繁體自訂', zh: '语音输入' }, 'zh-HK'), '繁體自訂')
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', ja: '音声入力' }, 'ja_JP.UTF-8'), '音声入力')
 
   const harness = createHarness(mod.PluginsSettingsPage, { readOnly: false })

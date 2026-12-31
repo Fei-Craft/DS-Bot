@@ -58,26 +58,37 @@ function useLang(): string | undefined {
     let notifiedDuringSet = false
     let pendingPrefsSync = false
     setForegroundLanguageActive(true)
+    const syncNativeChannels = () => {
+      if (
+        !alive ||
+        isSelectLangInFlight() ||
+        isLanguagePersistInFlight() ||
+        getLangLoadError() !== null ||
+        readPersistError() !== null
+      ) {
+        return
+      }
+      const nextKey = `${getLang()}:${resolvedLang()}`
+      if (lastNativeKey === nextKey) return
+      lastNativeKey = nextKey
+      void refreshNativeLocaleChannels()
+    }
     const syncDisplay = (syncNative = true) => {
       if (!alive) return
       const nextKey = `${getLang()}:${resolvedLang()}`
       lastDisplayedKey = nextKey
       setLangKey(nextKey)
-      if (
-        syncNative &&
-        !isSelectLangInFlight() &&
-        getLangLoadError() === null &&
-        lastNativeKey !== nextKey
-      ) {
-        lastNativeKey = nextKey
-        void refreshNativeLocaleChannels()
-      }
+      if (syncNative) syncNativeChannels()
     }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     const flushPendingPrefsSync = () => {
-      if (!alive || !pendingPrefsSync || isSelectLangInFlight() || isLanguagePersistInFlight()) return
-      pendingPrefsSync = false
-      read()
+      if (!alive || isSelectLangInFlight() || isLanguagePersistInFlight()) return
+      if (pendingPrefsSync) {
+        pendingPrefsSync = false
+        read()
+        return
+      }
+      if (hydrated) syncNativeChannels()
     }
     const onLang = () => {
       notifiedDuringSet = true

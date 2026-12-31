@@ -6,7 +6,6 @@ import {
   MOBILE_LANGUAGE_OPTIONS,
   onLangChange,
   resolveTargetLocale,
-  selectLang,
   t,
   type LangPref,
 } from '../ui/i18n.ts'
@@ -17,9 +16,9 @@ import { TopBar } from '../ui/top-bar.tsx'
 import {
   extractErrorDetail,
   onPersistErrorChange,
-  persistLanguagePref,
   readLanguageError,
   readLoadError,
+  selectAndPersistLang,
   type LanguageError,
 } from './language-persist.ts'
 
@@ -63,14 +62,12 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
     if (!needsLoad) {
       setLoadingId(null)
       setSelected(next)
-      void selectLang(next)
-      void persistLanguagePref(next)
+      void selectAndPersistLang(next)
       return
     }
     setLoadingId(next)
-    void selectLang(next).then((applied) => {
+    void selectAndPersistLang(next).then((applied) => {
       if (!applied) return
-      void persistLanguagePref(next)
       if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(next)

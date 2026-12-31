@@ -381,12 +381,14 @@ test('cold-start selectLang(system) failure preserves system pref while falling 
   })
 })
 
-test('refreshNativeLocaleChannels skips Android sync while selectLang is in flight or failed', async ctx => {
+test('refreshNativeLocaleChannels skips Android sync while selectLang or persist is in flight or failed', async ctx => {
   const { registerHooks } = await import('node:module')
   const calls: string[] = []
   const state = {
     inFlight: false,
     error: null as { pref: string; locale: string; message: string } | null,
+    persistInFlight: false,
+    persistError: null as { id: string; message: string } | null,
     lang: 'system',
   }
   const hooks = registerHooks({
@@ -395,6 +397,7 @@ test('refreshNativeLocaleChannels skips Android sync while selectLang is in flig
         specifier === 'react-native' ||
         specifier === '../store.ts' ||
         specifier === '../ui/i18n.ts' ||
+        specifier === '../screens/language-persist.ts' ||
         specifier === './context.tsx' ||
         specifier === './live-activity-native' ||
         specifier === './notifications-native'
@@ -423,8 +426,19 @@ test('refreshNativeLocaleChannels skips Android sync while selectLang is in flig
             export const resolvedLang = () => globalThis.__laLocaleState.lang === 'system' ? 'en' : globalThis.__laLocaleState.lang
             export const isSelectLangInFlight = () => globalThis.__laLocaleState.inFlight
             export const getLangLoadError = () => globalThis.__laLocaleState.error
+            export const onLangChange = () => () => {}
             export const t = (s) => s
             export const withResolvedLocale = (_locale, fn) => fn()
+          `,
+        }
+      }
+      if (url === 'mock:la-bridge:../screens/language-persist.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const isLanguagePersistInFlight = () => globalThis.__laLocaleState.persistInFlight
+            export const readPersistError = () => globalThis.__laLocaleState.persistError
           `,
         }
       }
@@ -477,9 +491,20 @@ test('refreshNativeLocaleChannels skips Android sync while selectLang is in flig
   await bridge.refreshNativeLocaleChannels()
   assert.deepEqual(calls, [])
 
-  // Once selection commits cleanly, refreshNativeLocaleChannels syncs the committed pref.
+  // In-flight or failed SecureStore persist must not overwrite Android KEY_LOCALE prematurely.
   state.error = null
   state.lang = 'ja'
+  state.persistInFlight = true
+  await bridge.refreshNativeLocaleChannels()
+  assert.deepEqual(calls, [])
+
+  state.persistInFlight = false
+  state.persistError = { id: 'ja', message: 'keychain unavailable' }
+  await bridge.refreshNativeLocaleChannels()
+  assert.deepEqual(calls, [])
+
+  // Once selection and persistence settle cleanly, refreshNativeLocaleChannels syncs the committed pref.
+  state.persistError = null
   await bridge.refreshNativeLocaleChannels()
   assert.deepEqual(calls, ['ja'])
 })

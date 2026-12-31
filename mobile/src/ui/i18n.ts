@@ -765,10 +765,14 @@ export function setLang(lang: LangPref): void {
   )
 }
 
+export interface SelectLangOptions {
+  onBeforeNotify?: (committed: LangPref) => void
+}
+
 // Loads and applies a user-selected language preference with a monotonic module-level
 // sequence token so stale async loads from unmounted screens or superseded taps never
 // overwrite a newer selection. Returns true only if this selection was committed.
-export async function selectLang(lang: LangPref): Promise<boolean> {
+export async function selectLang(lang: LangPref, options?: SelectLangOptions): Promise<boolean> {
   const normalized = normalizeMobileLangPref(lang) as LangPref
   const seq = ++langSelectionSeq
   const target = resolveTargetLocale(normalized)
@@ -777,6 +781,7 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
     committedPref = normalized
     displayLocale = target
     langLoadError = null
+    options?.onBeforeNotify?.(normalized)
     notifyLangListeners()
     return true
   }
@@ -800,6 +805,7 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
   committedPref = normalized
   displayLocale = target
   langLoadError = null
+  options?.onBeforeNotify?.(normalized)
   notifyLangListeners()
   return true
 }

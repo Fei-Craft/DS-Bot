@@ -7,6 +7,7 @@ interface MockState {
   lang: LangPref
   loadError: LangLoadError | null
   writeImpl: (patch: Record<string, string>) => Promise<void>
+  selectLangImpl?: (lang: LangPref, options?: { onBeforeNotify?: (committed: LangPref) => void }) => Promise<boolean>
 }
 
 async function loadFreshPersist(state: MockState) {
@@ -41,6 +42,9 @@ async function loadFreshPersist(state: MockState) {
             const s = globalThis[${JSON.stringify(`__${token}`)}]
             export function getLang() { return s.lang }
             export function getLangLoadError() { return s.loadError }
+            export function selectLang(lang, options) {
+              return s.selectLangImpl ? s.selectLangImpl(lang, options) : Promise.resolve(true)
+            }
             export function t(key) { return key }
           `,
         }
@@ -380,4 +384,148 @@ test('store.writePrefs does not mutate prefsCache on failure and serializes conc
   await w2
   assert.equal(maxConcurrentSets, 1)
   assert.deepEqual(await store.readPrefs(), { theme: 'dark', lang: 'ja', enterToSend: 'on' })
+})
+
+test('selectAndPersistLang marks persist in-flight before onLangChange fires (prevents pendingPrefsSync microtask race)', async ctx => {
+  const token = `select-persist-race-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const events: string[] = []
+  let failJaWrite = true
+  let resolveZhWrite!: () => void
+  let rejectJaWrite!: (err: Error) => void
+  let prefsCache: Record<string, string> = { lang: 'en' }
+  const prefListeners = new Set<() => void>()
+  ;(globalThis as Record<string, unknown>)[`__${token}`] = {
+    writePrefs: (patch: Record<string, string>) => new Promise<void>((resolve, reject) => {
+      if (patch.lang === 'zh') {
+        resolveZhWrite = () => {
+          prefsCache = { ...prefsCache, ...patch }
+          prefListeners.forEach(fn => fn())
+          resolve()
+        }
+        return
+      }
+      if (patch.lang === 'ja') {
+        rejectJaWrite = (err: Error) => {
+          if (failJaWrite) {
+            reject(err)
+          } else {
+            prefsCache = { ...prefsCache, ...patch }
+            prefListeners.forEach(fn => fn())
+            resolve()
+          }
+        }
+        return
+      }
+      prefsCache = { ...prefsCache, ...patch }
+      prefListeners.forEach(fn => fn())
+      resolve()
+    }),
+    readPrefs: async () => ({ ...prefsCache }),
+    onPrefsChange: (fn: () => void) => {
+      prefListeners.add(fn)
+      return () => { prefListeners.delete(fn) }
+    },
+  }
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../store.ts') {
+        return { url: `mock:store/${token}`, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === `mock:store/${token}`) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            const s = globalThis[${JSON.stringify(`__${token}`)}]
+            export const writePrefs = (p) => s.writePrefs(p)
+            export const readPrefs = () => s.readPrefs()
+            export const onPrefsChange = (fn) => s.onPrefsChange(fn)
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    hooks.deregister()
+    delete (globalThis as Record<string, unknown>)[`__${token}`]
+  })
+
+  const i18n = await import(`../ui/i18n.ts?${token}`) as typeof import('../ui/i18n.ts')
+  // Import language-persist with the same i18n module by overriding ../ui/i18n.ts to point to the same query.
+  const i18nHooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../ui/i18n.ts' && context.parentURL?.includes(token)) {
+        return { url: new URL(`../ui/i18n.ts?${token}`, import.meta.url).href, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  ctx.after(() => i18nHooks.deregister())
+  const persist = await import(`./language-persist.ts?${token}`) as typeof import('./language-persist.ts')
+
+  // Simulate App.tsx useLang() reconciliation state machine.
+  let lastPrefsLang: LangPref = 'en'
+  let pendingPrefsSync = false
+  const apply = (prefs: Record<string, string>) => {
+    const next = (prefs.lang ?? 'system') as LangPref
+    if (i18n.isSelectLangInFlight() || persist.isLanguagePersistInFlight()) {
+      if (next !== lastPrefsLang) pendingPrefsSync = true
+      return
+    }
+    const persistErr = persist.readPersistError()
+    if (persistErr !== null && next !== i18n.getLang()) return
+    if (next === lastPrefsLang) return
+    lastPrefsLang = next
+    events.push(`revert:${next}`)
+    i18n.setLang(next)
+  }
+  const flush = () => {
+    if (!pendingPrefsSync || i18n.isSelectLangInFlight() || persist.isLanguagePersistInFlight()) return
+    pendingPrefsSync = false
+    void (globalThis as Record<string, any>)[`__${token}`].readPrefs().then(apply)
+  }
+  const offPrefs = (globalThis as Record<string, any>)[`__${token}`].onPrefsChange(() => {
+    void (globalThis as Record<string, any>)[`__${token}`].readPrefs().then(apply)
+  })
+  const offLang = i18n.onLangChange(() => {
+    events.push(`onLang:${i18n.getLang()}:persistInFlight=${persist.isLanguagePersistInFlight()}`)
+    flush()
+  })
+  const offSettled = persist.onLanguagePersistSettled(flush)
+  ctx.after(() => { offPrefs(); offLang(); offSettled() })
+
+  // 1) Start at 'en', tap preloaded 'zh' (commits immediately, writePrefs in flight).
+  i18n.setLang('en')
+  events.length = 0
+  const zhSelection = persist.selectAndPersistLang('zh')
+  assert.equal(await zhSelection, true)
+  assert.equal(i18n.getLang(), 'zh')
+  assert.equal(persist.isLanguagePersistInFlight(), true)
+
+  // 2) Before 'zh' writePrefs resolves, tap unloaded 'ja'.
+  const jaSelection = persist.selectAndPersistLang('ja')
+  assert.equal(i18n.isSelectLangInFlight(), true)
+
+  // 3) While 'ja' is loading, 'zh' writePrefs resolves -> sets pendingPrefsSync=true.
+  resolveZhWrite()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pendingPrefsSync, true)
+
+  // 4) 'ja' finishes loading: selectAndPersistLang must start persistLanguagePref('ja')
+  //    BEFORE notifyLangListeners() so onLang sees persistInFlight=true and does NOT revert to 'zh'.
+  assert.equal(await jaSelection, true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(i18n.getLang(), 'ja', 'newly loaded ja must not be reverted to zh')
+  assert.equal(events.some(e => e.startsWith('revert:')), false, `unexpected revert: ${events.join(', ')}`)
+  assert.ok(events.includes('onLang:ja:persistInFlight=true'), `expected persistInFlight=true during onLang: ${events.join(', ')}`)
+
+  // 5) 'ja' writePrefs fails -> error must NOT be suppressed and 'ja' must stay active.
+  rejectJaWrite(new Error('keychain locked'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(i18n.getLang(), 'ja')
+  assert.deepEqual(persist.readPersistError(), { id: 'ja', message: 'keychain locked' })
 })
