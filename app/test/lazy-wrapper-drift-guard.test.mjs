@@ -346,7 +346,13 @@ test('extracted model and hook modules stay zero-UI (no icons, stylesheets, or r
     'app/ui/src/classic-model.js',
     'app/ui/src/classic-feedback-hook.js',
   ]
-  const forbiddenImportRe = /(?:^react-dom$|\/icons\.js$|\/ui\/|\/styles\.js$|\.css$)/
+  const forbiddenImportRe = /(?:^react-dom$|\/icons\.js$|ds-bot\/src\/client\/ui\/|\/styles\.js$|\.css$)/
+  assert.doesNotMatch('app/ui/src/classic-model.js', forbiddenImportRe)
+  assert.match('ds-bot/src/client/ui/dialog.js', forbiddenImportRe)
+  assert.match('ds-bot/src/client/icons.js', forbiddenImportRe)
+  assert.match('ds-bot/src/client/styles.js', forbiddenImportRe)
+  assert.match('app/ui/src/app.css', forbiddenImportRe)
+  assert.match('react-dom', forbiddenImportRe)
 
   for (const modPath of modelModules) {
     const info = analyzeModule(modPath)
