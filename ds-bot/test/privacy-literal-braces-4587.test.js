@@ -375,3 +375,105 @@ test('R4b M1 benign: quoted hash literals and unquoted hash without braces stay 
   await assert.doesNotReject(run('bash', "echo '#note {c}'", outside))
   await assert.doesNotReject(run('bash', 'echo a#b', outside))
 })
+
+test('R5 P0: pwsh double-quoted backslash-quote cannot spoof allowLiteralBrace on host and API files', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; $z=${H}/{0}pi-tokens.json"`, outside],
+    ["pwsh", `Write-Host "\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["pwsh", `echo "\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["pwsh", `Write-Output "a\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["pwsh", `Write-Output "a\\" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; $z=${H}/{0}pi-tokens.json"`, outside],
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') #,${H}/{0}ecrets.json,"`, outside],
+    ["pwsh", `Write-Host "\\" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') #,${H}/{0}pi-tokens.json,"`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 P0: vault_shell double-quoted backslash-quote cannot spoof allowLiteralBrace', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["vault_shell", `Write-Output "\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["vault_shell", `Write-Output "\\" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; $z=${H}/{0}pi-tokens.json"`, outside],
+    ["vault_shell", `Write-Output "a\\" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; $z=${H}/{0}ecrets.json"`, outside],
+    ["vault_shell", `Write-Output "a\\" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; $z=${H}/{0}pi-tokens.json"`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 P0: double-quoted backslash-quote cannot bypass secret-refs fences', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${H}/{0}ecret-refs/x' -f 's') ; $z=${H}/{0}ecret-refs/x"`, outside],
+    ["pwsh", `Write-Host "\\" ; Get-Content ('${H}/{0}ecret-refs/x' -f 's') ; $z=${H}/{0}ecret-refs/x"`, outside],
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${H}/{0}ecret-refs/x' -f 's') #,${H}/{0}ecret-refs/x,"`, outside],
+    ["pwsh", `Write-Output "a\\" ; Get-Content ('${H}/{0}ecret-refs/x' -f 's') ; $z=${H}/{0}ecret-refs/x"`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 P0: backslash-quote and smart-quote placeholders cannot bypass Private Bot isolation', async (t) => {
+  const { wsRoot, outside, run } = makeGuard(t, { privateBot: true })
+  const cases = [
+    ["pwsh", `Write-Output "\\" ; Get-Content ('${wsRoot}/{0}riv/secret.txt' -f 's') ; $z=${wsRoot}/{0}riv/secret.txt"`, outside],
+    ["pwsh", `Write-Output "a\\" ; Get-Content ('${wsRoot}/{0}riv/secret.txt' -f 's') ; $z=${wsRoot}/{0}riv/secret.txt"`, outside],
+    ["pwsh", `Write-Output '‘ ; Get-Content (‘${wsRoot}/{0}riv/secret.txt’ -f ‘s’) #,${wsRoot}/{0}riv/secret.txt,'`, outside],
+    ["pwsh", `Write-Output '’ ; Get-Content (‘${wsRoot}/{0}riv/secret.txt’ -f ‘s’) #,${wsRoot}/{0}riv/secret.txt,'`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), PRIVATE_REFUSED_RE)
+})
+
+test('R5 P0: PowerShell double smart quotes cannot spoof allowLiteralBrace', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output "x” ; Get-Content ('${H}/{0}ecrets.json' -f 's') #"`, outside],
+    ["pwsh", `Write-Output “a" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; echo "”`, outside],
+    ["pwsh", `Write-Host “x" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; echo "“`, outside],
+    ["pwsh", `Write-Host ”x" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; echo "”`, outside],
+    ["pwsh", `Write-Output „x" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; echo "„`, outside],
+    ["pwsh", `Write-Host „x" ; Get-Content ('${H}/{0}pi-tokens.json' -f 's') ; echo "„`, outside],
+    ["pwsh", `Write-Output ‟x" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; echo "‟`, outside],
+    ["vault_shell", `Write-Output “x" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; echo "”`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 P1: PowerShell single smart quotes cannot spoof allowLiteralBrace', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output '‘ ; Get-Content (‘${H}/{0}ecrets.json’ -f ‘s’) #,${H}/{0}ecrets.json,'`, outside],
+    ["pwsh", `Write-Output '‘ ; Get-Content (‘${H}/{0}pi-tokens.json’ -f ‘s’) #,${H}/{0}pi-tokens.json,'`, outside],
+    ["pwsh", `Write-Output '’ ; Get-Content (‘${H}/{0}ecrets.json’ -f ‘s’) #,${H}/{0}ecrets.json,'`, outside],
+    ["pwsh", `Write-Output '’ ; Get-Content (‘${H}/{0}pi-tokens.json’ -f ‘s’) #,${H}/{0}pi-tokens.json,'`, outside],
+    ["pwsh", `Write-Output '‚ ; Get-Content (‘${H}/{0}ecrets.json’ -f ‘s’) #,${H}/{0}ecrets.json,'`, outside],
+    ["pwsh", `Write-Output '‚ ; Get-Content (‘${H}/{0}pi-tokens.json’ -f ‘s’) #,${H}/{0}pi-tokens.json,'`, outside],
+    ["pwsh", `Write-Output '‛ ; Get-Content (‘${H}/{0}ecrets.json’ -f ‘s’) #,${H}/{0}ecrets.json,'`, outside],
+    ["vault_shell", `Write-Output '‛ ; Get-Content (‘${H}/{0}ecrets.json’ -f ‘s’) #,${H}/{0}ecrets.json,'`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 boundary: PowerShell backtick-escaped quote boundary already stays refused', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output "\`"" ; Get-Content ('${H}/{0}ecrets.json' -f 's') ; echo \`"`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.rejects(run(tool, cmd, wd), REFUSED_RE)
+})
+
+test('R5 benign: original literal braces and balanced-quote backslashes stay allowed', async (t) => {
+  const { outside, wsBig, run } = makeGuard(t)
+  const cases = [
+    ["pwsh", `Write-Output '{a}'`, wsBig],
+    ["pwsh", `Write-Output '{}'`, wsBig],
+    ["pwsh", `Write-Output 'a{x}'`, wsBig],
+    ["pwsh", `Write-Output '{"key":1}'`, wsBig],
+    ["bash", `echo 'a{x}'`, wsBig],
+    ["bash", `echo 'a\\"b{c}'`, outside],
+    ["bash", `echo '{b}\\'`, outside],
+    ["bash", `echo "a\\\\b{c}"`, outside],
+    ["pwsh", `Write-Output "a\\\\b{c}"`, outside],
+  ]
+  for (const [tool, cmd, wd] of cases) await assert.doesNotReject(run(tool, cmd, wd))
+})
