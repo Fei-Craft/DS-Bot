@@ -253,6 +253,43 @@ test('ensureLocale does not collide zh with zh-tw/zh-tw-runtime chunks, rejects 
       { chunkKey: 'zh-tw', attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=1' },
     ])
 
+    // 3b. If a same-prefix non-dictionary chunk (e.g. client/locales/zh-tw.js shim) is matched from
+    // performance entries on retry, reject that URL and fall back to defaultImport() without poisoning later retries.
+    calls.length = 0
+    perfEntries = [
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js' },
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-Shim0001.js' },
+    ]
+    twFailCount = 1
+    let fallbackFailsOnce = true
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh-TW'],
+      retryDelayMs: 5,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh-tw' && twFailCount > 0) {
+          twFailCount -= 1
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        if (bustedUrl?.includes('zh-tw-Shim0001.js')) {
+          return {} // Shim chunk has no ZH_TW export
+        }
+        if (bustedUrl === null && fallbackFailsOnce) {
+          fallbackFailsOnce = false
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh-TW')
+    assert.equal(isLocaleLoaded('zh-TW'), true)
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh-tw', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh-tw', attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-Shim0001.js?retry=1' },
+      { chunkKey: 'zh-tw', attempt: 1, bustedUrl: null },
+      { chunkKey: 'zh-tw', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=2' },
+    ])
+
     // 4. A resolved chunk missing its expected dictionary export must throw and retry instead of silently succeeding.
     calls.length = 0
     let returnBadMod = true

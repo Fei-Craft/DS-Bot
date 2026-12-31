@@ -21,8 +21,13 @@ const DEFAULT_LOCALE_RETRIES = 2
 const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
 
 const lastFailedChunkUrls = new Map()
+const rejectedChunkUrls = new Map()
 const localeAttempts = new Map()
 let localeTestHooks = null
+
+function chunkUrlPath(url) {
+  return typeof url === 'string' ? url.split(/[?#]/, 1)[0] : ''
+}
 
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== 'string' || !url) return url
@@ -59,16 +64,18 @@ function matchesLocaleChunkUrl(candidate, chunkKey) {
 }
 
 function findLocaleChunkUrl(error, chunkKey) {
+  const rejected = rejectedChunkUrls.get(chunkKey)
+  const isRejected = (url) => Boolean(rejected?.has(chunkUrlPath(url)))
   const msg = String(error?.message ?? error ?? '')
   const matches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
   for (const candidate of matches) {
-    if (matchesLocaleChunkUrl(candidate, chunkKey)) return candidate
+    if (!isRejected(candidate) && matchesLocaleChunkUrl(candidate, chunkKey)) return candidate
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const name = String(entries[i]?.name ?? '')
-      if (matchesLocaleChunkUrl(name, chunkKey)) return name
+      if (!isRejected(name) && matchesLocaleChunkUrl(name, chunkKey)) return name
     }
   } catch {
     // Ignore restricted performance API environments.
@@ -76,15 +83,30 @@ function findLocaleChunkUrl(error, chunkKey) {
   return null
 }
 
-function importLocaleChunk(chunkKey, defaultImport, attempt) {
+function importLocaleChunk(chunkKey, defaultImport, attempt, isValid) {
   const knownUrl = attempt > 0
     ? (lastFailedChunkUrls.get(chunkKey) || findLocaleChunkUrl(null, chunkKey))
     : null
   const bustedUrl = knownUrl ? bustLocaleUrl(knownUrl, attempt) : null
   const invoke = localeTestHooks?.importChunk
-    ? () => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, bustedUrl)
-    : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
-  return Promise.resolve().then(invoke).catch((err) => {
+    ? (url) => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, url)
+    : (url) => (url ? import(/* @vite-ignore */ url) : defaultImport())
+  return Promise.resolve().then(() => invoke(bustedUrl)).then((mod) => {
+    if (bustedUrl && typeof isValid === 'function' && !isValid(mod)) {
+      let rejected = rejectedChunkUrls.get(chunkKey)
+      if (!rejected) {
+        rejected = new Set()
+        rejectedChunkUrls.set(chunkKey, rejected)
+      }
+      const knownPath = chunkUrlPath(knownUrl)
+      if (knownPath) rejected.add(knownPath)
+      if (chunkUrlPath(lastFailedChunkUrls.get(chunkKey)) === knownPath) {
+        lastFailedChunkUrls.delete(chunkKey)
+      }
+      return invoke(null)
+    }
+    return mod
+  }).catch((err) => {
     const discovered = findLocaleChunkUrl(err, chunkKey)
     if (discovered) lastFailedChunkUrls.set(chunkKey, discovered)
     throw err
@@ -92,7 +114,7 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
 }
 
 const loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
-  const mod = await importLocaleChunk(key, loader, attempt)
+  const mod = await importLocaleChunk(key, loader, attempt, m => Boolean(m?.[tag]))
   return {
     dict: mod[tag],
     hostErrors: mod[`HOST_ERRORS_${tag}`],
@@ -103,11 +125,11 @@ const loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
 
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
-    const mod = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt)
+    const mod = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt, m => Boolean(m?.ZH))
     return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS }
   },
   'zh-TW': async (attempt = 0) => {
-    const mod = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt)
+    const mod = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt, m => Boolean(m?.ZH_TW))
     return {
       dict: mod.ZH_TW,
       hostErrors: mod.HOST_ERRORS_TW,
@@ -136,6 +158,7 @@ export function setLocaleTestHooks(hooks) {
     pendingLoads.delete(lang)
     localeAttempts.delete(lang)
     lastFailedChunkUrls.delete(lang.toLowerCase())
+    rejectedChunkUrls.delete(lang.toLowerCase())
     delete DICTIONARY[lang]
     delete HOST_ERROR_TABLE[lang]
     delete LOCAL_AGENT_HOST_ERROR_TABLE[lang]
@@ -157,6 +180,7 @@ export function registerLocalePack(langId, pack) {
   loadedPacks.set(langId, pack)
   localeAttempts.delete(langId)
   lastFailedChunkUrls.delete(langId.toLowerCase())
+  rejectedChunkUrls.delete(langId.toLowerCase())
   DICTIONARY[langId] = pack.dict
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors

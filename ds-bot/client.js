@@ -31306,6 +31306,9 @@ var init_locales = __esm({
 });
 
 // src/client/i18n.js
+function chunkUrlPath(url) {
+  return typeof url === "string" ? url.split(/[?#]/, 1)[0] : "";
+}
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== "string" || !url) return url;
   try {
@@ -31334,29 +31337,46 @@ function matchesLocaleChunkUrl(candidate, chunkKey) {
   return true;
 }
 function findLocaleChunkUrl(error, chunkKey) {
+  const rejected = rejectedChunkUrls.get(chunkKey);
+  const isRejected = (url) => Boolean(rejected?.has(chunkUrlPath(url)));
   const msg = String(error?.message ?? error ?? "");
   const matches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
   for (const candidate of matches) {
-    if (matchesLocaleChunkUrl(candidate, chunkKey)) return candidate;
+    if (!isRejected(candidate) && matchesLocaleChunkUrl(candidate, chunkKey)) return candidate;
   }
   try {
     const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
     for (let i = entries3.length - 1; i >= 0; i -= 1) {
       const name = String(entries3[i]?.name ?? "");
-      if (matchesLocaleChunkUrl(name, chunkKey)) return name;
+      if (!isRejected(name) && matchesLocaleChunkUrl(name, chunkKey)) return name;
     }
   } catch {
   }
   return null;
 }
-function importLocaleChunk(chunkKey, defaultImport, attempt) {
+function importLocaleChunk(chunkKey, defaultImport, attempt, isValid) {
   const knownUrl = attempt > 0 ? lastFailedChunkUrls.get(chunkKey) || findLocaleChunkUrl(null, chunkKey) : null;
   const bustedUrl = knownUrl ? bustLocaleUrl(knownUrl, attempt) : null;
-  const invoke = localeTestHooks?.importChunk ? () => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, bustedUrl) : () => bustedUrl ? import(
+  const invoke = localeTestHooks?.importChunk ? (url) => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, url) : (url) => url ? import(
     /* @vite-ignore */
-    bustedUrl
+    url
   ) : defaultImport();
-  return Promise.resolve().then(invoke).catch((err) => {
+  return Promise.resolve().then(() => invoke(bustedUrl)).then((mod) => {
+    if (bustedUrl && typeof isValid === "function" && !isValid(mod)) {
+      let rejected = rejectedChunkUrls.get(chunkKey);
+      if (!rejected) {
+        rejected = /* @__PURE__ */ new Set();
+        rejectedChunkUrls.set(chunkKey, rejected);
+      }
+      const knownPath = chunkUrlPath(knownUrl);
+      if (knownPath) rejected.add(knownPath);
+      if (chunkUrlPath(lastFailedChunkUrls.get(chunkKey)) === knownPath) {
+        lastFailedChunkUrls.delete(chunkKey);
+      }
+      return invoke(null);
+    }
+    return mod;
+  }).catch((err) => {
     const discovered = findLocaleChunkUrl(err, chunkKey);
     if (discovered) lastFailedChunkUrls.set(chunkKey, discovered);
     throw err;
@@ -31369,6 +31389,7 @@ function setLocaleTestHooks(hooks) {
     pendingLoads.delete(lang);
     localeAttempts.delete(lang);
     lastFailedChunkUrls.delete(lang.toLowerCase());
+    rejectedChunkUrls.delete(lang.toLowerCase());
     delete DICTIONARY[lang];
     delete HOST_ERROR_TABLE[lang];
     delete LOCAL_AGENT_HOST_ERROR_TABLE[lang];
@@ -31387,6 +31408,7 @@ function registerLocalePack(langId, pack) {
   loadedPacks.set(langId, pack);
   localeAttempts.delete(langId);
   lastFailedChunkUrls.delete(langId.toLowerCase());
+  rejectedChunkUrls.delete(langId.toLowerCase());
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
   if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors;
@@ -31630,7 +31652,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_CHUNK_EXCLUSIONS, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, rejectedChunkUrls, localeAttempts, localeTestHooks, LOCALE_CHUNK_EXCLUSIONS, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     init_locales();
@@ -31643,6 +31665,7 @@ var init_i18n = __esm({
     DEFAULT_LOCALE_RETRIES = 2;
     DEFAULT_LOCALE_RETRY_DELAY_MS = 150;
     lastFailedChunkUrls = /* @__PURE__ */ new Map();
+    rejectedChunkUrls = /* @__PURE__ */ new Map();
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
     LOCALE_CHUNK_EXCLUSIONS = {
@@ -31650,7 +31673,7 @@ var init_i18n = __esm({
       "zh-tw": ["zh-tw-runtime"]
     };
     loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
-      const mod = await importLocaleChunk(key, loader, attempt);
+      const mod = await importLocaleChunk(key, loader, attempt, (m) => Boolean(m?.[tag]));
       return {
         dict: mod[tag],
         hostErrors: mod[`HOST_ERRORS_${tag}`],
@@ -31660,11 +31683,11 @@ var init_i18n = __esm({
     };
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const mod = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
+        const mod = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt, (m) => Boolean(m?.ZH));
         return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS };
       },
       "zh-TW": async (attempt = 0) => {
-        const mod = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt);
+        const mod = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt, (m) => Boolean(m?.ZH_TW));
         return {
           dict: mod.ZH_TW,
           hostErrors: mod.HOST_ERRORS_TW,
