@@ -1533,7 +1533,7 @@ export function install(rt, {
     try { write() } catch { /* A warning must not interrupt the link or pairing. */ }
   }
   const noteTailscaleAddress = (fallbackPrevious = '') => {
-    if (!usesTailscaleDnsAddress()) return
+    if (rt.readOnly() !== undefined || !usesTailscaleDnsAddress()) return
     const current = discoveredTailscaleDnsName()
     if (!current) return
     const previous = normalizeTailscaleDnsName(data.tailscaleLastDnsName) || fallbackPrevious

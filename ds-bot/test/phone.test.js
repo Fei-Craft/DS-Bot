@@ -949,6 +949,21 @@ function writeServeOwner(home, patch) {
   }))
 }
 
+test('read-only Tailscale refresh does not change the saved phone configuration', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-read-only-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeServeOwner(home, { on: false, tailscaleLastDnsName: 'old.tail99.ts.net' })
+  const { rt } = tailscaleHarness(t, home, makeFakeTailscale().execFileFn)
+  rt.readOnly = () => 'The team is open elsewhere'
+  rt.phoneView()
+
+  const ownerConfig = { ...phoneJson(home), tailscaleLastDnsName: 'owner.tail99.ts.net' }
+  writeServeOwner(home, ownerConfig)
+  const view = await rt.phoneEndpoint('phone-probe')
+  assert.equal(view.probe.tailscale.dnsName, 'desk.tail99.ts.net')
+  assert.deepEqual(phoneJson(home), ownerConfig)
+})
+
 test('Tailscale hostname refresh restarts Serve, replaces old QR codes, and clears the warning on re-pair or removal', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-'))
   const fake = makeFakeTailscale()
