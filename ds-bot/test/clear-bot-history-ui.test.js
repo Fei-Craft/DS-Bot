@@ -193,8 +193,23 @@ test('a clear that returns no session id opens the Bot itself', async () => {
   }
 })
 
+test('a host without memory hides the memory switch and never sends clearMemory', async () => {
+  const { hooks, calls, render } = setupDialog()
+  try {
+    const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false }
+    const nodes = render({ roster })
+    assert.equal(switchRowOf(nodes), undefined, 'the memory switch is hidden when the host disables memory')
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.deepEqual(plain(calls[0]), ['clear', 'clear-bot-history', { botId: 'b1' }])
+  } finally {
+    hooks.restore()
+  }
+})
+
 test('Bot settings shows a Clear chat history row in Manage, disabled on a read-only roster, with a closed dialog attached', () => {
-  const nodes = walk(BotSettingsForm({ bot, roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false }, actions: {}, run: fn => fn }))
+  const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false }
+  const nodes = walk(BotSettingsForm({ bot, roster, actions: {}, run: fn => fn }))
   const row = nodes.find(node => node.type === 'button' && String(node.props?.className).includes('bt-bs-danger') && textOf(node).includes('Clear chat history'))
   assert.ok(row, 'Clear row is present')
   assert.equal(row.props.disabled, false)
@@ -202,6 +217,7 @@ test('Bot settings shows a Clear chat history row in Manage, disabled on a read-
   assert.ok(dialog, 'dialog is attached to the form')
   assert.equal(dialog.props.open, false)
   assert.equal(dialog.props.bot, bot)
+  assert.equal(dialog.props.roster, roster, 'the dialog sees the roster memory setting')
 
   const locked = walk(BotSettingsForm({ bot, roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false, readOnly: true }, actions: {}, run: fn => fn }))
   const lockedRow = locked.find(node => node.type === 'button' && String(node.props?.className).includes('bt-bs-danger') && textOf(node).includes('Clear chat history'))

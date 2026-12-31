@@ -762,6 +762,7 @@ test('an orphan fresh part that still fails to archive waits as orphanOnly on th
   const entry = rt.state.switching['dm-1']
   assert.equal(entry?.orphanOnly, true)
   assert.equal(entry?.archiveOnly, undefined, 'only the orphan remains to archive')
+  assert.equal(entry?.botCleanupDone, true, 'the one-shot Bot cleanup marker survives the orphanOnly downgrade')
   assert.equal(entry?.freshId, 'orphan-1')
 
   failOrphan = false

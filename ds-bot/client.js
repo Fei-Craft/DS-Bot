@@ -81483,9 +81483,10 @@ function deleteConsequences(bot, roster) {
   if (orphaned.length === 0) return [];
   return [t("{names} will have no admin.", { names: orphaned.map((room2) => room2.name).join(", ") })];
 }
-function ClearHistoryDialog({ open, bot, actions, onClose }) {
+function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
   const [busy, setBusy] = (0, import_react65.useState)(false);
   const [clearMemory, setClearMemory] = (0, import_react65.useState)(false);
+  const memoryAvailable = roster?.memory !== false;
   const [error, setError] = (0, import_react65.useState)("");
   const [partial, setPartial] = (0, import_react65.useState)(false);
   (0, import_react65.useEffect)(() => {
@@ -81503,9 +81504,9 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
     setBusy(true);
     setError("");
     try {
-      const result = await actions.sideCall("clear-bot-history", { botId: bot.id, ...clearMemory ? { clearMemory: true } : {} });
+      const result = await actions.sideCall("clear-bot-history", { botId: bot.id, ...memoryAvailable && clearMemory ? { clearMemory: true } : {} });
       setBusy(false);
-      if (clearMemory && result?.memoryCleared === false) {
+      if (memoryAvailable && clearMemory && result?.memoryCleared === false) {
         actions.openSession?.(result?.sessionId ?? bot.id);
         setPartial(true);
         return;
@@ -81543,13 +81544,13 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
       "div",
       { style: { padding: "10px 16px 0", display: "flex", flexDirection: "column", gap: 12 } },
       (0, import_react65.createElement)("p", { style: { margin: 0 } }, t("This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.")),
-      (0, import_react65.createElement)(SwitchRow, {
+      memoryAvailable ? (0, import_react65.createElement)(SwitchRow, {
         label: t("Also clear long-term memory"),
         hint: t("Also delete this Bot's saved notes and long-term memory."),
         on: clearMemory,
         disabled: busy,
         onChange: setClearMemory
-      }),
+      }) : null,
       error !== "" ? (0, import_react65.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null
     )
   );
@@ -81769,7 +81770,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         (0, import_react65.createElement)("span", { className: "bt-chevron" }, (0, import_react65.createElement)(ChevronRightIcon))
       )
     ),
-    (0, import_react65.createElement)(ClearHistoryDialog, { open: clearOpen, bot, actions, onClose: () => setClearOpen(false) })
+    (0, import_react65.createElement)(ClearHistoryDialog, { open: clearOpen, bot, roster, actions, onClose: () => setClearOpen(false) })
   );
 }
 var BOT_SETTINGS_CSS = `

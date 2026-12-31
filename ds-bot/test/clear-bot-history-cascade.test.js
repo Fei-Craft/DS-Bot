@@ -5,10 +5,10 @@
 // failed switch's orphan fresh part survives the clear, and deleteBot cascades
 // into the retired chat sessions.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { baseTeam, dmEvents, openHost, seedArtifacts } from './clear-bot-history-helpers.js'
+import { baseTeam, dmEvents, openHost, readJson, seedArtifacts } from './clear-bot-history-helpers.js'
 
 function openClearingHost(t, options = {}) {
   return openHost(t, {
@@ -304,6 +304,118 @@ test('a clear keeps pending cards on the retired part record until inline cleanu
   assert.equal(seen?.cleared, true)
   assert.deepEqual(seen?.pendingCards, [{ kind: 'view', card: { id: 'v-1', callId: 'call-v' } }])
   assert.equal(rt.state.switching['dm-1'], undefined, 'the record is removed once the clear finishes')
+})
+
+test('heldBack retries of a cleared part keep side chats, aside cards, and chat tails created after the clear', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failArchive = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failArchive && id === 'dm-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const freshId = reply.value.sessionId
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'inline cleanup removes the old side chats')
+  assert.equal(existsSync(join(home, 'btw', 'b1')), false, 'inline cleanup removes the old aside cards')
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'inline cleanup removes the old chat tail')
+  assert.equal(rt.state.switching['dm-1']?.botCleanupDone, true, 'inline cleanup marks the Bot-level replay done')
+  assert.equal(readJson(join(home, 'state.json')).switching['dm-1']?.botCleanupDone, true, 'the marker is saved before the archive retry')
+  mkdirSync(join(home, 'btw', 'b1'), { recursive: true })
+  writeFileSync(join(home, 'btw', 'b1', `${freshId}.json`), JSON.stringify([{ id: 'card-new', botId: 'b1', partId: freshId, atSeq: 1, question: 'CANARY_BTW_NEW', answer: 'a', status: 'done', createdAt: 2, finishedAt: 3 }]))
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b1.json'), JSON.stringify([{ id: 'side-new', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'entry-new', question: 'CANARY_SIDE_NEW', answer: 'a', status: 'done' }] }]))
+  mkdirSync(join(home, 'chat-tails'), { recursive: true })
+  writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: freshId, lastAt: 2000, preview: 'CANARY_TAIL_NEW' }))
+  for (let i = 0; i < 3; i += 1) await rt.heldBack()
+  assert.ok(rt.state.switching['dm-1'], 'the retired part stays pending while the archive backend fails')
+  assert.ok(rt.state.switching['dm-1'].attempts >= 2, 'heldBack retried the archive')
+  assert.equal(existsSync(join(home, 'btw', 'b1', `${freshId}.json`)), true, 'new aside cards survive heldBack retries')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true, 'new side chats survive heldBack retries')
+  assert.equal(readJson(join(home, 'chat-tails', 'b1.json')).preview, 'CANARY_TAIL_NEW', 'the new chat tail survives heldBack retries')
+  failArchive = false
+  await rt.heldBack()
+  assert.equal(rt.state.switching['dm-1'], undefined)
+  assert.ok(archived.includes('dm-1'))
+  assert.equal(existsSync(join(home, 'btw', 'b1', `${freshId}.json`)), true, 'the recovered archive leaves new aside cards alone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true, 'the recovered archive leaves new side chats alone')
+  assert.equal(readJson(join(home, 'chat-tails', 'b1.json')).preview, 'CANARY_TAIL_NEW', 'the recovered archive leaves the new chat tail alone')
+})
+
+test('a legacy cleared record wipes the old Bot-level artifacts once, then keeps new ones across retries', async (t) => {
+  const h = openHost(t, {
+    team: baseTeam({
+      switching: { 'dm-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } },
+    }),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failArchive = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failArchive && id === 'dm-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.heldBack()
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the first replay removes the pre-clear side chats')
+  assert.equal(existsSync(join(home, 'btw', 'b1')), false, 'the first replay removes the pre-clear aside cards')
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the first replay removes the pre-clear chat tail')
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), true, 'another Bot keeps its side chats')
+  assert.equal(rt.state.switching['dm-1']?.botCleanupDone, true, 'the replay marks the Bot-level cleanup done')
+  assert.equal(readJson(join(home, 'state.json')).switching['dm-1']?.botCleanupDone, true, 'the marker is persisted right after the cleanup')
+  mkdirSync(join(home, 'btw', 'b1'), { recursive: true })
+  writeFileSync(join(home, 'btw', 'b1', 'dm-2.json'), JSON.stringify([{ id: 'card-new', botId: 'b1', partId: 'dm-2', atSeq: 1, question: 'CANARY_BTW_NEW', answer: 'a', status: 'done', createdAt: 2, finishedAt: 3 }]))
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b1.json'), JSON.stringify([{ id: 'side-new', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'entry-new', question: 'CANARY_SIDE_NEW', answer: 'a', status: 'done' }] }]))
+  mkdirSync(join(home, 'chat-tails'), { recursive: true })
+  writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: 'dm-2', lastAt: 2000, preview: 'CANARY_TAIL_NEW' }))
+  for (let i = 0; i < 2; i += 1) await rt.heldBack()
+  assert.ok(rt.state.switching['dm-1']?.attempts >= 2, 'heldBack kept retrying the archive')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-2.json')), true, 'new aside cards survive later retries')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true, 'new side chats survive later retries')
+  assert.equal(readJson(join(home, 'chat-tails', 'b1.json')).preview, 'CANARY_TAIL_NEW', 'the new chat tail survives later retries')
+  failArchive = false
+  await rt.heldBack()
+  assert.equal(rt.state.switching['dm-1'], undefined)
+  assert.ok(archived.includes('dm-1'))
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-2.json')), true, 'the recovered archive leaves new aside cards alone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true, 'the recovered archive leaves new side chats alone')
+  assert.equal(readJson(join(home, 'chat-tails', 'b1.json')).preview, 'CANARY_TAIL_NEW', 'the recovered archive leaves the new chat tail alone')
+})
+
+test('an orphanOnly downgrade of a cleared replay keeps the Bot cleanup marker', async (t) => {
+  const h = openHost(t, {
+    team: baseTeam({ switching: { 'dm-1': { botId: 'b1', archiveOnly: true, cleared: true, freshId: 'orphan-9', since: 1 } } }),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failOrphan = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failOrphan && id === 'orphan-9') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.heldBack()
+  assert.ok(archived.includes('dm-1'), 'the cleared part itself is archived')
+  const entry = rt.state.switching['dm-1']
+  assert.equal(entry?.orphanOnly, true)
+  assert.equal(entry?.cleared, true)
+  assert.equal(entry?.botCleanupDone, true, 'the downgraded record keeps the one-shot cleanup marker')
+  assert.equal(readJson(join(home, 'state.json')).switching['dm-1']?.botCleanupDone, true, 'the marker is saved with the downgraded record')
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b1.json'), JSON.stringify([{ id: 'side-new', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [] }]))
+  failOrphan = false
+  await rt.heldBack()
+  assert.equal(rt.state.switching['dm-1'], undefined)
+  assert.ok(archived.includes('orphan-9'))
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true)
 })
 
 test('a legacy stalled cleared cleanup record is retried by the default heldBack pass', async (t) => {

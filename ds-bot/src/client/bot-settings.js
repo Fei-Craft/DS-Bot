@@ -209,9 +209,10 @@ export function deleteConsequences(bot, roster) {
   return [t('{names} will have no admin.', { names: orphaned.map(room => room.name).join(', ') })]
 }
 
-export function ClearHistoryDialog({ open, bot, actions, onClose }) {
+export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
   const [busy, setBusy] = useState(false)
   const [clearMemory, setClearMemory] = useState(false)
+  const memoryAvailable = roster?.memory !== false
   const [error, setError] = useState('')
   const [partial, setPartial] = useState(false)
   useEffect(() => {
@@ -227,9 +228,9 @@ export function ClearHistoryDialog({ open, bot, actions, onClose }) {
     setBusy(true)
     setError('')
     try {
-      const result = await actions.sideCall('clear-bot-history', { botId: bot.id, ...(clearMemory ? { clearMemory: true } : {}) })
+      const result = await actions.sideCall('clear-bot-history', { botId: bot.id, ...(memoryAvailable && clearMemory ? { clearMemory: true } : {}) })
       setBusy(false)
-      if (clearMemory && result?.memoryCleared === false) {
+      if (memoryAvailable && clearMemory && result?.memoryCleared === false) {
         // The chat is already wiped: land the user in the fresh session and say so,
         // instead of leaving the destructive confirm above the untouched memory.
         actions.openSession?.(result?.sessionId ?? bot.id)
@@ -262,13 +263,13 @@ export function ClearHistoryDialog({ open, bot, actions, onClose }) {
     ? h('p', { style: { margin: 0 } }, t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
     : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
       h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
-      h(SwitchRow, {
+      memoryAvailable ? h(SwitchRow, {
         label: t('Also clear long-term memory'),
         hint: t("Also delete this Bot's saved notes and long-term memory."),
         on: clearMemory,
         disabled: busy,
         onChange: setClearMemory,
-      }),
+      }) : null,
       error !== '' ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null))
 }
 
@@ -406,7 +407,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
           h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: bot.name }) : t('Delete Bot')),
           confirming ? h('span', { className: 'bt-set-hint' }, [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ')) : null),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))),
-    h(ClearHistoryDialog, { open: clearOpen, bot, actions, onClose: () => setClearOpen(false) }))
+    h(ClearHistoryDialog, { open: clearOpen, bot, roster, actions, onClose: () => setClearOpen(false) }))
 }
 
 export const BOT_SETTINGS_CSS = `

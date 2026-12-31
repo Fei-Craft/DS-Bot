@@ -5356,11 +5356,17 @@ export function install(rt) {
                 try { await rt.moveSilentNotes?.(sessionId, cleanupTarget) } catch (error) { rt.warn('ds-bot: silent notes of retired cleared part %s not moved: %s', sessionId, error) }
               }
               const clearBot = ownerBotGone ? undefined : rt.botOf(owner.botId)
-              if (clearBot !== undefined) {
+              if (clearBot !== undefined && owner.botCleanupDone !== true) {
+                // One-shot gate: the Bot-level sweep is idempotent only on the old
+                // artifacts. Retrying it after the user already started a fresh chat
+                // would silently wipe the new side chats, aside cards and chat tail,
+                // so run it once and persist the marker before the archive retry.
                 try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
                 try { await clearOwnChatTail(clearBot.id, [sessionId, cleanupTarget]) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
                 try { await rt.clearBotChatCards?.(clearBot.id) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
                 try { await rt.clearBotSideChats?.(clearBot.id) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                owner.botCleanupDone = true
+                await rt.save().catch(() => {})
               }
               if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
                 closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
@@ -5387,6 +5393,7 @@ export function install(rt) {
                   ...(owner.roomId !== undefined ? { roomId: owner.roomId } : {}),
                   orphanOnly: true,
                   ...(clearedRetired ? { cleared: true } : {}),
+                  ...(owner.botCleanupDone === true ? { botCleanupDone: true } : {}),
                   freshId: owner.freshId,
                   since: Date.now(),
                 }
@@ -12525,6 +12532,18 @@ export function install(rt) {
       try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
       try { await rt.clearBotChatCards?.(bot.id) } catch (error) { cleanupFailed('aside cards', error) }
       try { await rt.clearBotSideChats?.(bot.id) } catch (error) { cleanupFailed('side chats', error) }
+      // The Bot-level sweep above has run: mark the pending cleared records so a later
+      // heldBack archive retry never repeats it over artifacts the user created in the
+      // fresh chat since. Persist now, before the archive loop can fail and retry.
+      let cleanupMarked = false
+      for (const oldSid of oldSids) {
+        const record = state.switching[oldSid]
+        if (record?.cleared === true && record.botCleanupDone !== true) {
+          record.botCleanupDone = true
+          cleanupMarked = true
+        }
+      }
+      if (cleanupMarked) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
       let changed = false
       for (const oldSid of oldSids) {
         if (!finishBySid.has(oldSid)) continue
@@ -12552,7 +12571,14 @@ export function install(rt) {
           if (prior !== undefined && typeof prior.freshId === 'string' && prior.freshId !== '' && prior.freshId !== oldSid) {
             orphanPending = await retireOrphanFresh(oldSid, prior)
             if (orphanPending) {
-              state.switching[oldSid] = { botId: bot.id, orphanOnly: true, cleared: true, freshId: prior.freshId, since: Date.now() }
+              state.switching[oldSid] = {
+                botId: bot.id,
+                orphanOnly: true,
+                cleared: true,
+                ...(state.switching[oldSid]?.botCleanupDone === true ? { botCleanupDone: true } : {}),
+                freshId: prior.freshId,
+                since: Date.now(),
+              }
               scheduleHeldBackRetry()
             }
           }
