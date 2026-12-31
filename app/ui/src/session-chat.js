@@ -2706,6 +2706,12 @@ export function SessionTranscript({
       if (rafId !== 0) return
       rafId = requestAnimationFrame(sync)
     }
+    const syncNow = () => {
+      // Don't queue another frame while sync remeasures deferred image shrinks.
+      if (rafId !== 0) cancelAnimationFrame(rafId)
+      rafId = -1
+      sync()
+    }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
       if (isHidden()) {
@@ -2751,6 +2757,12 @@ export function SessionTranscript({
             const next = captureViewportAnchor(scroller, flow)
             if (next) {
               anchorRef.current = next
+            } else if (classic && curTop < anchor.scrollTop) {
+              // A jump into the top spacer can trigger paging before the next
+              // frame. Mount the new window before anchoring a prepend to it.
+              anchorRef.current = null
+              syncNow()
+              return
             } else {
               anchor.scrollTop = curTop
               anchor.viewportTop = anchor.docTop - curTop
@@ -2770,11 +2782,7 @@ export function SessionTranscript({
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
     const onVisibilityChange = () => {
       if (typeof document === 'undefined' || document.hidden) return
-      // Hold the slot while `sync` measures: with `rafId` at 0 a deferred image shrink would
-      // queue a frame whose handle `sync` then overwrites, leaving it running after cleanup.
-      if (rafId !== 0) cancelAnimationFrame(rafId)
-      rafId = -1
-      sync()
+      syncNow()
     }
     if (!preparing) sync()
     scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
