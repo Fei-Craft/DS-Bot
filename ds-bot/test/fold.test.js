@@ -114,6 +114,23 @@ test('a complete closed dsh-ui card stays unfolded in useFold under FOLD_AT whil
   assert.ok(unclosedResult.control)
 })
 
+test('group replies keep complete GenUI cards intact for the Markdown renderer (#4977)', () => {
+  const rows = Array.from({ length: FOLD_AT.lines }, (_, i) => `  Metric("Day ${i + 1}", "${i}")`).join(',\n')
+  const multiline = ['Summary:', '', '```ui', 'Card("Report", [', rows, '])', '```'].join('\n')
+  const wide = length => `~~~ui\nCard("Report", [Text("${'x'.repeat(length)}")])\n~~~`
+  for (const message of [multiline, wide(FOLD_AT.chars)]) {
+    fresh()
+    const result = render(message, { limit: FOLD_AT })
+    assert.equal(result.shown, message)
+    assert.equal(result.control, null)
+  }
+
+  for (const message of [multiline.slice(0, -3), multiline.replace('```ui', '```js'), wide(FOLD_HUGE.chars)]) {
+    fresh()
+    assert.equal(render(message, { limit: FOLD_AT }).folded, true)
+  }
+})
+
 // Leading blank lines are not part of the preview; an all-blank message does
 // not fold at all.
 test('the preview starts at the first visible character', () => {
