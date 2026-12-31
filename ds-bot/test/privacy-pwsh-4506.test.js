@@ -180,3 +180,144 @@ test('P1-2: indexed slice, ${!ref} and $[...] arithmetic fall back to conservati
   await assert.rejects(run('bash', `ref="p"; p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; cat "\${!ref}$p$p/${F}"`), REFUSED_RE)
   await assert.rejects(run('bash', `if [ -n "$u" ]; then p="${R}/"; else p="${B}"; fi; cat "$[p=1]$p$p/${F}"`), REFUSED_RE)
 })
+
+// # R3 final conservative fallback regression block (12 cases appended; existing 18 unchanged)
+test('R3 final P0: command-prefix disableBind alone blocks non-shell inner bindings', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; p="${B}" cat "$p/\\$p/${F}"`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; p="${B}" python3 "$p/\\$p/${F}"`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P0: command-prefix overlay disableBind propagates to inner sh -c script without cross tokens', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; p="${B}" bash -c "cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P0: env overlay disableBind alone blocks non-shell inner bindings', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; env p="${B}" python3 "$p/\\$p/${F}"`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P0: env NAME=VALUE with sh -c cross-phase batch is blocked', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; env p="${B}" sh -c "cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P1: eval without inline assignment disables token binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; eval "cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P1: eval with inline assignment disables token binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; eval "p=${B}; cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final P1: tracked cd with relative eval paths relies on pushSubCands binding opt-out', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${B}"; if [ -n "$u" ]; then p="${R}"; fi; cd "${R}"; eval "cat $p/\\$p/${F}"`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final M1: bare inline shells without prefix env or eval disable binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; sh -c "p=${B}; cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; bash -c 'p=${B}; cat '"$p"'/\\$p/${F}'`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; zsh -c "p=${B}; cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final M2: leading assignment or command wrapper before env cannot bypass opt-out', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; q=1 env p="${B}" sh -c "cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; command env p="${B}" sh -c "cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; q=1 env p="${B}" cat "$p/\\$p/${F}"`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final M3: command -- eval and builtin -- eval disable binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; command -- eval "cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; builtin -- eval "cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final escaped dollar: escaped variable reference in dynamic shell token disables binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `s="sh"; p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; $s -c "cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; cat $p/\\$p/${F}`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test('R3 final wrappers: xargs source dot exec and command tokens disable binding', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  for (const cmd of ((R, B, F) => [
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; exec bash -c "cat \\"$p/\\$p/${F}\\""`,
+      `p="${R}/"; if [ -n "$u" ]; then p="${B}"; fi; xargs bash -c "cat \\"$p/\\$p/${F}\\""`,
+    ])(R, B, F)) {
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})

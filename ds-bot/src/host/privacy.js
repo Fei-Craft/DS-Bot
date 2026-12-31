@@ -919,13 +919,15 @@ function createLocalVarOverlay(parent) {
   let base = parent
   while (base && base.parent !== undefined && base.size === 0
     && (!base.overflowedVars || base.overflowedVars.size === 0)
-    && (!base.deletedVars || base.deletedVars.size === 0)) {
+    && (!base.deletedVars || base.deletedVars.size === 0)
+    && !base.disableBind) {
     base = base.parent
   }
   const overlay = new Map()
   if (base) {
     overlay.parent = base
     overlay.trackedCount = localVarTrackedCount(base)
+    if (base.disableBind) overlay.disableBind = true
   }
   return overlay
 }
@@ -1283,7 +1285,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   return vals
 }
 
-function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096) {
+function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096, allowBindOpt = true) {
   if (typeof text !== 'string' || text === '' || !vars) {
     return { values: [text], indeterminate: false, indeterminateWildcard: undefined }
   }
@@ -1295,7 +1297,8 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       indeterminateWildcard: hasExpr ? '/**' : undefined,
     }
   }
-  const allowBind = !text.includes('$(') && !text.includes('`') && !text.includes('$[') && !/\$\{(?![A-Za-z_]\w*\})/.test(text)
+  let allowBind = allowBindOpt && !text.includes('\\$') && !text.includes('$(') && !text.includes('`') && !text.includes('$[') && !/\$\{(?![A-Za-z_]\w*\})/.test(text)
+  for (let m = localVars; m && allowBind; m = m.parent) if (m.disableBind) allowBind = false
   let states = [{ text: '', bound: null }]
   let indeterminate = false
   let lastIndetEnd = -1
@@ -1443,11 +1446,11 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
   }
 }
 
-function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0) {
+function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0, allowBindOpt = true) {
   if (typeof token !== 'string' || token === '' || !vars) {
     return { values: [token], indeterminate: false, indeterminateWildcard: undefined }
   }
-  const exprMeta = expandShellExprVariantsWithMeta(token, vars, pwd, localVars, depth)
+  const exprMeta = expandShellExprVariantsWithMeta(token, vars, pwd, localVars, depth, undefined, allowBindOpt)
   const out = []
   let indeterminate = exprMeta.indeterminate
   let wildcard = exprMeta.indeterminateWildcard
@@ -1474,8 +1477,8 @@ function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0
   }
 }
 
-function expandShellTokenVariants(token, vars, pwd, localVars, depth = 0) {
-  return expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth).values
+function expandShellTokenVariants(token, vars, pwd, localVars, depth = 0, allowBindOpt = true) {
+  return expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth, allowBindOpt).values
 }
 
 function expandShellToken(token, vars, pwd, localVars) {
@@ -3889,6 +3892,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
   if (leading.length > 0) {
     const hasCommand = idx < tokens.length && !tokens[idx].redir
     const targetMap = hasCommand ? createLocalVarOverlay(localVars) : localVars
+    if (hasCommand) targetMap.disableBind = true
     // Command-prefix assignments (`HOME=/safe cmd "$HOME"`) retain prior values in `cmdVars`
     // because the outer shell expands unquoted args with the old value while the child sees the new one.
     const retainPrev = hasCommand || conditional
@@ -3932,6 +3936,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     }
     if (envAssigns.length > 0) {
       const targetMap = createLocalVarOverlay(localVars)
+      targetMap.disableBind = true
       for (const assign of envAssigns) {
         recordLocalVar(targetMap, assign.name, expandRhs(assign.raw, targetMap), {
           conditional: true,
@@ -3985,6 +3990,10 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
 }
 
 const INLINE_SHELL_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'pwsh', 'powershell', 'cmd'])
+const CROSS_PHASE_CMDS = new Set(['eval', 'env', 'source', '.', 'command', 'builtin', 'xargs', 'exec'])
+function hasCrossPhaseToken(tokens) {
+  return tokens.some(t => !t.redir && (INLINE_SHELL_CMDS.has(normalizeCommandName(t.value)) || CROSS_PHASE_CMDS.has(normalizeCommandName(t.value))))
+}
 const INLINE_INTERPRETER_RE = /^(?:python(?:2|3(?:\.\d+)?)?|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua)$/i
 
 function extractInlineShellScripts(tokens) {
@@ -4870,11 +4879,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, allowBindOpt = true) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
-    const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
+    const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars, 0, allowBindOpt)
     for (const expanded of meta.values) {
       const isGlob = SHELL_GLOB_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
@@ -5061,6 +5070,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       }
     }
 
+    const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -5089,7 +5099,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         pieces.push(inlinePath)
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, allowBindCmd)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
@@ -5601,11 +5611,12 @@ export function install(rt) {
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
         const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
+        const allowBindCmd = !hasCrossPhaseToken(tokens) && !rawText.includes('\\$')
         for (const baseDir of baseList) {
           const expandedLine = []
           for (const tok of tokens) {
             if (!tok.value) continue
-            const variants = expandShellTokenVariants(tok.value, activeVars, baseDir, cmdVars)
+            const variants = expandShellTokenVariants(tok.value, activeVars, baseDir, cmdVars, 0, allowBindCmd)
             for (const variant of variants) {
               if (variant !== tok.value) add(variant)
             }
