@@ -132,8 +132,15 @@ function dropHalf(event) {
   return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
-const sameBotRow = (a, b) => a.bot === b.bot
-  && a.wide === b.wide
+function unreadMark(wide, active, waiting, unread) {
+  if (active || (!waiting && !unread)) return null
+  const className = wide
+    ? (waiting ? 'bt-unread bt-unread-wait' : 'bt-unread')
+    : (waiting ? 'bt-dot bt-dot-wait' : 'bt-dot')
+  return h('span', { className, 'aria-hidden': true })
+}
+
+const sameRowProps = (a, b) => a.wide === b.wide
   && a.marked === b.marked
   && a.actions === b.actions
   && a.canDrag === b.canDrag
@@ -144,19 +151,22 @@ const sameBotRow = (a, b) => a.bot === b.bot
   && a.onDropRow === b.onDropRow
   && a.onKeyDownRow === b.onKeyDownRow
   && a.useSessions === b.useSessions
-  && a.useBotCompletions === b.useBotCompletions
   && a.useSessionStatus === b.useSessionStatus
   && a.useSessionRetainInfo === b.useSessionRetainInfo
-  && a.useActivity === b.useActivity
   && a.useWork === b.useWork
+  && a.roster.byId === b.roster.byId
+  && a.roster.inbox === b.roster.inbox
+
+const sameBotRow = (a, b) => a.bot === b.bot
+  && sameRowProps(a, b)
+  && a.useBotCompletions === b.useBotCompletions
+  && a.useActivity === b.useActivity
   && a.roster.mainBotId === b.roster.mainBotId
   && a.roster.mainBotIds === b.roster.mainBotIds
-  && a.roster.byId === b.roster.byId
   && a.roster.roomsById === b.roster.roomsById
   && a.roster.exchangeTurns === b.roster.exchangeTurns
   && a.roster.botTails?.[a.bot.id]?.preview === b.roster.botTails?.[b.bot.id]?.preview
   && a.roster.secretRequests?.[a.bot.id] === b.roster.secretRequests?.[b.bot.id]
-  && a.roster.inbox === b.roster.inbox
 
 const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
@@ -254,28 +264,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null, pinned ? h(PinMark) : null),
     rowPreview(text, tone, time)) : null,
-  wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  unreadMark(wide, active, alert, unread))
 }, sameBotRow, 'BotRow')
 
-const sameRoomRow = (a, b) => a.room === b.room
-  && a.wide === b.wide
-  && a.marked === b.marked
-  && a.actions === b.actions
-  && a.canDrag === b.canDrag
-  && a.dragging === b.dragging
-  && a.dropPos === b.dropPos
-  && a.onDragStart === b.onDragStart
-  && a.onDragOverRow === b.onDragOverRow
-  && a.onDropRow === b.onDropRow
-  && a.onKeyDownRow === b.onKeyDownRow
-  && a.useSessions === b.useSessions
-  && a.useSessionStatus === b.useSessionStatus
-  && a.useSessionRetainInfo === b.useSessionRetainInfo
-  && a.useWork === b.useWork
-  && a.roster.byId === b.roster.byId
-  && a.roster.inbox === b.roster.inbox
+const sameRoomRow = (a, b) => a.room === b.room && sameRowProps(a, b)
 
 const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = room.id
@@ -310,9 +302,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null),
     rowPreview(text, tone)) : null,
-  wide && approval && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (approval || unread) ? h('span', { className: `bt-dot${approval ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  unreadMark(wide, active, approval, unread))
 }, sameRoomRow, 'RoomRow')
 
 const agentSessionTitle = session => (session.title === '' ? t('New session') : session.title)

@@ -16,6 +16,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog } from './src/client/settings-home.js'
+      export { SettingsPages } from './src/client/settings.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/focus-trap.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert } from './src/client/overlay-hooks.js'
@@ -35,6 +36,9 @@ const { outputFiles } = await build({
 
 const primitivesStub = {
   IconSettingsOutlineMedium: () => null,
+  IconUserOutlineMedium: () => null,
+  IconArchiveOutlineMedium: () => null,
+  IconAgentPresetOutlineMedium: () => null,
 }
 
 function loadSettingsModule() {
@@ -778,6 +782,134 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
     globalThis.Element = prev.Element
     globalThis.Node = prev.Node
     globalThis.MutationObserver = prev.MutationObserver
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('SettingsPages shares ref-counted inert locks with SettingsTour for .bt-settings-usage and covered .bt-settings-main', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  // Give JSDOM elements non-zero geometry so findTourTarget resolves [data-tour].
+  const origRect = dom.window.Element.prototype.getBoundingClientRect
+  dom.window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    return { left: 20, top: 20, right: 420, bottom: 120, width: 400, height: 100 }
+  }
+
+  const { createRoot } = await import('react-dom/client')
+  const { SettingsPages, TOUR_SEEN_KEY } = loadSettingsModule()
+  // Prevent first-open auto-tour so we start cleanly on Usage first.
+  dom.window.localStorage.setItem(TOUR_SEEN_KEY, '1')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  let page = 'usage'
+  let covered = false
+  const dialogRef = { current: null }
+  const actions = {
+    openSettings(nextPage) { page = nextPage; render() },
+    closeSettings() {},
+    usage: () => Promise.resolve({ firstHour: null, rows: [] }),
+    providers: () => Promise.resolve({ providers: [] }),
+    quotas: () => Promise.resolve({ quotas: {} }),
+  }
+  const render = () => act(() => root.render(
+    React.createElement('div', { className: 'bt-ui-dialog bt-settings', ref: dialogRef },
+      React.createElement('form', { className: 'bt-intent-ask', 'data-tour': 'search' },
+        React.createElement('input', { type: 'text', 'aria-label': 'Ask' })),
+      React.createElement(SettingsPages, {
+        page,
+        id: null,
+        roster: baseRoster,
+        actions,
+        covered,
+        frameRef: dialogRef,
+        useUpdate: sel => sel({}),
+      })),
+  ))
+
+  try {
+    // 1. Visit Usage so .bt-settings-usage stays mounted, then move to Overview.
+    render()
+    const usageEl = dom.window.document.querySelector('.bt-settings-usage')
+    assert.ok(usageEl, '.bt-settings-usage mounts on first visit')
+    assert.equal(Boolean(usageEl.inert), false, 'active Usage page starts non-inert')
+
+    page = 'overview'
+    render()
+    assert.equal(usageEl.inert, true, 'background Usage page becomes inert via useInert')
+
+    // 2. Start Overview tour -> advance to Step 3 (ov-tiles) -> click Usage tile/rail to return to Usage.
+    const guideBtn = dom.window.document.querySelector('.bt-tour-trigger')
+    assert.ok(guideBtn, 'Overview Guide button renders')
+    act(() => guideBtn.click())
+    const dots = dom.window.document.querySelectorAll('.bt-tour-dot')
+    assert.ok(dots.length >= 3, 'Overview tour renders 3 step dots')
+    act(() => dots[2].click())
+    assert.equal(usageEl.inert, true, 'background Usage page stays inert during Overview tour')
+
+    // Navigate back to Usage via the rail/Overview click path (dismissTour + go('usage') in same turn).
+    const usageTile = [...dom.window.document.querySelectorAll('.bt-ov-tile')].find(el => /usage|days/i.test(el.textContent || ''))
+    assert.ok(usageTile, 'Overview Usage tile renders')
+    act(() => usageTile.click())
+    assert.equal(page, 'usage')
+    assert.equal(Boolean(usageEl.inert), false, 'returning to previously visited Usage from Overview tour must NOT leave Usage permanently inert')
+
+    // 3. Return to Overview, start Overview tour on Step 0 (search), then open covered overlay (typing in Quick Command bar).
+    page = 'overview'
+    render()
+    const mainEl = dom.window.document.querySelector('.bt-settings-main')
+    assert.ok(mainEl)
+    const guideBtn2 = dom.window.document.querySelector('.bt-tour-trigger')
+    act(() => guideBtn2.click())
+    assert.equal(mainEl.inert, true, 'SettingsTour isolates .bt-settings-main during Step 0 (search)')
+
+    // Cover activates -> dismisses tour -> .bt-settings-main MUST stay inert while covered === true!
+    covered = true
+    render()
+    assert.equal(dom.window.document.querySelector('.bt-tour-layer'), null, 'covered overlay dismisses active tour')
+    assert.equal(mainEl.inert, true, 'dismissing tour while Quick Command cover is active must keep .bt-settings-main inert')
+
+    // Cover closes -> .bt-settings-main releases its final inert lock cleanly.
+    covered = false
+    render()
+    assert.equal(Boolean(mainEl.inert), false, 'closing cover releases final inert lock on .bt-settings-main')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  } finally {
+    act(() => root.unmount())
+    dom.window.Element.prototype.getBoundingClientRect = origRect
+    dom.window.close()
+    globalThis.window = prev.window
+    globalThis.document = prev.document
+    if (prev.navigator) Object.defineProperty(globalThis, 'navigator', prev.navigator)
+    globalThis.HTMLElement = prev.HTMLElement
+    globalThis.Element = prev.Element
+    globalThis.Node = prev.Node
+    globalThis.MutationObserver = prev.MutationObserver
+    globalThis.ResizeObserver = prev.ResizeObserver
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
     globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
   }
 })
