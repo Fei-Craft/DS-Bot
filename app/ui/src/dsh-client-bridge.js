@@ -1311,7 +1311,7 @@ export function createDshClientLoader({
     generation.mountedMetaSheets.clear()
   }
 
-  const mountMetaStylesheets = (ownerId, meta, requireFn, doc = typeof document !== 'undefined' ? document : null) => {
+  const mountMetaStylesheets = (ownerId, meta, requireFn, key = '', doc = typeof document !== 'undefined' ? document : null) => {
     if (!doc?.head || !meta) return
     let resolvedMeta = meta
     if (typeof meta === 'function') {
@@ -1322,7 +1322,9 @@ export function createDshClientLoader({
     const { mountedMetaSheets } = generationFor(ownerId)
     const context = { asset: requireFn.asset }
     for (const [sheetId, sheet] of Object.entries(sheets)) {
-      const sheetKey = `${ownerId}:${sheetId}`
+      // The same sheetId can appear in an entry, a package-local chunk and a
+      // sibling subpackage: scope the key to the materialized factory.
+      const sheetKey = `${ownerId}:${key}:${sheetId}`
       if (mountedMetaSheets.has(sheetKey)) continue
       let cssText = ''
       try {
@@ -1372,9 +1374,11 @@ export function createDshClientLoader({
       ? registration.deps.filter(item => typeof item === 'string' && item !== '')
       : []
     factories.set(key, { factory: registration.factory, meta: registration.meta, deps })
-    if (context && ownerId !== context.ownerId) {
+    if (context && ownerId !== context.ownerId && registration.chunk === undefined) {
       // A bundle can register sibling subpackages besides its own module. Record
       // which bundle registered the sibling so require.async can reload it later.
+      // A sibling's own package-local chunk is not its entry: recording it here
+      // would overwrite the registrar's ownerId/bundleUrl with the chunk URL.
       rememberSibling(context.ownerId, ownerId)
       siblingRegistrars.set(ownerId, { ownerId: context.ownerId, bundleUrl: context.url, generation: context.generation })
     }
@@ -1573,7 +1577,7 @@ export function createDshClientLoader({
     const cached = cache.get(key)
     if (cached !== undefined) {
       const savedMeta = materializedMeta.get(key)
-      if (savedMeta) mountMetaStylesheets(ownerId, savedMeta.meta, savedMeta.requireFn)
+      if (savedMeta) mountMetaStylesheets(ownerId, savedMeta.meta, savedMeta.requireFn, key)
       return cached
     }
     const registered = factories.get(key)
@@ -1684,26 +1688,31 @@ export function createDshClientLoader({
           // its __ModuleLoader__.load calls re-register the sibling, then retry once.
           // A stale require closure (this owner itself was invalidated) must not retry.
           const normalized = typeof spec === 'string' ? stripClientSuffix(spec) : ''
-          if (normalized && !signal.aborted && generationOf(ownerId) === ownerGeneration && !factories.has(normalized)) {
-            const bundleUrl = bundleUrls.get(ownerId)
-            if (bundleUrl) {
-              await loadScriptOnce(bundleUrl, { ownerId })
-              if (factories.has(normalized)) return requireFn(spec)
-            }
+          const alive = () => !signal.aborted && generationOf(ownerId) === ownerGeneration
+          if (normalized && alive() && !factories.has(normalized)) {
             const registrar = siblingRegistrars.get(normalized)
-            if (registrar && registrar.bundleUrl) {
+            if (registrar && registrar.bundleUrl && registrar.ownerId !== ownerId) {
+              // The sibling belongs to another owner's bundle: replay that bundle
+              // only. Reloading our own bundle first would re-run its top-level
+              // side effects for nothing.
               const currentUrl = bundleUrls.get(registrar.ownerId) || inFlightBundleUrlFor(registrar.ownerId, normalized)
               if (currentUrl) await loadScriptOnce(currentUrl, { ownerId: registrar.ownerId })
               else await loadScriptOnce(registrar.bundleUrl, { ownerId: registrar.ownerId, onlyModuleId: normalized })
-              if (factories.has(normalized)) return requireFn(spec)
+            } else {
+              // No registrar, or the sibling belongs to this owner: replay our bundle.
+              const bundleUrl = bundleUrls.get(ownerId)
+              if (bundleUrl) await loadScriptOnce(bundleUrl, { ownerId })
             }
+            // An invalidation while we awaited must not let the replay continue
+            // (nor run the stale require closure).
+            if (alive() && factories.has(normalized)) return requireFn(spec)
           }
           throw error
         }
       }
       const exportsObj = registered.factory(requireFn)
       signal.throwIfAborted()
-      mountMetaStylesheets(ownerId, registered.meta, requireFn)
+      mountMetaStylesheets(ownerId, registered.meta, requireFn, key)
       claimStyles(ownerId, before)
       cache.set(key, exportsObj)
       if (registered.meta !== undefined) materializedMeta.set(key, { meta: registered.meta, requireFn })
@@ -2054,7 +2063,7 @@ export function createDshClientLoader({
     }
 
     let seedState = await ensureFreshSeeds(null)
-    if (!seedState) return
+    if (!seedState) throw new Error(`dsh-bridge: plugin "${ownerId}" was invalidated while loading`)
     if (!factories.has(ownerId) && !loadCache.has(ownerId)) {
       const targetUrl = url || descriptor.url
       if (!targetUrl) throw new Error(`dsh-bridge: plugin "${ownerId}" has no bundle URL`)
@@ -2067,7 +2076,7 @@ export function createDshClientLoader({
       }
     }
     seedState = await ensureFreshSeeds(seedState)
-    if (!seedState) return
+    if (!seedState) throw new Error(`dsh-bridge: plugin "${ownerId}" was invalidated while loading`)
     assertCurrentGeneration()
     const inject = resolveInjectModules(descriptor?.dshInject, ownerId, seedState.seeds)
 
@@ -2148,7 +2157,17 @@ export function createDshClientLoader({
 // Desktop has no owner-scoped form service. Only Cordis service declarations
 // require it; dsh.client.inject lists package dependencies, even for optional users.
 function requiresConfigForms(deps) {
-  return deps != null && typeof deps === 'object' && Object.hasOwn(Cordis.Inject.resolve(deps), 'configForms')
+  if (deps == null || typeof deps !== 'object') return false
+  // Cordis also accepts `{ required, optional }` declarations: only a required
+  // configForms blocks the plugin; an optional one is simply absent in Desktop.
+  if (Array.isArray(deps.required) || Array.isArray(deps.optional)) {
+    return Array.isArray(deps.required) && deps.required.includes('configForms')
+  }
+  const resolved = Cordis.Inject.resolve(deps)
+  if (!Object.hasOwn(resolved, 'configForms')) return false
+  // `{ configForms: false }` and `{ configForms: { required: false } }` declare the
+  // service optional as well (the map value is the intercept config or null).
+  return resolved.configForms !== false && resolved.configForms?.required !== false
 }
 
 function resolveClientPlugin(mod) {

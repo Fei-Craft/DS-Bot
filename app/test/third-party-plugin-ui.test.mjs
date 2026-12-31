@@ -602,6 +602,68 @@ test('a failing lazy chunk removes only its own partial styles (#4849)', async (
   assert.deepEqual(styles(), [])
 })
 
+test('entry, lazy chunk and sibling meta stylesheets with the same sheet id all mount and clear', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  let loadChunk = null
+  let loadSibling = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('client.lazy.js')) {
+        sandbox.__ModuleLoader__.load({
+          id: 'gallery', chunk: 'client.lazy.js',
+          meta: { stylesheets: { sheet: '.chunk{}' } },
+          factory: () => ({ lazy: true }),
+        })
+      } else if (url.includes('other')) {
+        sandbox.__ModuleLoader__.load({
+          id: 'other',
+          meta: { stylesheets: { sheet: '.other{}' } },
+          factory: () => ({ apply() {} }),
+        })
+      } else {
+        sandbox.__ModuleLoader__.load({
+          id: 'dsh-shared-lib',
+          meta: { stylesheets: { sheet: '.shared{}' } },
+          factory: () => ({ shared: true }),
+        })
+        sandbox.__ModuleLoader__.load({
+          id: 'gallery',
+          meta: { stylesheets: { sheet: '.entry{}' } },
+          factory: (require) => ({
+            apply() {
+              loadChunk = () => require.async('./client.lazy.js')
+              loadSibling = () => require('dsh-shared-lib')
+            },
+          }),
+        })
+      }
+    },
+  })
+  const stylesOf = owner => fakeDoc.styles
+    .filter(el => el.getAttribute('data-plugin') === owner)
+    .map(el => el.textContent)
+    .sort()
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:gallery', packageName: 'gallery', url: '/api/gallery/client.js', kind: 'dsh-client' }, {})
+  install(makeFakeCtx('gallery'))
+  assert.deepEqual(stylesOf('gallery'), ['.entry{}'])
+
+  await loadChunk()
+  loadSibling()
+  assert.deepEqual(stylesOf('gallery'), ['.chunk{}', '.entry{}', '.shared{}'],
+    'entry, lazy chunk and sibling stylesheets sharing a sheet id all mount')
+
+  const installOther = await loader.loadDshClientPlugin({ id: 'dsh:other', packageName: 'other', url: '/api/other/client.js', kind: 'dsh-client' }, {})
+  installOther(makeFakeCtx('other'))
+  assert.deepEqual(stylesOf('other'), ['.other{}'])
+  assert.deepEqual(stylesOf('gallery'), ['.chunk{}', '.entry{}', '.shared{}'])
+
+  loader.invalidate('gallery')
+  assert.deepEqual(stylesOf('gallery'), [], 'invalidate clears every sheet of the owner')
+  assert.deepEqual(stylesOf('other'), ['.other{}'], 'another owner keeps its own sheet with the same sheet id')
+  loader.dispose()
+})
+
 test('invalidating a DSH entry while resolving seeds skips its script (#4849)', async () => {
   const { mod, sandbox } = loadBundleModule()
   const slots = Promise.withResolvers()
@@ -617,7 +679,7 @@ test('invalidating a DSH entry while resolving seeds skips its script (#4849)', 
   const loading = loader.loadDshClientPlugin({ packageName: 'gallery', url: '/gallery/client.js' })
   loader.invalidate('gallery')
   slots.resolve({ SlotCore: class {} })
-  await loading
+  await assert.rejects(loading, /invalidated while loading/)
   assert.equal(requests, 0)
 })
 
@@ -924,6 +986,52 @@ test('Desktop isolates a DSH client requiring configForms before apply and clean
   assert.deepEqual(disposed.sort(), ['editor', 'summary'])
   assert.deepEqual(sections(), [])
   assert.deepEqual(styles(), [])
+})
+
+test('optional configForms declarations load and run while required configForms still blocks', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const applied = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      const name = url.split('/')[1]
+      sandbox.__ModuleLoader__.load({
+        id: name,
+        factory: () => ({
+          inject: name === 'opt-array' ? { required: ['slots'], optional: ['configForms'] }
+            : name === 'opt-false' ? { slots: null, configForms: false }
+              : name === 'opt-required-false' ? { slots: null, configForms: { required: false } }
+                : name === 'needs' ? ['slots', 'configForms']
+                  : ['slots'],
+          apply(ctx) {
+            applied.push(name)
+            ctx.inject({ required: ['slots'], optional: ['configForms'] }, () => applied.push(`${name}:inject-optional`))
+            ctx.inject({ slots: null, configForms: { required: false } }, () => applied.push(`${name}:inject-required-false`))
+            ctx.plugin({ inject: { required: ['slots'], optional: ['configForms'] }, apply: () => applied.push(`${name}:plugin-optional`) })
+            ctx.plugin({ inject: { slots: null, configForms: false }, apply: () => applied.push(`${name}:plugin-false`) })
+          },
+        }),
+      })
+    },
+  })
+  for (const name of ['opt-array', 'opt-false', 'opt-required-false']) {
+    const install = await loader.loadDshClientPlugin({ id: name, packageName: name, url: `/${name}/client.js` }, {})
+    install(makeFakeCtx(name))
+  }
+  assert.deepEqual(applied, [
+    'opt-array', 'opt-array:inject-optional', 'opt-array:inject-required-false', 'opt-array:plugin-optional', 'opt-array:plugin-false',
+    'opt-false', 'opt-false:inject-optional', 'opt-false:inject-required-false', 'opt-false:plugin-optional', 'opt-false:plugin-false',
+    'opt-required-false', 'opt-required-false:inject-optional', 'opt-required-false:inject-required-false', 'opt-required-false:plugin-optional', 'opt-required-false:plugin-false',
+  ])
+
+  // Required configForms is still rejected, and a child scope that requires it is skipped.
+  await assert.rejects(
+    loader.loadDshClientPlugin({ id: 'needs', packageName: 'needs', url: '/needs/client.js' }, {}),
+    /configForms/,
+  )
+  // A child scope that requires configForms is still skipped (existing coverage in
+  // the Desktop child-scope test), while an optional one runs (asserted above).
+  loader.dispose()
 })
 
 test('Desktop skips only DSH child scopes requiring configForms and disposes supported siblings', async () => {
@@ -2374,6 +2482,128 @@ test('a sibling subpackage resolves its own client chunk and invalidates it with
   loader.dispose()
 })
 
+test("a sibling's package-local lazy chunk does not overwrite its sibling registrar", async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const loads = []
+  let sharedLib = null
+  let beta = null
+  const scriptLoader = async (url) => {
+    loads.push(url)
+    if (url === '/api/alpha/client.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'shared-lib',
+        factory: (require) => ({ loadLazy: () => require.async('./client.lazy.js') }),
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'alpha',
+        factory: (require) => ({ apply() { sharedLib = require('shared-lib') } }),
+      })
+    } else if (url === '/api/alpha/client.lazy.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'shared-lib', chunk: 'client.lazy.js', factory: () => ({ lazy: true }),
+      })
+    } else if (url === '/api/beta/client.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'beta',
+        factory: (require) => { beta = { loadShared: () => require.async('shared-lib') }; return { apply() {} } },
+      })
+    }
+  }
+  const loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  const alpha = {
+    id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js',
+    assetsBase: '/api/alpha/', kind: 'dsh-client',
+  }
+  const installAlpha = await loader.loadDshClientPlugin(alpha, {})
+  installAlpha(makeFakeCtx('alpha'))
+  const lazy = await sharedLib.loadLazy()
+  assert.equal(lazy.lazy, true)
+  const installBeta = await loader.loadDshClientPlugin({
+    id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client',
+  }, {})
+  installBeta(makeFakeCtx('beta'))
+
+  // invalidate evicts the owner and its sibling factories; the sibling registrar
+  // must still point at the owner's bundle (not the chunk the sibling loaded).
+  loader.invalidate('alpha')
+  const entryLoadsBefore = loads.filter(url => url === '/api/alpha/client.js').length
+  const lib = await beta.loadShared()
+  assert.equal(typeof lib.loadLazy, 'function', 'the sibling is restored from the owner bundle')
+  assert.equal(loads.filter(url => url === '/api/alpha/client.js').length, entryLoadsBefore + 1,
+    'the owner bundle URL was replayed, not the chunk URL')
+  assert.equal(loads.filter(url => url === '/api/alpha/client.lazy.js').length, 1,
+    'the chunk URL was not used to restore the sibling entry')
+  loader.dispose()
+})
+
+test('a lazy chunk loaded through another owner cannot hijack the sibling registrar', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const loads = []
+  let sharedLib = null
+  let beta = null
+  let gamma = null
+  const scriptLoader = async (url) => {
+    loads.push(url)
+    if (url === '/api/alpha/client.js' || url === '/api/alpha/client.v2.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'shared-lib',
+        factory: (require) => ({ loadLazy: () => require.async('./client.lazy.js') }),
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'alpha',
+        factory: (require) => ({ apply() { sharedLib = require('shared-lib') } }),
+      })
+    } else if (url === '/api/alpha/client.lazy.js' || url === 'client.lazy.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'shared-lib', chunk: 'client.lazy.js', factory: () => ({ lazy: true }),
+      })
+    } else if (url === '/api/beta/client.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'beta',
+        factory: (require) => { beta = { loadShared: () => require.async('shared-lib') }; return { apply() {} } },
+      })
+    } else if (url === '/api/gamma/client.js') {
+      sandbox.__ModuleLoader__.load({
+        id: 'gamma',
+        factory: (require) => { gamma = { loadShared: () => require.async('shared-lib') }; return { apply() {} } },
+      })
+    }
+  }
+  const loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  const installAlpha = await loader.loadDshClientPlugin({
+    id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js',
+    assetsBase: '/api/alpha/', kind: 'dsh-client',
+  }, {})
+  installAlpha(makeFakeCtx('alpha'))
+  const installBeta = await loader.loadDshClientPlugin({
+    id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client',
+  }, {})
+  installBeta(makeFakeCtx('beta'))
+  const installGamma = await loader.loadDshClientPlugin({
+    id: 'dsh:gamma', packageName: 'gamma', url: '/api/gamma/client.js', kind: 'dsh-client',
+  }, {})
+  installGamma(makeFakeCtx('gamma'))
+
+  // Beta's require.async materializes the shared sibling under beta's ownership and
+  // its factory loads a package-local chunk while beta is the current owner.
+  const fromBeta = await beta.loadShared()
+  await fromBeta.loadLazy()
+  assert.equal(loads.filter(url => url.endsWith('client.lazy.js')).length, 1)
+
+  // forgetOwner(beta) must not drop alpha's still-mounted sibling registrar, and
+  // setBundleUrl(alpha, v2) must still retarget it for the next replay.
+  loader.forgetOwner('beta')
+  loader.setBundleUrl('alpha', '/api/alpha/client.v2.js')
+  loader.invalidate('alpha')
+  const fromGamma = await gamma.loadShared()
+  assert.equal(typeof fromGamma.loadLazy, 'function')
+  assert.equal(loads.filter(url => url === '/api/alpha/client.v2.js').length, 1,
+    'the replayed registrar URL is the owner bundle URL set through setBundleUrl')
+  assert.equal(loads.filter(url => url.endsWith('client.lazy.js')).length, 1,
+    'the chunk URL was never replayed as an entry bundle')
+  loader.dispose()
+})
+
 test('syncExternalUiPlugins reloads a dsh-client plugin when its manifest dshInject changes', async () => {
   const { mod, sandbox } = loadBundleModule()
   mod.resetExternalUiPluginsForTest()
@@ -2939,7 +3169,7 @@ test('concurrent loads attribute a shared sibling registrar to the owner whose b
   loader.invalidate('alpha')
   const engine = await betaApi.loadShared()
   assert.equal(engine.render(), 'rendered')
-  assert.equal(loads, 4, 'the reload of beta and of the bundle that registered the sibling both ran')
+  assert.equal(loads, 3, 'only the bundle that registered the sibling was replayed')
   assert.equal(engineRuns, 2)
   loader.dispose()
 })
@@ -3296,9 +3526,8 @@ test('require.async reloads a sibling registrar through the owner bundle URL tha
   for (let i = 0; i < 100 && !gate; i += 1) await new Promise(resolve => setImmediate(resolve))
   assert.ok(gate, 'the new-URL reload reached the script loader')
   const shared = beta.loadShared()
-  for (let i = 0; i < 100 && loads.filter(url => url === '/api/beta/client.js').length < 2; i += 1) await new Promise(resolve => setImmediate(resolve))
-  assert.equal(loads.filter(url => url === '/api/beta/client.js').length, 2, 'require.async replayed the beta bundle')
   for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads.filter(url => url === '/api/beta/client.js').length, 1, 'require.async did not replay the beta bundle')
   assert.equal(loads.filter(url => url === '/api/alpha/client.js').length, 1, 'the stale registrar URL was not loaded again')
 
   gate()
@@ -3308,6 +3537,81 @@ test('require.async reloads a sibling registrar through the owner bundle URL tha
   assert.equal(loads.filter(url => url === '/api/alpha/client.js?v=1').length, 1)
   assert.equal(engineRuns, 1)
   installReload(makeFakeCtx('alpha'))
+  loader.dispose()
+})
+
+test("require.async of a sibling owned by another plugin does not re-run the caller's bundle", async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let betaRuns = 0
+  let betaLoads = 0
+  let engineRuns = 0
+  let beta = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('/api/alpha/')) {
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => { engineRuns += 1; return { render: () => 'rendered' } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+      } else if (url.includes('/api/beta/')) {
+        betaLoads += 1
+        sandbox.__ModuleLoader__.load({
+          id: 'beta',
+          factory: (require) => { betaRuns += 1; beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } },
+        })
+      }
+    },
+  })
+  await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+  assert.equal(betaRuns, 1)
+
+  loader.invalidate('alpha')
+  const engine = await beta.loadShared()
+  assert.equal(engine.render(), 'rendered')
+  assert.equal(betaLoads, 1, "the caller's bundle script was not reloaded to restore another owner's sibling")
+  assert.equal(betaRuns, 1, "the caller's bundle factory was not re-run")
+  assert.equal(engineRuns, 1)
+  loader.dispose()
+})
+
+test('a sibling recovery in flight stops when the calling owner is invalidated', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let release = null
+  let gateArmed = false
+  const loads = []
+  let beta = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      loads.push(url)
+      if (url.includes('/api/alpha/')) {
+        if (gateArmed) await new Promise(resolve => { release = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => ({ render: () => 'rendered' }) })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+      } else if (url.includes('/api/beta/')) {
+        sandbox.__ModuleLoader__.load({
+          id: 'beta',
+          factory: (require) => { beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } },
+        })
+      }
+    },
+  })
+  await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+
+  loader.invalidate('alpha')
+  gateArmed = true
+  const loadsBefore = loads.length
+  const pending = beta.loadShared()
+  for (let i = 0; i < 100 && !release; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(release, 'the sibling recovery load is in flight')
+  loader.invalidate('beta')
+  release()
+  await assert.rejects(pending, /not available/)
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads.length, loadsBefore + 1, 'no further bundle load is started after the calling owner was invalidated')
   loader.dispose()
 })
 

@@ -8,7 +8,8 @@ import { appearanceCss, backgroundShown } from '../src/client/appearance.js'
 import { parseColor, skinSurfaceVars } from '../src/client/skin.js'
 import { DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
 import { SHELL_CSS, botOwnCss } from '../src/client/styles.js'
-import { allThemes, shellTokens, surfaceColors, themeCss, themeVars } from '../src/client/themes.js'
+import { allThemes, themeCss, themeVars } from '../src/client/themes.js'
+import { shellTokens, surfaceColors } from '../src/client/theme-edit.js'
 import { derivePaletteTokens } from '../src/shared/theme-palette.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
