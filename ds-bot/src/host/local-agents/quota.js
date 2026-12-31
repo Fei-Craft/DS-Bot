@@ -2238,6 +2238,21 @@ function codexWindowKind(mins, fallback) {
   return `${Math.round(duration)}m`
 }
 
+function hasPositiveCreditBalance(balance) {
+  if (typeof balance !== 'number' && typeof balance !== 'string') return false
+  const value = Number(balance)
+  return Number.isFinite(value) && value > 0
+}
+
+// A missing credit signal is distinct from a reported zero. Never cache the balance.
+function parseCodexCreditsAvailable(snapshot) {
+  if (!Object.hasOwn(snapshot, 'credits') && !Object.hasOwn(snapshot, 'spendControlReached')) return undefined
+  const { credits } = snapshot
+  if (snapshot.spendControlReached === true || credits?.spendControlReached === true) return false
+  if (!Object.hasOwn(snapshot, 'credits')) return undefined
+  return credits?.hasCredits === true && (credits.unlimited === true || hasPositiveCreditBalance(credits.balance))
+}
+
 export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = false } = {}) {
   if (payload === undefined || payload === null || typeof payload !== 'object') {
     return { status: 'error', error: 'invalid-response' }
@@ -2284,9 +2299,11 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     }
   }
   const groups = windows.length > 0 ? [{ label: null, description: null, windows }] : []
+  const creditsAvailable = parseCodexCreditsAvailable(snapshot)
   return {
     status: 'ok',
     groups,
+    ...(creditsAvailable !== undefined ? { creditsAvailable } : {}),
     ...(planType !== null ? { planType } : {}),
     source,
   }
@@ -2849,6 +2866,7 @@ const quotaView = (result, fetchedAt = null, extras = {}) => ({
   unsupportedReason: result.unsupportedReason ?? null,
   error: result.error ?? null,
   ...(result.planType ? { planType: result.planType } : {}),
+  ...(typeof result.creditsAvailable === 'boolean' ? { creditsAvailable: result.creditsAvailable } : {}),
   ...(extras.stale ? { stale: true, staleError: extras.staleError ?? null } : {}),
   ...(extras.source ?? result.source ? { source: extras.source ?? result.source } : {}),
 })
@@ -2866,13 +2884,31 @@ export class QuotaProbes {
 
   // Returns the latest cached snapshot without starting a probe.
   peek(route) {
-    return this.cache.get(route)?.view ?? null
+    const view = this.cache.get(route)?.view ?? null
+    // Expired positive credits and their associated meters are no longer evidence of exhaustion.
+    if (view?.creditsAvailable === true && !view.stale && this.now() >= this.creditsAt(route) + QUOTA_TTL_MS) {
+      return { ...view, stale: true, staleError: null }
+    }
+    return view
+  }
+
+  creditsAt(route) {
+    return this.lastGood.get(route)?.creditsAt
+  }
+
+  cacheGood(route, good, checkedAt, ttl = QUOTA_TTL_MS) {
+    const expires = good.creditsAvailable === true && good.creditsAt !== undefined ? good.creditsAt + QUOTA_TTL_MS : Infinity
+    const view = quotaView({ ...good, status: 'ok' }, good.fetchedAt, { stale: checkedAt >= expires })
+    const retryAt = checkedAt < expires ? Math.min(checkedAt + ttl, expires) : checkedAt + ttl
+    this.cache.set(route, { checkedAt, retryAt, view })
+    return view
   }
 
   // Merges live-streamed rate-limit windows from an active Codex/Claude session
   // directly into the cache at zero probe cost.
-  ingestLive(route, windows, { planType = null } = {}) {
-    if (!route || !Array.isArray(windows) || windows.length === 0) return null
+  ingestLive(route, windows, { planType = null, creditsAvailable } = {}) {
+    const hasCredits = typeof creditsAvailable === 'boolean'
+    if (!route || !Array.isArray(windows) || (windows.length === 0 && !hasCredits)) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
     const mergedWindows = [...(prev?.groups?.[0]?.windows ?? [])]
@@ -2881,14 +2917,33 @@ export class QuotaProbes {
       if (idx === -1) mergedWindows.push(incoming)
       else mergedWindows[idx] = incoming
     }
-    const groups = [{ label: null, description: null, windows: mergedWindows }]
-    const resolvedPlan = planType ?? prev?.planType ?? null
-    const good = { fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live' }
+    // A top-up is not a new window reading. In particular it cannot prove recovery from a 429.
+    const good = {
+      fetchedAt: windows.length === 0 ? prev?.fetchedAt ?? checkedAt : checkedAt,
+      groups: mergedWindows.length ? [{ label: null, description: null, windows: mergedWindows }] : [],
+      planType: planType ?? prev?.planType ?? null,
+      source: 'live',
+    }
+    // Window-only updates past the credits TTL may drop expired credits only when a
+    // healthy window proves the subscription usable. Exhausted windows keep the stale
+    // credits view and make the next read re-probe instead of reviving passive cooldown.
+    let retryTtl = QUOTA_TTL_MS
+    if (hasCredits) {
+      good.creditsAvailable = creditsAvailable
+      if (creditsAvailable) good.creditsAt = checkedAt
+    } else if (prev?.creditsAvailable === true && prev.creditsAt !== undefined) {
+      const expired = checkedAt >= prev.creditsAt + QUOTA_TTL_MS
+      const active = mergedWindows.filter(w => w?.disabled !== true && typeof w?.remainingFraction === 'number' && Number.isFinite(w.remainingFraction))
+      const healthy = active.length > 0 && active.every(w => w.remainingFraction > 0)
+      if (!expired || !healthy) {
+        good.creditsAvailable = true
+        good.creditsAt = prev.creditsAt
+      }
+      if (expired && !healthy) retryTtl = 0
+    }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live' }, checkedAt)
-    this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
-    return view
+    return this.cacheGood(route, good, checkedAt, retryTtl)
   }
 
   read(route, { refresh = false, probe }) {
@@ -2909,7 +2964,7 @@ export class QuotaProbes {
         if (signal.aborted) {
           const good = this.lastGood.get(route)
           return good
-            ? quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
+            ? quotaView({ ...good, status: 'ok' }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
         const checkedAt = this.now()
@@ -2921,10 +2976,12 @@ export class QuotaProbes {
             planType: result.planType ?? null,
             source: result.source ?? null,
           }
+          if (typeof result.creditsAvailable === 'boolean') {
+            good.creditsAvailable = result.creditsAvailable
+            if (result.creditsAvailable) good.creditsAt = checkedAt
+          }
           this.lastGood.set(route, good)
-          const view = quotaView(result, checkedAt)
-          this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
-          return view
+          return this.cacheGood(route, good, checkedAt)
         }
         if (result.status === 'unsupported') {
           this.failureStreak.delete(route)
@@ -2935,9 +2992,7 @@ export class QuotaProbes {
           // reports `rate_limits_available: false` while real turns stream `rate_limit_event`).
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
-            const view = quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt)
-            this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
-            return view
+            return this.cacheGood(route, good, checkedAt, ttl)
           }
           this.lastGood.delete(route)
           const view = quotaView(result, null)
@@ -2952,7 +3007,7 @@ export class QuotaProbes {
         const good = this.lastGood.get(route)
         const view = good !== undefined
           ? quotaView(
-              { status: 'ok', groups: good.groups, planType: good.planType, source: good.source },
+              { ...good, status: 'ok' },
               good.fetchedAt,
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )

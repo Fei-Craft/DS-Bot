@@ -80,6 +80,7 @@ function activeNumericWindows(quotaView) {
 
 // Extracts the earliest blocking reset time from an already-fetched quota snapshot.
 function quotaResetAfterExhaustionMs(quotaView, nowMs) {
+  if (quotaView?.creditsAvailable === true) return null
   const windows = activeNumericWindows(quotaView)
   let earliest = null
   for (const win of windows) {
@@ -95,7 +96,7 @@ function quotaResetAfterExhaustionMs(quotaView, nowMs) {
 // single depleted model family on a multi-group account does not falsely block
 // healthy sibling models before an actual quota error occurs.
 function passiveQuotaCooldown(quotaView, nowMs) {
-  if (quotaView?.stale === true) return null
+  if (quotaView?.stale === true || quotaView?.creditsAvailable === true) return null
   const windows = activeNumericWindows(quotaView)
   if (windows.length === 0) return null
   let earliestReset = null
@@ -185,7 +186,7 @@ export class QuotaCooldownTracker {
     const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
     const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
       now: nowMs,
-      quotaView,
+      quotaView: quotaView?.stale && ENGINES[baseRouteOf(route)]?.kind === 'codex' ? null : quotaView,
       consecutiveExhaustions,
     })
     const entry = {
