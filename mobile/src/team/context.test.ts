@@ -1994,4 +1994,104 @@ test('TeamProvider tracks DSH accounts per server so switching across custom DSH
   }
 })
 
+test('TeamProvider defers per-server DSH SecureStore persistence until initial hydration succeeds so other servers are not overwritten', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const corpDshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://corp.dsh.example',
+    hostDeviceId: 'host-corp-dsh-defer',
+    hostKey: 'k-corp',
+    name: 'Corp DSH',
+  }
+  const defaultDshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: 'host-default-dsh-defer',
+    hostKey: 'k-def',
+    name: 'Default DSH',
+  }
+  const chatDef = `${defaultDshHost.hostDeviceId}:bot:chief`
+
+  const runtime = createRuntime(() => ({
+    team: null,
+    online: true,
+    linked: true,
+    error: null,
+    authError: null,
+    call: async () => ({}),
+    callBinary: undefined,
+    supportsBinary: false,
+    refresh: () => {},
+    hello: null,
+    onFeed: () => () => {},
+  }))
+  runtime.cloudSession = null
+  const initialPersisted = JSON.stringify({
+    'https://corp.dsh.example': 'https://corp.dsh.example|alice@corp.example',
+    'https://dsh.r2049.cn': 'https://dsh.r2049.cn|alice@default.example',
+  })
+  runtime.storage.set('dsbot.lastDshAccount', initialPersisted)
+  runtime.dshSessions = {
+    'https://corp.dsh.example': { serverUrl: 'https://corp.dsh.example', account: 'charlie@corp.example' },
+    'https://dsh.r2049.cn': { serverUrl: 'https://dsh.r2049.cn', account: 'bob@default.example' },
+  }
+  let failDshReads = 1
+  runtime.getItemOverride = async (k) => {
+    if (k === 'dsbot.lastDshAccount' && failDshReads > 0) {
+      failDshReads -= 1
+      throw new Error('transient SecureStore read failure')
+    }
+    return runtime.storage.get(k) ?? null
+  }
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+
+    // 1. Mount on corp DSH while SecureStore read transiently fails.
+    // Reconciling corp must NOT overwrite SecureStore with a corp-only JSON object.
+    runtime.index = 0
+    TeamProviderFn({ computer: corpDshHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+
+    assert.equal(failDshReads, 0, 'startup should have attempted DSH SecureStore read')
+    assert.equal(
+      runtime.storage.get('dsbot.lastDshAccount'),
+      initialPersisted,
+      'pre-hydration reconcile must not overwrite other servers in SecureStore',
+    )
+
+    // 2. Switch to default DSH once SecureStore is healthy: hydration merges default DSH
+    // (discovering alice -> bob switch), wipes drafts, and persists both servers cleanly.
+    keepDraftText(chatDef, 'stale-default-draft')
+    runtime.index = 0
+    TeamProviderFn({ computer: defaultDshHost, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+
+    assert.equal(clearOutboxCalls, 1, 'merged hydration must preserve default DSH prior account and detect alice -> bob switch')
+    assert.equal(draftTextOf(chatDef), '')
+    assert.deepEqual(JSON.parse(runtime.storage.get('dsbot.lastDshAccount') ?? '{}'), {
+      'https://corp.dsh.example': 'https://corp.dsh.example|charlie@corp.example',
+      'https://dsh.r2049.cn': 'https://dsh.r2049.cn|bob@default.example',
+    })
+  } finally {
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
 

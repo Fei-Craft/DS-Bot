@@ -170,6 +170,7 @@ function createPerServerAccountTracker(storageKey: string): PerServerAccountTrac
   let hydratePromise: Promise<void> | undefined
   let persistedJson: string | undefined
   let persistSeq = 0
+  let pendingPersist = false
 
   const getEntry = (server: string): ServerEntry => {
     let entry = servers.get(server)
@@ -193,6 +194,11 @@ function createPerServerAccountTracker(storageKey: string): PerServerAccountTrac
   }
 
   const persist = (): void => {
+    if (!hydrated) {
+      pendingPersist = true
+      return
+    }
+    pendingPersist = false
     const serialized = serialize()
     if (persistedJson === serialized) return
     const seq = ++persistSeq
@@ -224,29 +230,34 @@ function createPerServerAccountTracker(storageKey: string): PerServerAccountTrac
       hydratePromise = SecureStore.getItemAsync(storageKey, LOCAL_STORE)
         .then(stored => {
           hydrated = true
-          if (typeof stored !== 'string' || stored === '') return
-          if (stored.startsWith('{')) {
-            try {
-              const parsed = JSON.parse(stored)
-              if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                for (const [server, value] of Object.entries(parsed as Record<string, unknown>)) {
-                  applyStoredEntry(server, value)
+          if (typeof stored === 'string' && stored !== '') {
+            let parsedJson = false
+            if (stored.startsWith('{')) {
+              try {
+                const parsed = JSON.parse(stored)
+                if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  for (const [server, value] of Object.entries(parsed as Record<string, unknown>)) {
+                    applyStoredEntry(server, value)
+                  }
+                  if (persistSeq === 0) persistedJson = stored
+                  parsedJson = true
                 }
-                if (persistSeq === 0) persistedJson = stored
-                return
+              } catch {
+                // Fall through to legacy scalar handling.
               }
-            } catch {
-              // Fall through to legacy scalar handling.
+            }
+            if (!parsedJson) {
+              // Backward-compatible hydration of a legacy scalar string (`server|account` or UNKNOWN_ACCOUNT).
+              if (stored === UNKNOWN_ACCOUNT) {
+                applyStoredEntry(DEFAULT_DSH_SERVER, UNKNOWN_ACCOUNT)
+              } else {
+                const sep = stored.indexOf('|')
+                const legacyServer = sep > 0 ? stored.slice(0, sep) : DEFAULT_DSH_SERVER
+                applyStoredEntry(legacyServer, stored)
+              }
             }
           }
-          // Backward-compatible hydration of a legacy scalar string (`server|account` or UNKNOWN_ACCOUNT).
-          if (stored === UNKNOWN_ACCOUNT) {
-            applyStoredEntry(DEFAULT_DSH_SERVER, UNKNOWN_ACCOUNT)
-          } else {
-            const sep = stored.indexOf('|')
-            const legacyServer = sep > 0 ? stored.slice(0, sep) : DEFAULT_DSH_SERVER
-            applyStoredEntry(legacyServer, stored)
-          }
+          if (pendingPersist) persist()
         })
         .catch(() => {
           // Leave `hydrated = false` so a transient SecureStore read failure on
@@ -299,6 +310,7 @@ function createPerServerAccountTracker(storageKey: string): PerServerAccountTrac
     hydratePromise = undefined
     persistedJson = undefined
     persistSeq = 0
+    pendingPersist = false
   }
 
   return { forServer, resetForTests }
