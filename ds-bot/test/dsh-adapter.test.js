@@ -6461,6 +6461,7 @@ it('#3385 R5 preserveWork keeps the active claim through a parked switch abort',
   await rt.kickScheduler({ workId: work.workId, throwOnError: true })
   const source = agent.followups[0].msg.source
   rt.notifyTurnLifecycle({ type: 'turn/started', sessionId, turn: 1 })
+  rt.notifyTurnLifecycle({ type: 'turn/started', sessionId, turn: 2 })
   rt.notifyTurnLifecycle({
     type: 'turn/aborted', sessionId, turn: 1, cancelCause: 'aborted', reasonKind: 'aborted',
     info: source, source, parkedClaimSources: [source], verifiedConsumed: true, preserveWork: true,

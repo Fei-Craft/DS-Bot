@@ -6735,7 +6735,7 @@ export function install(rt) {
         signal.throwIfAborted()
         const ended = lastTurnEnd(agent)
         if (job.turn !== undefined && ended?.data?.turn === job.turn
-          && ended.data.reason?.kind === 'aborted' && isStop(ended.data.reason.reason)) cancelPartWork(agent.id)
+          && ended.data.reason?.kind === 'aborted' && ended.data.reason.reason?.kind === 'user') cancelPartWork(agent.id)
         signal.throwIfAborted()
         try {
           // Input that arrives meanwhile waits in the old part's inbox.
@@ -8473,7 +8473,6 @@ export function install(rt) {
       ...options,
     })
     await parking
-    if (payload.signal?.aborted) cancelPartWork(agent.id)
     if (started === false) {
       entry.switched = false
       if (carry.length > 0) {
@@ -9332,7 +9331,8 @@ export function install(rt) {
     else cancelRestNote(agent.id)
     if (status === 'idle') {
       const ended = lastTurnEnd(agent)
-      if (ended?.data?.reason?.kind === 'aborted' && isStop(ended.data.reason.reason)) cancelPartWork(agent.id)
+      if (ended?.data?.reason?.kind === 'aborted' && ended.data.reason.reason?.kind === 'user'
+        && rt.inTurnPartSwitch?.(agent.id)?.turn === ended.data.turn) cancelPartWork(agent.id)
       inFlightRouteEpoch.delete(agent.id)
       rt.retireSettledTasksAfterIdle?.(agent.id)
       if (handoffClaimedTargets.delete(agent.id) && !heldBackInactive()) {
