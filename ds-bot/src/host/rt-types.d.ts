@@ -1230,8 +1230,6 @@ export interface HostRuntime {
   memoryReviewEnabled: any
   /** @owner src/host/memory.js */
   memoryReviews: any
-  /** @owner src/host/memory.js */
-  rewakeMemoryReviews: any
   /** @owner src/host/handoffs.js */
   mergeDuplicateRevision: any
   /** @owner src/host/handoffs.js */
@@ -1764,6 +1762,8 @@ export interface HostRuntime {
   returnAddress: any
   /** @owner src/host/initiative.js */
   returnOf: any
+  /** @owner src/host/memory.js */
+  rewakeMemoryReviews: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
