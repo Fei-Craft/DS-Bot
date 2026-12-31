@@ -3223,7 +3223,7 @@ function parseShellFlow(text, flowMeta = null) {
         quote = null
       } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
         startToken()
-        if (text[i + 1] === '"') dqEscapedQuote = true
+        if (text[i + 1] !== '\\') dqEscapedQuote = true
         buf += text[i + 1]
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
