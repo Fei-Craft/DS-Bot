@@ -1180,6 +1180,77 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.deepEqual(await unmountSubmitPromise, { ok: false, stale: true })
     assert.deepEqual(await unmountRetractPromise, { ok: false, stale: true })
     assert.equal(unmountRpcCalls, 0)
+
+    // 14. Custom RPC rejection with a known error code maps through feedbackErrorMessage,
+    // while an empty message with an unknown code falls back to fallbackMessage.
+    const mappedErrLoader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: (_sid, mid) => Promise.reject(
+        mid === 'm-busy'
+          ? Object.assign(new Error('raw busy error'), { code: 'session/agent-busy' })
+          : Object.assign(new Error(''), { code: 'rpc/empty' }),
+      ),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's14', enabled: true, loadController: mappedErrLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    let busySubmit
+    let emptyCodeSubmit
+    await React.act(async () => {
+      busySubmit = await latest.submit('m-busy', { rating: 'up' })
+      emptyCodeSubmit = await latest.submit('m-empty', { rating: 'up' })
+    })
+    assert.equal(busySubmit.ok, false)
+    assert.equal(busySubmit.code, 'session/agent-busy')
+    assert.equal(busySubmit.message, 'Session is busy. Try again shortly.')
+    assert.equal(emptyCodeSubmit.ok, false)
+    assert.equal(emptyCodeSubmit.code, 'rpc/empty')
+    assert.equal(emptyCodeSubmit.message, 'Could not submit feedback')
+
+    // 15. Changing only loadController (same sessionId and enabled=true) invalidates retained
+    // old closures synchronously in useLayoutEffect before passive useEffect cleanup runs.
+    const s15OldCalls = []
+    const s15LoaderA = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (sid, mid) => {
+        s15OldCalls.push([sid, mid])
+        return { ok: true, item: { messageId: mid, rating: 'up', version: 1 } }
+      },
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    const s15LoaderB = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, mid) => ({
+        ok: true,
+        item: { messageId: mid, rating: 'down', version: 1 },
+      }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    let retainedOldLoaderSubmit = null
+    let loaderSwapLayoutPromise = null
+    function LoaderSwapHarness({ loadController }) {
+      const api = useSessionFeedbackState('s15', true, loadController)
+      latest = api
+      if (loadController === s15LoaderA && !retainedOldLoaderSubmit) retainedOldLoaderSubmit = api.submit
+      React.useLayoutEffect(() => {
+        if (loadController === s15LoaderB && retainedOldLoaderSubmit && !loaderSwapLayoutPromise) {
+          loaderSwapLayoutPromise = retainedOldLoaderSubmit('m-loader-swap', { rating: 'up' })
+        }
+      }, [loadController])
+      return null
+    }
+    await React.act(async () => {
+      root.render(React.createElement(LoaderSwapHarness, { loadController: s15LoaderA }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, true)
+    await React.act(async () => {
+      root.render(React.createElement(LoaderSwapHarness, { loadController: s15LoaderB }))
+    })
+    assert.deepEqual(await loaderSwapLayoutPromise, { ok: false, stale: true })
+    assert.deepEqual(s15OldCalls, [])
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

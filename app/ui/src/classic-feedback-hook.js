@@ -25,12 +25,12 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
   const [owned, setOwned] = useState(null)
   const slotRef = useRef(null)
   const genRef = useRef(0)
-  const liveRef = useRef({ id: sessionId, enabled })
+  const liveRef = useRef({ id: sessionId, enabled, load: loadController })
 
   useLayoutEffect(() => {
-    liveRef.current = { id: sessionId, enabled }
+    liveRef.current = { id: sessionId, enabled, load: loadController }
     return () => { liveRef.current = {} }
-  }, [sessionId, enabled])
+  }, [sessionId, enabled, loadController])
 
   useEffect(() => {
     setOwned(null)
@@ -68,7 +68,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
     const slot = slotRef.current
     const stale = () => {
       const live = liveRef.current
-      return !live.enabled || !live.id || live.id !== sessionId || genRef.current !== slot?.gen
+      return !live.enabled || !live.id || !sameOwner(live) || genRef.current !== slot?.gen
     }
     if (stale() || !sameOwner(slot)) return STALE
     const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
