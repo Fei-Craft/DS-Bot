@@ -31,14 +31,21 @@ function toChunkRegExp(chunkPattern) {
 const ALLOWED_CHUNK_PROTOCOLS = new Set(['http:', 'https:', 'dsh-app:', 'file:'])
 const ALLOWED_RESOURCE_INITIATORS = new Set(['script', 'link', ''])
 
-function getExpectedBaseUrl() {
-  const locHref = globalThis.location?.href
-  if (typeof locHref !== 'string' || !locHref) return null
+function parseBaseUrl(raw) {
+  if (raw instanceof URL) return raw
+  if (typeof raw !== 'string' || !raw) return null
   try {
-    return new URL(locHref)
+    return new URL(raw)
   } catch {
     return null
   }
+}
+
+function getExpectedBaseUrl(trustedBase = undefined) {
+  if (trustedBase !== undefined && trustedBase !== null) {
+    return parseBaseUrl(trustedBase)
+  }
+  return parseBaseUrl(globalThis.location?.href)
 }
 
 function isTrustedChunkUrl(candidate, expectedBase) {
@@ -49,7 +56,7 @@ function isTrustedChunkUrl(candidate, expectedBase) {
     return false
   }
   if (!ALLOWED_CHUNK_PROTOCOLS.has(parsed.protocol)) return false
-  if (!expectedBase) return true
+  if (!expectedBase) return false
   if (parsed.protocol !== expectedBase.protocol) return false
   if (expectedBase.protocol === 'file:') {
     if (parsed.host !== expectedBase.host) return false
@@ -64,10 +71,11 @@ function isTrustedChunkUrl(candidate, expectedBase) {
   return true
 }
 
-export function findChunkUrl(error, chunkPattern) {
+export function findChunkUrl(error, chunkPattern, options = undefined) {
   const pattern = toChunkRegExp(chunkPattern)
   if (!pattern) return null
-  const expectedBase = getExpectedBaseUrl()
+  const expectedBase = getExpectedBaseUrl(options?.trustedBase)
+  if (!expectedBase) return null
   const msg = String(error?.message ?? error ?? '')
   const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
   for (const candidate of urlMatches) {
@@ -98,6 +106,8 @@ function isZeroArgThunk(fn) {
     const src = Function.prototype.toString.call(fn).trim()
     // Bound/native functions serialize as `[native code]` and cannot be assumed 0-arg.
     if (/\{\s*\[native code\]\s*\}$/.test(src)) return false
+    // Functions that read `arguments` despite an empty parameter list are retry-aware loaders.
+    if (/\barguments\b/.test(src)) return false
     return /^(?:async\s+)?(?:function(?:\s+[^(\s]+)?\s*|[^(=>\s]+\s*)?\(\s*\)/.test(src)
   } catch {
     return false
@@ -110,10 +120,14 @@ function isZeroArgThunk(fn) {
  *
  * - Pass `{ autoBust: false }` (or `{ autoBust: true }`) as the 3rd or 4th argument to
  *   explicitly control whether retries auto-import the busted URL or always invoke `importFn`.
- * - When `autoBust` is omitted, 0-arg thunks with an empty `()` parameter list automatically
- *   import the busted URL, while parameterized loaders (including default/rest parameters)
- *   always invoke `importFn({ attempt, bustedUrl, importBusted })` so sibling chunk imports
- *   and style installation are never bypassed on retry.
+ * - Pass `{ trustedBase }` (URL or string) when running outside a browser `location` context
+ *   to supply the trusted origin/base directory; without a valid `location.href` or
+ *   `trustedBase`, URL discovery fails closed and returns `null`.
+ * - When `autoBust` is omitted, 0-arg thunks with an empty `()` parameter list (and no
+ *   `arguments` reference) automatically import the busted URL, while parameterized loaders
+ *   (including default/rest/`arguments` loaders) always invoke
+ *   `importFn({ attempt, bustedUrl, importBusted })` so sibling chunk imports and style
+ *   installation are never bypassed on retry.
  */
 export function createChunkLoader(
   importFn,
@@ -132,10 +146,11 @@ export function createChunkLoader(
   const autoBust = typeof options.autoBust === 'boolean'
     ? options.autoBust
     : isZeroArgThunk(importFn)
+  const findOptions = options.trustedBase !== undefined ? { trustedBase: options.trustedBase } : undefined
   let lastFailedUrl = null
   return (attempt = 0) => {
     const chunkUrl = attempt > 0 && chunkPattern
-      ? (lastFailedUrl || findChunkUrl(null, chunkPattern))
+      ? (lastFailedUrl || findChunkUrl(null, chunkPattern, findOptions))
       : null
     const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null
     const importBusted = (url = bustedUrl) => (url ? importUrl(url) : null)
@@ -144,7 +159,7 @@ export function createChunkLoader(
       return importFn({ attempt, bustedUrl, importBusted })
     }
     return Promise.resolve().then(run).catch((err) => {
-      lastFailedUrl = findChunkUrl(err, chunkPattern) || lastFailedUrl
+      lastFailedUrl = findChunkUrl(err, chunkPattern, findOptions) || lastFailedUrl
       throw err
     })
   }

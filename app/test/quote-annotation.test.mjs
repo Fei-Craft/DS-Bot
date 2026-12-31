@@ -1174,7 +1174,7 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
         return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/text-selection-overlay-abc.js'))
       }
       return Promise.resolve({ TextSelectionOverlay: RecoveredOverlay })
-    }, /\/text-selection-overlay(?:-[^/?#]+)?\.js(?:$|[?#])/i)
+    }, /\/text-selection-overlay(?:-[^/?#]+)?\.js(?:$|[?#])/i, { trustedBase: 'http://127.0.0.1:4123/' })
     const MultiFailLazy = createRetryableLazy(multiLoader, mod => mod.TextSelectionOverlay)
     const MultiFailWrapper = createLazyTextSelectionOverlay(MultiFailLazy)
     const multiView = mountDom(React.createElement(MultiFailWrapper, {

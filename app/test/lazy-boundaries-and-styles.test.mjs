@@ -187,7 +187,7 @@ test('createChunkLoader passes bustedUrl to parameterized custom loaders instead
       return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
     }
     return Promise.resolve({ ImPage: () => null, styled: true })
-  }, /\/im-page(?:-[^/?#]+)?\.js(?:$|[?#])/i)
+  }, /\/im-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, { trustedBase: 'http://127.0.0.1:4123/' })
 
   await assert.rejects(() => loader(0), /im-page-abc\.js/)
   const recovered = await loader(1)
@@ -209,7 +209,7 @@ test('createChunkLoader escapes regex metacharacters in string chunk names', asy
       return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/foo.bar[1]-abc.js'))
     }
     return Promise.resolve({ ok: true })
-  }, 'foo.bar[1]')
+  }, 'foo.bar[1]', { trustedBase: 'http://127.0.0.1:4123/' })
 
   await assert.rejects(() => loader(0), /foo\.bar\[1\]-abc\.js/)
   const recovered = await loader(1)
@@ -226,7 +226,7 @@ test('createChunkLoader does not bypass custom loaders with default/rest params 
       return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
     }
     return Promise.resolve({ styled: true })
-  }, 'im-page')
+  }, 'im-page', { trustedBase: 'http://127.0.0.1:4123/' })
   await assert.rejects(() => defaultLoader(0), /im-page-abc\.js/)
   assert.deepEqual(await defaultLoader(1), { styled: true })
   assert.equal(defaultCalls.length, 2)
@@ -240,7 +240,7 @@ test('createChunkLoader does not bypass custom loaders with default/rest params 
       return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
     }
     return Promise.resolve({ styled: true })
-  }, 'im-page')
+  }, 'im-page', { trustedBase: 'http://127.0.0.1:4123/' })
   await assert.rejects(() => restLoader(0), /im-page-abc\.js/)
   assert.deepEqual(await restLoader(1), { styled: true })
   assert.equal(restCalls.length, 2)
@@ -253,7 +253,7 @@ test('createChunkLoader does not bypass custom loaders with default/rest params 
       return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
     }
     return Promise.resolve({ styled: true })
-  }, 'im-page', { autoBust: false })
+  }, 'im-page', { autoBust: false, trustedBase: 'http://127.0.0.1:4123/' })
   await assert.rejects(() => explicitLoader(0), /im-page-abc\.js/)
   assert.deepEqual(await explicitLoader(1), { styled: true })
   assert.equal(explicitCalls, 2)
@@ -2064,7 +2064,7 @@ test('P2-2: main.js engine-settings plugin shares retryable loadEngineSettingsBr
         ctx.slot({ name: 'settings.section', id: 'plugins' }, () => null)
       },
     })
-  }, /\/engine-settings-bridge(?:-[^/?#]+)?\.js(?:$|[?#])/i)
+  }, /\/engine-settings-bridge(?:-[^/?#]+)?\.js(?:$|[?#])/i, { trustedBase: 'http://127.0.0.1:4123/' })
   let cached = null
   const sharedLoader = (attempt = 0) => (cached ? Promise.resolve(cached) : rawLoader(attempt).then(m => (cached = m)))
 

@@ -44055,14 +44055,20 @@ function toChunkRegExp(chunkPattern) {
 }
 var ALLOWED_CHUNK_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "dsh-app:", "file:"]);
 var ALLOWED_RESOURCE_INITIATORS = /* @__PURE__ */ new Set(["script", "link", ""]);
-function getExpectedBaseUrl() {
-  const locHref = globalThis.location?.href;
-  if (typeof locHref !== "string" || !locHref) return null;
+function parseBaseUrl(raw) {
+  if (raw instanceof URL) return raw;
+  if (typeof raw !== "string" || !raw) return null;
   try {
-    return new URL(locHref);
+    return new URL(raw);
   } catch {
     return null;
   }
+}
+function getExpectedBaseUrl(trustedBase = void 0) {
+  if (trustedBase !== void 0 && trustedBase !== null) {
+    return parseBaseUrl(trustedBase);
+  }
+  return parseBaseUrl(globalThis.location?.href);
 }
 function isTrustedChunkUrl(candidate, expectedBase) {
   let parsed;
@@ -44072,7 +44078,7 @@ function isTrustedChunkUrl(candidate, expectedBase) {
     return false;
   }
   if (!ALLOWED_CHUNK_PROTOCOLS.has(parsed.protocol)) return false;
-  if (!expectedBase) return true;
+  if (!expectedBase) return false;
   if (parsed.protocol !== expectedBase.protocol) return false;
   if (expectedBase.protocol === "file:") {
     if (parsed.host !== expectedBase.host) return false;
@@ -44086,10 +44092,11 @@ function isTrustedChunkUrl(candidate, expectedBase) {
   if (expectedBase.origin !== "null" && parsed.origin !== expectedBase.origin) return false;
   return true;
 }
-function findChunkUrl(error, chunkPattern) {
+function findChunkUrl(error, chunkPattern, options = void 0) {
   const pattern = toChunkRegExp(chunkPattern);
   if (!pattern) return null;
-  const expectedBase = getExpectedBaseUrl();
+  const expectedBase = getExpectedBaseUrl(options?.trustedBase);
+  if (!expectedBase) return null;
   const msg = String(error?.message ?? error ?? "");
   const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
   for (const candidate of urlMatches) {
@@ -44117,6 +44124,7 @@ function isZeroArgThunk(fn2) {
   try {
     const src = Function.prototype.toString.call(fn2).trim();
     if (/\{\s*\[native code\]\s*\}$/.test(src)) return false;
+    if (/\barguments\b/.test(src)) return false;
     return /^(?:async\s+)?(?:function(?:\s+[^(\s]+)?\s*|[^(=>\s]+\s*)?\(\s*\)/.test(src);
   } catch {
     return false;
@@ -44129,9 +44137,10 @@ function createChunkLoader(importFn, chunkPattern, importUrlOrOptions = void 0, 
     url
   ));
   const autoBust = typeof options.autoBust === "boolean" ? options.autoBust : isZeroArgThunk(importFn);
+  const findOptions = options.trustedBase !== void 0 ? { trustedBase: options.trustedBase } : void 0;
   let lastFailedUrl = null;
   return (attempt = 0) => {
-    const chunkUrl = attempt > 0 && chunkPattern ? lastFailedUrl || findChunkUrl(null, chunkPattern) : null;
+    const chunkUrl = attempt > 0 && chunkPattern ? lastFailedUrl || findChunkUrl(null, chunkPattern, findOptions) : null;
     const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null;
     const importBusted = (url = bustedUrl) => url ? importUrl(url) : null;
     const run2 = () => {
@@ -44139,7 +44148,7 @@ function createChunkLoader(importFn, chunkPattern, importUrlOrOptions = void 0, 
       return importFn({ attempt, bustedUrl, importBusted });
     };
     return Promise.resolve().then(run2).catch((err) => {
-      lastFailedUrl = findChunkUrl(err, chunkPattern) || lastFailedUrl;
+      lastFailedUrl = findChunkUrl(err, chunkPattern, findOptions) || lastFailedUrl;
       throw err;
     });
   };

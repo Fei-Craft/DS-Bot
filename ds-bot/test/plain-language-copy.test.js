@@ -1251,7 +1251,7 @@ test('queueSendNowBatchError returns plural plain-language copy distinct from si
   assert.equal(queueSendNowBatchError(), 'Couldn’t send the queued messages right now. Try again.')
 })
 
-test('createChunkLoader preserves default/rest/bound custom loaders and honors explicit autoBust option', async () => {
+test('createChunkLoader preserves default/rest/arguments custom loaders and honors explicit autoBust option', async () => {
   const errUrl = 'http://127.0.0.1:4123/assets/custom-chunk-abc.js'
   const makeErr = () => new Error(`Failed to fetch dynamically imported module: ${errUrl}`)
   const bustedCalls = []
@@ -1259,70 +1259,161 @@ test('createChunkLoader preserves default/rest/bound custom loaders and honors e
     bustedCalls.push(url)
     return Promise.resolve({ via: 'importUrl', url })
   }
+  const prevLocation = globalThis.location
+  globalThis.location = { href: 'http://127.0.0.1:4123/' }
+  try {
+    // 1. Default parameter `(ctx = {}) => ...` has Function.length === 0 but must NOT be bypassed on retry.
+    const defaultParamCalls = []
+    const defaultParamLoader = createChunkLoader((ctx = {}) => {
+      defaultParamCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+      if (ctx.attempt === 0) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'default-param' })
+    }, 'custom-chunk', importUrl)
+    await assert.rejects(() => defaultParamLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await defaultParamLoader(1), { ok: 'default-param' })
+    assert.equal(defaultParamCalls.length, 2)
+    assert.equal(defaultParamCalls[1].bustedUrl, `${errUrl}?retry=1`)
+    assert.equal(bustedCalls.length, 0)
 
-  // 1. Default parameter `(ctx = {}) => ...` has Function.length === 0 but must NOT be bypassed on retry.
-  const defaultParamCalls = []
-  const defaultParamLoader = createChunkLoader((ctx = {}) => {
-    defaultParamCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
-    if (ctx.attempt === 0) return Promise.reject(makeErr())
-    return Promise.resolve({ ok: 'default-param' })
-  }, 'custom-chunk', importUrl)
-  await assert.rejects(() => defaultParamLoader(0), /custom-chunk-abc\.js/)
-  assert.deepEqual(await defaultParamLoader(1), { ok: 'default-param' })
-  assert.equal(defaultParamCalls.length, 2)
-  assert.equal(defaultParamCalls[1].bustedUrl, `${errUrl}?retry=1`)
-  assert.equal(bustedCalls.length, 0)
+    // 2. Destructured default `({ attempt = 0, bustedUrl } = {}) => ...` must NOT be bypassed on retry.
+    const destructuredCalls = []
+    const destructuredLoader = createChunkLoader(({ attempt = 0, bustedUrl } = {}) => {
+      destructuredCalls.push({ attempt, bustedUrl })
+      if (attempt === 0) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'destructured-default' })
+    }, 'custom-chunk', importUrl)
+    await assert.rejects(() => destructuredLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await destructuredLoader(1), { ok: 'destructured-default' })
+    assert.equal(destructuredCalls.length, 2)
+    assert.equal(destructuredCalls[1].bustedUrl, `${errUrl}?retry=1`)
+    assert.equal(bustedCalls.length, 0)
 
-  // 2. Destructured default `({ attempt = 0, bustedUrl } = {}) => ...` must NOT be bypassed on retry.
-  const destructuredCalls = []
-  const destructuredLoader = createChunkLoader(({ attempt = 0, bustedUrl } = {}) => {
-    destructuredCalls.push({ attempt, bustedUrl })
-    if (attempt === 0) return Promise.reject(makeErr())
-    return Promise.resolve({ ok: 'destructured-default' })
-  }, 'custom-chunk', importUrl)
-  await assert.rejects(() => destructuredLoader(0), /custom-chunk-abc\.js/)
-  assert.deepEqual(await destructuredLoader(1), { ok: 'destructured-default' })
-  assert.equal(destructuredCalls.length, 2)
-  assert.equal(destructuredCalls[1].bustedUrl, `${errUrl}?retry=1`)
-  assert.equal(bustedCalls.length, 0)
+    // 3. Rest parameter `(...args) => ...` must NOT be bypassed on retry.
+    const restCalls = []
+    const restLoader = createChunkLoader((...args) => {
+      const [ctx] = args
+      restCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+      if (ctx.attempt === 0) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'rest-param' })
+    }, 'custom-chunk', importUrl)
+    await assert.rejects(() => restLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await restLoader(1), { ok: 'rest-param' })
+    assert.equal(restCalls.length, 2)
+    assert.equal(restCalls[1].bustedUrl, `${errUrl}?retry=1`)
+    assert.equal(bustedCalls.length, 0)
 
-  // 3. Rest parameter `(...args) => ...` must NOT be bypassed on retry.
-  const restCalls = []
-  const restLoader = createChunkLoader((...args) => {
-    const [ctx] = args
-    restCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
-    if (ctx.attempt === 0) return Promise.reject(makeErr())
-    return Promise.resolve({ ok: 'rest-param' })
-  }, 'custom-chunk', importUrl)
-  await assert.rejects(() => restLoader(0), /custom-chunk-abc\.js/)
-  assert.deepEqual(await restLoader(1), { ok: 'rest-param' })
-  assert.equal(restCalls.length, 2)
-  assert.equal(restCalls[1].bustedUrl, `${errUrl}?retry=1`)
-  assert.equal(bustedCalls.length, 0)
+    // 4. Empty-paren function reading `arguments` must NOT be bypassed on retry.
+    const argumentsCalls = []
+    const argumentsLoader = createChunkLoader(function () {
+      const [ctx] = arguments
+      argumentsCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+      if (ctx.attempt === 0) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'arguments-reader' })
+    }, 'custom-chunk', importUrl)
+    await assert.rejects(() => argumentsLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await argumentsLoader(1), { ok: 'arguments-reader' })
+    assert.equal(argumentsCalls.length, 2)
+    assert.equal(argumentsCalls[1].bustedUrl, `${errUrl}?retry=1`)
+    assert.equal(bustedCalls.length, 0)
 
-  // 4. Explicit `{ autoBust: false }` invokes even a 0-arg function on retry.
-  let optFalseCount = 0
-  const optFalseLoader = createChunkLoader(() => {
-    optFalseCount += 1
-    if (optFalseCount === 1) return Promise.reject(makeErr())
-    return Promise.resolve({ ok: 'explicit-false' })
-  }, 'custom-chunk', importUrl, { autoBust: false })
-  await assert.rejects(() => optFalseLoader(0), /custom-chunk-abc\.js/)
-  assert.deepEqual(await optFalseLoader(1), { ok: 'explicit-false' })
-  assert.equal(optFalseCount, 2)
-  assert.equal(bustedCalls.length, 0)
+    // 5. Explicit `{ autoBust: false }` invokes even a 0-arg function on retry.
+    let optFalseCount = 0
+    const optFalseLoader = createChunkLoader(() => {
+      optFalseCount += 1
+      if (optFalseCount === 1) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'explicit-false' })
+    }, 'custom-chunk', importUrl, { autoBust: false })
+    await assert.rejects(() => optFalseLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await optFalseLoader(1), { ok: 'explicit-false' })
+    assert.equal(optFalseCount, 2)
+    assert.equal(bustedCalls.length, 0)
 
-  // 5. Explicit `{ autoBust: true, importUrl }` (options as 3rd arg) auto-busts even a parameterized loader.
-  let optTrueCount = 0
-  const optTrueLoader = createChunkLoader((ctx) => {
-    optTrueCount += 1
-    if (ctx.attempt === 0) return Promise.reject(makeErr())
-    return Promise.resolve({ ok: 'should-not-run' })
-  }, 'custom-chunk', { autoBust: true, importUrl })
-  await assert.rejects(() => optTrueLoader(0), /custom-chunk-abc\.js/)
-  assert.deepEqual(await optTrueLoader(1), { via: 'importUrl', url: `${errUrl}?retry=1` })
-  assert.equal(optTrueCount, 1)
-  assert.deepEqual(bustedCalls, [`${errUrl}?retry=1`])
+    // 6. Explicit `{ autoBust: true, importUrl }` (options as 3rd arg) auto-busts even a parameterized loader.
+    let optTrueCount = 0
+    const optTrueLoader = createChunkLoader((ctx) => {
+      optTrueCount += 1
+      if (ctx.attempt === 0) return Promise.reject(makeErr())
+      return Promise.resolve({ ok: 'should-not-run' })
+    }, 'custom-chunk', { autoBust: true, importUrl })
+    await assert.rejects(() => optTrueLoader(0), /custom-chunk-abc\.js/)
+    assert.deepEqual(await optTrueLoader(1), { via: 'importUrl', url: `${errUrl}?retry=1` })
+    assert.equal(optTrueCount, 1)
+    assert.deepEqual(bustedCalls, [`${errUrl}?retry=1`])
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location
+    else globalThis.location = prevLocation
+  }
+})
+
+test('findChunkUrl and createChunkLoader fail closed when location.href is missing or invalid, and honor explicit trustedBase', async () => {
+  const prevLocation = globalThis.location
+  const prevPerformance = globalThis.performance
+  const evilUrl = 'https://evil.example/assets/custom-chunk-evil.js'
+  const goodUrl = 'http://127.0.0.1:4123/assets/custom-chunk-good.js'
+  const evilErr = new Error(`Failed to fetch dynamically imported module: ${evilUrl}`)
+  const goodErr = new Error(`Failed to fetch dynamically imported module: ${goodUrl}`)
+  try {
+    globalThis.performance = {
+      getEntriesByType: type => (type === 'resource'
+        ? [{ name: evilUrl, initiatorType: 'script' }, { name: goodUrl, initiatorType: 'script' }]
+        : []),
+    }
+    // Missing, empty, and unparseable location.href all fail closed.
+    for (const loc of [undefined, {}, { href: '' }, { href: 'not a valid url' }]) {
+      if (loc === undefined) delete globalThis.location
+      else globalThis.location = loc
+      assert.equal(findChunkUrl(evilErr, 'custom-chunk'), null)
+      assert.equal(findChunkUrl(goodErr, 'custom-chunk'), null)
+      assert.equal(findChunkUrl(null, 'custom-chunk'), null)
+    }
+
+    // Without location, createChunkLoader never auto-busts or calls importUrl with untrusted URLs.
+    delete globalThis.location
+    const importedUrls = []
+    let bareCount = 0
+    const loaderNoLoc = createChunkLoader(
+      () => {
+        bareCount += 1
+        if (bareCount === 1) return Promise.reject(evilErr)
+        return Promise.resolve({ ok: 'bare-retry' })
+      },
+      'custom-chunk',
+      (url) => {
+        importedUrls.push(url)
+        return Promise.resolve({ via: 'importUrl', url })
+      },
+    )
+    await assert.rejects(() => loaderNoLoc(0), /evil\.example/)
+    assert.deepEqual(await loaderNoLoc(1), { ok: 'bare-retry' })
+    assert.equal(bareCount, 2)
+    assert.deepEqual(importedUrls, [])
+
+    // Explicit trustedBase opts in outside browser location contexts while still rejecting cross-origin URLs.
+    assert.equal(findChunkUrl(evilErr, 'custom-chunk', { trustedBase: 'http://127.0.0.1:4123/' }), goodUrl)
+    assert.equal(findChunkUrl(evilErr, 'custom-chunk', { trustedBase: 'not-a-url' }), null)
+    let trustedCount = 0
+    const loaderWithBase = createChunkLoader(
+      () => {
+        trustedCount += 1
+        if (trustedCount === 1) return Promise.reject(goodErr)
+        return Promise.resolve({ ok: 'unexpected' })
+      },
+      'custom-chunk',
+      (url) => {
+        importedUrls.push(url)
+        return Promise.resolve({ via: 'importUrl', url })
+      },
+      { trustedBase: 'http://127.0.0.1:4123/' },
+    )
+    await assert.rejects(() => loaderWithBase(0), /custom-chunk-good\.js/)
+    assert.deepEqual(await loaderWithBase(1), { via: 'importUrl', url: `${goodUrl}?retry=1` })
+    assert.deepEqual(importedUrls, [`${goodUrl}?retry=1`])
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location
+    else globalThis.location = prevLocation
+    if (prevPerformance === undefined) delete globalThis.performance
+    else globalThis.performance = prevPerformance
+  }
 })
 
 test('findChunkUrl strips stateful g/y flags from RegExp chunkPattern without advancing lastIndex', () => {
