@@ -1,6 +1,6 @@
 // xlsx commands: inventory (sheets, names, error cells) and read (a grid of
 // cached values with formulas, dates shown as ISO, booleans).
-import { childrenOf, elementsOf, firstOf, textOf } from './xml.js'
+import { childrenOf, elementsOf, firstOf } from './xml.js'
 
 const DATE_FORMATS = new Set([14, 15, 16, 17, 22, 45, 46, 47])
 // Select the numeric format section before reading date tokens. The fourth
@@ -35,9 +35,43 @@ function numFmts(pkg) {
   return map
 }
 
+const localName = (el) => el?.localName ?? el?.tagName?.replace(/^[^:]+:/, '')
+const childOfLocal = (node, name) => childrenOf(node).find(el => localName(el) === name)
+
+// Extract character data from a <t> node while skipping any nested <rPh> subtree.
+function runText(node) {
+  let out = ''
+  for (let child = node?.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 3 || child.nodeType === 4) out += child.data
+    else if (child.nodeType === 1 && localName(child) !== 'rPh') out += runText(child)
+  }
+  return out
+}
+
+// Extract visible string text from a SpreadsheetML CT_Rst (<si> or <is>) element:
+// only direct <t> and direct <r>/<t> runs contribute; <rPh> phonetic runs,
+// <phoneticPr>, <rPr>, and inter-element pretty-print whitespace are ignored.
+function spreadsheetText(node) {
+  if (!node) return ''
+  let out = ''
+  for (const child of childrenOf(node)) {
+    const name = localName(child)
+    if (name === 't') {
+      out += runText(child)
+    } else if (name === 'r') {
+      for (const part of childrenOf(child)) {
+        if (localName(part) === 't') out += runText(part)
+      }
+    }
+  }
+  return out
+}
+
 function sharedStrings(pkg) {
   if (!pkg.parts.has('xl/sharedStrings.xml')) return []
-  return elementsOf(pkg.xml('xl/sharedStrings.xml').documentElement, 'si').map(si => textOf(si))
+  return childrenOf(pkg.xml('xl/sharedStrings.xml').documentElement)
+    .filter(el => localName(el) === 'si')
+    .map(spreadsheetText)
 }
 
 function sheetList(pkg) {
@@ -65,7 +99,7 @@ function cellValue(c, shared, fmt, epoch = 25569) {
   let value = v == null ? undefined : v.textContent
   if (t === 's' && value !== undefined) value = shared[Number(value)] ?? `#SST${value}`
   else if (t === 'b') value = value === '1'
-  else if (t === 'str' || t === 'inlineStr') value = t === 'inlineStr' ? textOf(firstOf(c, 'is') ?? c) : value
+  else if (t === 'str' || t === 'inlineStr') value = t === 'inlineStr' ? spreadsheetText(childOfLocal(c, 'is')) : value
   else if (t === 'e') value = value // error text as stored
   else if (value !== undefined && (fmt.get(Number(c.getAttribute('s') ?? 0)) === 'date' || dateLike(fmt.get(Number(c.getAttribute('s') ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
     const days = Number(value) - epoch
