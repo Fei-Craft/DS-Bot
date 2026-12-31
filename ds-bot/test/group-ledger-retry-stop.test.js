@@ -2192,3 +2192,35 @@ for (const event of ['agent/status', 'session/event', 'agent/created']) {
     assert.match(delivered[0], /pending 1/)
   })
 }
+
+test('3743 R4: an unrelated Stop failure does not park later automatic retries', async t => {
+  const { rt, ctx, append, emit, tick, delivered } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(1)
+  const stop = t.mock.method(rt, 'stopRoomWorkers', () => { throw new Error('worker stop failed') })
+  await assert.rejects(rt.stopRoomWork('r1'), /worker stop failed/)
+  stop.mock.restore()
+  await append(2)
+  await emit('agent/status', { agent, status: 'idle' })
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0], /pending 2/)
+})
+
+for (const evidence of [
+  { label: 'unpersisted ok', value: { status: 'ok', events: [], persisted: false } },
+  { label: 'unpersisted not_found', value: { status: 'not_found', persisted: false } },
+]) {
+  test('3743 R4: Stop rejects ' + evidence.label + ' cold evidence and keeps the pending cold reconstruction', async t => {
+    const { rt, agents, recover } = await retryRoom(t)
+    rt.readSessionEvidence = async () => unreadableRoom
+    await recover()
+    rt.readSessionEvidence = async () => evidence.value
+    await assert.rejects(rt.stopRoomWork('r1'), /not durably readable/)
+    agents.delete('r1')
+    rt.readSessionEvidence = async () => unreadableRoom
+    await assert.rejects(rt.stopRoomWork('r1'), /receipt unavailable/)
+  })
+}

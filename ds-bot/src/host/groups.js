@@ -14118,6 +14118,8 @@ export function install(rt) {
     const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
     const stopGuard = {
       completed: false,
+      cancelFailed: false,
+      coldUnverified: false,
       rescan: false,
       postStopKeys: new Set(),
       restoring: false,
@@ -14278,13 +14280,29 @@ export function install(rt) {
           signal => rt.readSessionEvidence(roomSid, signal, { preferPersisted: true }),
           { priority: true, sessionId: roomSid },
         )
-        if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+        const hasDurableSessionReader = typeof ctx.get?.('sessionPersistence')?.open === 'function'
+          || typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
+        const verifiedOk = evidence?.status === 'ok' && Array.isArray(evidence.events)
+          && (evidence.persisted === true || !hasDurableSessionReader)
+        const unverified = evidence?.status === 'error'
+          || (evidence?.status === 'ok' && !verifiedOk)
+          || (evidence?.status === 'not_found' && hasDurableSessionReader && evidence.persisted !== true)
+        if (verifiedOk) {
           coldRoomEvents = evidence.events
-        } else if (hadPendingColdReconstruction && evidence?.status === 'error') {
-          failures.push(evidence.error instanceof Error ? evidence.error : new Error(String(evidence.error ?? 'room session evidence unreadable')))
+        } else if (unverified) {
+          stopGuard.coldUnverified = true
+          if (hadPendingColdReconstruction) {
+            stopGuard.cancelFailed = true
+            failures.push(evidence?.status === 'error'
+              ? (evidence.error instanceof Error ? evidence.error : new Error(String(evidence.error ?? 'room session evidence unreadable')))
+              : new Error(`room session evidence is not durably readable (${evidence?.status})`))
+          }
         }
       } catch (error) {
-        if (hadPendingColdReconstruction) failures.push(error)
+        if (hadPendingColdReconstruction) {
+          stopGuard.cancelFailed = true
+          failures.push(error)
+        }
       }
       if (Array.isArray(coldRoomEvents) && coldRoomEvents.length > 0) {
         const coldCancelWrites = []
@@ -14304,6 +14322,7 @@ export function install(rt) {
           const failedCold = await settleAndRetryCancelEntries(coldCancelWrites)
           for (const { entry, reason } of failedCold) {
             rt.warn('ds-bot: persisting room cancel record in %s failed: %s', room.name, reason)
+            stopGuard.cancelFailed = true
             failures.push(reason)
             if (Number.isInteger(entry.seq)) failedColdCancelSeqs.add(entry.seq)
             for (const k of roomIdentityKeysOf(entry)) failedColdCancelKeys.add(k)
@@ -14392,11 +14411,13 @@ export function install(rt) {
       const currentRound = runningRound(room.id)
       if (currentRound === undefined || currentRound === entryRound) resetRoomChainProgress(room)
     }
+    const queueFailuresBefore = failures.length
     await attempt(() => cancelRoomQueues(room, {
       bumpGen: false,
       stopGenLimit: stopEntryGen,
       ...(failedMemberIds.size > 0 ? { skipMemberFlushIds: failedMemberIds } : {}),
     }))
+    if (failures.length > queueFailuresBefore) stopGuard.cancelFailed = true
     clearPendingRoomLedgerRetry(room.id)
     const pass2ExcludeKeys = failedColdCancelKeys.size > 0
       ? new Set([...stopGuard.postStopKeys, ...failedColdCancelKeys])
@@ -14419,10 +14440,13 @@ export function install(rt) {
       const reported = await settleAndRetryCancelEntries(cancelWrites)
       for (const { reason } of reported) {
         rt.warn('ds-bot: persisting room cancel record in %s failed: %s', room.name, reason)
+        stopGuard.cancelFailed = true
         failures.push(reason)
       }
     } else if (cancelledDispatches > 0) {
+      const writtenFailuresBefore = failures.length
       await attempt(async () => rt.ledger.written?.(bookOf(room.id)))
+      if (failures.length > writtenFailuresBefore) stopGuard.cancelFailed = true
     }
     const postStopRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
     if (postStopRoomAgent !== undefined) {
@@ -14559,10 +14583,17 @@ export function install(rt) {
         const currentGen = roomStopGen.get(room.id) ?? 0
         const deferredGen = deferredRoomLedgerRetryGen.get(room.id)
         const latest = latestRoomStop.get(room)
-        // A failed cancellation leaves its rows parked, even when an older stop
-        // or an untagged caller requested recovery before the failure.
-        latest.parked = !latest.completed
-        if (latest.completed && latest.rescan) notePendingColdRoomReconstruction(room.id, currentGen)
+        // A failed cancellation or unverified cold boundary leaves its rows parked, even
+        // when an older stop or an untagged caller requested recovery before the failure.
+        // Unrelated stop errors (worker, goal, invite) must not mute automatic recovery.
+        latest.parked = !latest.completed && latest.cancelFailed
+        if (latest.coldUnverified && pendingColdRoomReconstructions.has(room.id)) {
+          // An unverified boundary must not hide an earlier cold marker from a
+          // reschedule that compares against the current stop generation.
+          notePendingColdRoomReconstruction(room.id, currentGen)
+        } else if (latest.completed && latest.rescan) {
+          notePendingColdRoomReconstruction(room.id, currentGen)
+        }
         // An earlier deferral can still cover a new row outside both successful stops.
         const hasDeferredPostStopRetry = latest.completed && (
           latest.rescan || latest.agentCreated || deferredGen === currentGen
