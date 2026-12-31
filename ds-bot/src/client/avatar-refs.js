@@ -22,6 +22,7 @@ export function createAvatarRefCache(call) {
   const fetchRef = (ref, payload) => {
     let job = inflight.get(ref)
     if (job === undefined) {
+      const owner = payload.roomId !== undefined ? `room:${payload.roomId}` : `bot:${payload.botId}`
       job = Promise.resolve()
         .then(() => call('avatar', payload))
         .then((reply) => {
@@ -30,10 +31,10 @@ export function createAvatarRefCache(call) {
             if (latestLiveRefs.has(actual) || latestLiveRefs.has(ref)) {
               cache.set(actual, reply.image)
             }
-            return { status: 'ok', ref: actual, image: reply.image }
+            return { status: 'ok', ref: actual, image: reply.image, owner }
           }
           if (reply !== null && typeof reply === 'object' && reply.image === null) {
-            return { status: 'empty' }
+            return { status: 'empty', owner }
           }
           return { status: 'error' }
         })
@@ -123,11 +124,13 @@ export function createAvatarRefCache(call) {
         return { ...entry, avatar: stripRef(avatar, cached) }
       }
       const outcome = results.get(avatar.imageRef)
-      if (outcome?.status === 'ok') {
+      // The endpoint reads the owner's current photo. Only a matching hash
+      // can be shared with other owners waiting on the same request.
+      if (outcome?.status === 'ok' && (outcome.ref === avatar.imageRef || outcome.owner === ownerKey)) {
         if (isLatest) ownerImage.set(ownerKey, outcome.image)
         return { ...entry, avatar: stripRef(avatar, outcome.image) }
       }
-      if (outcome?.status === 'empty') {
+      if (outcome?.status === 'empty' && outcome.owner === ownerKey) {
         if (isLatest) ownerImage.delete(ownerKey)
         return { ...entry, avatar: stripRef(avatar, undefined) }
       }
