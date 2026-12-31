@@ -6509,6 +6509,79 @@ for (const logged of [false, true]) test(`#3612 R4: completed image reading surv
   assert.deepEqual(line.images, [openingImage])
 })
 
+test('#3612 R10: a stopped pre-logged image batch marks every remaining image post unread-stopped', async (t) => {
+  const host = await start(t)
+  const att1 = { attachmentId: 'sha256:r10-pre-img-1', mediaType: 'image/png', name: 'r10-one.png' }
+  const att2 = { attachmentId: 'sha256:r10-pre-img-2', mediaType: 'image/png', name: 'r10-two.png' }
+  const att3 = { attachmentId: 'sha256:r10-pre-img-3', mediaType: 'image/png', name: 'r10-three.png' }
+  const text1 = 'First pre-logged shot'
+  const text2 = 'Second pre-logged shot'
+  const text3 = 'Third pre-logged shot'
+  rt.ledger.append('group-r1', { seq: 1, who: 'User', text: text1, images: [att1], time: Date.now() })
+  rt.ledger.append('group-r1', { seq: 2, who: 'User', text: text2, images: [att2], time: Date.now() + 1 })
+  rt.ledger.append('group-r1', { seq: 3, who: 'User', text: text3, images: [att3], time: Date.now() + 2 })
+  await rt.ledger.written('group-r1')
+
+  const sharedImages1 = []
+  const sharedImages2 = []
+  const sharedImages3 = []
+  // An empty images list does not isolate the batch, yet loop 1 still awaits imagesForGroup.
+  // Sharing the arrays lets loop 1's turn populate the pre-logged posts before loop 2 filters.
+  const opener = { text: 'Unlogged image opener', images: [] }
+  rt.roomInbox.set('r1', [
+    opener,
+    { text: text1, images: sharedImages1, logged: 1 },
+    { text: text2, images: sharedImages2, logged: 2 },
+    { text: text3, images: sharedImages3, logged: 3 },
+  ])
+
+  const imageCalls = []
+  const origImagesForGroup = rt.imagesForGroup
+  rt.imagesForGroup = async (attachments, sessionId, signal) => {
+    imageCalls.push({ count: attachments.length, abortedAtCall: Boolean(signal?.aborted) })
+    if (imageCalls.length === 1) {
+      sharedImages1.push(att1)
+      sharedImages2.push(att2)
+      sharedImages3.push(att3)
+      return ['Opener OCR line']
+    }
+    if (imageCalls.length === 2) {
+      rt.stopRoomRound('r1')
+      return undefined
+    }
+    return origImagesForGroup(attachments, sessionId, signal)
+  }
+
+  try {
+    await relayOpening(host, 'r10-pre-logged-batch')
+    await Promise.all(rt.roomRounds('r1'))
+    await rt.ledger.written('group-r1')
+
+    const log = rt.roomOf('r1').log
+    for (const [seq, text, att] of [[1, text1, att1], [2, text2, att2], [3, text3, att3]]) {
+      const line = log.find(item => item.seq === seq)
+      assert.ok(line, `pre-logged line seq=${seq} remains in room.log`)
+      assert.equal(line.text, text)
+      assert.deepEqual(line.images, [att])
+      assert.equal(line.imageReadingStopped, true, `pre-logged seq=${seq} marked imageReadingStopped`)
+    }
+    const persisted = savedLogLines(host)
+    for (const seq of [1, 2, 3]) {
+      assert.equal(persisted.find(line => line.seq === seq)?.imageReadingStopped, true, `persisted seq=${seq} keeps imageReadingStopped`)
+    }
+    assert.equal(imageCalls.length, 4, 'loop 1 read plus all three pre-logged image checks ran')
+    assert.equal(imageCalls[1].abortedAtCall, false)
+    assert.equal(imageCalls[2].abortedAtCall, true, 'second pre-logged check already sees aborted signal')
+    assert.equal(imageCalls[3].abortedAtCall, true, 'third pre-logged check already sees aborted signal')
+    assert.equal(host.agentOf('gc').calls.length, 0, 'aborted opening starts no trailing member turn')
+    assert.equal(host.agentOf('gb').calls.length, 0)
+    assert.equal(rt.roomActive('r1'), false)
+  } finally {
+    rt.imagesForGroup = origImagesForGroup
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
 test('#3612 R5: a fresh turn gets only usable attachments after a completed reading races Stop', async t => {
   const host = await start(t)
   host.emit('r1', 'user/message', {

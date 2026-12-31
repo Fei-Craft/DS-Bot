@@ -11515,7 +11515,7 @@ export function install(rt) {
         // The ledger already owns the original post. Only mark the member-visible copy.
         const at = room.log.findIndex(line => line.seq === post.logged)
         if (missingImageAttachments.length > 0 && at !== -1) room.log[at] = { ...room.log[at], imageReadingStopped: true }
-        break
+        continue
       }
       const missingReadings = (Array.isArray(readings) ? readings : []).filter(r => typeof r === 'string' && r !== '' && !baseText.includes(r))
       const missingFiles = (Array.isArray(post.files) ? post.files : []).map(fileLine).filter(summary => !baseText.includes(summary))
