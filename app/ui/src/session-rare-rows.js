@@ -615,7 +615,9 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
     },
     planPage(previous, { sessionId, headSeq, showThinking, virtualActive, liveRows = [] }, anchor, scrollerRef, captureViewportAnchor) {
-      if (previous?.sessionId !== sessionId || !(virtualActive || previous.virtualActive)) return null
+      if (previous?.sessionId !== sessionId) return null
+      // Grouping can shorten the fallback transcript without ever opening a virtual window.
+      if (!virtualActive && !previous.virtualActive && !previous.ungrouped) return null
       const prepended = headSeq !== null && headSeq < previous.headSeq
       if (previous.virtualActive && virtualActive && !prepended && previous.showThinking === showThinking) return null
       // A turn can move into the live tail as the virtual window closes.
@@ -623,20 +625,26 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       let index = anchor?.rowKey ? locate(anchor.rowKey, previous.rows, anchorRows) : -1
       const rowViewportTop = index >= 0 ? pageRowTop(anchorRows[index].key, anchor) : 0
       const useSuccessor = index < 0 && anchor?.rowKey
+      let precedingBottom
       if (useSuccessor) {
         // A thinking-only row can disappear. Keep its successor in the window
         // so the pre-commit snapshot can restore its exact screen position.
         const start = previous.rows.findIndex(row => row.key === anchor.rowKey)
         const remaining = new Map(anchorRows.map((row, i) => [row.key, i]))
+        precedingBottom = anchor.rowViewportBottom
         for (let i = start + 1; start >= 0 && i < previous.rows.length; i += 1) {
           index = remaining.get(previous.rows[i].key) ?? -1
           if (index >= 0 && isVisible(anchorRows[index])) break
+          // Another removed row separates the successor from the measured edge.
+          if (index < 0) precedingBottom = undefined
           index = -1
         }
       }
-      // On chunk recovery this component mounts for the first time. Its
-      // ungrouped fallback already recorded the last scroll position.
-      let snapshot = !previous.virtualActive && index >= 0 ? this.pageAnchor(anchorRows[index].key, anchor) : null
+      // When all visible rows disappear, the successor has no screen position
+      // to preserve. Align it to the top unless the snapshot finds a visible row.
+      const successor = useSuccessor && index >= 0 ? this.pageAnchor(anchorRows[index].key, { rowViewportTop }) : null
+      // On chunk recovery the snapshot component mounts for the first time.
+      let snapshot = previous.ungrouped && index >= 0 && !useSuccessor ? this.pageAnchor(anchorRows[index].key, anchor) : null
       let schedule
       return {
         position: index >= 0 ? { index, rowViewportTop } : null,
@@ -651,9 +659,11 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
           const observer = new ResizeObserver(() => {
             if (!node.clientHeight || !node.clientWidth) return
             observer.disconnect()
-            const top = useSuccessor && Number.isFinite(anchor.rowViewportBottom)
-              ? anchor.rowViewportBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
-              : rowViewportTop
+            let top = rowViewportTop
+            if (Number.isFinite(precedingBottom)) {
+              const nextTop = precedingBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
+              if (nextTop < node.clientHeight) top = nextTop
+            }
             const restored = this.pageAnchor(anchorRows[index].key, { ...anchor, rowViewportTop: top })
               .restore(node, flow, applyScrollDrift, schedule)
             finish(restored)
@@ -661,7 +671,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
           observer.observe(node)
           return () => observer.disconnect()
         },
-        restore: (...args) => snapshot?.restore(...args, schedule),
+        restore: (...args) => (snapshot ?? successor)?.restore(...args, schedule),
       }
     },
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor, anchorRows = rows) {

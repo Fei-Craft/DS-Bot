@@ -2864,6 +2864,7 @@ export function SessionTranscript({
   const earliestSeq = Number.isFinite(log?.events?.[0]?.seq) ? log.events[0].seq : null
   const classicView = classic && {
     sessionId, headSeq: earliestSeq, rows: displayCommitted, showThinking, virtualActive, liveRows: classicLive?.rows,
+    ungrouped: !classicGroupingReady,
   }
   const holdPendingRestoreTop = restorePendingRef.current && activeMetrics.scrollTop > 0
     && (scrollerRef?.current?.scrollTop ?? 0) === 0
