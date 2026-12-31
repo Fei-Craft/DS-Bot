@@ -398,3 +398,18 @@ test("R4 P1: inline shell inner cd recursion keeps binding disabled after outer 
     await assert.rejects(run('bash', cmd), REFUSED_RE)
   }
 })
+
+// # R4b multi-assignment linear CPU guard
+test('R4b: assignment bindRhs opt-out flag is computed once per statement keeping O(N) CPU', async (t) => {
+  const { run } = makeGuard(t)
+  const n = 24000
+  const assigns = Array.from({ length: n }, (_, i) => `v${i}=1`).join(' ')
+  const cmd = `${assigns}; echo done`
+  await run('bash', 'v0=1; echo done')
+  const start = process.cpuUsage()
+  await run('bash', cmd)
+  const spent = process.cpuUsage(start)
+  const cpuMs = (spent.user + spent.system) / 1000
+  assert.ok(cpuMs < 600, 'multi-assignment bindRhs scan should stay linear: ' + cpuMs.toFixed(1) + ' CPU milliseconds for ' + n + ' assignments')
+  await assert.doesNotReject(run('bash', 'a=safe; echo "$a $a"'))
+})

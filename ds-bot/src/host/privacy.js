@@ -3833,10 +3833,10 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
 }
 
 function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, allowBindOpt = true } = {}) {
+  const bindRhs = allowBindOpt && !tokens.some(t => !t.redir && t.singleQuotedVar)
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     let indeterminate = false
-    const bindRhs = allowBindOpt && !tokens.some(t => !t.redir && t.singleQuotedVar)
     for (const baseDir of bases) {
       const meta = expandShellTokenVariantsWithMeta(raw, vars, baseDir, sourceVars, 0, bindRhs)
       out.push(...meta.values)
