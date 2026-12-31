@@ -99,12 +99,11 @@ body[data-bt-bg] .dsb-head::before{background:none}
 /* Keep pending, live, and trailing visible rows out of `content-visibility: auto` so newly
    appended bubbles paint their real text and height on frame 1 instead of flashing a blank
    intrinsic-height box while `pinTail` scrolls them into view. Covers the 12-row tail the
-   scroll-jump fix needed, extended to 24 rows, `.dsb-pending` rows, and intrinsic-size resets.
+   scroll-jump fix needed, extended to 24 rows, and intrinsic-size resets.
    On Windows, Blink can serialize stale accessibility text boxes when inline text changes
    inside a locked offscreen bubble (Chromium issue 552018997). Keep mounted rows laid out
    from the start since assistive tools can attach after a row has scrolled out of view. */
 html[data-dsb-windows] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
-.dsb-pending :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-vrow:not([data-vkind="earlier"]) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
@@ -116,28 +115,34 @@ html[data-dsb-windows] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble
 .dsb-flow>.bt-time-sep,.dsb-vrow>.bt-time-sep{margin:8px 0 2px}
 .dsb-flow>.bt-time-sep:first-child,.dsb-vrow:first-child>.bt-time-sep:first-child{margin:17px 0 6px}
 .dsb-flow>:is(.bt-urow,.bt-umsg)+.bt-astack,.dsb-flow>:is(.bt-urow,.bt-umsg)+.bt-time-sep+.bt-astack,.dsb-vrow[data-after-u]>.bt-astack,.dsb-vrow[data-after-u]>.bt-time-sep+.bt-astack,.dsb-vrow[data-vkind="u"]+.bt-astack,.dsb-vrow[data-vkind="u"]+.bt-time-sep+.bt-astack{margin-top:10px}
-.dsb-pending{display:contents}
-/* Keep optimistic user messages at full opacity and identical row height during fast local
-   sends (<260ms), then gently dim and reveal `Sending…` only if confirmation lags (or
-   immediately while reconnecting). Matches `.bt-utime` geometry (`-4px` / `14px`) for zero jump. */
-.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user{animation:dsb-pending-dim .18s ease-out .26s forwards}
-.dsb-pending .bt-umsg:has([data-reconnecting]),.dsb-pending .dsb-dsh-user:has([data-reconnecting]){animation:none;opacity:.76}
-@keyframes dsb-pending-dim{to{opacity:.76}}
+/* A sent message is the very row it will stay, so confirming it moves nothing: its state sits
+   beside the bubble, where it takes no height. Fast sends (<260ms) show no state at
+   all; slower ones dim gently and ease back when the message lands. */
+.dsb-flow [data-sending] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-uattach>:not(.dsb-send-state)){opacity:.76}
+@media (prefers-reduced-motion:no-preference){
+body:not([data-bt-effects=off]) .dsb-flow :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-uattach>:not(.dsb-send-state)){transition:opacity .18s ease-out}
+body:not([data-bt-effects=off]) .dsb-flow [data-sending] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-uattach>:not(.dsb-send-state)){transition-delay:.26s}
+}
+@starting-style{.dsb-flow [data-sending] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-uattach>:not(.dsb-send-state)){opacity:1}}
 /* Desktop `UserRow` renders an accessible localized `Not read yet` label inside its own
    stack; suppress the plugin-mode pseudo-element and flex-wrap rule from `styles.js` so
    unread steering rows never double-render or misalign in Bot DM or Classic mode. */
 .dsb-flow [data-pending-steering]{flex-wrap:nowrap}
 .dsb-flow [data-pending-steering]::after{content:none}
 .dsb-pending-meta{display:inline-flex;align-items:center;gap:5px;align-self:flex-end;margin-top:2px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
-.dsb-pending .bt-umsg .dsb-pending-meta{margin-top:-4px;line-height:14px}
-.dsb-pending .dsb-dsh-user .dsb-pending-meta{margin-top:4px;line-height:20px}
-.dsb-pending .dsb-pending-meta:not([data-reconnecting]){animation:bt-veil-in .18s ease-out .26s backwards}
+.dsb-send-state{position:absolute;inset-inline-end:100%;bottom:12px;margin:0;margin-inline-end:8px;white-space:nowrap}
+@media (max-width:600px){.dsb-send-state[data-reconnecting]{width:max-content;max-width:70px;white-space:normal;text-align:end}}
+.bt-uline>.dsb-send-state{position:static;flex:none;margin-bottom:12px}
+.dsb-send-state:not([data-reconnecting]){animation:bt-veil-in .18s ease-out .26s backwards}
+/* Zero wide, so it hangs off the first attachment without ever making the row wrap. */
+.bt-uattach>.dsb-send-state{position:static;justify-content:flex-end;width:0;margin:0 0 12px;margin-inline-start:-8px}
+.bt-uattach>.dsb-send-state>*{flex:none}
 .dsb-initial-loading{display:inline-flex;animation:bt-veil-in .18s ease-out .26s backwards}
 .dsb-steer-unread{margin-top:-4px;line-height:14px;font-variant-numeric:tabular-nums}
 .dsb-pending-meta[data-reconnecting]{color:var(--bt-warn)}
 .dsb-pending-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor;animation:dsb-tool-pulse 1.3s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user,.dsb-pending .dsb-pending-meta:not([data-reconnecting]),.dsb-initial-loading{animation:none}}
-body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-meta:not([data-reconnecting])),body[data-bt-effects=off] .dsb-initial-loading{animation:none}
+@media (prefers-reduced-motion:reduce){.dsb-send-state,.dsb-initial-loading{animation:none}}
+body[data-bt-effects=off] :is(.dsb-send-state,.dsb-initial-loading){animation:none}
 
 .dsb-head-conn{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));left:0;right:0;z-index:20;display:flex;justify-content:center;pointer-events:none}
 .dsb-main[data-classic] .dsb-head-conn{top:calc(var(--bt-titlebar-h,var(--dsb-band,48px)) + 8px)}
@@ -614,13 +619,14 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 
 /* Composer "@" mention, "+ -> Reference a chat", and "/" slash command menu. */
 .dsb-cmenu{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:40;max-width:420px;max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line-2),var(--bt-dialog-shadow);box-sizing:border-box}
-.dsb-cmenu-row{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:6px 10px;border:0;border-radius:10px;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .1s ease}
+.dsb-cmenu-row{flex-shrink:0;display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:6px 10px;border:0;border-radius:10px;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .1s ease}
 .dsb-cmenu-row:hover,.dsb-cmenu-row[aria-selected=true]{background:var(--bt-hover)}
 .dsb-cmenu-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .dsb-cmenu-lead{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;color:var(--bt-ink-2)}
 .dsb-cmenu-lead svg{width:15px;height:15px}
 .dsb-cmenu-text{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
-.dsb-cmenu-title{display:flex;align-items:baseline;gap:8px;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);min-width:0}
+.dsb-cmenu-title{display:flex;align-items:center;gap:8px;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);min-width:0}
+.dsb-cmenu-name,.dsb-cmenu-code{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsb-cmenu-code{font-family:var(--bt-mono);font-size:11px;font-weight:400;color:var(--bt-ink-3)}
 .dsb-cmenu-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
@@ -1554,8 +1560,6 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
   html:not([data-windows-titlebar]) .dsb-panel-open,.dsb-mobile-menu{display:inline-flex;align-items:center;justify-content:center;position:absolute;top:calc(18px + env(safe-area-inset-top,0px));z-index:10;width:36px;height:36px;padding:0;border:.5px solid var(--bt-glass-rim);border-radius:50%;corner-shape:round;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow);box-sizing:border-box;touch-action:manipulation}
   .dsb-mobile-menu:hover,html:not([data-windows-titlebar]) .dsb-panel-open:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
   .dsb-mobile-menu:focus-visible,html:not([data-windows-titlebar]) .dsb-panel-open:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-  /* The open panel uses the full chat width. Keep its avatar clear of the drawer toggle. */
-  .dsb-head .bt-island[data-open]:not([data-inline]):has([data-worker-island][aria-expanded=true]) .bt-island-top{padding-left:calc(clamp(0px,332px - 50vw,28px) + env(safe-area-inset-left,0px))}
   /* Frameless desktop titlebar: sit next to macOS traffic lights in the top drag band without colliding with them or messages. */
   html[data-windows-titlebar] .dsb-mobile-menu{left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2);width:28px;height:28px;border:0;border-radius:6px;corner-shape:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;color:var(--bt-ink)}
   html[data-windows-titlebar] .dsb-mobile-menu:hover{background:var(--bt-hover)}
