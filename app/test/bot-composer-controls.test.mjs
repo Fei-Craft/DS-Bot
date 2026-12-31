@@ -2192,7 +2192,7 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
     stdin: {
       contents: `
         export { Composer } from './ui/src/composer-area.js'
-        export { readDraftText } from '../ds-bot/src/client/draft-keep.js'
+        export { keepDraft, readDraftQuotes, readDraftText } from '../ds-bot/src/client/draft-keep.js'
       `,
       resolveDir: fileURLToPath(new URL('..', import.meta.url)),
       loader: 'js',
@@ -2258,7 +2258,7 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
   win.localStorage = localStorageShim
   localSandbox.globalThis = localSandbox
   runInNewContext(deferredFiles[0].text, localSandbox)
-  const { Composer: LazyComposer, readDraftText } = localMod.exports
+  const { Composer: LazyComposer, keepDraft, readDraftQuotes, readDraftText } = localMod.exports
   const readPersistedDraft = chatId => readDraftText(chatId)
 
   const roster = makeRoster()
@@ -2406,15 +2406,38 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
 
     // 5. Switching Bot while Composer stays mounted (showBotFooter remains true) persists original Bot draft without touching new Bot
     localStorageShim.clear()
+    // Seed both Bots with distinct quotes and target Bot with its own saved draft text so
+    // cross-Bot switching proves persistPendingBotDraft uses snapshotted quotes/files and chatKey-scoped checks.
+    keepDraft({
+      chatId: 'bot-research',
+      part: 'bot-research',
+      text: '',
+      quotes: [{ id: 'q-research', quote: 'Research quote', note: '' }],
+      files: [],
+    })
+    keepDraft({
+      chatId: 'bot-other',
+      part: 'bot-other',
+      text: 'other bot draft',
+      quotes: [{ id: 'q-other', quote: 'Other quote', note: '' }],
+      files: [],
+    })
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
     await React.act(async () => {
       root.render(React.createElement(LazyComposer, baseProps))
     })
     await React.act(async () => {
       getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
     })
+    await React.act(async () => { await Promise.resolve() })
+    const folderOptSwitch = Array.from(host.querySelectorAll('[role="option"]'))
+      .find(el => el.textContent.includes('/folder'))
+    assert.ok(folderOptSwitch, 'slash menu lists /folder while chunk is suspended')
     await React.act(async () => {
-      await getProps(host.querySelector('.dsb-send')).onClick()
-      await new Promise(resolve => setTimeout(resolve, 0))
+      getProps(folderOptSwitch).onClick()
+      await Promise.resolve()
     })
     assert.equal(readPersistedDraft('bot-research'), '', 'persisted draft cleared while queued on bot-research')
     // Switch from bot-research to bot-other before chunk settles (showBotFooter stays true)
@@ -2422,16 +2445,36 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
       root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
     })
     assert.equal(readPersistedDraft('bot-research'), '/folder', 'switching Bot while mounted persists queued /folder back to bot-research draft')
-    assert.equal(getTextarea().value, '', 'new Bot textarea is not clobbered by previous Bot draft')
+    assert.deepEqual(
+      Array.from(readDraftQuotes('bot-research'), q => q.id),
+      ['q-research'],
+      'persisted bot-research draft preserves its own snapshotted quotes without leaking bot-other quotes',
+    )
+    assert.equal(getTextarea().value, 'other bot draft', 'new Bot textarea hydrates its own draft without being clobbered')
+    assert.deepEqual(
+      Array.from(readDraftQuotes('bot-other'), q => q.id),
+      ['q-other'],
+      'bot-other persisted quotes remain intact',
+    )
     assert.equal(host.querySelector('.dsb-composer-error'), null, 'new Bot does not display previous Bot error')
-    // Switching back to bot-research hydrates the persisted /folder draft
+    // Switching back to bot-research hydrates the persisted /folder draft and its snapshotted quote
     await React.act(async () => {
       root.render(React.createElement(LazyComposer, baseProps))
     })
     assert.equal(getTextarea().value, '/folder', 'returning to bot-research hydrates restored /folder draft')
+    assert.deepEqual(
+      Array.from(readDraftQuotes('bot-research'), q => q.id),
+      ['q-research'],
+      'returning to bot-research keeps its own quote',
+    )
 
     // 6. Unmounting Composer while chunk is still loading persists queued /folder back to original Bot draft
+    await React.act(async () => { root.unmount() })
     localStorageShim.clear()
+    root = createRoot(host)
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
     await React.act(async () => {
       getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
     })

@@ -248,6 +248,12 @@ const applyConditionalDraftUpdate = ({
   }
   return updated
 }
+const snapshotDraftQuotes = list => (list ?? []).map(item => ({ id: item.id, quote: item.quote, note: item.note ?? '' }))
+const snapshotDraftFiles = list => (list ?? []).map(item => ({
+  kind: item.isImage ? 'image' : 'file',
+  file: item.file,
+  ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+}))
 let lastDraftPersisted = true
 const writeDraft = (entry) => {
   if (entry.text.trim() === '' && !entry.quotes?.length && entry.files.length === 0) {
@@ -743,21 +749,19 @@ export const Composer = memo(function Composer({
   textRef.current = text
   const persistPendingBotDraft = useCallback((pending) => {
     const rd = pending?.restoreDraft
-    if (!rd?.chatId
-      || draftEditSeqRef.current !== rd.editSeq
-      || textRef.current !== rd.clearedText) {
+    if (!rd?.chatId) return false
+    const sameChat = chatKeyRef.current === rd.chatKey
+    if (sameChat
+      ? (draftEditSeqRef.current !== rd.editSeq || textRef.current !== rd.clearedText)
+      : draftEditSeqRef.current !== rd.editSeq) {
       return false
     }
     writeDraft({
       chatId: rd.chatId,
-      part: (chatKeyRef.current === rd.chatKey ? sessionIdRef.current : null) ?? rd.sessionId,
+      part: (sameChat ? sessionIdRef.current : null) ?? rd.sessionId,
       text: rd.text,
-      quotes: quotesRef.current ?? [],
-      files: (attachmentsRef.current ?? []).map(item => ({
-        kind: item.isImage ? 'image' : 'file',
-        file: item.file,
-        ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-      })),
+      quotes: rd.quotes ?? [],
+      files: rd.files ?? [],
     })
     return true
   }, [])
@@ -774,6 +778,7 @@ export const Composer = memo(function Composer({
     if (!pending || !mountedRef.current) return
     const rd = pending.restoreDraft
     if (rd
+      && chatKeyRef.current === rd.chatKey
       && draftEditSeqRef.current === rd.editSeq
       && textRef.current === rd.clearedText) {
       persistPendingBotDraft(pending)
@@ -2175,6 +2180,8 @@ export const Composer = memo(function Composer({
           chatId: originChatId,
           sessionId: originSessionId,
           chatKey: originChatKey,
+          quotes: snapshotDraftQuotes(quotesRef.current),
+          files: snapshotDraftFiles(attachmentsRef.current),
         }
       }
       void Promise.resolve(result).catch((failure) => {
@@ -2301,6 +2308,8 @@ export const Composer = memo(function Composer({
         chatId: originChatId,
         sessionId: originSessionId,
         chatKey: originChatKey,
+        quotes: snapshotDraftQuotes(stagedQuotes),
+        files: snapshotDraftFiles(items),
       }
       const matched = menusMod
         ? menusMod.buildSlashCommands({
