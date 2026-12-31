@@ -1887,3 +1887,46 @@ test('kickHeldBackForSession records deferred pastForward retry when agent/pre-s
   const delivered = successor.calls.filter(([kind, msg]) => kind === 'followup' && text(msg) === text(late))
   assert.equal(delivered.length, 1, 'late message must reach successor and retiring part must archive without stranding')
 })
+
+test('#3385 R5: a native user Stop cancels a switch waiting before runMaintenance', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const agent = host.agentOf('b')
+  host.emit('b', 'turn/start', { turn: 1 })
+  const gate = Promise.withResolvers()
+  agent.whenIdle = () => gate.promise
+  await moveWriter(host, [said('m1', 'move me')])
+  await until(() => host.rt.switchJobs().some(job => job.turn === 1))
+  const ended = { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } }
+  agent.session.seq = 1
+  agent.session.eventAt = () => ended
+  host.emit('b', 'turn/end', ended.data)
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  gate.resolve()
+  await until(() => host.rt.switchJobs().every(job => job.turn !== 1), 1000)
+  assert.equal(host.state().bots.b.sessionId, 'b')
+})
+
+test('#3385 R5: stop_bot cancels an in-turn switch started during its awaits', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  host.emit('b', 'turn/start', { turn: 1 })
+  host.rt.botOf('b').tasks = [{ id: 't1', status: 'running' }]
+  const gate = Promise.withResolvers()
+  agent.whenIdle = () => gate.promise
+  let started = false
+  host.rt.stopAllTasksOfBot = async () => {
+    await moveWriter(host, [said('m1', 'move me')])
+    started = true
+    return []
+  }
+  const stopping = host.tool('stop_bot', { bot: 'Writer' }, 'a')
+  await until(() => started)
+  assert.equal(host.rt.switchJobs().some(job => job.turn === 1), true)
+  await stopping
+  gate.resolve()
+  await until(() => host.rt.switchJobs().every(job => job.turn !== 1), 1000)
+  assert.equal(host.state().bots.b.sessionId, 'b')
+})

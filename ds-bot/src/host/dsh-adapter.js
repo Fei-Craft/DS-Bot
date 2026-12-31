@@ -10390,7 +10390,7 @@ export function install(rt) {
 
       const initialActive = olderTurn ? activeClaims.get(sessionId) : pruneStaleActiveClaim(sessionId, { turnEnded: true })
       let active = initialActive
-      const parkedSwitchClaim = event.type === 'turn/aborted'
+      const parkedSwitchClaim = event.type === 'turn/aborted' && event.preserveWork !== true
         && event.parkedClaimSources?.some(source => matchesActiveRetryDelivery(source, initialActive)) === true
       // Cancelled-switch cleanup can finish after the next turn is already live.
       // An older terminal event needs ownership evidence before touching that claim.
@@ -10731,6 +10731,7 @@ export function install(rt) {
         }
         return
       }
+      if (event.type === 'turn/aborted' && event.preserveWork === true) return
       if (state) state.releasedActiveClaim = active
       clearTurnDeliveryEvidence(sessionId, event.turn, active.deliveryKey, { eventType: event.type })
       if (!releaseClaimRecord(sessionId, active, { deferFinalize: true }) && !deferredReleaseSessions.has(sessionId)) retryHeldAdoptions(sessionId)

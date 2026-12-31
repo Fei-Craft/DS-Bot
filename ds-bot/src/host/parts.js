@@ -6733,6 +6733,10 @@ export function install(rt) {
         signal.throwIfAborted()
         await Promise.race([agent.whenIdle(), stopped.promise])
         signal.throwIfAborted()
+        const ended = lastTurnEnd(agent)
+        if (job.turn !== undefined && ended?.data?.turn === job.turn
+          && ended.data.reason?.kind === 'aborted' && isStop(ended.data.reason.reason)) cancelPartWork(agent.id)
+        signal.throwIfAborted()
         try {
           // Input that arrives meanwhile waits in the old part's inbox.
           await agent.runMaintenance(async held => {
@@ -8469,6 +8473,7 @@ export function install(rt) {
       ...options,
     })
     await parking
+    if (payload.signal?.aborted) cancelPartWork(agent.id)
     if (started === false) {
       entry.switched = false
       if (carry.length > 0) {
@@ -9326,6 +9331,8 @@ export function install(rt) {
     if (status === 'idle') planRestNote(agent)
     else cancelRestNote(agent.id)
     if (status === 'idle') {
+      const ended = lastTurnEnd(agent)
+      if (ended?.data?.reason?.kind === 'aborted' && isStop(ended.data.reason.reason)) cancelPartWork(agent.id)
       inFlightRouteEpoch.delete(agent.id)
       rt.retireSettledTasksAfterIdle?.(agent.id)
       if (handoffClaimedTargets.delete(agent.id) && !heldBackInactive()) {

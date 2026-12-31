@@ -1624,11 +1624,17 @@ export function install(rt) {
       }
       for (const [sessionId, turn] of originalTurns) {
         // The work stop may have removed a queued delivery while the original turn kept running.
-        if (rt.live.get(sessionId)?.turn !== turn) continue
-        const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
-        if (rt.live.get(sessionId)?.turn === turn) {
-          agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+        if (rt.live.get(sessionId)?.turn !== turn) {
+          if (rt.inTurnPartSwitch?.(sessionId)?.turn === turn) rt.cancelPartWork?.(sessionId)
+          continue
         }
+        const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
+        if (rt.live.get(sessionId)?.turn !== turn) {
+          if (rt.inTurnPartSwitch?.(sessionId)?.turn === turn) rt.cancelPartWork?.(sessionId)
+          continue
+        }
+        rt.cancelPartWork?.(sessionId)
+        agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
       }
       if (places.length === 0 && openWorks.length > 0) {
         places.push(`${openWorks.length} open work${openWorks.length === 1 ? '' : 's'}`)
