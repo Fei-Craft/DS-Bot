@@ -645,6 +645,9 @@ function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
   // A declared throttle can include instructions to shorten the prompt or a model cap.
   // A separate RPM hint beside a real context overflow is only metadata.
   if (EXPLICIT_THROTTLE.test(message)) return 'RATE_LIMIT'
+  // A structured context-overflow code outranks bare billing-period/quota words in the
+  // prose unless an explicit 429 or throttle signal above already claimed the failure.
+  if (embedded.contextOverflowCode) return undefined
   if (!hasLimit(message)) return undefined
   // A parenthetical throttle note is metadata beside a real overflow clause.
   const clauses = message.replace(/\([^()]*\)/g, part =>

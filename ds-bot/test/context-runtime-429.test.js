@@ -1228,3 +1228,18 @@ test('a single-sentence context overflow with a parenthetical throttle note stay
     assert.equal(cr.learnWindowCeiling({ provider: 'gateway', model: 'shared' }, { error: failure, lastInputTokens: 210_000 }), 200_000, message)
   }
 })
+
+test('HTTP 400 context_length_exceeded with period words stays a context overflow', () => {
+  const messages = [
+    '400 ' + JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Prompt is too long. Please shorten the input (up to 128k tokens on your monthly plan).' } }),
+    '400 ' + JSON.stringify({ error: { code: 'context_length_exceeded', message: 'The request exceeds the maximum context length of 128000 tokens on your daily tier.' } }),
+  ]
+  for (const message of messages) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message }
+    assert.equal(isRateLimitFailure(failure), false, message)
+    assert.equal(normalizeFailureCode(failure), 'CONTEXT_WINDOW_EXCEEDED', message)
+    assert.equal(isContextOverflowMessage(message), true, message)
+    assert.equal(isTokenContextOverflow(failure), true, message)
+  }
+  assert.equal(parseContextWindowLimit(messages[1]), 128_000)
+})
