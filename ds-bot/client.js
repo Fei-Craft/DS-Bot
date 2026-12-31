@@ -33659,24 +33659,7 @@ function shareField(nextVal, prevVal) {
   return deepEqual(nextVal, prevVal) ? prevVal : nextVal;
 }
 function shareMap(next, prev) {
-  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
-  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
-  const nextKeys = Object.keys(next);
-  const prevKeys = Object.keys(prev);
-  let allSame = nextKeys.length === prevKeys.length;
-  const out = {};
-  for (let i = 0; i < nextKeys.length; i += 1) {
-    const key = nextKeys[i];
-    if (Object.hasOwn(prev, key)) {
-      const kept = deepEqual(next[key], prev[key]) ? prev[key] : next[key];
-      out[key] = kept;
-      if (allSame && !Object.is(kept, prev[key])) allSame = false;
-    } else {
-      out[key] = next[key];
-      allSame = false;
-    }
-  }
-  return allSame ? prev : out;
+  return shareScopedMap(next, prev);
 }
 function shareScopedMap(next, prev, mapKeys) {
   if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
@@ -33688,7 +33671,7 @@ function shareScopedMap(next, prev, mapKeys) {
   for (let i = 0; i < nextKeys.length; i += 1) {
     const key = nextKeys[i];
     if (Object.hasOwn(prev, key)) {
-      const kept = mapKeys.has(key) ? shareMap(next[key], prev[key]) : deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      const kept = mapKeys?.has(key) ? shareMap(next[key], prev[key]) : deepEqual(next[key], prev[key]) ? prev[key] : next[key];
       out[key] = kept;
       if (allSame && !Object.is(kept, prev[key])) allSame = false;
     } else {
@@ -36976,13 +36959,10 @@ function mergeLiveRosterDelta(value, base) {
 function collectRemovedChatIds(prevRoster, nextRoster) {
   if (!prevRoster?.ready) return [];
   const removed = [];
-  for (const [id, bot] of Object.entries(prevRoster.byId ?? {})) {
-    const stableId = bot?.id ?? id;
-    if (nextRoster.byId?.[stableId] === void 0) removed.push(id);
-  }
-  for (const [id, room2] of Object.entries(prevRoster.roomsById ?? {})) {
-    const stableId = room2?.id ?? id;
-    if (nextRoster.roomsById?.[stableId] === void 0) removed.push(id);
+  for (const group of ["byId", "roomsById"]) {
+    for (const [id, entry] of Object.entries(prevRoster[group] ?? {})) {
+      if (nextRoster[group]?.[entry?.id ?? id] === void 0) removed.push(id);
+    }
   }
   for (const id of Object.keys(prevRoster.agentOf ?? {})) {
     if (nextRoster.agentOf?.[id] === void 0) removed.push(id);
@@ -37043,30 +37023,18 @@ function createTeamPull({
       if (value.liveKey !== void 0) liveKey = value.liveKey;
       if (liveSame) return false;
       let changed = false;
-      if (value.activity !== void 0) {
-        const prevActivity = activity.getSnapshot();
-        const nextActivity = shareMap(value.activity, prevActivity);
-        if (nextActivity !== prevActivity) {
-          activity.set(nextActivity);
+      const update = (source, incoming, keys) => {
+        if (incoming === void 0) return;
+        const prev = source.getSnapshot();
+        const next = shareScopedMap(incoming, prev, keys);
+        if (next !== prev) {
+          source.set(next);
           changed = true;
         }
-      }
-      if (value.work !== void 0) {
-        const prevWork = work.getSnapshot();
-        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
-        if (nextWork !== prevWork) {
-          work.set(nextWork);
-          changed = true;
-        }
-      }
-      if (value.computerLive !== void 0) {
-        const prevComputer = computer.getSnapshot();
-        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
-        if (nextComputer !== prevComputer) {
-          computer.set(nextComputer);
-          changed = true;
-        }
-      }
+      };
+      update(activity, value.activity);
+      update(work, value.work, WORK_MAP_KEYS);
+      update(computer, value.computerLive, COMPUTER_MAP_KEYS);
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
         changed = true;
       }
