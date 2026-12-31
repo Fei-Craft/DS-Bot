@@ -38,7 +38,7 @@ const KINDS = {
     close: () => { void actions.closeSideChat(chat.id) },
   })),
   worker: ({ workers = [], subject, actions }) => workers.map(tab => ({
-    key: `worker:${tab.id}`, attr: ['data-worker', tab.id], label: tab.title, title: tab.title, workerTone: tab.tone,
+    key: `worker:${tab.id}`, attr: ['data-worker', tab.id], label: tab.title, title: tab.title, worker: tab,
     select: () => actions.openWorker(subject, tab),
     close: () => actions.closeWorker(subject, tab.id),
   })),
