@@ -4,7 +4,8 @@
 // 2. Zero full (runtime + type-level) import cycles across `mobile/src/**/*.{ts,tsx}`.
 // 3. Zero upward imports (runtime or type-only) from `mobile/src/team/` into `mobile/src/screens/`.
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -14,11 +15,16 @@ const MOBILE_SRC = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const RESOLVE_EXTENSIONS = [
   '.ts',
   '.tsx',
+  '.ios.ts',
+  '.ios.tsx',
+  '.android.ts',
+  '.android.tsx',
   '.native.ts',
   '.native.tsx',
   '.web.ts',
   '.web.tsx',
   '.js',
+  '.jsx',
   '.mjs',
 ]
 
@@ -103,6 +109,12 @@ export function extractRelativeTsImports(sourceText: string, fileName = 'synthet
       && ts.isStringLiteral(node.arguments[0])
     ) {
       add(node, node.arguments[0].text, false)
+    } else if (
+      ts.isImportTypeNode(node)
+      && ts.isLiteralTypeNode(node.argument)
+      && ts.isStringLiteral(node.argument.literal)
+    ) {
+      add(node, node.argument.literal.text, true)
     }
     node.forEachChild(visit)
   }
@@ -308,6 +320,7 @@ test('mobile graph guard catches synthetic runtime cycles, type-only cycles, and
     export type { Baz } from './baz.ts'
     export { qux } from './qux.ts'
     export async function load() { return await import('./dyn.ts') }
+    export type InlineScreenRef = import('../screens/TeamList.tsx').ChatTarget
   `, 'team/synthetic.ts')
 
   assert.deepEqual(
@@ -319,6 +332,7 @@ test('mobile graph guard catches synthetic runtime cycles, type-only cycles, and
       ['./baz.ts', true],
       ['./qux.ts', false],
       ['./dyn.ts', false],
+      ['../screens/TeamList.tsx', true],
     ],
   )
 
@@ -328,4 +342,34 @@ test('mobile graph guard catches synthetic runtime cycles, type-only cycles, and
   })
   assert.equal(cyclic.length, 1)
   assert.deepEqual(cyclic[0].path, ['screens/b.tsx', 'team/a.ts', 'screens/b.tsx'])
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-mobile-graph-guard-'))
+  try {
+    mkdirSync(join(tmpRoot, 'team'), { recursive: true })
+    mkdirSync(join(tmpRoot, 'screens'), { recursive: true })
+    writeFileSync(
+      join(tmpRoot, 'team', 'bridge.ts'),
+      'import { nativeHelper } from "./platform"\nexport type Upward = import("../screens/Home").HomeProps\nexport { nativeHelper }\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'platform.ios.ts'),
+      'import { nativeHelper } from "./bridge"\nexport const nativeHelper = () => nativeHelper\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'platform.android.tsx'),
+      'export const nativeHelper = () => null\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'screens', 'Home.tsx'),
+      'import type { Upward } from "../team/bridge"\nexport interface HomeProps { ref?: Upward }\n',
+    )
+
+    const report = scanMobileGraph(tmpRoot)
+    assert.deepEqual(report.runtimeCycles.map(c => c.members), [['team/bridge.ts', 'team/platform.ios.ts']])
+    assert.deepEqual(report.fullCycles.map(c => c.members), [['screens/Home.tsx', 'team/bridge.ts', 'team/platform.ios.ts']])
+    assert.equal(report.teamToScreens.length, 1)
+    assert.ok(report.teamToScreens[0].includes('team/bridge.ts:2 -> screens/Home.tsx'))
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
 })

@@ -64,6 +64,12 @@ function extractRelativeImports(sourceText: string, fileName: string): ImportEdg
       && ts.isStringLiteral(node.arguments[0])
     ) {
       add(node.arguments[0].text, false)
+    } else if (
+      ts.isImportTypeNode(node)
+      && ts.isLiteralTypeNode(node.argument)
+      && ts.isStringLiteral(node.argument.literal)
+    ) {
+      add(node.argument.literal.text, true)
     }
     node.forEachChild(visit)
   }
@@ -74,6 +80,13 @@ function extractRelativeImports(sourceText: string, fileName: string): ImportEdg
 function resolveRelative(fromAbs: string, specifier: string): string | null {
   const base = resolve(dirname(fromAbs), specifier.split(/[?#]/, 1)[0])
   if (existsSync(base) && statSync(base).isFile()) return base
+  if (base.endsWith('.js')) {
+    const tsCandidate = `${base.slice(0, -3)}.ts`
+    if (existsSync(tsCandidate) && statSync(tsCandidate).isFile()) return tsCandidate
+  } else if (base.endsWith('.mjs')) {
+    const mtsCandidate = `${base.slice(0, -4)}.mts`
+    if (existsSync(mtsCandidate) && statSync(mtsCandidate).isFile()) return mtsCandidate
+  }
   for (const ext of EXTENSIONS) {
     if (existsSync(`${base}${ext}`) && statSync(`${base}${ext}`).isFile()) return `${base}${ext}`
   }
@@ -181,6 +194,27 @@ test('link cycle guard extracts AST imports and detects synthetic runtime and ty
     const { runtimeCycles, fullCycles } = scanLinkCycles(tmpRoot, [tmpSrc])
     assert.deepEqual(runtimeCycles, [['src/a.ts', 'src/b.ts']])
     assert.deepEqual(fullCycles, [['src/a.ts', 'src/b.ts', 'src/c.ts']])
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('link cycle guard resolves TypeScript ESM .js/.mjs specifiers to .ts/.mts sources', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-link-esm-cycles-'))
+  try {
+    const tmpSrc = join(tmpRoot, 'src')
+    mkdirSync(tmpSrc, { recursive: true })
+    writeFileSync(join(tmpSrc, 'alpha.ts'), 'import { beta } from "./beta.js"\nexport const alpha = () => beta\n')
+    writeFileSync(join(tmpSrc, 'beta.ts'), 'import { alpha } from "./alpha.js"\nexport const beta = () => alpha\n')
+    writeFileSync(join(tmpSrc, 'gamma.mts'), 'import { delta } from "./delta.mjs"\nexport const gamma = () => delta\n')
+    writeFileSync(join(tmpSrc, 'delta.mts'), 'export type G = import("./gamma.mjs").typeofGamma\nexport const delta = 1\n')
+
+    const { runtimeCycles, fullCycles } = scanLinkCycles(tmpRoot, [tmpSrc])
+    assert.deepEqual(runtimeCycles, [['src/alpha.ts', 'src/beta.ts']])
+    assert.deepEqual(fullCycles, [
+      ['src/alpha.ts', 'src/beta.ts'],
+      ['src/delta.mts', 'src/gamma.mts'],
+    ])
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }

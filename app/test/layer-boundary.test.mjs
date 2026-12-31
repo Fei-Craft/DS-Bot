@@ -48,12 +48,50 @@ const FORBIDDEN_BARE_PREFIXES = [
   'ds-bot/src/host/',
 ]
 
-const FORBIDDEN_BARE_EXACT = new Set([
-  'ds-bot/h2-idle-guard',
-  'ds-bot/socket-tos-guard',
-  'ds-bot/plugin-sdk',
-  'ds-bot/browser-provider',
+const RENDERER_SAFE_EXPORT_TARGETS = new Set([
+  './client.js',
+  './package.json',
 ])
+
+const RENDERER_SAFE_EXPORT_PREFIXES = [
+  './src/client/',
+  './src/shared/',
+  './src/deep-view/',
+  './src/office/',
+]
+
+function collectExportTargets(entry, out = []) {
+  if (typeof entry === 'string') {
+    out.push(entry)
+  } else if (entry && typeof entry === 'object') {
+    for (const value of Object.values(entry)) collectExportTargets(value, out)
+  }
+  return out
+}
+
+function isRendererSafeExportTarget(target) {
+  return RENDERER_SAFE_EXPORT_TARGETS.has(target)
+    || RENDERER_SAFE_EXPORT_PREFIXES.some(prefix => target.startsWith(prefix))
+}
+
+// Derive forbidden bare `ds-bot` specifiers from `ds-bot/package.json` `exports`
+// so newly added host-only entrypoints (e.g. `ds-bot/process-identity`, `ds-bot`,
+// `ds-bot/web-search`) are blocked automatically without maintaining a manual list.
+function loadForbiddenDsBotExports() {
+  const pkgPath = join(REPO_ROOT, 'ds-bot', 'package.json')
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const forbidden = new Set()
+  for (const [subpath, targetEntry] of Object.entries(pkg.exports ?? {})) {
+    const targets = collectExportTargets(targetEntry)
+    if (targets.some(t => !isRendererSafeExportTarget(t))) {
+      const bare = subpath === '.' ? 'ds-bot' : `ds-bot/${subpath.replace(/^\.\//, '')}`
+      forbidden.add(bare)
+    }
+  }
+  return forbidden
+}
+
+const FORBIDDEN_BARE_EXACT = loadForbiddenDsBotExports()
 
 function listJsFiles(dir) {
   const out = []
@@ -109,18 +147,42 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
     import { hostViaNodeModules } from '../../node_modules/ds-bot/src/host/computer/catalog.js'
     import { hostBarePath } from 'ds-bot/src/host/constants.js'
     import { installH2IdleGuard } from 'ds-bot/h2-idle-guard'
+    import { readProcessIdentity } from 'ds-bot/process-identity'
+    import { apply as applyHostPlugin } from 'ds-bot'
+    import { searchProvider } from 'ds-bot/web-search'
+    import { fetchProvider } from 'ds-bot/web-fetch'
+    import { codeMode } from 'ds-bot/code-mode'
+    import { coreHelper } from 'ds-bot/deep-view/core'
     import { resolveLocale } from '../../src/locale-match.mjs'
     export async function lazy() {
       return await import('../../src/updates.mjs')
     }
-    export { classify, hostViaNodeModules, hostBarePath, installH2IdleGuard, resolveLocale }
+    export {
+      classify,
+      hostViaNodeModules,
+      hostBarePath,
+      installH2IdleGuard,
+      readProcessIdentity,
+      applyHostPlugin,
+      searchProvider,
+      fetchProvider,
+      codeMode,
+      coreHelper,
+      resolveLocale,
+    }
   `
   const violations = findLayerViolations(fakeUiFile, source)
-  assert.equal(violations.length, 6)
+  assert.equal(violations.length, 11)
   assert.ok(violations.some(v => v.includes('ds-bot/src/host/computer/catalog.js')))
   assert.ok(violations.some(v => v.includes('app/node_modules/ds-bot/src/host/computer/catalog.js')))
   assert.ok(violations.some(v => v.includes('ds-bot/src/host/constants.js')))
   assert.ok(violations.some(v => v.includes('ds-bot/h2-idle-guard')))
+  assert.ok(violations.some(v => v.includes('ds-bot/process-identity')))
+  assert.ok(violations.some(v => v.includes('-> ds-bot (specifier: ds-bot)')))
+  assert.ok(violations.some(v => v.includes('ds-bot/web-search')))
+  assert.ok(violations.some(v => v.includes('ds-bot/web-fetch')))
+  assert.ok(violations.some(v => v.includes('ds-bot/code-mode')))
   assert.ok(violations.some(v => v.includes('app/src/locale-match.mjs')))
   assert.ok(violations.some(v => v.includes('app/src/updates.mjs')))
+  assert.ok(!violations.some(v => v.includes('ds-bot/deep-view/core')))
 })
