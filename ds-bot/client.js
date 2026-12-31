@@ -88046,7 +88046,7 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return void 0;
   return blocked;
 }
-function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
+function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex, onWake }) {
   const [open, setOpen] = (0, import_react71.useState)(false);
   const [copied, setCopied] = (0, import_react71.useState)(false);
   const [keyingTarget, setKeyingTarget] = (0, import_react71.useState)(null);
@@ -88071,9 +88071,11 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const hasReliableTime = typeof reply.time === "number" && Number.isFinite(reply.time) || typeof reply.time === "string" && reply.time.trim() !== "";
   const hasRoomSeq = Number.isInteger(reply.roomSeq);
   const hasRequestId = typeof reply.requestId === "string" && reply.requestId.trim() !== "";
+  const hasEventIdentity = hasReliableTime || hasRequestId;
   const hasRowIdentity = callId !== void 0 && callId !== "" && Number.isInteger(replyIndex);
-  const hasNonSeqIdentity = hasReliableTime || hasRequestId || hasRowIdentity;
-  const baseFailureToken = `${replySessionId ?? ""}:${reply.code ?? ""}:${hasReliableTime ? reply.time : ""}:${hasRequestId ? reply.requestId : ""}:${hasRowIdentity ? `${callId}#${replyIndex}` : ""}:${repeatCount}`;
+  const hasNonSeqIdentity = hasEventIdentity || hasRowIdentity;
+  const rowIdentityPart = !hasEventIdentity && hasRowIdentity ? `${callId}#${replyIndex}` : "";
+  const baseFailureToken = `${replySessionId ?? ""}:${reply.code ?? ""}:${hasReliableTime ? reply.time : ""}:${hasRequestId ? reply.requestId : ""}:${rowIdentityPart}:${repeatCount}`;
   const failureToken = `${hasRoomSeq ? reply.roomSeq : ""}:${baseFailureToken}`;
   const interactionToken = hasNonSeqIdentity ? baseFailureToken : failureToken;
   const activeTokenRef = (0, import_react71.useRef)(interactionToken);
@@ -88300,6 +88302,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
         return;
       }
       setRetry("sent");
+      onWake?.();
     }, (failure) => {
       if (!isCurrentToken(token)) return;
       setRetry("idle");
@@ -89154,12 +89157,14 @@ function helperFailureReason(reply) {
   }
   return reply.helper ? `${reply.helper} (${why})` : why;
 }
-function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
+function RoomPauseEvent({ reply, bot, room: room2, canResume, actions, onWake }) {
   const [busy, setBusy] = (0, import_react73.useState)(false);
   const onContinue = () => {
     if (busy || !room2?.id) return;
     setBusy(true);
-    Promise.resolve(actions.resumeRoomPause(room2.id)).catch((error) => actions.reportError?.(error, "room-pause")).finally(() => setBusy(false));
+    Promise.resolve(actions.resumeRoomPause(room2.id)).then(() => {
+      onWake?.();
+    }).catch((error) => actions.reportError?.(error, "room-pause")).finally(() => setBusy(false));
   };
   return (0, import_react73.createElement)(
     "div",
@@ -89168,12 +89173,12 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
     canResume ? (0, import_react73.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onContinue }, t("Continue")) : null
   );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex }) {
+function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex, onWake }) {
   if (reply.kind === "worker") {
     return (0, import_react73.createElement)(WorkerDispatch, { call: reply.call, started: reply.call ? void 0 : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? void 0 : bot, roster, sessionId, actions });
   }
   if (reply.kind === "failed") {
-    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot, room: room2, sessionId, roster, actions, liveFailure, callId, replyIndex });
+    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot, room: room2, sessionId, roster, actions, liveFailure, callId, replyIndex, onWake });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react73.createElement)(
@@ -89201,7 +89206,7 @@ function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, lates
   }
   if (reply.kind === "paused") {
     const canResume = latestPaused && room2?.idlePaused !== void 0 && typeof actions?.resumeRoomPause === "function";
-    return (0, import_react73.createElement)(RoomPauseEvent, { reply, bot, room: room2, canResume, actions });
+    return (0, import_react73.createElement)(RoomPauseEvent, { reply, bot, room: room2, canResume, actions, onWake });
   }
   if (reply.kind === "resumed") {
     return (0, import_react73.createElement)("div", { className: "bt-event" }, t("{name} was cut off by a restart and picked its work back up", { name: bot.name }));
@@ -89348,8 +89353,15 @@ function roomQuietToken(snapshot, sessionId) {
   const hasRoomSeq = Number.isInteger(room2.seq);
   const hasLastAt = room2.lastAt !== void 0 && room2.lastAt !== null;
   if (!hasRoomSeq && !hasLastAt) return snapshot?.revision;
-  const memberPart = Array.isArray(room2.members) ? room2.members.map((id) => `${id}:${room2.memberSessions?.[id] ?? ""}:${snapshot.byId?.[id]?.blocked?.at ?? ""}`).join(",") : "";
-  return `${room2.seq ?? ""}:${room2.lastAt ?? ""}:${room2.ownParts?.length ?? 0}:${room2.parts?.length ?? 0}:${memberPart}`;
+  const pausedPart = room2.idlePaused?.at ?? (room2.idlePaused ? 1 : 0);
+  const memberPart = Array.isArray(room2.members) ? room2.members.map((id) => `${id}:${room2.memberSessions?.[id] ?? ""}:${snapshot.byId?.[id]?.blocked?.code ?? ""}:${snapshot.byId?.[id]?.blocked?.at ?? ""}`).join(",") : "";
+  return `${room2.seq ?? ""}:${room2.lastAt ?? ""}:${pausedPart}:${room2.ownParts?.length ?? 0}:${room2.parts?.length ?? 0}:${memberPart}`;
+}
+function roomWorkToken(work, roomId) {
+  if (roomId === void 0) return "";
+  const entries3 = work?.rooms?.[roomId];
+  if (!Array.isArray(entries3) || entries3.length === 0) return "";
+  return entries3.map((item) => `${item?.botId ?? ""}:${item?.since ?? ""}:${item?.switching === true ? 1 : 0}`).sort().join(",");
 }
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
@@ -89389,13 +89401,20 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   }, [sessionId, preview]);
   const rowsKey = range === void 0 ? void 0 : `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}`;
   const [view, setView] = (0, import_react73.useState)(() => rowsKey === void 0 ? null : lruGet(settledRows, rowsKey) ?? null);
+  const [wakeNonce, setWakeNonce] = (0, import_react73.useState)(0);
+  const wakeQuiet = () => setWakeNonce((value) => value + 1);
   const seenRowsRef = (0, import_react73.useRef)({ rowsKey: void 0, json: "", quietKey: void 0 });
   const roundOpen = view?.roundOpen === true || view?.open === true;
   const roundActive = view?.roundActive === true || view?.active === true;
   const quiet2 = roundOpen && !roundActive;
+  const roomId = roster?.roomsById?.[sessionId]?.id;
   const roomToken = roomQuietToken(roster, sessionId);
   const quietToken = useRoster?.((value) => quiet2 ? roomQuietToken(value, sessionId) : void 0);
-  const quietKey = quiet2 ? quietToken ?? roomToken : void 0;
+  const quietWorkToken = useWork?.((work) => quiet2 ? roomWorkToken(work, roomId) : void 0);
+  const baseQuietToken = quietToken ?? roomToken;
+  const quietExtra = [quietWorkToken || "", wakeNonce > 0 ? `w${wakeNonce}` : ""].filter(Boolean).join("|");
+  const currentQuietToken = quietExtra ? `${baseQuietToken}|${quietExtra}` : baseQuietToken;
+  const quietKey = quiet2 ? currentQuietToken : void 0;
   (0, import_react73.useEffect)(() => {
     if (rowsKey === void 0) return void 0;
     if (seenRowsRef.current.rowsKey !== rowsKey) {
@@ -89418,7 +89437,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick2 = async () => {
-      const reqToken = quietKey ?? roomToken;
+      const reqToken = quietKey ?? currentQuietToken;
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -89530,7 +89549,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       );
     }
     const liveFailure = reply.kind === "failed" && at3 >= 0 && liveFailureIndexByBot.get(reply.botId) === at3;
-    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, roster, actions, latestPaused: at3 === lastPausedIndex, liveFailure, callId, replyIndex: index });
+    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, roster, actions, latestPaused: at3 === lastPausedIndex, liveFailure, callId, replyIndex: index, onWake: wakeQuiet });
   };
   return (0, import_react73.createElement)(
     "div",

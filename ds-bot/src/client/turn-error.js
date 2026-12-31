@@ -569,7 +569,7 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   return blocked
 }
 
-export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
+export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false, callId, replyIndex, onWake }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [keyingTarget, setKeyingTarget] = useState(null)
@@ -602,9 +602,11 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     || (typeof reply.time === 'string' && reply.time.trim() !== '')
   const hasRoomSeq = Number.isInteger(reply.roomSeq)
   const hasRequestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
+  const hasEventIdentity = hasReliableTime || hasRequestId
   const hasRowIdentity = callId !== undefined && callId !== '' && Number.isInteger(replyIndex)
-  const hasNonSeqIdentity = hasReliableTime || hasRequestId || hasRowIdentity
-  const baseFailureToken = `${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${hasRowIdentity ? `${callId}#${replyIndex}` : ''}:${repeatCount}`
+  const hasNonSeqIdentity = hasEventIdentity || hasRowIdentity
+  const rowIdentityPart = !hasEventIdentity && hasRowIdentity ? `${callId}#${replyIndex}` : ''
+  const baseFailureToken = `${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${rowIdentityPart}:${repeatCount}`
   const failureToken = `${hasRoomSeq ? reply.roomSeq : ''}:${baseFailureToken}`
   const interactionToken = hasNonSeqIdentity ? baseFailureToken : failureToken
   const activeTokenRef = useRef(interactionToken)
@@ -824,6 +826,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
           return
         }
         setRetry('sent')
+        onWake?.()
       }, (failure) => {
         if (!isCurrentToken(token)) return
         setRetry('idle')

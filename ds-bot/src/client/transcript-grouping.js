@@ -514,12 +514,13 @@ function helperFailureReason(reply) {
   return reply.helper ? `${reply.helper} (${why})` : why
 }
 
-function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
+function RoomPauseEvent({ reply, bot, room, canResume, actions, onWake }) {
   const [busy, setBusy] = useState(false)
   const onContinue = () => {
     if (busy || !room?.id) return
     setBusy(true)
     Promise.resolve(actions.resumeRoomPause(room.id))
+      .then(() => { onWake?.() })
       .catch(error => actions.reportError?.(error, 'room-pause'))
       .finally(() => setBusy(false))
   }
@@ -532,13 +533,13 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex }) {
+export function RelayEvent({ reply, bot, room, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex, onWake }) {
   if (reply.kind === 'worker') {
     // A group's line names the Bot; a chat's own history has only one.
     return h(WorkerDispatch, { call: reply.call, started: reply.call ? undefined : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? undefined : bot, roster, sessionId, actions })
   }
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot, room, sessionId, roster, actions, liveFailure, callId, replyIndex })
+    return h(GroupFailureEvent, { reply, bot, room, sessionId, roster, actions, liveFailure, callId, replyIndex, onWake })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -557,7 +558,7 @@ export function RelayEvent({ reply, bot, room, sessionId, roster, actions, lates
   }
   if (reply.kind === 'paused') {
     const canResume = latestPaused && room?.idlePaused !== undefined && typeof actions?.resumeRoomPause === 'function'
-    return h(RoomPauseEvent, { reply, bot, room, canResume, actions })
+    return h(RoomPauseEvent, { reply, bot, room, canResume, actions, onWake })
   }
   if (reply.kind === 'resumed') {
     return h('div', { className: 'bt-event' }, t('{name} was cut off by a restart and picked its work back up', { name: bot.name }))
@@ -698,10 +699,21 @@ function roomQuietToken(snapshot, sessionId) {
   const hasRoomSeq = Number.isInteger(room.seq)
   const hasLastAt = room.lastAt !== undefined && room.lastAt !== null
   if (!hasRoomSeq && !hasLastAt) return snapshot?.revision
+  const pausedPart = room.idlePaused?.at ?? (room.idlePaused ? 1 : 0)
   const memberPart = Array.isArray(room.members)
-    ? room.members.map(id => `${id}:${room.memberSessions?.[id] ?? ''}:${snapshot.byId?.[id]?.blocked?.at ?? ''}`).join(',')
+    ? room.members.map(id => `${id}:${room.memberSessions?.[id] ?? ''}:${snapshot.byId?.[id]?.blocked?.code ?? ''}:${snapshot.byId?.[id]?.blocked?.at ?? ''}`).join(',')
     : ''
-  return `${room.seq ?? ''}:${room.lastAt ?? ''}:${room.ownParts?.length ?? 0}:${room.parts?.length ?? 0}:${memberPart}`
+  return `${room.seq ?? ''}:${room.lastAt ?? ''}:${pausedPart}:${room.ownParts?.length ?? 0}:${room.parts?.length ?? 0}:${memberPart}`
+}
+
+function roomWorkToken(work, roomId) {
+  if (roomId === undefined) return ''
+  const entries = work?.rooms?.[roomId]
+  if (!Array.isArray(entries) || entries.length === 0) return ''
+  return entries
+    .map(item => `${item?.botId ?? ''}:${item?.since ?? ''}:${item?.switching === true ? 1 : 0}`)
+    .sort()
+    .join(',')
 }
 
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
@@ -734,13 +746,20 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   }, [sessionId, preview])
   const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
   const [view, setView] = useState(() => (rowsKey === undefined ? null : lruGet(settledRows, rowsKey) ?? null))
+  const [wakeNonce, setWakeNonce] = useState(0)
+  const wakeQuiet = () => setWakeNonce(value => value + 1)
   const seenRowsRef = useRef({ rowsKey: undefined, json: '', quietKey: undefined })
   const roundOpen = view?.roundOpen === true || view?.open === true
   const roundActive = view?.roundActive === true || view?.active === true
   const quiet = roundOpen && !roundActive
+  const roomId = roster?.roomsById?.[sessionId]?.id
   const roomToken = roomQuietToken(roster, sessionId)
   const quietToken = useRoster?.(value => (quiet ? roomQuietToken(value, sessionId) : undefined))
-  const quietKey = quiet ? (quietToken ?? roomToken) : undefined
+  const quietWorkToken = useWork?.(work => (quiet ? roomWorkToken(work, roomId) : undefined))
+  const baseQuietToken = quietToken ?? roomToken
+  const quietExtra = [quietWorkToken || '', wakeNonce > 0 ? `w${wakeNonce}` : ''].filter(Boolean).join('|')
+  const currentQuietToken = quietExtra ? `${baseQuietToken}|${quietExtra}` : baseQuietToken
+  const quietKey = quiet ? currentQuietToken : undefined
   useEffect(() => {
     if (rowsKey === undefined) return undefined
     if (seenRowsRef.current.rowsKey !== rowsKey) {
@@ -763,7 +782,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     const pendingRows = new Set()
     const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
-      const reqToken = quietKey ?? roomToken
+      const reqToken = quietKey ?? currentQuietToken
       const req = groupRowsOnce(actions, sessionId, range, scopeKey)
       pendingRows.add(req)
       try {
@@ -868,7 +887,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
     const liveFailure = reply.kind === 'failed' && at >= 0 && liveFailureIndexByBot.get(reply.botId) === at
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, roster, actions, latestPaused: at === lastPausedIndex, liveFailure, callId, replyIndex: index })
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, roster, actions, latestPaused: at === lastPausedIndex, liveFailure, callId, replyIndex: index, onWake: wakeQuiet })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {

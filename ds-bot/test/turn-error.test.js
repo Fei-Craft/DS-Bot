@@ -2046,4 +2046,99 @@ test('GroupFailureEvent skips storage/store subscriptions on settled rows and ig
   assert.equal(walk(dismissRace.render(), node => node.props?.className === 'bt-fail-error').length, 0, 'stale dismissBlocked rejection must not write error onto newer failure')
 })
 
+test('GroupFailureEvent keeps dismissal and interaction state stable across live-to-ledger replyIndex shifts and invokes onWake on Retry', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. Live failure with reliable time dismissed at replyIndex 0 stays dismissed when ledger shifts it to replyIndex 1 with roomSeq.
+  const liveDismiss = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8100,
+    callId: 'call-shift',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  liveDismiss.actionButtons(liveDismiss.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const ledgerShifted = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8100,
+    roomSeq: 55,
+    callId: 'call-shift',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+  })
+  assert.equal(
+    ledgerShifted.actionButtons(ledgerShifted.render()).length,
+    0,
+    'dismissed live failure with stable time must remain dismissed when ledger shifts replyIndex and populates roomSeq',
+  )
+
+  // 2. Live failure with requestId (no time) keeps open ModelKeyCard and dismissal across replyIndex shift.
+  const reqIdShift = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: null,
+    requestId: 'req-shift-1',
+    callId: 'call-shift-req',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', requestId: 'req-shift-1', at: 8101 },
+    signIn: false,
+  })
+  reqIdShift.actionButtons(reqIdShift.render()).find(b => b.label === 'Enter API key').node.props.onClick()
+  const [cardBeforeShift] = walk(reqIdShift.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.ok(cardBeforeShift, 'ModelKeyCard should open before index shift')
+  reqIdShift.props.reply = { ...reqIdShift.props.reply, roomSeq: 56 }
+  reqIdShift.props.replyIndex = 2
+  const [cardAfterShift] = walk(reqIdShift.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.ok(cardAfterShift, 'ModelKeyCard must stay open when replyIndex shifts on a requestId-identified failure')
+  assert.equal(cardAfterShift.key, cardBeforeShift.key)
+
+  // 3. Timeless/requestId-less failures still use callId#replyIndex so distinct row indices stay distinct.
+  const timelessIdx0 = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: null,
+    callId: 'call-timeless-shift',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  timelessIdx0.actionButtons(timelessIdx0.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const timelessIdx1 = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: null,
+    callId: 'call-timeless-shift',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+  })
+  assert.ok(
+    timelessIdx1.actionButtons(timelessIdx1.render()).some(b => b.label === 'Dismiss'),
+    'timeless/requestId-less failure at a different replyIndex must remain interactive',
+  )
+
+  // 4. Retry calls onWake when resume succeeds, and does not call onWake when resume returns false or rejects.
+  let wakeCount = 0
+  const wakeSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8200,
+    replySessionId: 'room-1-coder',
+  })
+  wakeSide.props.onWake = () => { wakeCount += 1 }
+  wakeSide.actions.resume = async () => false
+  wakeSide.actionButtons(wakeSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  await tick()
+  assert.equal(wakeCount, 0, 'resume returning false must not invoke onWake')
+
+  wakeSide.actions.resume = async () => true
+  wakeSide.actionButtons(wakeSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  await tick()
+  assert.equal(wakeCount, 1, 'successful resume must invoke onWake')
+})
+
+
 

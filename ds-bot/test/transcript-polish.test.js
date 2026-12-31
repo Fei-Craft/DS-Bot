@@ -856,11 +856,15 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   const splitSupersededRelays = walk(splitSupersededTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
   assert.ok(splitSupersededRelays.every(n => n.props.liveFailure === false), 'superseded multi-anchor round must settle all failures')
 
-  // Case 6: Quiet open-round segments ignore unrelated roster.revision bumps when room.seq is present,
-  // and refetch only when room-specific state changes.
+  // Case 6: Quiet open-round segments ignore unrelated roster.revision / unrelated-room work bumps,
+  // and wake immediately on room-specific state (seq, idlePaused, blocked.code, active room work, or inline Retry/Continue).
   let quietCalls = 0
+  let quietResumeCalls = 0
   const quietView = {
-    rows: [{ kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 100 }],
+    rows: [
+      { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 100 },
+      { kind: 'paused', botId: 'b1', count: 3, idle: true, names: ['B2'], time: 101 },
+    ],
     open: false,
     active: false,
     roundOpen: true,
@@ -870,17 +874,26 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   const quietActions = {
     roomProgress: async () => [],
     groupRows: async () => { quietCalls += 1; return { ...quietView } },
+    resumeRoomPause: async () => { quietResumeCalls += 1; return true },
   }
-  const makeQuietRoster = (revision, seq) => ({
+  const makeQuietRoster = (revision, seq, { idlePaused, blocked } = {}) => ({
     ...groupRoster,
     revision,
+    byId: {
+      ...groupRoster.byId,
+      b2: { ...groupRoster.byId.b2, ...(blocked !== undefined ? { blocked } : {}) },
+    },
     roomsById: {
-      'room-1': { ...groupRoster.roomsById['room-1'], seq },
+      'room-1': {
+        ...groupRoster.roomsById['room-1'],
+        seq,
+        ...(idlePaused !== undefined ? { idlePaused } : {}),
+      },
     },
   })
   stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
-  const renderQuiet = (revision, seq) => {
-    const r = makeQuietRoster(revision, seq)
+  const renderQuiet = (revision, seq, { idlePaused, blocked, work = { rooms: {} } } = {}) => {
+    const r = makeQuietRoster(revision, seq, { idlePaused, blocked })
     scope = ''; cursor = 0
     return expand(react.createElement(GroupReplies, {
       sessionId: 'room-1',
@@ -889,21 +902,62 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
       content: [{ type: 'text', text: JSON.stringify({ from: 60, anchor: 'a-quiet-1' }) }],
       roster: r,
       useRoster: select => select(r),
+      useWork: select => select(work),
       actions: quietActions,
       parts,
     }))
   }
-  renderQuiet(1, 10)
+  renderQuiet(1, 10, { idlePaused: { at: 500, count: 3 } })
   await flush()
   assert.equal(quietCalls, 1, 'initial mount fetches groupRows once')
-  // Unrelated roster.revision bump with unchanged room.seq must NOT refetch.
-  renderQuiet(2, 10)
+  // Unrelated roster.revision bump or unrelated-room work must NOT refetch.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: { 'other-room': [{ botId: 'b9', since: 1 }] } } })
   await flush()
-  assert.equal(quietCalls, 1, 'unrelated roster.revision bump must not refetch quiet open-round segment')
+  assert.equal(quietCalls, 1, 'unrelated roster.revision and unrelated-room work must not refetch quiet open-round segment')
+  // Active work starting in THIS room DOES wake and refetch even with unchanged room.seq/lastAt/blocked.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: { 'room-1': [{ botId: 'b2', since: 700 }] } } })
+  await flush()
+  assert.equal(quietCalls, 2, 'active work in this room must wake quiet open-round segment')
+  // Active work clearing (e.g. silent [PASS] completion) DOES refetch again.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: {} } })
+  await flush()
+  assert.equal(quietCalls, 3, 'clearing active work in this room must wake quiet open-round segment')
+  // Clearing room.idlePaused DOES wake and refetch.
+  renderQuiet(3, 10, { idlePaused: undefined })
+  await flush()
+  assert.equal(quietCalls, 4, 'room.idlePaused transition must wake quiet open-round segment')
+  // Changing bot.blocked.code with same timestamp DOES wake and refetch.
+  renderQuiet(4, 10, { blocked: { code: 'QUOTA', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, 5, 'bot.blocked set must wake quiet open-round segment')
+  renderQuiet(5, 10, { blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, 6, 'bot.blocked.code change must wake quiet open-round segment')
   // Room-specific seq bump DOES refetch.
-  renderQuiet(3, 11)
+  renderQuiet(6, 11, { blocked: { code: 'AUTH', at: 900 } })
   await flush()
-  assert.equal(quietCalls, 2, 'room.seq bump must refetch quiet open-round segment')
+  assert.equal(quietCalls, 7, 'room.seq bump must refetch quiet open-round segment')
+  // Inline Retry/Continue onWake callback wakes quiet open-round segment even without roster/work changes.
+  const quietTree = renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  const callsBeforeWake = quietCalls
+  const failedRelay = walk(quietTree, n => n.type === RelayEvent && n.props.reply?.kind === 'failed')[0]
+  assert.equal(typeof failedRelay?.props?.onWake, 'function', 'GroupReplies must pass onWake to RelayEvent')
+  failedRelay.props.onWake()
+  renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, callsBeforeWake + 1, 'onWake from inline Retry/Continue must refetch quiet open-round segment')
+  // Continue button on RoomPauseEvent invokes resumeRoomPause and triggers onWake.
+  const pausedRelay = walk(quietTree, n => n.type === RelayEvent && n.props.reply?.kind === 'paused')[0]
+  const pausedExpanded = expand(RelayEvent(pausedRelay.props))
+  const continueBtn = walk(pausedExpanded, n => n.type === 'button' && n.props.onClick)[0]
+  assert.ok(continueBtn, 'paused event in quiet open round must render Continue button')
+  continueBtn.props.onClick()
+  await flush()
+  assert.equal(quietResumeCalls, 1, 'Continue must invoke actions.resumeRoomPause')
+  renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, callsBeforeWake + 2, 'Continue resolution must wake quiet open-round segment')
 
   // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
   assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
