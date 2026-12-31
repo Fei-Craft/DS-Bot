@@ -4,9 +4,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 
-const EMPTY_STATE = Object.freeze({ available: false, items: new Map(), pendingIds: new Set() })
-const DEAD = Object.freeze({ id: null, enabled: false })
-const STALE = Object.freeze({ ok: false, stale: true })
+const freeze = Object.freeze
+const roErr = () => { throw new TypeError() }
+const ro = (c, k) => {
+  c[k] = c.delete = c.clear = roErr
+  return freeze(c)
+}
+const EMPTY_STATE = freeze({
+  available: false,
+  items: ro(new Map(), 'set'),
+  pendingIds: ro(new Set(), 'add'),
+})
+const STALE = freeze({ ok: false, stale: true })
 
 /**
  * Connects a React component to a per-session classic feedback controller loaded
@@ -20,13 +29,13 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
 
   useLayoutEffect(() => {
     liveRef.current = { id: sessionId, enabled }
-    return () => { liveRef.current = DEAD }
+    return () => { liveRef.current = {} }
   }, [sessionId, enabled])
 
   useEffect(() => {
     setOwned(null)
     const gen = ++genRef.current
-    const slot = { id: sessionId, enabled, load: loadController, gen, ctrl: null, ready: null, startLoad: null }
+    const slot = { id: sessionId, enabled, load: loadController, gen }
     slotRef.current = slot
     if (!enabled || !sessionId) return undefined
     let alive = true

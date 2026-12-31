@@ -1300,3 +1300,78 @@ test('classic-lazy loadClassicFeedbackState clears cache on malformed module wit
     container.remove()
   }
 })
+
+test('useSessionFeedbackState exposes read-only EMPTY_STATE collections and reclaims settled controller queues', async () => {
+  const { useSessionFeedbackState } = await import('../ui/src/classic-feedback-hook.js')
+  const { createSessionFeedbackController } = await import('../ui/src/classic-feedback-state.js')
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let latest = null
+  function EmptyHarness() {
+    latest = useSessionFeedbackState('', false, () => Promise.resolve({ createSessionFeedbackController }))
+    return null
+  }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => { root.render(React.createElement(EmptyHarness)) })
+    assert.equal(latest.available, false)
+    assert.ok(latest.items instanceof Map)
+    assert.ok(latest.pendingIds instanceof Set)
+    assert.equal(latest.items.size, 0)
+    assert.equal(latest.pendingIds.size, 0)
+    assert.throws(() => latest.items.set('m1', { rating: 'up' }), TypeError)
+    assert.throws(() => latest.items.delete('m1'), TypeError)
+    assert.throws(() => latest.items.clear(), TypeError)
+    assert.throws(() => latest.pendingIds.add('m1'), TypeError)
+    assert.throws(() => latest.pendingIds.delete('m1'), TypeError)
+    assert.throws(() => latest.pendingIds.clear(), TypeError)
+    assert.equal(latest.items.size, 0)
+    assert.equal(latest.pendingIds.size, 0)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+
+  // Verify createSessionFeedbackController deletes settled keys from its internal queues Map
+  // when a task finishes as the tail, without breaking serialization for back-to-back mutations.
+  const stateSrc = readFileSync(resolve(repoDir, 'app/ui/src/classic-feedback-state.js'), 'utf8')
+  assert.match(stateSrc, /if\s*\(\s*queues\.get\(messageId\)\s*===\s*run\s*\)\s*queues\.delete\(messageId\)/)
+
+  const order = []
+  let releaseFirst
+  const firstGate = new Promise((r) => { releaseFirst = r })
+  const ctrl = createSessionFeedbackController('s-queue-cleanup', () => {}, {
+    listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+    submitSessionFeedbackRpc: async (_sid, mid, payload, current) => {
+      order.push(`start:${mid}:${payload.rating}:${current?.version ?? 0}`)
+      if (mid === 'm1' && payload.rating === 'up') await firstGate
+      const version = (current?.version ?? 0) + 1
+      order.push(`end:${mid}:${payload.rating}:${version}`)
+      return { ok: true, item: { messageId: mid, rating: payload.rating, version } }
+    },
+    retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+  })
+  const p1 = ctrl.submit('m1', { rating: 'up' })
+  const p2 = ctrl.submit('m1', { rating: 'down' })
+  const pOther = ctrl.submit('m2', { rating: 'up' })
+  assert.equal((await pOther).ok, true)
+  releaseFirst()
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1.ok, true)
+  assert.equal(r2.ok, true)
+  assert.equal(r2.item.version, 2)
+  assert.ok(order.indexOf('end:m1:up:1') < order.indexOf('start:m1:down:1'))
+  // Subsequent submit on the same messageId after queue eviction still works cleanly.
+  const r3 = await ctrl.submit('m1', { rating: 'up' })
+  assert.equal(r3.ok, true)
+  assert.equal(r3.item.version, 3)
+  ctrl.dispose()
+  assert.deepEqual(await ctrl.submit('m1', { rating: 'down' }), { ok: false, stale: true })
+})
+

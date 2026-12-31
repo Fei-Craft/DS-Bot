@@ -149,6 +149,7 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
     emit()
   }
   const enqueue = (messageId, fn, fallbackMessage) => {
+    if (disposed) return Promise.resolve({ ok: false, stale: true })
     const prev = queues.get(messageId) ?? Promise.resolve()
     const run = prev.catch(() => {}).then(async () => {
       if (disposed) return { ok: false, stale: true }
@@ -168,6 +169,7 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
           ...(message ? { message } : {}),
         }
       } finally {
+        if (queues.get(messageId) === run) queues.delete(messageId)
         if (!disposed) {
           const next = new Set(pendingIds)
           next.delete(messageId)
