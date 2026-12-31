@@ -1960,7 +1960,7 @@ export const Transcript = memo(function Transcript({
       return
     }
     if (!dmMatches) { dmReplyRef.current = makeDmReply(viewedSessionId); return }
-    if (!prev.synced || dmChat.failed) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
+    if (!prev.synced || dmChat.failed || dmChat.terminalError) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
     let pending = dmChat.terminalError ? null : prev.pending
     let baseCount = prev.count
     let baseSeq = prev.maxSeq

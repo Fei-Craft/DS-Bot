@@ -3959,6 +3959,66 @@ test('ChatTranscript does not announce historical DM replies when retrying after
   }
 })
 
+test('ChatTranscript resets DM synced baseline on terminalError so retry snapshot does not announce history', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    // 1. Initial empty snapshot completes (synced=true, maxSeq=-1).
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 0,
+      hasMore: false,
+      records: [],
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'initial empty snapshot does not announce')
+
+    // 2. Terminal error occurs while failed===false and loading===false.
+    sse.get('b1').push('error', { code: 'bot/session-corrupt', message: 'Session corrupt' })
+    await tick()
+    await tick()
+    const errTree = tree()
+    assert.equal(liveText(errTree), '', 'terminalError must not announce')
+
+    // 3. User clicks Retry -> fresh snapshot repopulates historical reply seq 42.
+    const [retryBtn] = all(errTree, node => node.type === 'button' && node.props.children.includes('Retry'))
+    assert.ok(retryBtn, 'Retry button renders on terminalError')
+    retryBtn.props.onClick()
+    await tick()
+    tree()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 42,
+      hasMore: false,
+      records: [
+        { event: { type: 'turn/start', seq: 41, time: 100, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 42, time: 110, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Recovered historical reply' }] } } } },
+      ],
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'retrying after terminalError must re-seed history without announcing it')
+
+    // 4. Subsequent genuinely new reply (seq 43) announces normally.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 43, time: 200, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'New reply after terminal recovery' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'new reply after terminalError recovery announces normally')
+  } finally {
+    unmount()
+  }
+})
+
 test('ChatTranscript announces a non-streaming DM reply arriving during loadEarlier even when initial events lacked numeric seq', async () => {
   const prevTestCall = sandbox.__testCall
   let resolvePage = null

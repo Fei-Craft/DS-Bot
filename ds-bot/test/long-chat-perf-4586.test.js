@@ -619,6 +619,53 @@ test('InlineCleanHistory in ancestors mode mounts when an empty sibling wrapper 
   }
 })
 
+test('InlineCleanHistory in ancestors mode mounts when a non-empty placeholder sibling receives transcript nodes without subtree:true candidate observers', async () => {
+  const env = createEnv(`<!doctype html><html><body>
+    <div id="center">
+      <div id="head"></div>
+      <div id="placeholder"><div id="inner"><span class="skeleton">Loading...</span></div></div>
+    </div>
+  </body></html>`)
+  const { document, exports } = env
+  const stopSync = exports.registerHostNodeSync((node) => {
+    const c = node?.parentElement
+    if (c?.querySelector?.('[data-bt-flow],[data-bt-scroll]')) c.setAttribute('data-bt-center', '')
+  })
+  try {
+    const center = document.getElementById('center')
+    const head = document.getElementById('head')
+    const inner = document.getElementById('inner')
+    const headRef = { current: head }
+
+    exports.InlineCleanHistory({ sessionId: 's1', headRef, roster: {}, actions: {}, useUi: fn => fn({}) })
+    env.flushEffects()
+    env.flushRaf()
+    assert.equal(center.querySelector('[data-bt-clean-earlier]'), null, 'not mounted before transcript exists')
+
+    // Candidate observers in ancestors mode must remain shallow (no subtree:true).
+    const candidateSubtreeCalls = env.observerStats.instances.flatMap(inst => inst.calls)
+      .filter(c => c.target !== document.body && c.options?.subtree)
+    assert.equal(candidateSubtreeCalls.length, 0, 'ancestors mode must not attach subtree:true observers to sibling candidates')
+
+    // Host asynchronously mounts [data-bt-scroll]/[data-bt-flow] inside the pre-existing non-empty placeholder.
+    const scroll = document.createElement('div')
+    scroll.setAttribute('data-bt-scroll', '')
+    const flow = document.createElement('div')
+    flow.setAttribute('data-bt-flow', '')
+    scroll.appendChild(flow)
+    inner.appendChild(scroll)
+    await tick()
+    env.flushRaf()
+
+    const mounted = center.querySelector('[data-bt-clean-earlier]')
+    assert.ok(mounted, 'InlineCleanHistory mounts when non-empty placeholder sibling is populated asynchronously')
+    assert.equal(mounted.nextSibling, flow, 'mounted directly before [data-bt-flow]')
+  } finally {
+    stopSync()
+    env.cleanupAll()
+  }
+})
+
 test('4586: activity-row useRowEntrances avoids O(N) child/offsetHeight scans and useRunningHost ignores non-running flow churn', async () => {
   let nowMs = 1000
   const FakeDate = class extends Date { static now() { return nowMs } }

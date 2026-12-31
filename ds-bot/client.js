@@ -129502,8 +129502,9 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let watchedScope = null;
     let watchedFlow = null;
     let watchedMode = "";
-    const watchedCandidates = /* @__PURE__ */ new Set();
+    const watchedCandidates = /* @__PURE__ */ new Map();
     const MAX_ANCESTOR_CANDIDATES = 16;
+    const MAX_CANDIDATE_DEPTH = 3;
     const ATTR_FILTER = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
     const STRUCTURE_SELECTOR = "[data-bt-flow],[data-bt-scroll],[data-bt-column]";
     const isRelevantNode = (node, checkEarlier) => {
@@ -129602,7 +129603,11 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
               relevant = true;
               break;
             }
-            if (n?.nodeType === 1 && head && record.target?.contains?.(head)) watchCandidate(n, head);
+            if (n?.nodeType === 1 && head) {
+              const parentDepth = watchedCandidates.get(record.target);
+              if (parentDepth !== void 0) watchCandidate(n, head, parentDepth + 1);
+              else if (record.target !== root && record.target?.contains?.(head)) watchCandidate(n, head, 1);
+            }
           }
           if (relevant) break;
         }
@@ -129616,13 +129621,19 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       }
       schedule();
     }) : null;
-    const watchCandidate = (el, head) => {
-      if (!observer2 || !el || el.nodeType !== 1) return;
+    const watchCandidate = (el, head, depth = 1) => {
+      if (!observer2 || !el || el.nodeType !== 1 || depth > MAX_CANDIDATE_DEPTH) return;
       if (watchedCandidates.size >= MAX_ANCESTOR_CANDIDATES || watchedCandidates.has(el)) return;
-      if (el === host || host.contains(el)) return;
+      if (el === host || host.contains(el) || el.hasAttribute?.("data-bt-composer")) return;
       if (head && (el === head || el.contains?.(head))) return;
-      watchedCandidates.add(el);
-      observer2.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+      watchedCandidates.set(el, depth);
+      observer2.observe(el, { childList: true, attributes: true, attributeFilter: ATTR_FILTER });
+      if (depth < MAX_CANDIDATE_DEPTH) {
+        for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+          if (watchedCandidates.size >= MAX_ANCESTOR_CANDIDATES) break;
+          watchCandidate(child, head, depth + 1);
+        }
+      }
     };
     const rebindObserver = (scope, flow) => {
       if (!observer2) return;
@@ -129646,7 +129657,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
           observer2.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER });
           if (cur !== root) {
             for (let child = cur.firstElementChild; child; child = child.nextElementSibling) {
-              if (child.firstElementChild === null) watchCandidate(child, head);
+              watchCandidate(child, head, 1);
             }
           }
           if (cur === root) break;
