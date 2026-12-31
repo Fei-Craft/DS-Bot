@@ -5,6 +5,28 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.5.0] - 2026-12-31
+
+### Added
+
+- **Router mode & Worker Sessions**: run complex multi-step tasks in isolated background Worker Sessions while the main chat stays responsive, with dedicated Worker icons and start announcements ([#4956](https://github.com/Fei-Craft/DS-Bot/pull/4956)), redesigned Worker UI & Worker Island follow-ups ([#4862](https://github.com/Fei-Craft/DS-Bot/pull/4862), [#4934](https://github.com/Fei-Craft/DS-Bot/pull/4934)), configurable Worker thinking levels & profile overrides ([#4966](https://github.com/Fei-Craft/DS-Bot/pull/4966)), and global default work mode with bulk switching ([#4899](https://github.com/Fei-Craft/DS-Bot/pull/4899)).
+- **Redesigned Settings & interactive spotlight tour**: full Settings open by default with an integrated top command bar (or switchable compact intent bar), plus a redesigned 8-step full spotlight tour and per-page guides across all 27 Settings pages ([#4894](https://github.com/Fei-Craft/DS-Bot/pull/4894), [#4898](https://github.com/Fei-Craft/DS-Bot/pull/4898)).
+- **Unified Extensions hub & interactive release-notes cards**: Plugins and Connectors now share one searchable Extensions hub with smoother onboarding and new built-in connectors; the in-app release-notes dialog now embeds interactive holographic highlight cards alongside the full changelog ([#4960](https://github.com/Fei-Craft/DS-Bot/pull/4960), [#4919](https://github.com/Fei-Craft/DS-Bot/pull/4919), [#4973](https://github.com/Fei-Craft/DS-Bot/pull/4973)).
+- **Live voice, Appearance accents, DSH Remote & update controls**: added real-time voice conversations, customizable theme accent colors in Appearance, DSH Remote relay connectivity, one-click version rollback, and the Alpha preview channel in About, plus automatic idle-part switching after long breaks ([#4903](https://github.com/Fei-Craft/DS-Bot/pull/4903)) and optional Bot initiative.
+- **Unified right-panel tab strip & spring motion**: unified the desktop right panel into one draggable tab strip with a top-right open toggle ([#4902](https://github.com/Fei-Craft/DS-Bot/pull/4902)) and shared spring-physics motion across panels, presses, and entrances ([#4901](https://github.com/Fei-Craft/DS-Bot/pull/4901)).
+
+### Changed
+
+- **Default-on Code Mode & on-demand MCP loading**: enabled Code Mode by default with streamlined tiered SDK docs, `outputSchema` surfacing, and async `api()` discovery for faster, lower-cost multi-step runs ([#4914](https://github.com/Fei-Craft/DS-Bot/pull/4914)); moved MCP tools to on-demand loading to cut baseline conversation context overhead.
+- **Local CLI account isolation & updater resilience**: removed automatic cross-account quota failover for local CLI agents to keep accounts strictly isolated ([#4938](https://github.com/Fei-Craft/DS-Bot/pull/4938)), unified `Grok Build` branding/logo with isolated X-connector CLI binaries ([#4897](https://github.com/Fei-Craft/DS-Bot/pull/4897)), and added ETag caching, GitHub web/Atom fallback, and actionable error messages for macOS/Linux updates ([#4927](https://github.com/Fei-Craft/DS-Bot/pull/4927)).
+- **Performance & platform polish**: upgraded to DSH `0.4.0-rc.1`, improved desktop cold start, long-chat scrolling, memory usage, Android experience, and Bot details run-stats accuracy ([#4929](https://github.com/Fei-Craft/DS-Bot/pull/4929)).
+
+### Fixed
+
+- **Messaging, part switches & chat polish**: kept sent messages in place from send to commit ([#4967](https://github.com/Fei-Craft/DS-Bot/pull/4967)), preserved deliverable file cards and change-card file openings across part switches (by @RiomQAQ; [#3565](https://github.com/Fei-Craft/DS-Bot/pull/3565), [#4900](https://github.com/Fei-Craft/DS-Bot/pull/4900)), prevented slash-menu row overlap and duplicate skills ([#4964](https://github.com/Fei-Craft/DS-Bot/pull/4964)), and drained late inbox messages during part handoffs ([#4891](https://github.com/Fei-Craft/DS-Bot/pull/4891)).
+- **Tasks, browser, IM & security hardening**: recovered wedged foreground work ([#4892](https://github.com/Fei-Craft/DS-Bot/pull/4892)) and stuck 1:1 waiting states ([#4864](https://github.com/Fei-Craft/DS-Bot/pull/4864)), fixed Provider Gate slot starvation ([#4848](https://github.com/Fei-Craft/DS-Bot/pull/4848)), bounded long Code Mode `callId` paths ([#4889](https://github.com/Fei-Craft/DS-Bot/pull/4889)), improved Japanese/Korean language detection in `writtenIn` ([#4890](https://github.com/Fei-Craft/DS-Bot/pull/4890)), supported button-triggered file choosers in `browser_upload` ([#4965](https://github.com/Fei-Craft/DS-Bot/pull/4965)), hardened IM webhook/media SSRF and token/frame guards ([#4907](https://github.com/Fei-Craft/DS-Bot/pull/4907), [#4957](https://github.com/Fei-Craft/DS-Bot/pull/4957), [#4962](https://github.com/Fei-Craft/DS-Bot/pull/4962)), fixed workspace-relative `show_view` images ([#4880](https://github.com/Fei-Craft/DS-Bot/pull/4880)), plugin style hot-reload & bridge slot invalidation ([#4879](https://github.com/Fei-Craft/DS-Bot/pull/4879), [#4913](https://github.com/Fei-Craft/DS-Bot/pull/4913)), Windows accessibility crashes and stdio MCP env forwarding ([#4886](https://github.com/Fei-Craft/DS-Bot/pull/4886), [#4963](https://github.com/Fei-Craft/DS-Bot/pull/4963)), and Node 22 / Windows test stability ([#4915](https://github.com/Fei-Craft/DS-Bot/pull/4915), [#4933](https://github.com/Fei-Craft/DS-Bot/pull/4933), [#4972](https://github.com/Fei-Craft/DS-Bot/pull/4972)).
+
+
 ## [0.4.15] - 2026-12-20
 
 ### Added
