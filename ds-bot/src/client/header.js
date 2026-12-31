@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
@@ -17,7 +17,7 @@ import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
-import { WorkerIslandPod } from './worker-island.js'
+import { WorkerPillStatus } from './worker-island.js'
 import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
 import { botTintStyle } from '../shared/theme-palette.js'
@@ -561,8 +561,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (showLiveVoiceRef.current) closeVoiceRef.current?.()
   }, [])
   const workerOwner = room ?? bot
+  const workStatusId = useId()
   const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
-  const workersExpandable = pendingWorkers > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -575,8 +575,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-    else if (activeExtraPod === 'workers' && !workersExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, workersExpandable])
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -594,12 +593,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
-  const workerOpen = activeExtraPod === 'workers' && workersExpandable
   const extraPods = [
-    pendingWorkers > 0 ? {
-      id: 'workers', open: workerOpen, inline: true, count: pendingWorkers, fit: pendingWorkers,
-      node: ({ inline }) => h(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod('workers'), onClose: () => setOpenExtraPod(null) }),
-    } : null,
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showLiveVoice ? {
       id: 'live-voice',
@@ -672,7 +666,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || workerOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -680,18 +674,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (approvalOpen && !showApprovals) actions.closeApproval?.()
   }, [approvalOpen, showApprovals])
   const pods = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
-  const podRows = pods === 1 && (showApprovals || extraPods[0]?.inline) ? 0 : pods
   // The island pads the transcript so its pod does not cover the first message.
   useEffect(() => {
-    if (podRows <= 0) return undefined
-    document.body.dataset.btGoal = podRows > 1 ? '2' : ''
+    if (pods <= 0) return undefined
+    document.body.dataset.btGoal = pods > 1 ? '2' : ''
     return () => { delete document.body.dataset.btGoal }
-  }, [podRows])
+  }, [pods])
   const pill = h('button', {
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
     'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
+    'aria-describedby': pendingWorkers > 0 && !memoryNotice ? workStatusId : undefined,
     title: away ? name : undefined,
-    onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
+    onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : pendingWorkers > 0 ? actions.toggleDetails(sessionId, false, 'workers') : actions.toggleDetails(sessionId)),
   },
     bot ? h(BotAvatar, { bot, size: 24, state: botMarkState, badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
@@ -701,6 +695,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         h('span', { className: 'bt-pill-name' }, name))
       : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
+    pendingWorkers > 0 && !memoryNotice ? h(WorkerPillStatus, { id: workStatusId, bot: workerOwner, useWork }) : null,
     h(MemoryNotice, { shown: memoryNotice }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
