@@ -114761,7 +114761,7 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   const tourBannerVisible = typeof onStartTour === "function" && (tourSeen !== void 0 ? !tourSeen : !localTourSeen);
   const startQuickTour = () => {
     if (tourSeen === void 0) {
-      markTourSeen();
+      if (typeof onDismissTourBanner !== "function") markTourSeen();
       setLocalTourSeen(true);
     }
     onStartTour();

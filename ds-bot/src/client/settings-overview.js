@@ -241,7 +241,7 @@ export function OverviewPage({ roster, actions, run, icons, hasProviders, needsM
   const tourBannerVisible = typeof onStartTour === 'function' && (tourSeen !== undefined ? !tourSeen : !localTourSeen)
   const startQuickTour = () => {
     if (tourSeen === undefined) {
-      markTourSeen()
+      if (typeof onDismissTourBanner !== 'function') markTourSeen()
       setLocalTourSeen(true)
     }
     onStartTour()

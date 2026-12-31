@@ -1112,7 +1112,7 @@ test('SettingsTour banner stays hidden for the session when localStorage.setItem
   })
 })
 
-test('OverviewPage hides TourBanner on Dismiss in semi-controlled mode (onDismissTourBanner without tourSeen)', async () => {
+test('OverviewPage hides TourBanner on Dismiss and Take a quick tour in semi-controlled mode without mutating storage', async () => {
   const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const store = new Map()
@@ -1125,10 +1125,11 @@ test('OverviewPage hides TourBanner on Dismiss in semi-controlled mode (onDismis
     new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
     ))
-    const { OverviewPage } = mod.exports
+    const { OverviewPage, TOUR_SEEN_KEY, canAutoStartTour } = mod.exports
     let dismissed = 0
+    let started = 0
     const Icon = () => harness.React.createElement('svg')
-    const draw = () => harness.render(harness.React.createElement(OverviewPage, {
+    const makeProps = () => ({
       roster: baseRoster,
       actions: {
         providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
@@ -1141,19 +1142,38 @@ test('OverviewPage hides TourBanner on Dismiss in semi-controlled mode (onDismis
       homeStatus: () => null,
       onHomeOpen: () => {},
       onNavigate: () => {},
-      onStartTour: () => {},
+      onStartTour: () => { started += 1 },
       onDismissTourBanner: () => { dismissed += 1 },
-    }))
+    })
 
+    // Dismiss path
+    let draw = () => harness.render(harness.React.createElement(OverviewPage, makeProps()))
     let tree = draw()
-    const banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    let banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
     assert.ok(banner, 'semi-controlled OverviewPage renders TourBanner initially')
     const dismissBtn = findAll(banner, n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
     assert.ok(dismissBtn, 'TourBanner exposes Dismiss button')
     dismissBtn.props.onClick()
     assert.equal(dismissed, 1, 'onDismissTourBanner callback is invoked')
+    assert.equal(store.has(TOUR_SEEN_KEY), false, 'semi-controlled Dismiss does not directly mutate localStorage')
+    assert.equal(canAutoStartTour(), true, 'semi-controlled Dismiss does not directly mutate session seen state')
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately even when tourSeen prop is omitted')
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately on Dismiss even when tourSeen prop is omitted')
+    harness.unmount()
+
+    // Take a quick tour path
+    draw = () => harness.render(harness.React.createElement(OverviewPage, makeProps()))
+    tree = draw()
+    banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(banner, 'semi-controlled OverviewPage renders TourBanner on fresh mount')
+    const startBtn = findAll(banner, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0]
+    assert.ok(startBtn, 'TourBanner exposes Take a quick tour button')
+    startBtn.props.onClick()
+    assert.equal(started, 1, 'onStartTour callback is invoked')
+    assert.equal(store.has(TOUR_SEEN_KEY), false, 'semi-controlled Take a quick tour does not directly mutate localStorage')
+    assert.equal(canAutoStartTour(), true, 'semi-controlled Take a quick tour does not directly mutate session seen state')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately on Take a quick tour even when tourSeen prop is omitted')
     harness.unmount()
   })
 })
