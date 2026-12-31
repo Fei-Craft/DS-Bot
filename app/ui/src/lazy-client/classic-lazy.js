@@ -12,13 +12,13 @@ const loadClassicFeedbackStateChunk = createChunkLoader(
   () => import('../classic-feedback-state.js'),
   'classic-feedback-state',
 )
+const loadFeedbackAttempt = n => loadClassicFeedbackStateChunk(n).then((mod) => {
+  if (typeof mod?.createSessionFeedbackController === 'function') return mod
+  throw new Error('classic-feedback-state missing createSessionFeedbackController')
+})
 let feedbackStateMod = null
-const loadClassicFeedbackState = () => (feedbackStateMod ??= loadClassicFeedbackStateChunk(0)
-  .catch(() => loadClassicFeedbackStateChunk(1))
-  .then((mod) => {
-    if (typeof mod?.createSessionFeedbackController === 'function') return mod
-    throw new Error('classic-feedback-state missing createSessionFeedbackController')
-  })
+const loadClassicFeedbackState = () => (feedbackStateMod ??= loadFeedbackAttempt(0)
+  .catch(() => loadFeedbackAttempt(1))
   .catch((err) => { feedbackStateMod = null; throw err }))
 
 export function useSessionFeedback(sessionId, enabled) {
