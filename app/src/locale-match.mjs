@@ -1,8 +1,8 @@
 // Thin main-process re-export of the pure locale matching helpers in `ds-bot/src/shared/locale-match.js`.
-// Resolves through `app/node_modules/ds-bot` so both dev checkouts and packaged electron-builder
-// builds (where `ds-bot`'s `files` includes `src/shared/`) load the same shared implementation.
+// Imports through the exported `ds-bot/locale-match` subpath so both dev checkouts and packaged
+// electron-builder builds resolve via `ds-bot/package.json` `exports`.
 export {
   matchSupportedLocale,
   pickPreferredLanguageTag,
   resolveLocale,
-} from '../node_modules/ds-bot/src/shared/locale-match.js'
+} from 'ds-bot/locale-match'

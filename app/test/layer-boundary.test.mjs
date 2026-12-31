@@ -74,24 +74,43 @@ function isRendererSafeExportTarget(target) {
     || RENDERER_SAFE_EXPORT_PREFIXES.some(prefix => target.startsWith(prefix))
 }
 
-// Derive forbidden bare `ds-bot` specifiers from `ds-bot/package.json` `exports`
-// so newly added host-only entrypoints (e.g. `ds-bot/process-identity`, `ds-bot`,
-// `ds-bot/web-search`) are blocked automatically without maintaining a manual list.
+// Derive forbidden bare `ds-bot` specifiers and relative host-entrypoint target paths
+// from `ds-bot/package.json` `exports` so newly added host-only entrypoints (e.g.
+// `ds-bot/process-identity`, `ds-bot`, `ds-bot/web-search`, `ds-bot/plugin.js`) are
+// blocked automatically for both bare and relative imports without a manual list.
 function loadForbiddenDsBotExports() {
   const pkgPath = join(REPO_ROOT, 'ds-bot', 'package.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-  const forbidden = new Set()
+  const bare = new Set()
+  const relativeExact = new Set([
+    'ds-bot/index.js',
+    'ds-bot/index',
+    'app/node_modules/ds-bot/index.js',
+    'app/node_modules/ds-bot/index',
+  ])
   for (const [subpath, targetEntry] of Object.entries(pkg.exports ?? {})) {
     const targets = collectExportTargets(targetEntry)
-    if (targets.some(t => !isRendererSafeExportTarget(t))) {
-      const bare = subpath === '.' ? 'ds-bot' : `ds-bot/${subpath.replace(/^\.\//, '')}`
-      forbidden.add(bare)
+    const unsafeTargets = targets.filter(t => !isRendererSafeExportTarget(t))
+    if (unsafeTargets.length > 0) {
+      const bareSpec = subpath === '.' ? 'ds-bot' : `ds-bot/${subpath.replace(/^\.\//, '')}`
+      bare.add(bareSpec)
+      for (const target of unsafeTargets) {
+        const relTarget = target.replace(/^\.\//, '')
+        const withoutExt = relTarget.replace(/\.(m?js)$/, '')
+        for (const base of ['ds-bot', 'app/node_modules/ds-bot']) {
+          relativeExact.add(`${base}/${relTarget}`)
+          if (withoutExt !== relTarget) relativeExact.add(`${base}/${withoutExt}`)
+        }
+      }
     }
   }
-  return forbidden
+  return { bare, relativeExact }
 }
 
-const FORBIDDEN_BARE_EXACT = loadForbiddenDsBotExports()
+const {
+  bare: FORBIDDEN_BARE_EXACT,
+  relativeExact: FORBIDDEN_RELATIVE_EXACT,
+} = loadForbiddenDsBotExports()
 
 function listJsFiles(dir) {
   const out = []
@@ -111,7 +130,10 @@ function findLayerViolations(fileAbs, source) {
     if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../')) {
       const targetAbs = resolve(dirname(fileAbs), cleanSpec)
       const targetRel = relative(REPO_ROOT, targetAbs).replaceAll('\\', '/')
-      if (FORBIDDEN_RELATIVE_PREFIXES.some(prefix => targetRel.startsWith(prefix))) {
+      if (
+        FORBIDDEN_RELATIVE_EXACT.has(targetRel)
+        || FORBIDDEN_RELATIVE_PREFIXES.some(prefix => targetRel.startsWith(prefix))
+      ) {
         violations.push(`${fromRel} -> ${targetRel} (specifier: ${spec})`)
       }
       continue
@@ -145,6 +167,9 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
   const source = `
     import { classify } from '../../../ds-bot/src/host/computer/catalog.js'
     import { hostViaNodeModules } from '../../node_modules/ds-bot/src/host/computer/catalog.js'
+    import { rootPlugin } from '../../../ds-bot/plugin.js'
+    import { rootWebSearch } from '../../../ds-bot/web-search.js'
+    import { rootPluginViaNodeModules } from '../../node_modules/ds-bot/plugin.js'
     import { hostBarePath } from 'ds-bot/src/host/constants.js'
     import { installH2IdleGuard } from 'ds-bot/h2-idle-guard'
     import { readProcessIdentity } from 'ds-bot/process-identity'
@@ -153,6 +178,7 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
     import { fetchProvider } from 'ds-bot/web-fetch'
     import { codeMode } from 'ds-bot/code-mode'
     import { coreHelper } from 'ds-bot/deep-view/core'
+    import { resolveLocale as sharedLocale } from 'ds-bot/locale-match'
     import { resolveLocale } from '../../src/locale-match.mjs'
     export async function lazy() {
       return await import('../../src/updates.mjs')
@@ -160,6 +186,9 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
     export {
       classify,
       hostViaNodeModules,
+      rootPlugin,
+      rootWebSearch,
+      rootPluginViaNodeModules,
       hostBarePath,
       installH2IdleGuard,
       readProcessIdentity,
@@ -168,13 +197,17 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
       fetchProvider,
       codeMode,
       coreHelper,
+      sharedLocale,
       resolveLocale,
     }
   `
   const violations = findLayerViolations(fakeUiFile, source)
-  assert.equal(violations.length, 11)
+  assert.equal(violations.length, 14)
   assert.ok(violations.some(v => v.includes('ds-bot/src/host/computer/catalog.js')))
   assert.ok(violations.some(v => v.includes('app/node_modules/ds-bot/src/host/computer/catalog.js')))
+  assert.ok(violations.some(v => v.includes('-> ds-bot/plugin.js (specifier: ../../../ds-bot/plugin.js)')))
+  assert.ok(violations.some(v => v.includes('-> ds-bot/web-search.js (specifier: ../../../ds-bot/web-search.js)')))
+  assert.ok(violations.some(v => v.includes('-> app/node_modules/ds-bot/plugin.js (specifier: ../../node_modules/ds-bot/plugin.js)')))
   assert.ok(violations.some(v => v.includes('ds-bot/src/host/constants.js')))
   assert.ok(violations.some(v => v.includes('ds-bot/h2-idle-guard')))
   assert.ok(violations.some(v => v.includes('ds-bot/process-identity')))
@@ -185,4 +218,5 @@ test('layer-boundary guard catches synthetic relative, node_modules, and bare ho
   assert.ok(violations.some(v => v.includes('app/src/locale-match.mjs')))
   assert.ok(violations.some(v => v.includes('app/src/updates.mjs')))
   assert.ok(!violations.some(v => v.includes('ds-bot/deep-view/core')))
+  assert.ok(!violations.some(v => v.includes('ds-bot/locale-match')))
 })
