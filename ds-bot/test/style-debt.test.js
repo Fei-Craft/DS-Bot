@@ -416,7 +416,7 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(
     findUnreplacedFocusOutlines(`
       const el = <div>hi</div>
-      const CSS = \`\${obj['}'] + /* } */ (/\}/g.test(x) ? \`}\` : '')}.bt-foo-input{outline:none}\`
+      const CSS = \`\${obj['}'] + /* } */ (/\\}/g.test(x) ? \`}\` : '')}.bt-foo-input{outline:none}\`
     `, { isJs: true }),
     ['.bt-foo-input'],
   )
