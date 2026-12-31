@@ -31242,7 +31242,7 @@ var init_de = __esm({
 
 // src/shared/locales.js
 function matchSupportedLocale(tag) {
-  const lower = String(tag ?? "").trim().replaceAll("_", "-").toLowerCase();
+  const lower = String(tag ?? "").trim().split(/[.@]/, 1)[0].replaceAll("_", "-").toLowerCase();
   if (!lower) return null;
   if (ZH_HANT_RE.test(lower)) return "zh-TW";
   if (lower === "zh" || lower.startsWith("zh-")) return "zh";

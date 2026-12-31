@@ -245,6 +245,14 @@ test('main.mjs never imports unshipped renderer sources under ../ui/src/ and loc
   const shared = await import('../src/locale-match.mjs')
   assert.equal(shared.pickPreferredLanguageTag(['pt-BR', 'zh-Hans-CN', 'en-US'], 'en-US'), 'zh-Hans-CN')
   assert.equal(shared.resolveLocale('zh-Hant-TW'), 'zh-TW')
+  assert.equal(shared.matchSupportedLocale('zh_TW.UTF-8'), 'zh-TW')
+  assert.equal(shared.matchSupportedLocale('zh_HK.UTF-8'), 'zh-TW')
+  assert.equal(shared.matchSupportedLocale('zh_TW@euro'), 'zh-TW')
+  assert.equal(shared.matchSupportedLocale('zh_CN.UTF-8'), 'zh')
+  assert.equal(shared.matchSupportedLocale('zh.UTF-8'), 'zh')
+  assert.equal(shared.matchSupportedLocale('ja.UTF-8'), 'ja')
+  assert.equal(shared.matchSupportedLocale('de_DE@euro'), 'de')
+  assert.equal(shared.matchSupportedLocale('.UTF-8'), null)
 })
 
 test('preload onSystemLanguage preserves sibling listeners and only unsubscribes its own handler', () => {

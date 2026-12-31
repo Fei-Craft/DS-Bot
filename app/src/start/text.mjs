@@ -1587,7 +1587,7 @@ export function t(lang, key, vars) {
 const ZH_HANT_RE = /^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
 
 export const langOf = (locale) => {
-  const tag = String(locale ?? '').trim().replaceAll('_', '-').toLowerCase()
+  const tag = String(locale ?? '').trim().split(/[.@]/, 1)[0].replaceAll('_', '-').toLowerCase()
   if (ZH_HANT_RE.test(tag)) return 'zh-TW'
   if (tag === 'zh' || tag.startsWith('zh-')) return 'zh'
   const primary = tag.split('-')[0]

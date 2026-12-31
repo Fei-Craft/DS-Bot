@@ -926,18 +926,22 @@ test('shared 8-locale registry routes Traditional Chinese separately from Simpli
   assert.equal(LOCALE_CATALOG.length, 8)
   assert.equal(DESKTOP_LANGUAGE_OPTIONS.length, 9)
   assert.equal(MOBILE_LANGUAGE_OPTIONS.length, 9)
-  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW']) {
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW', 'zh_TW.UTF-8', 'zh_HK.UTF-8', 'zh_MO.Big5@euro', 'zh_Hant_TW.UTF-8', 'zh_TW@euro']) {
     assert.equal(resolveLocale(tag), 'zh-TW', `expected ${tag} -> zh-TW`)
   }
-  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-CN']) {
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-CN', 'zh_CN.UTF-8', 'zh.UTF-8', 'zh@pinyin']) {
     assert.equal(resolveLocale(tag), 'zh', `expected ${tag} -> zh`)
   }
   assert.equal(resolveLocale('ja-JP'), 'ja')
+  assert.equal(resolveLocale('ja.UTF-8'), 'ja')
+  assert.equal(resolveLocale('ja_JP.UTF-8'), 'ja')
   assert.equal(resolveLocale('ko-KR'), 'ko')
   assert.equal(resolveLocale('es-MX'), 'es')
   assert.equal(resolveLocale('fr-CA'), 'fr')
   assert.equal(resolveLocale('de-AT'), 'de')
+  assert.equal(resolveLocale('de_DE@euro'), 'de')
   assert.equal(resolveLocale('pt-BR'), 'en')
+  assert.equal(resolveLocale('.UTF-8'), 'en')
   for (const id of SUPPORTED_LOCALES) {
     assert.equal(normalizeMobileLangPref(id), id)
   }
