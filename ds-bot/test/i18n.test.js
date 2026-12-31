@@ -1184,6 +1184,16 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   for (const required of ['為', '裡', '啟', '鐘', '帳', '優']) {
     assert.ok(runtimeHant.includes(required), `RUNTIME_HANT must contain Taiwan standard ${required}`)
   }
+  for (const sample of ['干擾', '干預', '干係', '干涉', '接口', '合併', '佔用', '干擾与干扰']) {
+    assert.equal(
+      toTraditional(sample),
+      convertZhToTw(sample),
+      `runtime toTraditional must match build-time convertZhToTw on already-Traditional/mixed input ${JSON.stringify(sample)}`,
+    )
+  }
+  assert.equal(toTraditional('干擾'), '干擾')
+  assert.equal(toTraditional('干預'), '干預')
+  assert.equal(toTraditional('干係'), '干係')
 
   const leaks = []
   for (const [k, v] of Object.entries(ZH_TW)) {

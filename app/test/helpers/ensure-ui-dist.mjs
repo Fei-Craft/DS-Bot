@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,8 +13,10 @@ const LOCK_PATH = join(
   tmpdir(),
   `ds-bot-ui-dist-${createHash('sha1').update(APP_DIR).digest('hex').slice(0, 12)}.lock`,
 )
+const RECLAIM_LOCK_PATH = `${LOCK_PATH}.reclaim`
 const LOCK_POLL_MS = 50
 const LOCK_TIMEOUT_MS = 120_000
+const RECLAIM_STALE_MS = 5_000
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
 function sleepSync(ms) {
@@ -59,22 +61,58 @@ function isPidAlive(pid) {
   }
 }
 
+function parseLockPid(raw) {
+  const first = raw.trim().split(':')[0]
+  if (!/^\d+$/.test(first)) return null
+  const pid = Number.parseInt(first, 10)
+  return Number.isInteger(pid) && pid > 0 ? pid : null
+}
+
+function isLockStale(st, raw) {
+  const pid = parseLockPid(raw)
+  if (pid !== null) return !isPidAlive(pid)
+  // Empty or unparseable lock file: wait past RECLAIM_STALE_MS so a worker
+  // still flushing its initial writeSync() is never mistaken for a corrupt lock.
+  return Date.now() - st.mtimeMs > RECLAIM_STALE_MS
+}
+
 function tryClearStaleLock() {
+  let reclaimFd = null
   try {
+    reclaimFd = openSync(RECLAIM_LOCK_PATH, 'wx')
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      try {
+        const reclaimSt = statSync(RECLAIM_LOCK_PATH)
+        if (Date.now() - reclaimSt.mtimeMs > RECLAIM_STALE_MS) {
+          unlinkSync(RECLAIM_LOCK_PATH)
+        }
+      } catch {
+        // Another worker already released or removed the reclaim lock.
+      }
+    }
+    return
+  }
+  try {
+    closeSync(reclaimFd)
+    reclaimFd = null
     const st = statSync(LOCK_PATH)
-    const raw = readFileSync(LOCK_PATH, 'utf8').trim()
-    const pid = Number.parseInt(raw, 10)
-    const expired = Date.now() - st.mtimeMs > LOCK_TIMEOUT_MS
-    if (expired || (Number.isInteger(pid) && !isPidAlive(pid))) {
+    const raw = readFileSync(LOCK_PATH, 'utf8')
+    if (isLockStale(st, raw) && readFileSync(LOCK_PATH, 'utf8') === raw) {
       unlinkSync(LOCK_PATH)
     }
   } catch {
     // Lock was already released or removed by another worker.
+  } finally {
+    if (reclaimFd !== null) {
+      try { closeSync(reclaimFd) } catch {}
+    }
+    try { unlinkSync(RECLAIM_LOCK_PATH) } catch {}
   }
 }
 
 function withDistBuildLock(fn) {
-  const lockContent = `${process.pid}\n`
+  const lockContent = `${process.pid}:${randomBytes(6).toString('hex')}\n`
   const deadline = Date.now() + LOCK_TIMEOUT_MS
   let acquired = false
   while (!acquired) {

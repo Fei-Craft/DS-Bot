@@ -47,7 +47,7 @@ const loadPresetLocales = () => ensureBuiltinPresetLocales(appLocale).catch((err
   console.error('ds-bot: failed to load builtin preset locales', err)
   noteClientError('preset-locales-load', err)
 })
-const initialPresetLocalesLoad = loadPresetLocales()
+void loadPresetLocales()
 const onOnlinePresetRetry = () => {
   if (isBuiltinPresetLocalesRegistered()) window.removeEventListener('online', onOnlinePresetRetry)
   else void loadPresetLocales()
@@ -150,7 +150,7 @@ void initialSystemLanguage.then(async () => {
       noteClientError('i18n-load', err)
     })
   await Promise.race([
-    Promise.all([initialLoad, initialPresetLocalesLoad]),
+    initialLoad,
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so

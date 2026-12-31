@@ -616,17 +616,34 @@ function buildRuntimeCharMap() {
   return { hans: hans.join(''), hant: hant.join('') }
 }
 
+function buildRuntimePhraseMap() {
+  const map = new Map(PRE_PHRASE_MAP)
+  let maxLen = MAX_PRE_PHRASE_LEN
+  for (const [, dst] of PRE_PHRASES) {
+    if (dst.length >= 2 && !map.has(dst)) {
+      map.set(dst, dst)
+      if (dst.length > maxLen) maxLen = dst.length
+    }
+  }
+  for (const term of PROTECTED_TERMS) {
+    map.set(term, term)
+    if (term.length > maxLen) maxLen = term.length
+  }
+  return { map, maxLen }
+}
+
 function makeRuntimeConverter(hans, hant) {
   const charMap = new Map()
   for (let i = 0; i < hans.length; i++) charMap.set(hans[i], hant[i])
+  const { map: phraseMap, maxLen } = buildRuntimePhraseMap()
   return (text) => {
     if (typeof text !== 'string' || !text || !HAN_CHAR_RE.test(text)) return text
     let res = ''
     let singleQuoteDepth = 0
     tokenizePhrases(
       text,
-      PRE_PHRASE_MAP,
-      MAX_PRE_PHRASE_LEN,
+      phraseMap,
+      maxLen,
       RIGHT_YIELD_SET,
       (hit) => { res += hit },
       (ch, idx) => {
@@ -661,9 +678,17 @@ export function generateZhTwRuntimeModule() {
     '',
     `const RUNTIME_OVERRIDES = ${JSON.stringify(DICT_OVERRIDES)}`,
     `const RUNTIME_PHRASES = ${JSON.stringify(PRE_PHRASES)}`,
+    `const RUNTIME_PROTECTED_TERMS = ${JSON.stringify(PROTECTED_TERMS)}`,
     `const RUNTIME_RIGHT_YIELD = new Set(${JSON.stringify(RIGHT_YIELD_PHRASES)})`,
     'const RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES)',
-    'const RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)',
+    'for (const [, dst] of RUNTIME_PHRASES) {',
+    '  if (dst.length >= 2 && !RUNTIME_PHRASE_MAP.has(dst)) RUNTIME_PHRASE_MAP.set(dst, dst)',
+    '}',
+    'for (const term of RUNTIME_PROTECTED_TERMS) RUNTIME_PHRASE_MAP.set(term, term)',
+    'let RUNTIME_MAX_PHRASE_LEN = 0',
+    'for (const key of RUNTIME_PHRASE_MAP.keys()) {',
+    '  if (key.length > RUNTIME_MAX_PHRASE_LEN) RUNTIME_MAX_PHRASE_LEN = key.length',
+    '}',
     `const RUNTIME_HANS = ${JSON.stringify(hans)}`,
     `const RUNTIME_HANT = ${JSON.stringify(hant)}`,
     'const RUNTIME_CHAR_MAP = new Map()',
