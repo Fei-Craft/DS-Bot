@@ -26,19 +26,30 @@ function listJsFiles(dir, out = []) {
 }
 
 function stripComments(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
-    .replace(/(^|[^:\\])\/\/[^\r\n]*/gu, '$1')
+  return source.replace(
+    /'(?:\\[\s\S]|[^'\\\r\n])*'|"(?:\\[\s\S]|[^"\\\r\n])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu,
+    (match) => {
+      if (match.startsWith("'") || match.startsWith('"')) return match
+      return match.startsWith('/*') ? ' ' : ''
+    },
+  )
 }
+
+const STRING_LITERAL = `(?:'(?:\\\\[\\s\\S]|[^'\\\\\\r\\n])*'|"(?:\\\\[\\s\\S]|[^"\\\\\\r\\n])*")`
+const NAMED_SPECIFIERS = `\\{(?:[^}'";]|${STRING_LITERAL})*\\}`
+const STAR_SPECIFIER = `\\*(?:\\s*\\bas\\b\\s*(?:[\\w$]+|${STRING_LITERAL}))?`
+const IMPORT_EXPORT_CLAUSE = `(?:${NAMED_SPECIFIERS}|${STAR_SPECIFIER}|[\\w$]+(?:\\s*,\\s*(?:${NAMED_SPECIFIERS}|${STAR_SPECIFIER}))?)`
+const RELATIVE_SPECIFIER = `['"](\\.\\.?\\/[^'"]+)['"]`
+const IMPORT_PATTERNS = [
+  new RegExp(`\\bimport\\s*${RELATIVE_SPECIFIER}`, 'gu'),
+  new RegExp(`\\b(?:import|export)\\b\\s*${IMPORT_EXPORT_CLAUSE}\\s*\\bfrom\\b\\s*${RELATIVE_SPECIFIER}`, 'gu'),
+  /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*(?:,|\))/gu,
+]
 
 function extractRelativeImports(source) {
   const cleaned = stripComments(source)
   const specs = new Set()
-  const patterns = [
-    /\b(?:import|export)\b\s*(?:[^'";]*?\bfrom\b\s*)?['"](\.\.?\/[^'"]+)['"]/gu,
-    /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*(?:,|\))/gu,
-  ]
-  for (const re of patterns) {
+  for (const re of IMPORT_PATTERNS) {
     for (const match of cleaned.matchAll(re)) specs.add(match[1])
   }
   return [...specs].sort((a, b) => a.localeCompare(b))
@@ -130,8 +141,8 @@ test('telemetry cycle guard extracts imports and detects synthetic cycles', () =
   try {
     const tmpSrc = join(tmpRoot, 'src')
     mkdirSync(tmpSrc, { recursive: true })
-    writeFileSync(join(tmpSrc, 'a.js'), '// import "./ignored.js"\r\nimport{b}from"./b.js"\r\nconst importFoo = () => "./ignored.js"\r\n')
-    writeFileSync(join(tmpSrc, 'b.js'), 'export/*c*/{c}/*c*/from"./c"\r\nexport const p = "./ignored.js"\r\n')
+    writeFileSync(join(tmpSrc, 'a.js'), '// import "./ignored.js"\r\nconst p = \'//cdn.example\'; import{b}from"./b.js"\r\nconst importFoo = () => "./ignored.js"\r\n')
+    writeFileSync(join(tmpSrc, 'b.js'), 'export/*c*/{c as "c-val"}/*c*/from"./c"\r\nexport const p = "./ignored.js"\r\n')
     writeFileSync(join(tmpSrc, 'c.js'), '/* import "./ignored.js" */\r\nexport const load = () => import("./a.js", { with: { type: "json" } })\r\n')
     writeFileSync(join(tmpSrc, 'ignored.js'), 'import "./a.js"\r\nexport const ignored = true\r\n')
 
