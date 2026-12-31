@@ -436,39 +436,56 @@ export function install(rt) {
   // late replay after the user started a fresh chat leaves its chats alone.
   async function clearBotSideChats(botId, sessionIds) {
     const targets = new Set((Array.isArray(sessionIds) ? sessionIds : []).filter(id => typeof id === 'string' && id !== ''))
-    const scoped = targets.size > 0
+    if (targets.size === 0) {
+      const ids = [...(byBot.get(botId) ?? [])]
+      for (const id of ids) flights.get(id)?.controller.abort()
+      await drain(ids)
+      const pendingRead = reading.get(botId)
+      if (pendingRead !== undefined) await pendingRead.catch(() => {})
+      chats.delete(botId)
+      await writing.catch(() => {})
+      if (sideDir !== undefined && writes()) {
+        try {
+          await rm(botFile(botId), { force: true })
+        } catch (error) {
+          rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
+          chats.set(botId, [])
+          await writeBot(botId).catch(() => {})
+        }
+      }
+      return
+    }
     const pendingRead = reading.get(botId)
     if (pendingRead !== undefined) await pendingRead.catch(() => {})
     let list = chats.get(botId)
     if (list === undefined && sideDir !== undefined && writes()) list = await readBot(botId).catch(() => [])
-    if (!Array.isArray(list)) list = []
-    const removed = scoped
-      ? list.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
-      : [...list]
-    if (removed.length === 0 && scoped) return
+    if (!Array.isArray(list)) return
+    const removed = list.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
+    if (removed.length === 0) return
     const removedIds = new Set()
     for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)
     for (const id of removedIds) flights.get(id)?.controller.abort()
-    if (!scoped) for (const id of [...(byBot.get(botId) ?? [])]) flights.get(id)?.controller.abort()
-    await drain(scoped ? [...removedIds] : undefined)
-    const remaining = scoped ? list.filter(chat => !removed.includes(chat)) : []
-    if (remaining.length > 0) {
-      chats.set(botId, remaining)
-      await writing.catch(() => {})
+    await drain([...removedIds])
+    // Remove in place so a sideNew/sideAsk still holding this list keeps its reference:
+    // it neither fails as busy nor leaves a ghost chat or entry written to disk.
+    for (const chat of removed) {
+      const index = list.indexOf(chat)
+      if (index !== -1) list.splice(index, 1)
+    }
+    chats.set(botId, list)
+    await writing.catch(() => {})
+    if (list.length > 0) {
       await writeBot(botId).catch(error => rt.warn('ds-bot: side chats of %s not saved: %s', botId, error))
       return
     }
-    chats.delete(botId)
-    await writing.catch(() => {})
     if (sideDir !== undefined && writes()) {
       try {
         await rm(botFile(botId), { force: true })
       } catch (error) {
         rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
-        if (!scoped) {
-          chats.set(botId, [])
-          await writeBot(botId).catch(() => {})
-        }
+        // The whole list is gone from memory: overwrite the file even when scoped so
+        // the old chats cannot come back on the next load.
+        await writeBot(botId).catch(writeError => rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError))
       }
     }
   }

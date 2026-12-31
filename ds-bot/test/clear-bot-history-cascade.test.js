@@ -680,3 +680,65 @@ test('a legacy retiredChatSessions record replayed alone keeps fresh artifacts',
   assert.equal(existsSync(join(home, 'btw', 'b1', 'fresh-2.json')), true, 'the fresh part cards stay')
   assert.equal(JSON.parse(readFileSync(join(home, 'chat-tails', 'b1.json'), 'utf8')).preview, 'CANARY_TAIL_NEW', 'the fresh chat tail stays')
 })
+
+test('a previous cleared record marker does not skip the next clear replay sweep', async (t) => {
+  const team = baseTeam({
+    switching: {
+      'old-1': { botId: 'b1', archiveOnly: true, cleared: true, botCleanupDone: true, since: 1 },
+      'old-2': { botId: 'b1', archiveOnly: true, cleared: true, since: 2 },
+    },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['old-1', 'old-2']
+  const h = openHost(t, {
+    team,
+    events: { 'old-1': dmEvents('o1', 100), 'old-2': dmEvents('o2', 200), 'fresh-2': dmEvents('f2', 300), 'dm-b2': dmEvents('b2', 400) },
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeJson(join(home, 'side', 'b1.json'), [
+        sideChat('side-old-1', 'old-1', 'CANARY_SIDE_OLD_1'),
+        sideChat('side-old-2', 'old-2', 'CANARY_SIDE_OLD_2'),
+        sideChat('side-new', 'fresh-2', 'CANARY_SIDE_NEW'),
+      ])
+      writeJson(join(home, 'btw', 'b1', 'old-1.json'), [btwCard('card-old-1', 'old-1', 'CANARY_BTW_OLD_1')])
+      writeJson(join(home, 'btw', 'b1', 'old-2.json'), [btwCard('card-old-2', 'old-2', 'CANARY_BTW_OLD_2')])
+      writeJson(join(home, 'btw', 'b1', 'fresh-2.json'), [btwCard('card-new', 'fresh-2', 'CANARY_BTW_NEW')])
+      writeJson(join(home, 'chat-tails', 'b1.json'), { session: 'old-2', lastAt: 1000, preview: 'CANARY_TAIL_OLD' })
+    },
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (id === 'old-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.heldBack()
+  assert.ok(archived.includes('old-2'), 'the newer cleared part archives')
+  assert.ok(rt.state.switching['old-1'], 'the older failed record stays pending')
+  const side = JSON.parse(readFileSync(join(home, 'side', 'b1.json'), 'utf8'))
+  assert.deepEqual(side.map(chat => chat.id), ['side-new'], 'the old side chats of the newer clear are removed, the fresh one stays')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'old-1.json')), false)
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'old-2.json')), false, 'the newer clear old part cards are removed')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'fresh-2.json')), true)
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the old chat tail is removed')
+})
+
+test('scoped chat-tail cleanup leaves a concurrent fresh-session temp file alone', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, home } = h
+  await rt.load()
+  mkdirSync(join(home, 'chat-tails'), { recursive: true })
+  writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: 'dm-2', lastAt: 1000, preview: 'CANARY_TAIL_OLD' }))
+  const tmpPath = join(home, 'chat-tails', 'b1.json.4242.tmp')
+  const origRetire = rt.retireForegroundNotes
+  rt.retireForegroundNotes = (...args) => {
+    if (!existsSync(tmpPath)) writeFileSync(tmpPath, '{"session":"fresh"}')
+    return origRetire?.apply(rt, args)
+  }
+  await rt.clearBotHistory('b1')
+  rt.retireForegroundNotes = origRetire
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the old session tail is removed')
+  assert.equal(existsSync(tmpPath), true, 'the concurrent writer temp file is not swept')
+})

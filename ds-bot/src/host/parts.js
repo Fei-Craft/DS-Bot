@@ -16,7 +16,7 @@
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
@@ -5366,11 +5366,15 @@ export function install(rt) {
                 const siblings = Object.entries(state.switching ?? {}).filter(([sid, entry]) => (
                   entry != null && sid !== sessionId && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)
                 ))
-                if (owner.botCleanupDone !== true && !siblings.some(([, entry]) => entry.botCleanupDone === true)) {
+                // Only this record's own marker skips its sweep: a sibling carrying the
+                // marker may belong to an earlier clear that never finished archiving,
+                // and its marker must not hide the old parts of a newer clear. The sweep
+                // is scoped to retired Sessions and safe to repeat.
+                if (owner.botCleanupDone !== true) {
                   // Scope the replay to the Sessions this clear retired. Artifacts of the
                   // fresh chat created since the clear (even when the marker was never
                   // saved) are outside it and stay, so a crash or a failed marker save
-                  // cannot wipe them; the one-shot marker still skips repeated sweeps.
+                  // cannot wipe them.
                   const clearedSids = new Set()
                   for (const [sid, entry] of Object.entries(state.switching ?? {})) {
                     if (entry != null && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)) clearedSids.add(sid)
@@ -5384,16 +5388,15 @@ export function install(rt) {
                   try { await clearOwnChatTail(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
                   try { await rt.clearBotChatCards?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
                   try { await rt.clearBotSideChats?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
-                }
-                let cleanupMarked = owner.botCleanupDone !== true
-                owner.botCleanupDone = true
-                for (const [, sibling] of siblings) {
-                  if (sibling.botCleanupDone !== true) {
-                    sibling.botCleanupDone = true
-                    cleanupMarked = true
+                  // Only a record that actually ran the sweep marks its siblings: an
+                  // already-marked record from an earlier clear must not mark the newer
+                  // clear's records as done without their sweep.
+                  owner.botCleanupDone = true
+                  for (const [, sibling] of siblings) {
+                    if (sibling.botCleanupDone !== true) sibling.botCleanupDone = true
                   }
+                  await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
                 }
-                if (cleanupMarked) await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
               }
               if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
                 closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
@@ -10458,6 +10461,34 @@ export function install(rt) {
       }
     }
   }
+  // Scoped removal of a Bot's saved tail: only the file naming one of the retired
+  // Sessions goes, and no temp file is swept (a concurrent fresh-session write may own
+  // one). The checks run again synchronously right before the unlink, so a tail the
+  // fresh chat replaced meanwhile is never removed.
+  const removeScopedTailArtifact = async (botId, lease, targets) => {
+    const path = safeTailFile(botId)
+    if (path === undefined) return
+    let guard
+    try {
+      guard = await openTailDir({ create: false, check: () => assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true }), tighten: false })
+      if (guard === undefined) return
+      assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
+      guard.assertSame()
+      const pendingNow = pendingTailSnapshots.get(botId)
+      if (pendingNow !== undefined && !targets.has(pendingNow.sessionId)) return
+      let savedSession
+      try {
+        const parsed = JSON.parse(readFileSync(path, 'utf8'))
+        savedSession = typeof parsed?.session === 'string' ? parsed.session : undefined
+      } catch { /* missing or unreadable: nothing names a fresh Session */ }
+      if (savedSession !== undefined && savedSession !== '' && !targets.has(savedSession)) return
+      rmSync(path, { force: true })
+    } catch (error) {
+      if (error?.code !== TAIL_DIR_LINK) throw error
+    } finally {
+      await guard?.close()
+    }
+  }
   // `sessionIds` limits the clear to the retired parts: the saved tail file belongs to
   // whichever Session last wrote it, so a fresh Session's tail written after a clear
   // is kept when a late retry replays the cleanup. Without it the whole Bot is cleared.
@@ -10476,20 +10507,8 @@ export function install(rt) {
     if (pending !== undefined) await pending
     if (lease === undefined) return
     try {
-      if (scoped) {
-        const path = safeTailFile(botId)
-        if (path === undefined) return
-        let savedSession
-        try {
-          const parsed = JSON.parse(await readFile(path, 'utf8'))
-          savedSession = typeof parsed?.session === 'string' ? parsed.session : undefined
-        } catch (error) {
-          if (error?.code !== 'ENOENT') savedSession = undefined
-        }
-        // A tail saved for a Session outside the retired parts (the fresh chat) stays.
-        if (savedSession !== undefined && savedSession !== '' && !targets.has(savedSession)) return
-      }
-      await removeTailArtifacts(botId, lease)
+      if (scoped) await removeScopedTailArtifact(botId, lease, targets)
+      else await removeTailArtifacts(botId, lease)
     } catch (error) {
       if (!tailsDisposed && !isExpectedTailAbort(error)) rt.warn('ds-bot: chat tail for %s not removed: %s', botId, error)
     }
@@ -12499,6 +12518,7 @@ export function install(rt) {
         let moved = false
         let registrationSaved = true
         let guardFailed = false
+        let cutoffLost = false
         // The privacy state is fixed at entry: an update-bot flipping the Bot public
         // while the guard save or the move runs must never leave the guard set or the
         // moved archive unregistered. The guard is armed even when no memory directory
@@ -12525,7 +12545,12 @@ export function install(rt) {
           : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
         if (!guardFailed) {
           try {
-            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids, private: archivePrivate, reviewSessions: oldSids })
+            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, {
+              sessions: oldSids,
+              private: archivePrivate,
+              reviewSessions: oldSids,
+              onCutoffLost: () => { cutoffLost = true },
+            })
             moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
             if (moved && archivePrivate) {
               const owner = archiveOwner()
@@ -12537,7 +12562,7 @@ export function install(rt) {
                 owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
               }
             }
-            cleared = !hadMemory || moved
+            cleared = !hadMemory || (moved && !cutoffLost)
           } catch (error) {
             rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
           } finally {
@@ -12568,8 +12593,11 @@ export function install(rt) {
           }
         } else if (!hadMemory) {
           // The guard save failed, but there was no memory to move and the archive was
-          // skipped, so nothing was left behind: report the memory as cleared.
-          cleared = true
+          // skipped: report cleared only if a concurrent writer did not create one in
+          // the meantime.
+          const stillEmpty = !existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+            && (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) === 0
+          if (stillEmpty) cleared = true
         }
         memoryCleared = cleared && registrationSaved
       }

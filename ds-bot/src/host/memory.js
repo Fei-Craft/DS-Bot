@@ -172,10 +172,20 @@ export function install(rt) {
     }
     return rows
   }
+  const archiveRowKey = row => (typeof row?.id === 'string' && row.id !== '' ? `id:${row.id}` : row)
   const rememberHeldArchiveRow = (row) => {
     if (row == null || typeof row !== 'object' || row.op !== 'archive') return
     if (typeof row.id === 'string' && row.id !== '' && heldArchiveRows.some(held => held.id === row.id)) return
     heldArchiveRows.push(row)
+  }
+  // A cutoff row whose archive was rolled back must not be journaled later: the
+  // memory it would cut off is still active.
+  const forgetPendingArchiveRow = (row) => {
+    const key = archiveRowKey(row)
+    for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+      if (archiveRowKey(heldArchiveRows[index]) === key) heldArchiveRows.splice(index, 1)
+    }
+    if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(entry => archiveRowKey(entry) !== key)
   }
   const parsePendingArchiveRows = (text) => {
     let parsed
@@ -265,8 +275,13 @@ export function install(rt) {
         temp = undefined
         await syncDir(root)
       }
+      // Only the rows this write included leave the in-memory queue: a row another
+      // caller queued while the file was being written must stay until it is saved.
+      const persistedKeys = new Set(rows.map(archiveRowKey))
       pendingArchiveRows = rows
-      heldArchiveRows.length = 0
+      for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+        if (persistedKeys.has(archiveRowKey(heldArchiveRows[index]))) heldArchiveRows.splice(index, 1)
+      }
       return true
     } catch (error) {
       if (temp !== undefined) await unlink(temp).catch(() => {})
@@ -1407,9 +1422,8 @@ export function install(rt) {
         }
       }
       if (left.length !== archiveRows.length) {
-        const keyOf = row => (typeof row?.id === 'string' && row.id !== '' ? `id:${row.id}` : row)
-        const leftKeys = new Set(left.map(keyOf))
-        const keep = row => leftKeys.has(keyOf(row))
+        const leftKeys = new Set(left.map(archiveRowKey))
+        const keep = row => leftKeys.has(archiveRowKey(row))
         if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(keep)
         for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
           if (!keep(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
@@ -1871,8 +1885,10 @@ export function install(rt) {
     return { changed: true, file: old.file, message: `Removed from ${label} (${fileName(old.file)}): "${old.text}", all of it, so save again with bot_remember any part that is still true. The change log keeps a copy.${empty ? ` The topic [[${old.file.topic}]] was empty, so it is gone too.` : ''}` }
   }
 
-  // A deleted Bot's memory moves to the archive, whole.
-  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride, reviewSessions } = {}) {
+  // A deleted Bot's memory moves to the archive, whole. `onCutoffLost` is called when
+  // the memory moved but its cutoff row could be neither journaled nor saved to the
+  // pending queue, nor moved back.
+  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride, reviewSessions, onCutoffLost } = {}) {
     const bot = rt.botOf(botId)
     const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId), ...extraSessions].filter(Boolean)
     for (const sessionId of sessions) renewMemory(sessionId)
@@ -1932,15 +1948,42 @@ export function install(rt) {
       try {
         await journalRow(archiveRow, lease)
       } catch (error) {
-        // The move stands, so the caller still learns where the memory went; the cutoff
-        // row is held in this process first, then written to the pending queue, and
-        // flushed by the next recovery, which every history and restore read runs first
-        // — the row needs only the shared log, not the moved directory. Holding the row
-        // before touching the queue file keeps it safe from a damaged or unreadable file.
+        // The cutoff row is held in this process first, then written to the pending
+        // queue, and flushed by the next recovery, which every history and restore read
+        // runs first — the row needs only the shared log, not the moved directory.
         rememberHeldArchiveRow(archiveRow)
-        const queued = await persistPendingArchiveRows()
-        if (queued) rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
-        else rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
+        let queued = false
+        try {
+          queued = await persistPendingArchiveRows()
+        } catch (queueError) {
+          rt.warn('ds-bot: archive cutoff row of %s could not be queued: %s', bot?.name ?? botId, queueError)
+        }
+        if (!queued) {
+          // A cutoff held only in memory is lost on restart, and the cleared memory's
+          // history would come back: move the memory back so the clear reports failure
+          // and can be retried.
+          let rolledBack = false
+          if (!await existsAsync(dir)) {
+            try {
+              await rename(archivePath, dir)
+              rolledBack = true
+            } catch (rollbackError) {
+              rt.warn('ds-bot: memory of %s moved to archive but could not be moved back: %s', bot?.name ?? botId, rollbackError)
+            }
+          }
+          if (rolledBack) {
+            forgetPendingArchiveRow(archiveRow)
+            mainCache.delete(dir)
+            recallCache.delete(dir)
+            tailsRead.delete(join(dir, 'journal.jsonl'))
+            rt.warn('ds-bot: archive of the memory of %s not logged and the cutoff row could not be saved; the memory stays in place: %s', bot?.name ?? botId, error)
+            return
+          }
+          onCutoffLost?.(archiveRow)
+          rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
+        } else {
+          rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
+        }
       }
       return archivePath
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
