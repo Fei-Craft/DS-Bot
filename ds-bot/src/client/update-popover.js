@@ -98,7 +98,7 @@ export function UpdatePopover({
               }, phase === 'installing' ? (isRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update')))) : null,
     isRollback && phase === 'failed' && update?.available && update?.latest ? h('div', { className: 'bt-update-dsh' },
       h('div', { className: 'bt-update-title' }, t('DS Bot {version}', { version: update.latest })),
-      h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
+      h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update?.current })),
       h('div', { className: 'bt-update-actions' },
         h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
     dshRow && dsh ? h('div', { className: 'bt-update-dsh' },

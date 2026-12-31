@@ -34915,7 +34915,7 @@ function UpdatePopover({
       "div",
       { className: "bt-update-dsh" },
       (0, import_react22.createElement)("div", { className: "bt-update-title" }, t("DS Bot {version}", { version: update.latest })),
-      (0, import_react22.createElement)("div", { className: "bt-update-text" }, t("You have {version}.", { version: update.current })),
+      (0, import_react22.createElement)("div", { className: "bt-update-text" }, t("You have {version}.", { version: update?.current })),
       (0, import_react22.createElement)(
         "div",
         { className: "bt-update-actions" },
@@ -60050,7 +60050,7 @@ function stripNamespace(toolId) {
   if (!raw) return { namespace: "", local: "", isMcp: false };
   if (raw.length > 5 && raw.slice(0, 5).toLowerCase() === "mcp__") {
     const rest = raw.slice(5);
-    const sepIdx = rest.lastIndexOf("__");
+    const sepIdx = rest.indexOf("__");
     if (sepIdx > 0 && sepIdx < rest.length - 2) {
       return { namespace: rest.slice(0, sepIdx), local: rest.slice(sepIdx + 2), isMcp: true };
     }

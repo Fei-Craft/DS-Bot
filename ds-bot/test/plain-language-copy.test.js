@@ -347,10 +347,11 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('mcp__builtin__write', 'Chief'), 'Allow Chief to use Builtin: write?')
   assert.equal(formatToolApprovalTitle('mcp__mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
 
-  // MCP server names containing double underscores still extract server & local tool and stay isMcp: true
-  assert.equal(humanizeToolId('mcp__my__server__tool'), 'My server: tool')
-  assert.equal(formatToolApprovalTitle('mcp__my__server__tool', 'Chief'), 'Allow Chief to use My server: tool?')
-  assert.equal(formatToolApprovalTitle('mcp__my__server__bash', 'Chief'), 'Allow Chief to use My server: bash?')
+  // MCP tool names containing double underscores split at the first `__` (matching host MCP_TOOL contract)
+  assert.equal(humanizeToolId('mcp__notion__page__delete'), 'Notion: page delete')
+  assert.equal(formatToolApprovalTitle('mcp__notion__page__delete', 'Chief'), 'Allow Chief to use Notion: page delete?')
+  assert.equal(humanizeToolId('mcp__my_server__foo__bar'), 'My server: foo bar')
+  assert.equal(formatToolApprovalTitle('mcp__my_server__ns__bash', 'Chief'), 'Allow Chief to use My server: ns bash?')
   assert.equal(humanizeToolId('mcp__bash'), 'MCP: bash')
   assert.equal(formatToolApprovalTitle('mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
   assert.equal(humanizeToolId('mcp__server__'), 'MCP: server')
@@ -1143,6 +1144,8 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   ])
 
   // 3. Missing UpdatePopover export rejects with an error, captures the chunk URL, and retries with ?retry=1.
+  resourceEntries.length = 0
+  resourceEntries.push({ name: 'dsh-app://bundle/assets/update-popover-missing-export.js', initiatorType: 'script' })
   const missingExportCalls = []
   const loaderMissingExport = createUpdatePopoverLoader(
     () => {
@@ -1159,7 +1162,7 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   assert.equal(await loaderMissingExport(), StubPopover)
   assert.deepEqual(missingExportCalls, [
     { kind: 'bare' },
-    { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-xyz789.js?retry=1' },
+    { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-missing-export.js?retry=1' },
   ])
 
   // 4. Cross-origin error URLs and non-script resource entries must never be passed to importUrl() or cached.

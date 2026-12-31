@@ -73,18 +73,17 @@ export function rawToolId(approvalOrTool) {
 /**
  * Strips MCP / namespace prefixes to separate server/namespace from the local tool key.
  *
- * For `mcp__<server>__<tool>` identifiers, both server names and tool names may contain
- * `__` without an unambiguous delimiter; `lastIndexOf('__')` intentionally prioritizes
- * preserving multi-segment MCP server names (e.g. `mcp__my__server__tool`), while the
- * unmodified raw tool ID remains visible in `TechnicalDetails`.
+ * Matches the host contract in `ds-bot/src/host/mcp-calls.js` (`MCP_TOOL`): an MCP
+ * server name ends at the first `__`, while the tool name itself may contain `__`
+ * (e.g. `mcp__notion__page__delete` -> server `notion`, local tool `page__delete`).
  */
 function stripNamespace(toolId) {
   const raw = cleanText(toolId)
   if (!raw) return { namespace: '', local: '', isMcp: false }
-  // `mcp__server__tool_name` (including server names containing `__`)
+  // `mcp__server__tool_name` (server ends at first `__`; tool name may contain `__`)
   if (raw.length > 5 && raw.slice(0, 5).toLowerCase() === 'mcp__') {
     const rest = raw.slice(5)
-    const sepIdx = rest.lastIndexOf('__')
+    const sepIdx = rest.indexOf('__')
     if (sepIdx > 0 && sepIdx < rest.length - 2) {
       return { namespace: rest.slice(0, sepIdx), local: rest.slice(sepIdx + 2), isMcp: true }
     }

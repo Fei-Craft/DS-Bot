@@ -1635,6 +1635,259 @@ test('TextSelectionOverlay preserves skipMountCaptureRef suppression across Reac
   }
 })
 
+test('LazyTextSelectionOverlay clears context-menu suppression on Escape before mount so keyboard re-selection of the same text opens the pill', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'Escape clears lazy context suppression'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Escape clears lazy context suppression',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const origRIC = sandbox.requestIdleCallback
+  const origCIC = sandbox.cancelIdleCallback
+  let idleCb = null
+  sandbox.requestIdleCallback = (cb) => { idleCb = cb; return 301 }
+  sandbox.cancelIdleCallback = () => { idleCb = null }
+  window.requestIdleCallback = sandbox.requestIdleCallback
+  window.cancelIdleCallback = sandbox.cancelIdleCallback
+
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-lazy-esc': { id: 'bot-1' } }, roomsById: {} })
+
+  // Case A: right-click -> Escape while unarmed does NOT arm on Escape, and subsequent Ctrl+A arms and opens the pill.
+  let preloadCalls = 0
+  let loaded = false
+  function WrappedOverlay(props) { return React.createElement(TextSelectionOverlay, props) }
+  WrappedOverlay.isLoaded = () => loaded
+  WrappedOverlay.attempt = () => 0
+  WrappedOverlay.preload = async () => { preloadCalls += 1; loaded = true; return WrappedOverlay }
+  WrappedOverlay.reset = () => {}
+
+  const LazyEsc = createLazyTextSelectionOverlay(WrappedOverlay)
+  const viewA = mountDom(React.createElement(LazyEsc, {
+    sessionId: 's-lazy-esc',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+  }))
+  try {
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 2 }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 0, 'right-click must not arm lazy overlay')
+
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 0, 'Escape keyup must clear suppression without immediately arming')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null)
+
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 1, 'keyboard re-selection of the same text after Escape must arm lazy overlay')
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'floating pill must open after Escape + Ctrl+A')
+  } finally {
+    viewA.unmount()
+  }
+
+  // Case B: selection starts preload -> right-click -> Escape while preload is in flight -> preload finishes and mounts without stale suppression.
+  let resolvePreload = null
+  let loadedB = false
+  let mountedB = 0
+  function PendingEscOverlay(props) {
+    mountedB += 1
+    return React.createElement(TextSelectionOverlay, props)
+  }
+  PendingEscOverlay.isLoaded = () => loadedB
+  PendingEscOverlay.attempt = () => 0
+  PendingEscOverlay.preload = () => new Promise((resolve) => {
+    resolvePreload = () => { loadedB = true; resolve(PendingEscOverlay) }
+  })
+  PendingEscOverlay.reset = () => {}
+
+  const LazyEscB = createLazyTextSelectionOverlay(PendingEscOverlay)
+  const viewB = mountDom(React.createElement(LazyEscB, {
+    sessionId: 's-lazy-esc',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+  }))
+  try {
+    // First selection starts chunk preload
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.equal(typeof resolvePreload, 'function')
+
+    // User right-clicks and then dismisses native menu with Escape before chunk resolves
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+    })
+
+    // Preload finishes and mounts real overlay without stale suppression; Ctrl+A on the same text opens pill.
+    await React.act(async () => {
+      resolvePreload()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(mountedB >= 1, 'real overlay must mount after preload resolves')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'Ctrl+A on same text after in-flight Escape must open pill')
+  } finally {
+    viewB.unmount()
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('LazyTextSelectionOverlay skips mount capture when idle preload mounts during an active pointer drag', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'Dragging selection during idle preload'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Dragging selection during idle preload',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const origActEnv = sandbox.IS_REACT_ACT_ENVIRONMENT
+  const origSetTimeout = sandbox.setTimeout
+  const origClearTimeout = sandbox.clearTimeout
+  const origRIC = sandbox.requestIdleCallback
+  const origCIC = sandbox.cancelIdleCallback
+  let scheduledTimer = null
+  let idleCb = null
+  sandbox.IS_REACT_ACT_ENVIRONMENT = false
+  sandbox.setTimeout = (fn) => { scheduledTimer = fn; return 401 }
+  sandbox.clearTimeout = () => { scheduledTimer = null }
+  sandbox.requestIdleCallback = (cb) => { idleCb = cb; return 302 }
+  sandbox.cancelIdleCallback = () => { idleCb = null }
+  window.requestIdleCallback = sandbox.requestIdleCallback
+  window.cancelIdleCallback = sandbox.cancelIdleCallback
+
+  let loaded = false
+  let mountedCount = 0
+  function DragOverlay(props) {
+    mountedCount += 1
+    return React.createElement(TextSelectionOverlay, props)
+  }
+  DragOverlay.isLoaded = () => loaded
+  DragOverlay.attempt = () => 0
+  DragOverlay.preload = async () => { loaded = true; return DragOverlay }
+  DragOverlay.reset = () => {}
+
+  const LazyDrag = createLazyTextSelectionOverlay(DragOverlay)
+  const view = mountDom(React.createElement(LazyDrag, {
+    sessionId: 's-lazy-drag',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-lazy-drag': { id: 'bot-1' } }, roomsById: {} }),
+  }))
+  try {
+    // User starts dragging with primary mouse button (no mouseup yet)
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+    })
+    assert.equal(typeof scheduledTimer, 'function', 'idle preload delay timer must be scheduled')
+    // Idle preload fires and mounts TextSelectionOverlay mid-drag
+    await React.act(async () => {
+      scheduledTimer()
+      assert.equal(typeof idleCb, 'function', 'requestIdleCallback must be scheduled after delay')
+      idleCb()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(mountedCount >= 1, 'TextSelectionOverlay must be mounted during active drag')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'mount capture must be skipped while user is still dragging')
+
+    // Releasing mouseup finishes the drag and captures the selection
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'mouseup after drag must capture selection and open pill')
+  } finally {
+    view.unmount()
+    sandbox.IS_REACT_ACT_ENVIRONMENT = origActEnv
+    sandbox.setTimeout = origSetTimeout
+    sandbox.clearTimeout = origClearTimeout
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
 test.after(() => {
   dom.restore?.()
 })

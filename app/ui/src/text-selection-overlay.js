@@ -37,7 +37,7 @@ async function copySelectedText(text) {
   return false
 }
 
-export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster, skipMountCaptureRef, onMount }) {
+export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster, skipMountCaptureRef, initialDraggingRef, onMount }) {
   const [selection, setSelection] = useState(null)
   const [box, setBox] = useState(null)
   const hostRef = useRef(null)
@@ -45,6 +45,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   const interactingRef = useRef(false)
   const contextMenuOpenRef = useRef(false)
   const contextSelectionRef = useRef(null)
+  const draggingRef = useRef(false)
   const prevSessionIdRef = useRef(sessionId)
   const onMountRef = useRef(onMount)
   onMountRef.current = onMount
@@ -98,6 +99,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     interactingRef.current = false
     contextMenuOpenRef.current = false
     contextSelectionRef.current = null
+    draggingRef.current = false
     dismiss()
   }, [sessionId, dismiss])
 
@@ -106,6 +108,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     const readRawSelection = () => window.getSelection?.()?.toString?.() ?? ''
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
+      if (event?.type === 'mouseup') draggingRef.current = false
       if (event?.type === 'mouseup' && isContextClick(event)) return
       if (event?.type === 'keyup' && event.key === 'Escape') {
         contextMenuOpenRef.current = false
@@ -143,6 +146,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
       contextMenuOpenRef.current = true
       contextSelectionRef.current = readRawSelection()
+      draggingRef.current = false
       setSelection(prev => (prev ? null : prev))
       setBox(prev => (prev ? null : prev))
     }
@@ -150,10 +154,15 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
       if (isContextClick(event)) {
         contextMenuOpenRef.current = true
         contextSelectionRef.current = readRawSelection()
+        draggingRef.current = false
       } else {
         contextMenuOpenRef.current = false
         contextSelectionRef.current = null
+        draggingRef.current = event?.button === 0
       }
+    }
+    const onBlur = () => {
+      draggingRef.current = false
     }
     const onKeyDown = (event) => {
       if (event?.key === 'Escape' && contextMenuOpenRef.current) {
@@ -166,16 +175,22 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('contextmenu', onContextMenu)
     document.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('blur', onBlur)
     onMountRef.current?.()
     const skipMountCapture = Boolean(skipMountCaptureRef?.current)
     if (skipMountCaptureRef) skipMountCaptureRef.current = false
+    if (initialDraggingRef?.current) {
+      draggingRef.current = true
+      initialDraggingRef.current = false
+    }
     // If mounted lazily after the user already finished a text selection, capture it immediately,
-    // unless a right-click / contextmenu just opened the native menu. Storing suppression in
-    // component refs preserves it across StrictMode double-mounts or effect re-runs.
+    // unless a right-click / contextmenu just opened the native menu or the user is actively
+    // dragging a selection. Storing suppression in component refs preserves it across StrictMode
+    // double-mounts or effect re-runs.
     if (skipMountCapture) {
       contextMenuOpenRef.current = true
       contextSelectionRef.current = readRawSelection()
-    } else {
+    } else if (!draggingRef.current) {
       capture({ type: 'mount' })
     }
     return () => {
@@ -184,8 +199,9 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('contextmenu', onContextMenu)
       document.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('blur', onBlur)
     }
-  }, [containerRef, dismiss, skipMountCaptureRef])
+  }, [containerRef, dismiss, skipMountCaptureRef, initialDraggingRef])
 
   useEffect(() => {
     if (!hasSelection || typeof document === 'undefined' || typeof window === 'undefined') {

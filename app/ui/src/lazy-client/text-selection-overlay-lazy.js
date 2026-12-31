@@ -54,11 +54,15 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
     const [armed, setArmed] = useState(false)
     const skipMountCaptureRef = useRef(false)
     const contextSelectionRef = useRef(null)
+    const draggingRef = useRef(false)
     const skipIdlePreloadRef = useRef(false)
     const armedAttemptRef = useRef(undefined)
 
     const onOverlayError = useCallback(() => {
       skipIdlePreloadRef.current = true
+      skipMountCaptureRef.current = false
+      contextSelectionRef.current = null
+      draggingRef.current = false
       const failedAttempt = armedAttemptRef.current
       armedAttemptRef.current = undefined
       if (failedAttempt === undefined || OverlayComponent.attempt?.() === failedAttempt) {
@@ -67,29 +71,50 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
       setArmed(false)
     }, [])
 
-    // Track contextmenu/right-click whenever the wrapper is unarmed (both initially and
-    // after an error-boundary disarm) so a right-click or Mac Ctrl+click never lets
-    // mount capture draw over the native menu.
+    // Track contextmenu/right-click, Escape dismissal, and primary-button dragging
+    // whenever the wrapper is unarmed (both initially and after an error-boundary disarm)
+    // so mount capture never draws over the native menu or an in-progress drag selection.
     useEffect(() => {
       if (armed || typeof document === 'undefined' || typeof window === 'undefined') return undefined
       const onContextMenu = () => {
         skipMountCaptureRef.current = true
         contextSelectionRef.current = readRawSelection()
+        draggingRef.current = false
       }
       const onMouseDown = (event) => {
         if (isContextClick(event)) {
           skipMountCaptureRef.current = true
           contextSelectionRef.current = readRawSelection()
+          draggingRef.current = false
         } else {
+          skipMountCaptureRef.current = false
+          contextSelectionRef.current = null
+          if (event?.button === 0) draggingRef.current = true
+        }
+      }
+      const onMouseUp = () => {
+        draggingRef.current = false
+      }
+      const onBlur = () => {
+        draggingRef.current = false
+      }
+      const onKeyDown = (event) => {
+        if (event?.key === 'Escape' && skipMountCaptureRef.current) {
           skipMountCaptureRef.current = false
           contextSelectionRef.current = null
         }
       }
       document.addEventListener('contextmenu', onContextMenu)
       document.addEventListener('mousedown', onMouseDown)
+      document.addEventListener('mouseup', onMouseUp)
+      document.addEventListener('keydown', onKeyDown)
+      window.addEventListener('blur', onBlur)
       return () => {
         document.removeEventListener('contextmenu', onContextMenu)
         document.removeEventListener('mousedown', onMouseDown)
+        document.removeEventListener('mouseup', onMouseUp)
+        document.removeEventListener('keydown', onKeyDown)
+        window.removeEventListener('blur', onBlur)
       }
     }, [armed])
 
@@ -132,6 +157,11 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
           contextSelectionRef.current = readRawSelection()
           return
         }
+        if (event?.type === 'keyup' && event.key === 'Escape') {
+          skipMountCaptureRef.current = false
+          contextSelectionRef.current = null
+          return
+        }
         if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && skipMountCaptureRef.current))) {
           return
         }
@@ -164,7 +194,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
     if (!armed) return null
     return h(OverlayErrorBoundary, { onError: onOverlayError },
       h(Suspense, { fallback: null },
-        h(OverlayComponent, { ...props, skipMountCaptureRef })))
+        h(OverlayComponent, { ...props, skipMountCaptureRef, initialDraggingRef: draggingRef })))
   }
 }
 
