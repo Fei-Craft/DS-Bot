@@ -9,7 +9,7 @@ import { ensureLocale, installLocale } from '../../ds-bot/src/client/i18n.js'
 import { presetRows, presetState } from '../../ds-bot/src/client/agent-preset.js'
 import { createLocale } from '../ui/src/locale.js'
 import { registerBuiltinPresetLocales } from '../ui/src/preset-locales.js'
-import { createBuiltinPresetLocalesLoader } from '../ui/src/preset-locales-loader.js'
+import { createBuiltinPresetLocalesLoader, PRESET_LOCALES_CHUNK_PATTERN } from '../ui/src/preset-locales-loader.js'
 import { openFeed } from '../ui/src/api.js'
 import { APP_DIR, ensureFreshUiDist } from './helpers/ensure-ui-dist.mjs'
 
@@ -134,6 +134,8 @@ test('createBuiltinPresetLocalesLoader retries transient failures, stays retryab
     assert.equal(loader.isRegistered(), false)
 
     // Subsequent retry (e.g. on locale change or online event) fails attempt 2, recovers on attempt 3.
+    // isRegistered() stays false during synchronous register() notifications so retry listeners
+    // cannot detach prematurely if a later register() call throws.
     const registeredDuringNotify = []
     const offSub = locale.subscribe(() => {
       registeredDuringNotify.push(loader.isRegistered())
@@ -143,7 +145,7 @@ test('createBuiltinPresetLocalesLoader retries transient failures, stays retryab
     assert.equal(ok, true)
     assert.deepEqual(attempts, [0, 1, 2, 3])
     assert.equal(loader.isRegistered(), true)
-    assert.ok(registeredDuringNotify.length > 0 && registeredDuringNotify.every(Boolean))
+    assert.ok(registeredDuringNotify.length > 0 && registeredDuringNotify.every(v => v === false))
 
     // Once registered, further calls resolve immediately without re-importing.
     assert.equal(await loader.ensure(locale), true)
@@ -151,6 +153,54 @@ test('createBuiltinPresetLocalesLoader retries transient failures, stays retryab
     assert.equal(presetState('standard', [{ id: 'standard' }]).name, '標準モード')
   } finally {
     off()
+    locale.dispose()
+  }
+})
+
+test('PRESET_LOCALES_CHUNK_PATTERN excludes preset-locales-loader.js and loader preserves retry listeners on mid-registration throw', async () => {
+  for (const url of [
+    'http://localhost:5173/src/preset-locales.js',
+    'http://localhost:5173/src/preset-locales.js?t=123',
+    'http://localhost:5173/assets/preset-locales-C9a1b2.js',
+    'dsh-app://ui/assets/preset-locales-AbC_123.js?retry=1',
+  ]) {
+    assert.equal(PRESET_LOCALES_CHUNK_PATTERN.test(url), true, `expected match for ${url}`)
+  }
+  for (const url of [
+    'http://localhost:5173/src/preset-locales-loader.js',
+    'http://localhost:5173/src/preset-locales-loader.js?retry=1',
+    'http://localhost:5173/assets/preset-locales-loader-C9a1b2.js',
+  ]) {
+    assert.equal(PRESET_LOCALES_CHUNK_PATTERN.test(url), false, `expected no match for ${url}`)
+  }
+
+  let shouldThrowOnSecondRegister = true
+  let retryDetached = false
+  const loader = createBuiltinPresetLocalesLoader({
+    retries: 0,
+    retryDelayMs: 0,
+    loadChunk: async () => ({
+      registerBuiltinPresetLocales(target) {
+        target.register('settings.agentPreset', 'en', { presetStandardName: 'Standard mode' })
+        if (shouldThrowOnSecondRegister) throw new Error('second-register-boom')
+        target.register('settings.agentPreset', 'zh', { presetStandardName: '标准模式' })
+      },
+    }),
+  })
+  const locale = createLocale('en-US', { storage: null, target: null })
+  const offSub = locale.subscribe(() => {
+    if (loader.isRegistered()) retryDetached = true
+  })
+  try {
+    await assert.rejects(() => loader.ensure(locale), /second-register-boom/)
+    assert.equal(loader.isRegistered(), false)
+    assert.equal(retryDetached, false, 'retry listener must not detach before registration completes')
+
+    shouldThrowOnSecondRegister = false
+    assert.equal(await loader.ensure(locale), true)
+    assert.equal(loader.isRegistered(), true)
+  } finally {
+    offSub()
     locale.dispose()
   }
 })

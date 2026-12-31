@@ -6,9 +6,11 @@ import { createChunkLoader } from './retryable-lazy.js'
 const DEFAULT_RETRIES = 2
 const DEFAULT_RETRY_DELAY_MS = 150
 
+export const PRESET_LOCALES_CHUNK_PATTERN = /\/preset-locales(?:-(?!loader(?:[-.]|$))[^/?#]+)?\.js(?:$|[?#])/i
+
 const loadPresetLocalesChunk = createChunkLoader(
   () => import('./preset-locales.js'),
-  /\/preset-locales(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  PRESET_LOCALES_CHUNK_PATTERN,
 )
 
 export function createBuiltinPresetLocalesLoader(options = {}) {
@@ -31,13 +33,8 @@ export function createBuiltinPresetLocalesLoader(options = {}) {
           if (typeof mod?.registerBuiltinPresetLocales !== 'function') {
             throw new Error('preset-locales chunk did not export registerBuiltinPresetLocales')
           }
+          mod.registerBuiltinPresetLocales(locale)
           registered = true
-          try {
-            mod.registerBuiltinPresetLocales(locale)
-          } catch (err) {
-            registered = false
-            throw err
-          }
           return true
         } catch (err) {
           lastErr = err
@@ -65,8 +62,4 @@ const defaultLoader = createBuiltinPresetLocalesLoader()
 
 export function ensureBuiltinPresetLocales(locale) {
   return defaultLoader.ensure(locale)
-}
-
-export function isBuiltinPresetLocalesRegistered() {
-  return defaultLoader.isRegistered()
 }

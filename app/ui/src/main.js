@@ -13,7 +13,7 @@ import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { loadEngineSettingsBridgeChunk } from './engine-settings-loader.js'
-import { ensureBuiltinPresetLocales, isBuiltinPresetLocalesRegistered } from './preset-locales-loader.js'
+import { ensureBuiltinPresetLocales } from './preset-locales-loader.js'
 import { installShortInputSpellcheck } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
@@ -44,24 +44,22 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
 })
 setAppLocaleService(appLocale)
 let offPresetLocaleRetry = () => {}
+let presetLoadPending = false
 const cleanupPresetRetry = () => {
   offPresetLocaleRetry()
-  window.removeEventListener('online', onOnlinePresetRetry)
+  window.removeEventListener('online', loadPresetLocales)
 }
-const loadPresetLocales = () => ensureBuiltinPresetLocales(appLocale).then(cleanupPresetRetry, (err) => {
-  console.error('ds-bot: failed to load builtin preset locales', err)
-  noteClientError('preset-locales-load', err)
-})
-const onOnlinePresetRetry = () => {
-  if (isBuiltinPresetLocalesRegistered()) cleanupPresetRetry()
-  else void loadPresetLocales()
+const loadPresetLocales = () => {
+  if (presetLoadPending) return
+  presetLoadPending = true
+  void ensureBuiltinPresetLocales(appLocale).then(cleanupPresetRetry, (err) => {
+    console.error('ds-bot: failed to load builtin preset locales', err)
+    noteClientError('preset-locales-load', err)
+  }).finally(() => { presetLoadPending = false })
 }
-offPresetLocaleRetry = appLocale.subscribe(() => {
-  if (isBuiltinPresetLocalesRegistered()) cleanupPresetRetry()
-  else void loadPresetLocales()
-})
-window.addEventListener('online', onOnlinePresetRetry)
-void loadPresetLocales()
+offPresetLocaleRetry = appLocale.subscribe(loadPresetLocales)
+window.addEventListener('online', loadPresetLocales)
+loadPresetLocales()
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
