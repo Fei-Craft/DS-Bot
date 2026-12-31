@@ -2164,3 +2164,31 @@ test('3743 R2: explicit wake renews the budget after retry sixteen hands off a r
   assert.equal(reads.mock.calls.filter(c => c.arguments[0] === 'gb').length, 16)
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
 })
+
+for (const event of ['agent/status', 'session/event', 'agent/created']) {
+  test('3743 R3: failed Stop stays parked through ' + event + ' until explicit recovery', async t => {
+    const { rt, ctx, append, emit, recover, tick, delivered } = await retryRoom(t)
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    await append(1)
+    await rejectRoomCancellation(t)
+    await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+    // A late inbox copy of the durable row still needs cleanup, not another delivery.
+    rt.roomInbox.set('r1', [{ messageId: 'm1', rpcId: 'rpc1', text: 'pending 1' }])
+    const reads = t.mock.method(rt, 'readSessionEvidence')
+    const timers = t.mock.method(globalThis, 'setTimeout')
+    if (event === 'session/event') await emit(event, agent.session, { type: 'turn/end', data: {} })
+    else await emit(event, { agent, status: 'idle' })
+    const armed = timers.mock.calls.filter(call => call.arguments[1] === 200).length
+    timers.mock.restore()
+    await tick(2)
+    assert.deepEqual({ armed, reads: reads.mock.callCount(), deliveries: delivered.length },
+      { armed: 0, reads: 0, deliveries: 0 })
+    if (event !== 'agent/created') assert.equal(rt.roomInbox.get('r1')?.length ?? 0, 0)
+    await recover()
+    await tick(2)
+    await waitForLedgerEffect(() => delivered.length > 0)
+    assert.equal(rt.roomInbox.get('r1')?.length ?? 0, 0)
+    assert.equal(delivered.length, 1)
+    assert.match(delivered[0], /pending 1/)
+  })
+}

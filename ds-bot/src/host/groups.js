@@ -1934,6 +1934,7 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(roomId)
       return
     }
+    if (latestRoomStop.get(rt.roomOf(roomId))?.parked) return
     let entry = pendingRoomLedgerRetries.get(roomId)
     if (entry === undefined) {
       entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false, deferredWhileActive: false, deferredWhileActiveStopGen: undefined }
@@ -15958,7 +15959,7 @@ export function install(rt) {
       }
     }
   }
-  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false, stopGen } = {}) {
+  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false, explicit = false, stopGen } = {}) {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
     if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
       if (typeof roomOrId === 'string') clearPendingRoomLedgerRetry(roomOrId)
@@ -15984,8 +15985,9 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(roomId)
       return 0
     }
-    if (!fromRetryTimer) {
-      const latest = latestRoomStop.get(room)
+    const latest = latestRoomStop.get(room)
+    if (latest?.parked && !explicit) return 0
+    if (explicit) {
       if (latest) latest.parked = false
       const existingRetry = pendingRoomLedgerRetries.get(roomId)
       // The counter includes a queued timer. Renew only once the last timer has fired,
@@ -16046,7 +16048,9 @@ export function install(rt) {
       }
     }
   }
-  rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
+  // Only a public retry request can resume work after Stop failed to persist cancellation.
+  rt.recoverPendingRoomLedgerDispatches = (room, agent, options) =>
+    recoverPendingRoomLedgerDispatches(room, agent, { ...options, explicit: !options?.fromRetryTimer })
 
   const PERMANENT_RETIRE_REASONS = new Set([
     'room-deleted',
@@ -16675,7 +16679,6 @@ export function install(rt) {
           const released = handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent })
           if (
             released === 0
-            && !latestRoomStop.get(room)?.parked
             && !disposed
             && !rt.deletingRooms?.has(room.id)
             && rt.readOnly?.() === undefined
