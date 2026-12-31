@@ -1016,6 +1016,7 @@ export const ZH = {
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。',
   "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "聊天已清空，其长期记忆已移入归档，但记忆历史的截止记录未能保存。重启后已归档的记忆可能会重新出现在历史记录中。",
   "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "聊天已清空，但其长期记忆的回滚仍在等待处理，恢复时记忆会重新回到该 Bot。本次不视为已清空。",
+  "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "聊天已清空，但部分侧聊、旁聊卡片或聊天尾文件尚未移除，DS Bot 会在后台重试清理。",
   "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "聊天已清空，其长期记忆已移入归档，但变更日志的写入未能确认。已归档的记忆不会出现在历史记录中。",
   "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "聊天已清空，其长期记忆已移入归档，但归档无法登记到该 Bot。归档会保留在磁盘上并保持关闭，直到下次保存。",
   "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
@@ -3783,6 +3784,11 @@ export const HOST_ERRORS = [
   [/^Plugin "(.+)" is not installed in this profile\.$/, '插件「$1」未安装在当前配置中。'],
   [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '插件「$1」已在引擎插件中停用。'],
   [/^Plugin "(.+)" is not loaded yet\.$/, '插件「$1」尚未加载。'],
+  [/^This chat is being cleared\. Try again after it finishes\.$/, "这个聊天正在清空，请等清空完成后再试。"],
+  [/^This chat changed while the side question was being prepared\. Try again\.$/, "准备侧问时聊天发生了变化，请重试。"],
+  [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "这个聊天正在清空，请在清空完成后重新回答卡片。"],
+  [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "这个聊天刚被清空，请在清空完成后重新回答卡片。"],
+  [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "这个 Bot 的记忆正在等待一次被中断的回滚，请稍后再试。"],
 ]
 
 // Local-agent host errors shown in FailureCell / GroupFailureEvent / mobile group failures.

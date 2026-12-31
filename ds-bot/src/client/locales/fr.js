@@ -1114,6 +1114,7 @@ export const FR = {
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
   "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais la borne de l’historique n’a pas pu être enregistrée. Après un redémarrage, la mémoire archivée peut réapparaître dans l’historique.",
   "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "Le chat a été effacé, mais l’annulation de sa mémoire à long terme est toujours en attente et la mémoire reviendra au Bot lors de la récupération. Elle n’est pas signalée comme effacée.",
+  "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "Le chat a été effacé, mais certains chats latéraux, cartes ou fichiers de fin de chat n’ont pas encore pu être supprimés. DS Bot réessaiera le nettoyage en arrière-plan.",
   "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais l’écriture du journal des modifications n’a pas pu être confirmée. La mémoire archivée reste hors de l’historique.",
   "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais les archives n’ont pas pu être enregistrées pour ce Bot. Les archives restent sur le disque et fermées jusqu’à la prochaine sauvegarde.",
   "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
@@ -4273,6 +4274,11 @@ export const HOST_ERRORS_FR = [
   [/^Plugin "(.+)" is not installed in this profile\.$/, 'L’extension « $1 » n’est pas installée dans ce profil.'],
   [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'L’extension « $1 » est désactivée dans Extensions du moteur.'],
   [/^Plugin "(.+)" is not loaded yet\.$/, 'L’extension « $1 » n’est pas encore chargée.'],
+  [/^This chat is being cleared\. Try again after it finishes\.$/, "Ce chat est en cours d’effacement. Réessayez une fois terminé."],
+  [/^This chat changed while the side question was being prepared\. Try again\.$/, "Le chat a changé pendant la préparation de la question latérale. Réessayez."],
+  [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "Ce chat est en cours d’effacement. Répondez à nouveau à la carte une fois terminé."],
+  [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "Ce chat vient d’être effacé. Répondez à nouveau à la carte une fois terminé."],
+  [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "La mémoire de ce Bot attend une annulation interrompue. Réessayez dans un instant."],
 ]
 
 export const DSH_FR = {

@@ -1131,6 +1131,7 @@ export const DE = {
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": 'Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.',
   "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber die Trennmarke für den Verlauf konnte nicht gespeichert werden. Nach einem Neustart kann das archivierte Gedächtnis wieder im Verlauf erscheinen.",
   "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "Der Chat wurde gelöscht, aber der Rollback seines Langzeitgedächtnisses steht noch aus und wird bei der Wiederherstellung zum Bot zurückkehren. Er wird nicht als gelöscht gemeldet.",
+  "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "Der Chat wurde gelöscht, aber einige Seitenchats, Karten oder Chat-Tail-Dateien konnten noch nicht entfernt werden. DS Bot versucht die Bereinigung im Hintergrund erneut.",
   "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber der Schreibvorgang ins Änderungsprotokoll konnte nicht bestätigt werden. Das archivierte Gedächtnis bleibt aus dem Verlauf heraus.",
   "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber das Archiv konnte nicht für diesen Bot registriert werden. Das Archiv bleibt auf der Festplatte und geschlossen bis zum nächsten Speichern.",
   "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
@@ -4307,6 +4308,11 @@ export const HOST_ERRORS_DE = [
   [/^Plugin "(.+)" is not installed in this profile\.$/, 'Das Plugin „$1“ ist in diesem Profil nicht installiert.'],
   [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'Das Plugin „$1“ ist in den Engine-Plugins deaktiviert.'],
   [/^Plugin "(.+)" is not loaded yet\.$/, 'Das Plugin „$1“ wurde noch nicht geladen.'],
+  [/^This chat is being cleared\. Try again after it finishes\.$/, "Dieser Chat wird gerade gelöscht. Versuchen Sie es nach dem Abschluss erneut."],
+  [/^This chat changed while the side question was being prepared\. Try again\.$/, "Der Chat hat sich während der Vorbereitung der Seitenfrage geändert. Versuchen Sie es erneut."],
+  [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "Dieser Chat wird gerade gelöscht. Beantworten Sie die Karte nach dem Abschluss erneut."],
+  [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "Dieser Chat wurde gerade gelöscht. Beantworten Sie die Karte nach dem Abschluss erneut."],
+  [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "Das Gedächtnis dieses Bots wartet auf ein unterbrochenes Rollback. Versuchen Sie es in Kürze erneut."],
 ]
 
 export const DSH_DE = {

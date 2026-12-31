@@ -76,6 +76,10 @@ export function install(rt) {
   /** @type {Map<string, object[]>} */
   const chats = new Map()
   const reading = new Map()
+  // Chats the user closed, and chats a scoped clear currently owns between splice and
+  // write, so a failed clear does not resurrect a chat closed during its drain.
+  const closedChats = new WeakSet()
+  const claimedChats = new Map()
   let writing = Promise.resolve()
 
   const writeBot = (botId) => {
@@ -427,6 +431,7 @@ export function install(rt) {
       const index = list.findIndex(item => item?.id === chatId)
       if (index === -1) continue
       const chat = list[index]
+      closedChats.add(chat)
       const ids = (chat.entries ?? []).filter(entry => entry?.status === 'answering').map(entry => entry.id)
       for (const id of ids) flights.get(id)?.controller.abort()
       await drain(ids)
@@ -436,6 +441,13 @@ export function install(rt) {
         if (index !== -1) current.splice(index, 1)
         await persist(botId)
       }
+      return {}
+    }
+    const claimed = claimedChats.get(chatId)
+    if (claimed !== undefined) {
+      // A scoped clear already spliced it out and may restore it on failure; remember
+      // the close so that restore skips it.
+      closedChats.add(claimed)
       return {}
     }
     return {}
@@ -488,8 +500,12 @@ export function install(rt) {
             await writeBot(botId)
           } catch (writeError) {
             rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError)
+            // Do not cache an empty list the disk does not match; a later retry must
+            // still see the saved chats.
+            chats.delete(botId)
             return false
           }
+          chats.delete(botId)
         }
       }
       return true
@@ -517,7 +533,18 @@ export function install(rt) {
         removedEntries.push({ chat, index: list.indexOf(chat) })
       }
     }
-    if (removedEntries.length === 0) return true
+    if (removedEntries.length === 0) {
+      if (list.length > 0 || sideDir === undefined || !writes()) return true
+      // The cached list is empty; check the file so a previous failed clear that left
+      // old chats on disk is still cleaned by this retry.
+      const diskList = await readBotFile(botId)
+      const diskRemoved = diskList.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
+      if (diskRemoved.length === 0) return true
+      if (writes()) recoverStaleAnswering(diskList)
+      list = diskList
+      chats.set(botId, list)
+      for (const chat of diskRemoved) removedEntries.push({ chat, index: list.indexOf(chat) })
+    }
     const removed = removedEntries.map(entry => entry.chat)
     const removedIds = new Set()
     for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)
@@ -531,23 +558,31 @@ export function install(rt) {
       if (index !== -1) {
         list.splice(index, 1)
         removedByThis.add(chat)
+        if (typeof chat?.id === 'string' && chat.id !== '') claimedChats.set(chat.id, chat)
+      }
+    }
+    const releaseClaims = () => {
+      for (const chat of removed) {
+        if (typeof chat?.id === 'string' && claimedChats.get(chat.id) === chat) claimedChats.delete(chat.id)
       }
     }
     chats.set(botId, list)
     await writing.catch(() => {})
     // A failed write or delete puts the chats this call removed back in memory so a retry
-    // sees them again; a chat a concurrent sideClose already removed stays gone.
+    // sees them again; a chat a concurrent sideClose closed or removed stays gone.
     const restoreRemoved = () => {
       for (let index = removedEntries.length - 1; index >= 0; index -= 1) {
         const { chat, index: at } = removedEntries[index]
-        if (!removedByThis.has(chat) || list.includes(chat)) continue
+        if (!removedByThis.has(chat) || list.includes(chat) || closedChats.has(chat)) continue
         list.splice(Math.min(at, list.length), 0, chat)
       }
       chats.set(botId, list)
+      releaseClaims()
     }
     if (list.length > 0) {
       try {
         await writeBot(botId)
+        releaseClaims()
         return true
       } catch (error) {
         rt.warn('ds-bot: side chats of %s not saved: %s', botId, error)
@@ -579,6 +614,7 @@ export function install(rt) {
         }
       }
     }
+    releaseClaims()
     return true
   }
 

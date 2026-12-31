@@ -1100,3 +1100,49 @@ test('a failed scoped side-chat clear does not resurrect a chat sideClose remove
   assert.ok(!rt.sideView().b1.some(chat => chat.id === 'old'))
   await rt.sideJoin(asked.entryId)
 })
+
+test('sideClose called after a scoped clear starts still keeps the chat closed when the clear fails', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    gate: true,
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'hold' })
+  while (h.gates.length === 0) await new Promise(resolve => setTimeout(resolve, 0))
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const clearing = rt.clearBotSideChats('b1', ['s-old'])
+  const closing = rt.sideClose({ chatId: 'old' })
+  await closing
+  const cleared = await clearing
+  chmodSync(sideDir, 0o755)
+  assert.equal(cleared, false)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the closed chat is not restored by the failed clear')
+})
+
+test('a failed whole-Bot side-chat clear does not cache an empty list over the saved file', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const first = await rt.clearBotSideChats('b1')
+  chmodSync(sideDir, 0o755)
+  assert.equal(first, false)
+  assert.equal(existsSync(join(sideDir, 'b1.json')), true, 'the old file stayed on disk')
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.equal(existsSync(join(sideDir, 'b1.json')), false, 'the scoped retry finds the saved file on disk and removes it')
+})

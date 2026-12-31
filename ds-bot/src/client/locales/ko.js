@@ -1131,6 +1131,7 @@ export const KO = {
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.',
   "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 기억 기록의 기준점을 저장하지 못했습니다. 재시작 후 보관된 기억이 기록에 다시 나타날 수 있습니다.",
   "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "채팅은 삭제되었지만 장기 기억의 롤백이 아직 대기 중이며 복구 시 Bot으로 돌아옵니다. 삭제 완료로 보고되지 않습니다.",
+  "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "채팅은 삭제되었지만 일부 사이드 채팅, 카드 또는 채팅 테일 파일을 아직 제거하지 못했습니다. DS Bot이 백그라운드에서 정리를 다시 시도합니다.",
   "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 변경 로그 쓰기를 확인하지 못했습니다. 보관된 기억은 기록에 표시되지 않습니다.",
   "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 보관소를 이 Bot에 등록하지 못했습니다. 보관소는 디스크에 남아 다음 저장까지 닫힌 상태로 유지됩니다.",
   "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
@@ -4307,6 +4308,11 @@ export const HOST_ERRORS_KO = [
   [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
   [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
   [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.'],
+  [/^This chat is being cleared\. Try again after it finishes\.$/, "이 채팅은 삭제 중입니다. 완료된 후 다시 시도하세요."],
+  [/^This chat changed while the side question was being prepared\. Try again\.$/, "사이드 질문을 준비하는 동안 채팅이 변경되었습니다. 다시 시도하세요."],
+  [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "이 채팅은 삭제 중입니다. 완료된 후 카드에 다시 답하세요."],
+  [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "이 채팅은 방금 삭제되었습니다. 완료된 후 카드에 다시 답하세요."],
+  [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "이 Bot의 기억이 중단된 롤백을 기다리고 있습니다. 잠시 후 다시 시도하세요."],
 ]
 
 export const DSH_KO = {

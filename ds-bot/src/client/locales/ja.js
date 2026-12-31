@@ -1114,6 +1114,7 @@ export const JA = {
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
   "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、履歴の区切りを保存できませんでした。再起動後、アーカイブされた記憶が履歴に再び表示される可能性があります。",
   "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "チャットは消去されましたが、長期記憶のロールバックは保留中で、復旧時に Bot へ戻ります。クリア済みとしては報告されません。",
+  "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "チャットは消去されましたが、一部のサイドチャット、カード、チャットテールファイルをまだ削除できませんでした。DS Bot がバックグラウンドでクリーンアップを再試行します。",
   "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、変更ログの書き込みを確認できませんでした。アーカイブされた記憶は履歴に表示されません。",
   "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、アーカイブをこの Bot に登録できませんでした。アーカイブはディスク上に残り、次回保存まで閉じられたままになります。",
   "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
@@ -4273,6 +4274,11 @@ export const HOST_ERRORS_JA = [
   [/^Plugin "(.+)" is not installed in this profile\.$/, 'プラグイン「$1」はこのプロファイルにインストールされていません。'],
   [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'プラグイン「$1」はエンジンプラグインで無効になっています。'],
   [/^Plugin "(.+)" is not loaded yet\.$/, 'プラグイン「$1」はまだ読み込まれていません。'],
+  [/^This chat is being cleared\. Try again after it finishes\.$/, "このチャットは消去中です。完了してからもう一度お試しください。"],
+  [/^This chat changed while the side question was being prepared\. Try again\.$/, "サイド質問の準備中にチャットが変更されました。もう一度お試しください。"],
+  [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "このチャットは消去中です。完了してからカードにもう一度回答してください。"],
+  [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "このチャットは先ほど消去されました。完了してからカードにもう一度回答してください。"],
+  [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "この Bot のメモリは中断されたロールバックを待っています。しばらくしてからもう一度お試しください。"],
 ]
 
 export const DSH_JA = {

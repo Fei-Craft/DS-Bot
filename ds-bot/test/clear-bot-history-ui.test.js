@@ -383,3 +383,25 @@ test('the partial clear dialog dismisses consistently for Escape/backdrop and Cl
     hooks.restore()
   }
 })
+
+test('a clear with pending artifact cleanup shows a partial prompt instead of closing as full success', async () => {
+  const { hooks, calls, actions, render, closed } = setupDialog()
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
+    return Promise.resolve({ sessionId: 'fresh-16', memoryCleared: false, cleanupPending: true })
+  }
+  try {
+    let nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.equal(closed(), 0, 'the dialog stays up for the pending cleanup')
+    nodes = render()
+    const paragraph = nodes.find(node => node.type === 'p')
+    assert.match(textOf(paragraph), /side chats, aside cards, or chat tail files could not be removed yet/)
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.equal(closed(), 1)
+    assert.ok(plain(calls).some(([name]) => name === 'closeSettings'))
+  } finally {
+    hooks.restore()
+  }
+})

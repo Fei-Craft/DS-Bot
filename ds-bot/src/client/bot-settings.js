@@ -234,11 +234,15 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     try {
       const result = await actions.sideCall('clear-bot-history', { botId: bot.id, ...(memoryAvailable && clearMemory ? { clearMemory: true } : {}) })
       setBusy(false)
-      if (memoryAvailable && clearMemory && result?.memoryCleared === false) {
+      const memoryPartial = memoryAvailable && clearMemory && result?.memoryCleared === false
+      const cleanupPending = result?.cleanupPending === true
+      if (memoryPartial || cleanupPending) {
         // The chat is already wiped: land the user in the fresh session and say so,
         // instead of leaving the destructive confirm above the untouched memory.
         actions.openSession?.(result?.sessionId ?? bot.id)
-        setPartial(result?.memoryClearFailure ?? (result?.memoryArchived === true ? 'cutoff' : 'in-place'))
+        setPartial(memoryPartial
+          ? (result?.memoryClearFailure ?? (result?.memoryArchived === true ? 'cutoff' : 'in-place'))
+          : 'cleanup')
         return
       }
       onClose?.()
@@ -264,7 +268,9 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     ],
   },
   partial
-    ? h('p', { style: { margin: 0 } }, partial === 'registration'
+    ? h('p', { style: { margin: 0 } }, partial === 'cleanup'
+      ? t("The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.")
+      : partial === 'registration'
       ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.")
       : partial === 'journal'
         ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.")

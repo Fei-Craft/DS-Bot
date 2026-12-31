@@ -163,6 +163,9 @@ export function install(rt) {
   // Bot memory directories whose rollback intent has not restored the directory yet;
   // writes must not create a fresh directory over the archived memory meanwhile.
   const unresolvedRollbackDirs = new Map()
+  // Set when an intent file or the archive folder could not be read transiently:
+  // pending archive rows wait for a later recovery instead of being journaled.
+  let rollbackIntentsBlocked = false
   const mergeArchiveRows = (...lists) => {
     const rows = []
     const seen = new Set()
@@ -214,8 +217,9 @@ export function install(rt) {
   }
   // Removes this row from the pending queue file on disk, so a rollback cannot leave a
   // persisted cutoff behind. Returns true only when the file is known not to hold it.
-  const removePendingArchiveRowFromDisk = async (row) => {
+  const removePendingArchiveRowFromDisk = async (row, lease) => {
     const key = archiveRowKey(row)
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/pending') }
     let rows
     try {
       rows = await readPendingArchiveRowsFile()
@@ -233,6 +237,7 @@ export function install(rt) {
     if (remaining.length === rows.length) return true
     let temp
     try {
+      checkLease()
       if (remaining.length === 0) {
         await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
         await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -240,7 +245,7 @@ export function install(rt) {
         await mkdir(root, { recursive: true })
         temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
         await writeFileFlushed(temp, JSON.stringify(remaining), 'utf8')
-        await replaceFile(temp, pendingArchiveRowsPath)
+        await replaceFile(temp, pendingArchiveRowsPath, checkLease, { sync: leaseAware() })
         temp = undefined
         await syncDir(root)
       }
@@ -271,12 +276,13 @@ export function install(rt) {
     }
     let temp
     let written = false
+    const checkLease = () => assertWriteLease(lease, 'memory/archive/rollback-intent')
     try {
-      assertWriteLease(lease, 'memory/archive/rollback-intent')
+      checkLease()
       await mkdir(archiveRollbacksDir, { recursive: true })
       temp = join(archiveRollbacksDir, `.${safeId(row.id)}.${process.pid}.${randomUUID()}.tmp`)
       await writeFileFlushed(temp, JSON.stringify(payload), 'utf8')
-      await replaceFile(temp, file)
+      await replaceFile(temp, file, checkLease, { sync: leaseAware() })
       temp = undefined
       written = true
       // The intent is on disk from here: register it so in-memory queues and the
@@ -284,7 +290,7 @@ export function install(rt) {
       unresolvedRollbackIntents.set(row.id, file)
       unresolvedRollbackDirs.set(row.id, resolve(dir))
       await syncDir(archiveRollbacksDir)
-      assertWriteLease(lease, 'memory/archive/rollback-intent')
+      checkLease()
       return file
     } catch (error) {
       if (temp !== undefined) await unlink(temp).catch(() => {})
@@ -325,13 +331,14 @@ export function install(rt) {
   // recovery and a crash mid-cancel cannot leave the old valid intent behind.
   const cancelArchiveRollbackIntent = async (id, lease) => {
     const file = unresolvedRollbackIntents.get(id) ?? archiveRollbackPathOf(id)
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/rollback-intent') }
     let temp
     try {
-      if (lease !== undefined) assertWriteLease(lease, 'memory/archive/rollback-intent')
+      checkLease()
       await mkdir(archiveRollbacksDir, { recursive: true })
       temp = join(archiveRollbacksDir, `.${safeId(id)}.cancel.${process.pid}.${randomUUID()}.tmp`)
       await writeFileFlushed(temp, JSON.stringify({ id, cancelled: true }), 'utf8')
-      await replaceFile(temp, file)
+      await replaceFile(temp, file, checkLease, { sync: leaseAware() })
       temp = undefined
       await syncDir(archiveRollbacksDir)
       unresolvedRollbackIntents.delete(id)
@@ -346,7 +353,13 @@ export function install(rt) {
   const resolveRollbackArchivePath = async (intent) => {
     if (typeof intent.archive === 'string') return inside(root, intent.archive)
     if (typeof intent.archiveHash !== 'string') return undefined
-    const names = await readdir(join(root, 'archive')).catch(() => [])
+    let names
+    try {
+      names = await readdir(join(root, 'archive'))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined
+      throw error
+    }
     for (const name of names) {
       const candidate = join(root, 'archive', name)
       if (createHash('sha256').update(relativePath(root, candidate)).digest('hex') === intent.archiveHash) return candidate
@@ -354,46 +367,69 @@ export function install(rt) {
     return undefined
   }
   const recoverArchiveRollbacks = async (lease) => {
+    rollbackIntentsBlocked = false
     let names
     try {
       names = await readdir(archiveRollbacksDir)
     } catch (error) {
-      if (error?.code !== 'ENOENT') rt.warn('ds-bot: archive rollback intents could not be read: %s', error)
+      if (error?.code === 'ENOENT') return
+      rollbackIntentsBlocked = true
+      rt.warn('ds-bot: archive rollback intents could not be read: %s', error)
       return
+    }
+    const dropIntentFile = async (path) => {
+      try {
+        await unlink(path).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        return true
+      } catch (error) {
+        rollbackIntentsBlocked = true
+        rt.warn('ds-bot: archive rollback intent %s could not be removed: %s', path, error)
+        return false
+      }
     }
     for (const name of names) {
       if (!name.endsWith('.json') || name.startsWith('.')) continue
       const file = join(archiveRollbacksDir, name)
+      let text
+      try {
+        text = await readFile(file, 'utf8')
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        // A transient read error is not a missing or damaged intent: keep the file
+        // and leave the pending rows for a later recovery.
+        rollbackIntentsBlocked = true
+        rt.warn('ds-bot: archive rollback intent %s could not be read: %s', file, error)
+        continue
+      }
       let intent
       try {
-        intent = JSON.parse(await readFile(file, 'utf8'))
+        intent = JSON.parse(text)
       } catch {
         intent = undefined
       }
       if (intent?.cancelled === true) {
-        if (typeof intent.id === 'string') {
+        if (await dropIntentFile(file) && typeof intent.id === 'string') {
           unresolvedRollbackIntents.delete(intent.id)
           unresolvedRollbackDirs.delete(intent.id)
         }
-        await unlink(file).catch(() => {})
         continue
       }
       if (typeof intent?.id !== 'string' || typeof intent?.dir !== 'string'
         || (typeof intent.archive !== 'string' && typeof intent.archiveHash !== 'string')) {
-        if (typeof intent?.id === 'string') {
+        if (await dropIntentFile(file) && typeof intent?.id === 'string') {
           unresolvedRollbackIntents.delete(intent.id)
           unresolvedRollbackDirs.delete(intent.id)
         }
-        await unlink(file).catch(() => {})
         continue
       }
       let dir
       try {
         dir = inside(root, intent.dir)
       } catch {
-        unresolvedRollbackIntents.delete(intent.id)
-        unresolvedRollbackDirs.delete(intent.id)
-        await unlink(file).catch(() => {})
+        if (await dropIntentFile(file)) {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
         continue
       }
       // Register as soon as the intent is parsed: until the file is removed, its row
@@ -406,10 +442,11 @@ export function install(rt) {
           const archive = await resolveRollbackArchivePath(intent)
           if (archive === undefined || !await existsAsync(archive)) {
             // Neither the live directory nor its archive exists: the intent can never
-            // restore anything, so drop it instead of suppressing the cutoff forever.
-            await unlink(file).catch(() => {})
-            unresolvedRollbackIntents.delete(intent.id)
-            unresolvedRollbackDirs.delete(intent.id)
+            // restore anything, so drop it only after the file is really gone.
+            if (await dropIntentFile(file)) {
+              unresolvedRollbackIntents.delete(intent.id)
+              unresolvedRollbackDirs.delete(intent.id)
+            }
             continue
           }
           await mkdir(dirname(dir), { recursive: true })
@@ -427,7 +464,7 @@ export function install(rt) {
         // The memory directory is active again: allow writes and drop the pending row.
         unresolvedRollbackDirs.delete(intent.id)
         assertWriteLease(lease, 'memory/recover')
-        const cleaned = await removePendingArchiveRowFromDisk({ id: intent.id, op: 'archive' })
+        const cleaned = await removePendingArchiveRowFromDisk({ id: intent.id, op: 'archive' }, lease)
         if (!cleaned) continue
         forgetPendingArchiveRow({ id: intent.id })
         await unlink(file).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -528,7 +565,7 @@ export function install(rt) {
         temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
         await writeFileFlushed(temp, JSON.stringify(rows), 'utf8')
         checkLease()
-        await replaceFile(temp, pendingArchiveRowsPath)
+        await replaceFile(temp, pendingArchiveRowsPath, checkLease, { sync: leaseAware() })
         temp = undefined
         await syncDir(root)
       }
@@ -1685,7 +1722,9 @@ export function install(rt) {
       archiveRows = mergeArchiveRows(heldArchiveRows)
     }
     archiveRows = archiveRows.filter(row => !(typeof row?.id === 'string' && unresolvedRollbackIntents.has(row.id)))
-    if (archiveRows.length > 0) {
+    // An intent or archive folder that could not be read leaves the queue untouched
+    // this round so no cutoff is committed against a memory still waiting to roll back.
+    if (!rollbackIntentsBlocked && archiveRows.length > 0) {
       const left = []
       for (const row of archiveRows) {
         try {
@@ -2297,7 +2336,7 @@ export function install(rt) {
               let queueCleared = false
               try {
                 assertWriteLease(lease, 'memory/archive/rollback')
-                queueCleared = await removePendingArchiveRowFromDisk(archiveRow)
+                queueCleared = await removePendingArchiveRowFromDisk(archiveRow, lease)
               } catch {
                 queueCleared = false
               }
