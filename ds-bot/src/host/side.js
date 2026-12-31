@@ -186,7 +186,10 @@ export function install(rt) {
     return view
   }
 
-  const retiredSessionsOf = botId => new Set(Array.isArray(state.bots?.[botId]?.retiredChatSessions) ? state.bots[botId].retiredChatSessions : [])
+  const retiredSessionsOf = (botId) => {
+    const retired = state?.bots?.[botId]?.retiredChatSessions
+    return new Set(Array.isArray(retired) ? retired : [])
+  }
   const abandoned = botId => disposing || dropped.has(botId) || rt.botOf(botId) === undefined
   const stopError = (botId) => new Error(disposing && !dropped.has(botId) && rt.botOf(botId) !== undefined ? 'DS Bot is stopping.' : 'Unknown Bot')
 
