@@ -560,6 +560,73 @@ test('TailscaleServeBridge uses private serve (never funnel) and cleans up on st
   assert.ok(serveCallsOnly(state).every(args => !args.includes('funnel')))
 })
 
+test('TailscaleServeBridge resets an exclusively owned old-hostname mapping before serving the new name', async () => {
+  const proxy = 'http://127.0.0.1:18789'
+  const fake = makeFakeTailscale({ config: {
+    TCP: { '8443': { HTTPS: true } },
+    Web: { 'old.tail99.ts.net:8443': { Handlers: { '/': { Proxy: proxy } } } },
+  } })
+  const writes = []
+  const bridge = new TailscaleServeBridge({
+    cliPath: 'tailscale',
+    currentDnsName: 'DESK.TAIL99.TS.NET.',
+    servePort: 8443,
+    localPort: 18789,
+    execFileFn: fake.execFileFn,
+    onBeforeWrite: target => writes.push(target),
+  })
+  await bridge.start()
+  assert.deepEqual(fake.state.calls.slice(0, 3).map(([, args]) => args.slice(0, 2)),
+    [['serve', 'status'], ['serve', 'reset'], ['serve', '--bg']])
+  assert.deepEqual(writes, [proxy], 'an exact proxy match on an old hostname is not an existing current route')
+  assert.deepEqual(bridge.staleServeHosts, [])
+  assert.deepEqual(Object.keys(fake.state.config.Web), ['desk.tail99.ts.net:8443'])
+  await bridge.stop()
+  assert.equal(fake.state.config.Web, undefined)
+})
+
+test('TailscaleServeBridge preserves unrelated routes and reports stale hostname mappings', async (t) => {
+  const oldKey = 'old.tail99.ts.net:8443'
+  const proxy = 'http://127.0.0.1:18789'
+  const oldProxy = 'http://127.0.0.1:18790'
+  for (const [name, patch] of Object.entries({
+    'another port': { TCP: { '8443': { HTTPS: true }, '9443': { TCPForward: '127.0.0.1:22' } } },
+    'another mount': { Web: { [oldKey]: { Handlers: { '/': { Proxy: oldProxy }, '/app': { Text: 'user app' } } } } },
+    'another service': { Services: { 'svc:user-app': { TCP: { '443': { HTTPS: true } } } } },
+    'a foreground session': { Foreground: { session: { TCP: { '9443': { HTTPS: true } } } } },
+    'another Funnel port': { AllowFunnel: { 'desk.tail99.ts.net:9443': true } },
+    'a foreign root': { Web: { [oldKey]: { Handlers: { '/': { Text: 'user app' } } } } },
+  })) {
+    await t.test(name, async () => {
+      const config = { TCP: { '8443': { HTTPS: true } }, Web: { [oldKey]: { Handlers: { '/': { Proxy: oldProxy } } } }, ...patch }
+      const fake = makeFakeTailscale({ config })
+      const bridge = new TailscaleServeBridge({
+        cliPath: 'tailscale', currentDnsName: 'desk.tail99.ts.net', servePort: 8443,
+        localPort: 18789, previousTargets: [oldProxy], execFileFn: fake.execFileFn,
+      })
+      if (name === 'a foreign root') await assert.rejects(bridge.start(), /another app/)
+      else await bridge.start()
+      assert.deepEqual(bridge.staleServeHosts, [oldKey])
+      assert.ok(!fake.state.calls.some(([, args]) => args.includes('reset')))
+      assert.deepEqual(fake.state.config.Web[oldKey], config.Web[oldKey])
+      if (name !== 'a foreign root') assert.deepEqual(fake.state.config.Web['desk.tail99.ts.net:8443'].Handlers['/'], { Proxy: proxy })
+      await bridge.stop()
+    })
+  }
+})
+
+test('TailscaleServeBridge leaves the stale warning and does not write a route when Serve reset fails', async () => {
+  const oldKey = 'old.tail99.ts.net:8443'
+  const fake = makeFakeTailscale({ config: { Web: { [oldKey]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:18789' } } } } } })
+  const bridge = new TailscaleServeBridge({
+    cliPath: 'tailscale', currentDnsName: 'desk.tail99.ts.net', servePort: 8443, localPort: 18789,
+    execFileFn: (bin, args) => args.includes('reset') ? Promise.reject(new Error('access denied')) : fake.execFileFn(bin, args),
+  })
+  await assert.rejects(bridge.start(), /Tailscale Serve reset failed: access denied/)
+  assert.deepEqual(bridge.staleServeHosts, [oldKey])
+  assert.equal(fake.state.calls.length, 1)
+})
+
 test('TailscaleServeBridge refuses to overwrite a foreign `/` handler on the port', async () => {
   const foreignConfigs = [
     // user proxying their own app at /

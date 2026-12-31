@@ -46,6 +46,7 @@ import {
   extractSshHostname,
   isOwnLoopbackTarget,
   normalizePort,
+  normalizeTailscaleDnsName,
   normalizeWsServerUrl,
   probeSsh,
   probeTailscale,
@@ -836,6 +837,7 @@ export function install(rt, {
   let registry
   let link = null
   let serveBridge = null
+  let staleServeHosts = []
   let sshBridge = null
   let feedUntap = null
   let activeKey = null
@@ -851,6 +853,7 @@ export function install(rt, {
   let readyCount = 0
   let probeSnapshot = null
   let probeInFlight = null
+  let tailscaleProbeTimer = null
   let dshAuthEpoch = 0
   let dshSessionEpoch = 0
   let dshPending = null
@@ -1357,11 +1360,21 @@ export function install(rt, {
     }
   }
 
+  const updatePairedDevices = (devices) => {
+    data.devices = devices
+    if (!devices.some(device => device.kind !== 'browser' && !isDshDeviceId(device.deviceId))) {
+      delete data.tailscaleRenamed
+    }
+  }
+  const createDeviceRegistry = (devices) => new DeviceRegistry(devices, (entries) => {
+    updatePairedDevices(entries)
+    write()
+  })
   const read = () => {
     if (data !== undefined) return data
     try { data = JSON.parse(readFileSync(path, 'utf8')) } catch { data = {} }
     if (!Array.isArray(data.devices)) data.devices = []
-    registry = new DeviceRegistry(data.devices, (devices) => { data.devices = devices; write() })
+    registry = createDeviceRegistry(data.devices)
     return data
   }
   // Revocations whose disk write failed stay owed: the device is already out of
@@ -1511,6 +1524,30 @@ export function install(rt, {
     })
     return probeInFlight
   }
+  const discoveredTailscaleDnsName = () => normalizeTailscaleDnsName(probeSnapshot?.tailscale?.dnsName)
+  const usesTailscaleDnsAddress = () => {
+    const ts = tailscaleConfig()
+    return effectiveMode() === 'tailscale' && ts.useServe && !ts.publicUrl
+  }
+  const saveTailscaleAddressState = () => {
+    try { write() } catch { /* A warning must not interrupt the link or pairing. */ }
+  }
+  const noteTailscaleAddress = (fallbackPrevious = '') => {
+    if (!usesTailscaleDnsAddress()) return
+    const current = discoveredTailscaleDnsName()
+    if (!current) return
+    const previous = normalizeTailscaleDnsName(data.tailscaleLastDnsName) || fallbackPrevious
+    if (previous === current) return
+    if (previous) {
+      pairing = null
+      registry.closePairing()
+      if (registry.list().some(device => device.kind !== 'browser' && !isDshDeviceId(device.deviceId))) {
+        data.tailscaleRenamed = { previous, current }
+      }
+    }
+    data.tailscaleLastDnsName = current
+    saveTailscaleAddressState()
+  }
   const configKey = () => {
     const mode = effectiveMode()
     if (mode === 'official') {
@@ -1520,7 +1557,7 @@ export function install(rt, {
     if (mode === 'custom-relay') return `custom-relay:${data.server || ''}`
     if (mode === 'tailscale') {
       const ts = tailscaleConfig()
-      return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}`
+      return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}:${ts.useServe ? discoveredTailscaleDnsName() : ''}`
     }
     if (mode === 'ssh') {
       const ssh = sshConfig()
@@ -1536,8 +1573,8 @@ export function install(rt, {
     const fresh = generateKeyPair()
     data.identity = { deviceId: deviceIdFor(fresh.publicKey), ...fresh }
     data.accessToken = randomToken()
-    data.devices = []
-    registry = new DeviceRegistry([], (devices) => { data.devices = devices; write() })
+    updatePairedDevices([])
+    registry = createDeviceRegistry([])
     write()
     return data.identity
   }
@@ -1742,8 +1779,8 @@ export function install(rt, {
         const prevDevices = Array.isArray(data.devices) ? data.devices : []
         const remaining = prevDevices.filter(entry => !isDshDeviceId(entry.deviceId))
         if (remaining.length !== prevDevices.length) {
-          data.devices = remaining
-          registry = new DeviceRegistry(remaining, (devices) => { data.devices = devices; write() })
+          updatePairedDevices(remaining)
+          registry = createDeviceRegistry(remaining)
         }
       }
       dshAuthError = null
@@ -2465,15 +2502,22 @@ export function install(rt, {
   const stop = ({ resetRetry = true } = {}) => {
     runGen += 1
     clearDirectRetry()
+    clearTimeout(tailscaleProbeTimer)
+    tailscaleProbeTimer = null
     relayWasOnline = false
     relayHadErrorSinceOnline = false
     resetRelayDiagDedup()
     if (resetRetry) directRetryDelayMs = 5_000
     const running = link
     const runningServe = serveBridge
+    const currentDnsName = discoveredTailscaleDnsName()
+    // Serve off resolves the *current* node name, so it cannot remove an old key.
+    // Leave that route and its ownership record for the next bridge to inspect.
+    const serveRenamed = currentDnsName && runningServe?.currentDnsName && currentDnsName !== runningServe.currentDnsName
     const runningSsh = sshBridge
     link = null
     serveBridge = null
+    staleServeHosts = []
     sshBridge = null
     activeKey = null
     transportStatus = null
@@ -2490,7 +2534,7 @@ export function install(rt, {
     // back before the next generation starts or `ctx.dispose()` resolves.
     const next = stopTail.then(() => Promise.all([
       runningSsh?.stop(),
-      runningServe?.stop(),
+      serveRenamed ? undefined : runningServe?.stop(),
       running?.stop(),
     ])).then(() => undefined, () => undefined)
     stopTail = next
@@ -2512,6 +2556,13 @@ export function install(rt, {
       if (myGen !== runGen) return
       const joined = count > readyCount
       readyCount = count
+      if (joined && effectiveMode() === 'tailscale') {
+        rt.ctx.logger?.info?.('Phone session ready (mode: Tailscale, transport: Tailscale)')
+        if (usesTailscaleDnsAddress() && data.tailscaleRenamed) {
+          delete data.tailscaleRenamed
+          saveTailscaleAddressState()
+        }
+      }
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
       rt.notifyLive?.('phone')
@@ -2663,6 +2714,21 @@ export function install(rt, {
     reconcileFeed()
   }
 
+  const scheduleTailscaleProbe = (myGen) => {
+    tailscaleProbeTimer = setTimeout(async () => {
+      tailscaleProbeTimer = null
+      try {
+        await runProbe()
+        if (myGen !== runGen) return
+        noteTailscaleAddress()
+        reconcile()
+        rt.notifyLive?.('phone')
+      } catch { /* A failed probe must not interrupt a serving bridge. */ }
+      if (myGen === runGen) scheduleTailscaleProbe(myGen)
+    }, 30_000)
+    tailscaleProbeTimer.unref?.()
+  }
+
   const startTailscaleLink = (myGen) => {
     const ts = tailscaleConfig()
     transportStatus = 'connecting'
@@ -2675,6 +2741,8 @@ export function install(rt, {
         if (myGen !== runGen) return
         const probed = await runProbe()
         if (myGen !== runGen) return
+        activeKey = configKey()
+        if (data.tailscaleLastDnsName) noteTailscaleAddress()
         const info = probed.tailscale
         if (!info?.running) {
           transportStatus = 'offline'
@@ -2779,6 +2847,7 @@ export function install(rt, {
             cliPath: info.cliPath,
             servePort: ts.servePort,
             localPort: direct.listeningPort ?? ts.localPort,
+            currentDnsName: info.dnsName,
             ...(execFileFn ? { execFileFn } : {}),
             previousTargets,
             onBeforeWrite: (target) => {
@@ -2788,13 +2857,11 @@ export function install(rt, {
               // tailscaled actually holds.
               persistServeOwnedForPort([...previousTargets, target])
             },
-            onWriteSucceeded: (target) => {
-              // Write confirmed: tailscaled now points at exactly this target, so
-              // the older entries are gone from this port and no longer need recording.
-              persistServeOwnedForPort([target])
+            onWriteSucceeded: (target, staleTargets) => {
+              persistServeOwnedForPort([target, ...staleTargets])
             },
-            onRouteRemoved: () => {
-              persistServeOwnedForPort([])
+            onRouteRemoved: (staleTargets) => {
+              persistServeOwnedForPort(staleTargets)
             },
           })
           await bridge.start()
@@ -2804,6 +2871,9 @@ export function install(rt, {
             return
           }
           serveBridge = bridge
+          staleServeHosts = bridge.staleServeHosts
+          noteTailscaleAddress(bridge.previousDnsName)
+          scheduleTailscaleProbe(myGen)
         }
         directRetryDelayMs = 5_000
         transportStatus = 'online'
@@ -2815,6 +2885,8 @@ export function install(rt, {
         if (myGen !== runGen) return
         if (link === direct) link = null
         if (serveBridge === bridge) serveBridge = null
+        staleServeHosts = bridge?.staleServeHosts ?? []
+        noteTailscaleAddress(bridge?.previousDnsName)
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
@@ -3003,7 +3075,11 @@ export function install(rt, {
       ...(link?.listeningHost !== undefined && link?.listeningPort !== undefined
         ? { listening: { host: link.listeningHost, port: link.listeningPort } }
         : {}),
-      tailscale: ts,
+      tailscale: {
+        ...ts,
+        ...(usesTailscaleDnsAddress() && data.tailscaleRenamed ? { renamed: data.tailscaleRenamed } : {}),
+        staleServeHosts,
+      },
       ssh: {
         ...ssh,
         commands: buildSshCommands({
@@ -3138,6 +3214,7 @@ export function install(rt, {
       }
       case 'phone-probe': {
         await runProbe()
+        if (data.tailscaleLastDnsName || transportStatus !== 'connecting') noteTailscaleAddress()
         // If Tailscale or SSH direct mode is offline, clear failed state so reconcile retries immediately.
         const mode = effectiveMode()
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {

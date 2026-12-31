@@ -949,6 +949,62 @@ function writeServeOwner(home, patch) {
   }))
 }
 
+test('Tailscale hostname refresh restarts Serve, replaces old QR codes, and clears the warning on re-pair or removal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-'))
+  const fake = makeFakeTailscale()
+  const { ctx, rt } = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, cliPath: 'tailscale',
+      dnsName: fake.state.hostKey, httpsEnabled: true,
+    }),
+  })
+  const logs = []
+  ctx.logger.info = (text) => logs.push(text)
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'tailscale', tailscale: { localPort: 0 }, on: true })
+  const before = await until(async () => rt.phoneView(), view => view.status === 'online')
+  const pairAt = async (view) => {
+    const { pairing } = await rt.phoneEndpoint('phone-pair')
+    const offer = parsePairingUri(pairing.uri)
+    assert.equal(offer.server, view.server)
+    const paired = phone({ ...offer, server: `ws://127.0.0.1:${view.listening.port}/v1/link` }, { pairingCode: offer.code })
+    await paired.client.connect()
+    return paired
+  }
+  const oldPhone = await pairAt(before)
+  assert.deepEqual(logs, ['Phone session ready (mode: Tailscale, transport: Tailscale)'])
+  const ticket = await rt.phoneEndpoint('phone-pair')
+  assert.ok(ticket.pairing)
+  assert.equal(before.tailscale.renamed, undefined)
+
+  fake.state.hostKey = 'renamed.tail99.ts.net'
+  await rt.phoneEndpoint('phone-probe')
+  const renamed = await until(async () => rt.phoneView(), view => view.status === 'online' && view.server.includes('renamed.'))
+  assert.equal(renamed.pairing, null)
+  assert.equal(renamed.phones.length, 1)
+  assert.equal(renamed.phones[0].connected, false)
+  assert.deepEqual(renamed.tailscale.renamed, { previous: 'desk.tail99.ts.net', current: 'renamed.tail99.ts.net' })
+  assert.equal(phoneJson(home).tailscaleLastDnsName, 'renamed.tail99.ts.net')
+  assert.deepEqual(phoneJson(home).tailscaleRenamed, renamed.tailscale.renamed)
+  assert.deepEqual(Object.keys(fake.state.config.Web), ['renamed.tail99.ts.net:8443'])
+
+  const newPhone = await pairAt(renamed)
+  await until(async () => rt.phoneView(), view => view.phones.some(entry => entry.connected) && !view.tailscale.renamed)
+  assert.equal(phoneJson(home).tailscaleRenamed, undefined)
+
+  fake.state.hostKey = 'again.tail99.ts.net'
+  await rt.phoneEndpoint('phone-probe')
+  const again = await until(async () => rt.phoneView(), view => view.status === 'online' && view.server.includes('again.'))
+  assert.equal(again.tailscale.renamed?.previous, 'renamed.tail99.ts.net')
+  for (const entry of again.phones) await rt.phoneEndpoint('phone-remove', { id: entry.id })
+  assert.equal(rt.phoneView().tailscale.renamed, undefined)
+  assert.equal(phoneJson(home).tailscaleRenamed, undefined)
+  await Promise.all([oldPhone.client.close(), newPhone.client.close()])
+})
+
 test('tailscale serve ownership persists in phone.json and recovers the ephemeral-port route after an unclean exit', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-owned-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))

@@ -514,6 +514,18 @@ export function PhonePage({ roster, actions, Section, Row }) {
           disabled: probing || !actions.phoneProbe,
           onClick: triggerProbe,
         }, probing ? t('Checking…') : t('Refresh'))),
+        ts.renamed && !(phone.phones ?? []).some(entry => entry.connected) ? h(Row, {
+          key: 'ts-renamed',
+          label: t('Tailscale hostname changed'),
+          hint: t('{previous} → {current}. Remove this computer on each affected phone and scan the new QR code.', ts.renamed),
+          className: 'bt-phone-warn',
+        }) : null,
+        ts.staleServeHosts?.length ? h(Row, {
+          key: 'ts-stale-serve',
+          label: t('Old Tailscale Serve mappings'),
+          hint: t('{hosts}. Before running tailscale serve reset, record any other mappings so you can restore them afterward.', { hosts: ts.staleServeHosts.join(', ') }),
+          className: 'bt-phone-warn',
+        }) : null,
         h(Row, {
           key: 'ts-serve',
           label: t('Tailscale HTTPS'),

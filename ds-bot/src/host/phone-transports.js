@@ -316,6 +316,18 @@ function hostPortMatches(key, port) {
   return /^\d+$/.test(digits) && Number(digits) === port
 }
 
+export function normalizeTailscaleDnsName(name) {
+  return typeof name === 'string' ? name.toLowerCase().replace(/\.+$/, '') : ''
+}
+
+function serveHostName(hostKey) {
+  return normalizeTailscaleDnsName(hostKey.slice(0, hostKey.lastIndexOf(':')))
+}
+
+function isStaleServeHost(hostKey, currentDnsName) {
+  return Boolean(currentDnsName && serveHostName(hostKey) !== currentDnsName)
+}
+
 function trimTrailingSlashes(text) {
   return String(text ?? '').replace(/\/+$/, '')
 }
@@ -337,14 +349,13 @@ export function isOwnLoopbackTarget(value) {
 
 /**
  * Inspects a parsed ServeConfig for everything occupying `port` in the node-level
- * (non-service) config. Host keys are not matched to the current node name because
- * the bridge cannot know it reliably; any non-owned `/` handler on the port is a
- * conflict regardless of which host key holds it.
+ * (non-service) config. Any non-owned `/` handler on the port is a conflict
+ * regardless of which host key holds it.
  * `previousTargets` are loopback proxies this same bridge owned in earlier runs
  * (for example an ephemeral port leaked by an unclean exit): a `/` handler pointing
  * at one of them counts as ours too, so it may be replaced instead of blocking.
  */
-function analyzeServePort(config, port, ownTarget, previousTargets = []) {
+function analyzeServePort(config, port, ownTarget, previousTargets = [], currentDnsName = '') {
   const state = {
     tcpForwarding: false,
     nonHttpsWeb: false,
@@ -352,6 +363,7 @@ function analyzeServePort(config, port, ownTarget, previousTargets = []) {
     foregroundOccupied: false,
     foreignSlash: false,
     slashHandlers: [],
+    staleHostHandlers: [],
   }
   if (!config || typeof config !== 'object') return state
   const inspectLayer = (layer, isForeground) => {
@@ -383,11 +395,11 @@ function analyzeServePort(config, port, ownTarget, previousTargets = []) {
           state.foregroundOccupied = true
           continue
         }
-        if (mount !== '/') continue
         const proxy = handler && typeof handler === 'object' && typeof handler.Proxy === 'string' ? handler.Proxy : ''
         const matchesCurrent = proxy !== '' && proxyTargetsMatch(proxy, ownTarget)
-        const ours = matchesCurrent || (proxy !== '' && previousTargets.some(prev => isOwnLoopbackTarget(prev) && proxyTargetsMatch(proxy, prev)))
-        state.slashHandlers.push({ hostKey, proxy, matchesCurrent, ours })
+        const ours = mount === '/' && (matchesCurrent || (proxy !== '' && previousTargets.some(prev => isOwnLoopbackTarget(prev) && proxyTargetsMatch(proxy, prev))))
+        if (isStaleServeHost(hostKey, currentDnsName)) state.staleHostHandlers.push({ hostKey, proxy, ours })
+        if (mount === '/') state.slashHandlers.push({ hostKey, proxy, matchesCurrent, ours })
       }
     }
   }
@@ -398,6 +410,25 @@ function analyzeServePort(config, port, ownTarget, previousTargets = []) {
   }
   state.foreignSlash = state.slashHandlers.some(entry => !entry.ours)
   return state
+}
+
+function canSafelyResetStaleServe(config, port, staleHostHandlers) {
+  if (staleHostHandlers.length === 0 || staleHostHandlers.some(entry => !entry.ours)) return false
+  const staleHosts = new Set(staleHostHandlers.map(entry => entry.hostKey))
+  // Reset is node-wide. Fail closed on fields we do not recognize, too.
+  return Object.entries(config).every(([key, value]) => {
+    if (key === 'TCP') {
+      return Object.entries(value ?? {}).every(([entryPort, handler]) =>
+        entryPort === String(port) && handler?.HTTPS === true && Object.keys(handler).every(field => field === 'HTTPS'))
+    }
+    if (key === 'Web') {
+      return Object.entries(value).every(([hostKey, web]) =>
+        staleHosts.has(hostKey) && Object.keys(web).every(field => field === 'Handlers')
+        && Object.keys(web.Handlers).length === 1
+        && Object.keys(web.Handlers['/']).every(field => field === 'Proxy'))
+    }
+    return ['AllowFunnel', 'Foreground', 'Services'].includes(key) && Object.keys(value ?? {}).length === 0
+  })
 }
 
 /**
@@ -434,7 +465,8 @@ function analyzeServePort(config, port, ownTarget, previousTargets = []) {
  * restart after an unclean exit can adopt its own stale route: `onBeforeWrite`
  * fires immediately before the write command (a throwing hook aborts the write
  * before anything was sent), `onWriteSucceeded` right after it resolves, and
- * `onRouteRemoved` when teardown confirms the route is gone from the port.
+ * `onRouteRemoved` when teardown confirms the current route is gone. The last
+ * two hooks also report any remaining owned targets under stale hostnames.
  * `onWriteSucceeded`/`onRouteRemoved` are best-effort: their errors never turn a
  * succeeded write into a failure and never interrupt teardown.
  */
@@ -447,6 +479,7 @@ export class TailscaleServeBridge {
     env = process.env,
     platform = process.platform,
     previousTargets = [],
+    currentDnsName,
     onBeforeWrite,
     onWriteSucceeded,
     onRouteRemoved,
@@ -456,6 +489,9 @@ export class TailscaleServeBridge {
     this.localPort = normalizePort(localPort, DEFAULT_DIRECT_PORT)
     this.execFileFn = execFileFn
     this.execEnv = tailscaleExecEnv(env, platform)
+    this.currentDnsName = normalizeTailscaleDnsName(currentDnsName)
+    this.staleServeHosts = []
+    this.previousDnsName = ''
     this.previousTargets = Array.isArray(previousTargets)
       ? previousTargets.map(target => (typeof target === 'string' ? target.trim() : '')).filter(isOwnLoopbackTarget)
       : []
@@ -494,7 +530,12 @@ export class TailscaleServeBridge {
         ? `Could not verify existing Tailscale Serve routes, leaving them untouched: ${detail}`
         : 'Could not verify existing Tailscale Serve routes, leaving them untouched')
     }
-    const state = analyzeServePort(config, this.servePort, this.ownTarget(), this.previousTargets)
+    const state = analyzeServePort(config, this.servePort, this.ownTarget(), this.previousTargets, this.currentDnsName)
+    this.staleServeHosts = [...new Set(state.staleHostHandlers.map(entry => entry.hostKey))]
+    const oldOwnedNames = new Set(state.staleHostHandlers
+      .filter(entry => entry.ours && this.previousTargets.some(target => proxyTargetsMatch(target, entry.proxy)))
+      .map(entry => serveHostName(entry.hostKey)))
+    if (oldOwnedNames.size === 1) this.previousDnsName = oldOwnedNames.values().next().value
     if (state.funnelEnabled) {
       throw new Error(`Tailscale Funnel is enabled on port ${this.servePort}; pick a different port or disable Funnel on that port first`)
     }
@@ -523,7 +564,19 @@ export class TailscaleServeBridge {
     //     still verifies and cleans up our exact ownTarget() mount rather than
     //     leaking it — while a write that never landed leaves the stale route in
     //     place because teardown only removes mounts matching the current target.
-    const hadPreexistingOwnTarget = state.slashHandlers.some(entry => entry.matchesCurrent)
+    const hadPreexistingOwnTarget = state.slashHandlers.some(entry => entry.matchesCurrent && !isStaleServeHost(entry.hostKey, this.currentDnsName))
+    let staleTargets = state.staleHostHandlers.filter(entry => entry.ours).map(entry => trimTrailingSlashes(entry.proxy))
+    if (canSafelyResetStaleServe(config, this.servePort, state.staleHostHandlers)) {
+      try {
+        await this.execFileFn(this.cliPath, ['serve', 'reset'], { timeout: SERVE_TIMEOUT_MS, env: this.execEnv })
+      } catch (error) {
+        const detail = firstErrorLine(error?.stderr, error?.stdout, error?.message, String(error))
+        throw new Error(detail ? `Tailscale Serve reset failed: ${detail}` : 'Tailscale Serve reset failed')
+      }
+      this.staleServeHosts = []
+      staleTargets = []
+    }
+    if (this.stopped) return
     if (!hadPreexistingOwnTarget) {
       this.owned = true
       // The hook runs before the write is sent only when we are creating/replacing
@@ -542,7 +595,7 @@ export class TailscaleServeBridge {
       this.writeInFlight = false
       this.writePromise = null
       this.owned = true
-      try { if (this.onWriteSucceeded !== null) await this.onWriteSucceeded(this.ownTarget()) } catch { /* best-effort hook */ }
+      try { if (this.onWriteSucceeded !== null) await this.onWriteSucceeded(this.ownTarget(), staleTargets) } catch { /* best-effort hook */ }
       if (this.stopped) {
         const shouldTeardown = this.owned
         this.owned = false
@@ -563,11 +616,9 @@ export class TailscaleServeBridge {
     if (!this.cliPath) return
     try {
       const config = await this.readServeConfig()
-      // Deliberately analyzed WITHOUT previousTargets: teardown may only remove `/`
-      // when it still points exclusively at this bridge's CURRENT target. An
-      // untouched previous-generation target is not this run's to delete — it stays
-      // in place (and in the host's persisted record) so a later retry can adopt it.
-      const state = analyzeServePort(config, this.servePort, this.ownTarget())
+      const state = analyzeServePort(config, this.servePort, this.ownTarget(), this.previousTargets, this.currentDnsName)
+      const staleTargets = state.staleHostHandlers.filter(entry => entry.ours).map(entry => trimTrailingSlashes(entry.proxy))
+      const currentHandlers = state.slashHandlers.filter(entry => !isStaleServeHost(entry.hostKey, this.currentDnsName))
       // Remove only when `/` is still exclusively ours on a clean HTTPS Serve port;
       // never delete a route the user swapped in, never touch TCP/HTTP/Funnel ports,
       // and never run `off` without `--set-path`.
@@ -576,27 +627,25 @@ export class TailscaleServeBridge {
         || state.nonHttpsWeb
         || state.funnelEnabled
         || state.foregroundOccupied
+        || state.staleHostHandlers.some(entry => !entry.ours)
       ) return
-      if (state.slashHandlers.length > 0) {
-        if (state.foreignSlash) {
-          // Nothing pointing at the current target or any recorded previous target
-          // remains on the port: the route is confirmed gone (someone else owns `/`
-          // now), so the host may drop its ownership record. Snapshots taken while
-          // our own write may still be in flight say nothing about the final state.
-          if (!this.writeInFlight && !state.slashHandlers.some(entry => entry.matchesCurrent || this.previousTargets.some(prev => proxyTargetsMatch(entry.proxy, prev)))) {
-            try { if (this.onRouteRemoved !== null) await this.onRouteRemoved() } catch { /* best-effort hook */ }
+      if (currentHandlers.length > 0) {
+        if (currentHandlers.some(entry => !entry.matchesCurrent)) {
+          // A previous-generation target at the current hostname remains owned
+          // by the last bridge. Keep its record for the next start.
+          if (!this.writeInFlight && !currentHandlers.some(entry => entry.ours)) {
+            try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
           }
           return
         }
         await this.execFileFn(this.cliPath, ['serve', `--https=${this.servePort}`, '--set-path=/', 'off'], { timeout: SERVE_TIMEOUT_MS, env: this.execEnv })
-        try { if (this.onRouteRemoved !== null) await this.onRouteRemoved() } catch { /* best-effort hook */ }
+        try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
         return
       }
-      // `/` is gone from the port entirely (the user removed it, or a write was
-      // rejected before anything landed): the ownership record is confirmed moot.
+      // The current hostname's `/` is gone; retain any stale ownership records.
       // Not while our own write is in flight though — the snapshot may predate it.
       if (!this.writeInFlight) {
-        try { if (this.onRouteRemoved !== null) await this.onRouteRemoved() } catch { /* best-effort hook */ }
+        try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
       }
     } catch { /* best-effort teardown: fail closed, never delete unverified routes */ }
   }
