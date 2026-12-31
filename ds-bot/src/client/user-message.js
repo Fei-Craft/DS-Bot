@@ -400,8 +400,7 @@ export function copyDeliverablePath(path, actions) {
 
 export { DeliverableContextMenu }
 
-// The files a Bot presented in a group, rendered via the unified DeepViewFileRows
-// block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
+// Presented files in chat history share the DeepView file rows used by other deliverables.
 export function PresentedFiles({ files, openFile, actions }) {
   const [menu, setMenu] = useState(null)
   if (!files?.length) return null
@@ -420,7 +419,7 @@ export function PresentedFiles({ files, openFile, actions }) {
     // `file.sessionId` means we do not know which member workspace owns the file.
     const fileSessionId = typeof file.sessionId === 'string' && file.sessionId !== '' ? file.sessionId : null
     return {
-      key: `${file.path}:${index}`,
+      key: target === null ? `${file.path}:${index}` : JSON.stringify([target.sessionId, target.seq, target.index]),
       name,
       path: file.path,
       description: meta || '',
@@ -555,6 +554,13 @@ export const ViaTag = ({ via }) => {
     return h('span', { className: 'bt-uvia' }, t('via API · {name}', { name: via.slice(4) }))
   }
   return h('span', { className: 'bt-uvia' }, t('via {platform}', { platform: t(imPlatform(via)?.name ?? via) }))
+}
+
+// Marks a message DS Bot's own window draws before the chat has it.
+export function SendState({ state }) {
+  return h('span', { className: 'dsb-pending-meta dsb-send-state', 'data-reconnecting': state === 'waiting' || undefined },
+    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
+    h('span', null, state === 'waiting' ? t('Waiting to confirm…') : t('Sending…')))
 }
 
 // Before DSH 0.2.1-alpha.3: DS Bot draws the attachments, the text and the other blocks.
