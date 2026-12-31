@@ -112,11 +112,15 @@ async function fetchNoCrossOriginRedirect(fetchImpl, url, init, label, { allowSa
   for (let hops = 0; hops <= 3; hops += 1) {
     const res = await fetchWithTimeout(fetchImpl, currentUrl, { ...init, redirect: 'manual' }, timeoutMs)
     if (res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.('location') ?? ''
+      try {
+        await res.body?.cancel?.()
+      } catch {
+        // Best-effort cancellation of intermediate redirect response body.
+      }
       if (!allowSameOriginRedirect) {
-        const location = res.headers?.get?.('location') ?? ''
         throw new Error(`${label} failed: unexpected redirect (HTTP ${res.status}${location ? ` -> ${location}` : ''}); check endpoint and region`)
       }
-      const location = res.headers?.get?.('location')
       if (!location) {
         throw new Error(`${label} failed: unexpected redirect (HTTP ${res.status})`)
       }

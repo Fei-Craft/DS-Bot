@@ -4247,7 +4247,7 @@ test('mergeStates preserves exchangeTurns, contextParts, closedCards, and closed
     mainBotIds: ['bot-local'],
     bots: {
       'bot-local': { id: 'bot-local', name: 'Local', sessionId: 'sess-local' },
-      'bot-priv': { id: 'bot-priv', name: 'Private', private: true, sessionId: 'sess-priv' },
+      'bot-priv': { id: 'bot-priv', name: 'Private', private: true, workDir: '/tmp/ds-bot-priv-merge-test', sessionId: 'sess-priv' },
     },
     rooms: {},
     exchangeTurns: {
@@ -5444,7 +5444,7 @@ test('merge restore rejects private flag conflicts on colliding Bot IDs and skip
     const privateConflictState = {
       version: 1,
       bots: {
-        'bot-b': { id: 'bot-b', name: 'Private B', private: true, sessionId: 'sess-b' },
+        'bot-b': { id: 'bot-b', name: 'Private B', private: true, workDir: join(root, 'priv-b'), sessionId: 'sess-b' },
         'bot-c': { id: 'bot-c', name: 'Added C', sessionId: 'sess-c' },
       },
       rooms: {},
@@ -6048,6 +6048,278 @@ test('createS3Target.list fails closed when IsTruncated=true lacks NextContinuat
     () => target.list(),
     /IsTruncated=true without NextContinuationToken/i,
   )
+})
+
+test('offline replace restore preserves unbacked-up default team workspace across swap and rollback', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-workspace-'))
+  try {
+    const dshHome = join(root, 'dsh')
+    const home = join(dshHome, 'bot')
+    mkdirSync(join(home, 'workspace', 'proj'), { recursive: true })
+    mkdirSync(join(home, 'backups'), { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' } },
+      rooms: {},
+    }, null, 2))
+    writeFileSync(join(home, 'workspace', 'proj', 'deliverable.txt'), 'user deliverable v1')
+    writeFileSync(join(home, 'backups', 'ds-bot-2026-01-01-000000.zip'), 'old-backup')
+
+    const backup = await createBackupArchive({ home, dshHome })
+    assert.equal(backup.manifest.entries.some(e => e.path.startsWith('bot-home/workspace/')), false)
+
+    // Mutate workspace after backup to prove replace keeps live local workspace files.
+    writeFileSync(join(home, 'workspace', 'proj', 'deliverable.txt'), 'user deliverable v2 (unbacked up)')
+
+    // 1. Rollback on swap failure preserves workspace back in <home>/workspace.
+    await assert.rejects(
+      () => restoreBackupArchive({
+        archiveBuffer: backup.buffer,
+        home,
+        dshHome,
+        mode: 'replace',
+        afterBackupOldHomeHook: async () => {
+          throw new Error('simulated swap failure')
+        },
+      }),
+      /simulated swap failure/,
+    )
+    assert.equal(readFileSync(join(home, 'workspace', 'proj', 'deliverable.txt'), 'utf8'), 'user deliverable v2 (unbacked up)')
+    assert.equal(readFileSync(join(home, 'backups', 'ds-bot-2026-01-01-000000.zip'), 'utf8'), 'old-backup')
+
+    // 2. Successful replace restore preserves both <home>/workspace and <home>/backups.
+    const res = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home,
+      dshHome,
+      mode: 'replace',
+    })
+    assert.equal(res.ok, true)
+    assert.equal(readFileSync(join(home, 'workspace', 'proj', 'deliverable.txt'), 'utf8'), 'user deliverable v2 (unbacked up)')
+    assert.equal(readFileSync(join(home, 'backups', 'ds-bot-2026-01-01-000000.zip'), 'utf8'), 'old-backup')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('privacy checks reject folderless private Bots and private Bots overlapping default team workspace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-privacy-team-ws-'))
+  try {
+    const teamWs = join(root, 'team-work')
+    const localState = {
+      version: 1,
+      bots: {
+        pub: { id: 'pub', name: 'PublicBot' }, // inherits team workspace
+      },
+      rooms: {},
+    }
+
+    // Folderless private Bot rejected by mergeStates
+    assert.throws(
+      () => mergeStates(localState, {
+        version: 1,
+        bots: { priv: { id: 'priv', name: 'NoDirPriv', private: true } },
+        rooms: {},
+      }, { teamWorkspace: teamWs }),
+      /must specify a non-empty workDir/i,
+    )
+
+    // Private Bot overlapping team workspace rejected when non-private Bot inherits team workspace
+    assert.throws(
+      () => mergeStates(localState, {
+        version: 1,
+        bots: { priv: { id: 'priv', name: 'OverlapPriv', private: true, workDir: join(teamWs, 'sub') } },
+        rooms: {},
+      }, { teamWorkspace: teamWs }),
+      /Privacy conflict/i,
+    )
+
+    // Room with undefined workDir inherits team workspace and rejects overlapping private Bot
+    assert.throws(
+      () => mergeStates({
+        version: 1,
+        bots: { pub: { id: 'pub', name: 'PublicBot', workDir: join(root, 'other') } },
+        rooms: { r1: { id: 'r1', name: 'DefaultRoom', members: ['pub'] } },
+      }, {
+        version: 1,
+        bots: { priv: { id: 'priv', name: 'RoomOverlapPriv', private: true, workDir: teamWs } },
+        rooms: {},
+      }, { teamWorkspace: teamWs }),
+      /Privacy conflict/i,
+    )
+
+    // Restore rejects archive containing private Bot overlapping default <home>/workspace
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(srcHome, { recursive: true })
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { pub: { id: 'pub', name: 'PublicBot' } },
+      rooms: {},
+    }, null, 2))
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { priv: { id: 'priv', name: 'BadPriv', private: true, workDir: join(dstHome, 'workspace') } },
+      rooms: {},
+    }, null, 2))
+    const archive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: archive.buffer, home: dstHome, dshHome: dstDsh, mode: 'merge' }),
+      /Privacy conflict/i,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('backup scheduler does not advance in-memory config when persistConfig or write lease fails in recordRun', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-persist-fail-'))
+  try {
+    const dshHome = join(root, 'dsh')
+    const home = join(dshHome, 'bot')
+    const outDir = join(root, 'out')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { a: { id: 'a', name: 'Alpha' } },
+      rooms: {},
+    }, null, 2))
+
+    let leaseLost = false
+    const warnings = []
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome,
+      assertWriteLease: (ctx) => {
+        if (leaseLost) throw new Error(`lease lost during ${ctx}`)
+      },
+      warn: (...args) => warnings.push(args.join(' ')),
+    })
+    try {
+      await scheduler.saveConfig({ target: 'local', local: { dir: outDir } })
+      // Simulate lease loss right before recordRun persists backup history
+      leaseLost = true
+      const runRes = await scheduler.runBackup({ trigger: 'manual' })
+      assert.equal(runRes.ok, true)
+      assert.equal(scheduler.status().config.lastBackup, null)
+      assert.deepEqual(scheduler.status().config.history, [])
+      assert.equal(warnings.length > 0, true)
+    } finally {
+      scheduler.dispose()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('fetchNoCrossOriginRedirect cancels intermediate 3xx response bodies on WebDAV redirects', async () => {
+  let canceledCount = 0
+  let calls = 0
+  const target = createWebdavTarget({
+    url: 'https://dav.example.com/start',
+    username: 'u',
+    password: 'p',
+    fetchImpl: async (url) => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          status: 302,
+          ok: false,
+          headers: new Headers({ location: 'https://dav.example.com/final/' }),
+          body: { cancel: async () => { canceledCount += 1 } },
+        }
+      }
+      assert.equal(url, 'https://dav.example.com/final/')
+      return {
+        status: 207,
+        ok: true,
+        headers: new Headers(),
+        text: async () => '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>',
+      }
+    },
+  })
+  const items = await target.list()
+  assert.deepEqual(items, [])
+  assert.equal(canceledCount, 1)
+
+  // Also cancels 3xx body before throwing on cross-origin redirect
+  let crossCanceled = 0
+  const crossTarget = createWebdavTarget({
+    url: 'https://dav.example.com/start',
+    fetchImpl: async () => ({
+      status: 302,
+      ok: false,
+      headers: new Headers({ location: 'https://evil.example.org/steal' }),
+      body: { cancel: async () => { crossCanceled += 1 } },
+    }),
+  })
+  await assert.rejects(() => crossTarget.list(), /blocked cross-origin redirect/i)
+  assert.equal(crossCanceled, 1)
+})
+
+test('readZipFile and readZipBuffer explicitly reject encrypted ZIP entries before decompression', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-encrypted-zip-'))
+  try {
+    const rawZip = createZipBuffer([{ name: 'secret.txt', data: 'hello world '.repeat(20) }])
+    // Flip ENCRYPTED_FLAG (0x0001) in the local file header (offset 6)
+    const patched = Buffer.from(rawZip)
+    patched.writeUInt16LE(patched.readUInt16LE(6) | 0x0001, 6)
+    const zipPath = join(root, 'encrypted.zip')
+    writeFileSync(zipPath, patched)
+
+    assert.throws(() => readZipBuffer(patched), /Unsupported encrypted ZIP entry: secret\.txt/i)
+    await assert.rejects(
+      () => readZipFile(zipPath, async () => {}),
+      /Unsupported encrypted ZIP entry: secret\.txt/i,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('rebindWorkspaceOnDisk awaits async beforeSwapHook rejection instead of swallowing it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-async-hook-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { a: { id: 'a', name: 'Alpha' } },
+      rooms: {},
+    }, null, 2))
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+
+    let hookCalls = 0
+    const res = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home: dstHome,
+      dshHome: dstDsh,
+      mode: 'replace',
+      ensureWorkspace: async () => 'ws-rebound-async',
+      beforeSwapHook: async () => {
+        hookCalls += 1
+        // 1st call: main swap; 2nd call: before reading state in rebind; 3rd call: right before replaceFile
+        if (hookCalls >= 3) {
+          throw new Error('async write lease lost before rebind replace')
+        }
+      },
+    })
+    assert.equal(res.ok, true)
+    assert.equal(
+      res.warnings?.some(w => /async write lease lost before rebind replace/i.test(w)),
+      true,
+    )
+    const diskState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.equal(diskState.workspaceId, undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 

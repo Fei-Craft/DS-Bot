@@ -166,6 +166,7 @@ export function createBackupScheduler({
   isReadOnly = () => false,
   assertWriteLease = null,
   ownLockToken = () => null,
+  teamWorkspace = null,
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
@@ -659,11 +660,11 @@ export function createBackupScheduler({
           try {
             assertConfigWriteLease()
             await persistConfig(nextConfig)
+            config = nextConfig
           } catch (error) {
             warn('ds-bot: could not save backup history: %s', error)
           }
         }
-        config = nextConfig
       })
       saveQueue = recordRun.catch(() => {})
       await recordRun
@@ -890,6 +891,7 @@ export function createBackupScheduler({
         encryptVaultSecrets,
         liveHost,
         ownLockToken: ownLockToken(),
+        teamWorkspace: typeof teamWorkspace === 'function' ? teamWorkspace() : teamWorkspace,
         ensureWorkspace,
         reloadHost,
         withSecretsLock,
@@ -986,6 +988,7 @@ export function install(rt) {
       }
     },
     ownLockToken: () => (typeof rt.homeLockToken === 'function' ? rt.homeLockToken() : null),
+    teamWorkspace: () => rt.teamFolder?.() ?? (typeof rt.defaultTeamFolder === 'function' ? resolve(rt.defaultTeamFolder()) : undefined),
     ensureWorkspace: () => rt.ensureWorkspace?.(),
     reloadHost: async ({ secretsRestored = false, passphrase = '' } = {}) => {
       if (typeof rt.reloadStateFromDisk === 'function') await rt.reloadStateFromDisk()

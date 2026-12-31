@@ -512,35 +512,39 @@ export async function main(argv) {
           : { home: join(resolved, 'bot'), dshHome: dshOverride || resolved }
       }
       const effectiveDsh = explicitDsh || resolvedEnvDsh
+      if (effectiveDsh) {
+        if (existsSync(join(effectiveDsh, 'bot', 'state.json'))) {
+          return { home: join(effectiveDsh, 'bot'), dshHome: effectiveDsh }
+        }
+        if (existsSync(join(effectiveDsh, 'state.json'))) {
+          return {
+            home: effectiveDsh,
+            dshHome: explicitDsh || (basename(effectiveDsh) === 'bot' ? dirname(effectiveDsh) : effectiveDsh),
+          }
+        }
+        return basename(effectiveDsh) === 'bot'
+          ? { home: effectiveDsh, dshHome: explicitDsh || dirname(effectiveDsh) }
+          : { home: join(effectiveDsh, 'bot'), dshHome: effectiveDsh }
+      }
       const appData = desktopDataDir(legacyProductName)
       const candidates = [
-        ...(effectiveDsh ? [join(effectiveDsh, 'bot'), effectiveDsh] : []),
         ...(appData ? [join(appData, 'bot')] : []),
         join(homedir(), '.ds-bot', 'bot'),
         join(homedir(), '.dsh', 'bot'),
       ]
       for (const dir of candidates) {
         if (existsSync(join(dir, 'state.json'))) {
-          const dshHome = explicitDsh
-            || (dir === effectiveDsh
-              ? (basename(effectiveDsh) === 'bot' ? dirname(effectiveDsh) : effectiveDsh)
-              : dirname(dir))
-          return { home: dir, dshHome }
+          return { home: dir, dshHome: dirname(dir) }
         }
       }
-      if (effectiveDsh) {
-        return basename(effectiveDsh) === 'bot'
-          ? { home: effectiveDsh, dshHome: explicitDsh || dirname(effectiveDsh) }
-          : { home: join(effectiveDsh, 'bot'), dshHome: effectiveDsh }
-      }
       if (appData) {
-        return { home: join(appData, 'bot'), dshHome: explicitDsh || appData }
+        return { home: join(appData, 'bot'), dshHome: appData }
       }
       const fallback = join(homedir(), '.ds-bot', 'bot')
       if (!asJson) {
         console.error(`ds-bot ${command}: no existing state.json found in default locations; using ${fallback} (pass --home <dir> to override)`)
       }
-      return { home: fallback, dshHome: explicitDsh || dirname(fallback) }
+      return { home: fallback, dshHome: dirname(fallback) }
     }
 
     const loadLocalSecretsVault = async (homeDir) => {

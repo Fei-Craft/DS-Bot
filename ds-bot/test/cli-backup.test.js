@@ -1051,6 +1051,89 @@ test('CLI backup --with-secrets supports separate DS_BOT_SECRETS_PASSPHRASE and 
   }
 })
 
+test('CLI resolveBotHome does not fall back to existing production homes when --dsh-home or DSH_HOME targets a fresh directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-cli-fresh-dsh-'))
+  try {
+    // 1. Create a source backup archive
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'sess-src'), { recursive: true })
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { restored: { id: 'restored', name: 'RestoredBot', sessionId: 'sess-src' } },
+      rooms: {},
+    }, null, 2))
+    writeFileSync(
+      join(srcDsh, 'sessions', '_no-cwd', 'sess-src', 'session.v4.jsonl'),
+      '{"type":"session","version":4,"id":"sess-src"}\n',
+    )
+    const archivePath = join(root, 'backup.zip')
+    const backupRun = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'backup', '--home', srcHome, '--dsh-home', srcDsh, '--out', archivePath, '--json'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(backupRun.status, 0, backupRun.stderr || backupRun.stdout)
+
+    // 2. Populate fake production homes in HOME (.ds-bot/bot, .dsh/bot) and DS_BOT_SHELL_DATA
+    const fakeHome = join(root, 'fake-user-home')
+    const prodDsBot = join(fakeHome, '.ds-bot', 'bot')
+    const prodDsh = join(fakeHome, '.dsh', 'bot')
+    const prodDesktop = join(root, 'desktop-data')
+    const prodDesktopBot = join(prodDesktop, 'bot')
+    for (const dir of [prodDsBot, prodDsh, prodDesktopBot]) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'state.json'), JSON.stringify({
+        version: 1,
+        bots: { prod: { id: 'prod', name: 'ProductionBot' } },
+        rooms: {},
+      }, null, 2))
+    }
+
+    const baseEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      DS_BOT_SHELL_DATA: prodDesktop,
+      DS_BOT_HOME: '',
+      DSH_HOME: '',
+    }
+
+    // 3. Restore using --dsh-home pointing to a fresh directory (no --home)
+    const freshFlagDsh = join(root, 'fresh-flag-dsh')
+    const flagRestore = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'restore', archivePath, '--dsh-home', freshFlagDsh, '--mode', 'replace', '--json'],
+      { encoding: 'utf8', env: baseEnv },
+    )
+    assert.equal(flagRestore.status, 0, flagRestore.stderr || flagRestore.stdout)
+    const flagRestoredState = JSON.parse(readFileSync(join(freshFlagDsh, 'bot', 'state.json'), 'utf8'))
+    assert.equal(Boolean(flagRestoredState.bots?.restored), true)
+    assert.equal(existsSync(join(freshFlagDsh, 'sessions', '_no-cwd', 'sess-src', 'session.v4.jsonl')), true)
+
+    // 4. Restore using DSH_HOME env pointing to a fresh directory (no --home)
+    const freshEnvDsh = join(root, 'fresh-env-dsh')
+    const envRestore = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'restore', archivePath, '--mode', 'replace', '--json'],
+      { encoding: 'utf8', env: { ...baseEnv, DSH_HOME: freshEnvDsh } },
+    )
+    assert.equal(envRestore.status, 0, envRestore.stderr || envRestore.stdout)
+    const envRestoredState = JSON.parse(readFileSync(join(freshEnvDsh, 'bot', 'state.json'), 'utf8'))
+    assert.equal(Boolean(envRestoredState.bots?.restored), true)
+    assert.equal(existsSync(join(freshEnvDsh, 'sessions', '_no-cwd', 'sess-src', 'session.v4.jsonl')), true)
+
+    // 5. All production homes must remain completely untouched
+    for (const dir of [prodDsBot, prodDsh, prodDesktopBot]) {
+      const prodState = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
+      assert.deepEqual(Object.keys(prodState.bots), ['prod'])
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 
 

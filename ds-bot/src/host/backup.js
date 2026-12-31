@@ -819,10 +819,13 @@ function collectTaskDirs(tasks) {
  * overlaps any other Bot, room, member folder, task folder, or another private Bot/privateArchive in `state`.
  * Throws on privacy overlap conflict.
  */
-function assertNoPrivacyOverlaps(state) {
+function assertNoPrivacyOverlaps(state, { teamWorkspace = null } = {}) {
   const bots = state.bots ?? {}
   const rooms = state.rooms ?? {}
   const archives = Array.isArray(state.privateArchives) ? state.privateArchives : []
+  const resolvedTeamWorkspace = typeof teamWorkspace === 'string' && teamWorkspace.trim() !== ''
+    ? teamWorkspace.trim()
+    : null
 
   const protectedByKey = new Map()
   const addProtected = (kind, id, name, dirs) => {
@@ -848,6 +851,9 @@ function assertNoPrivacyOverlaps(state) {
   }
   for (const [botKey, bot] of Object.entries(bots)) {
     if (bot?.private === true) {
+      if (typeof bot.workDir !== 'string' || bot.workDir.trim() === '') {
+        throw new Error(`Privacy conflict: private Bot "${bot.name || botKey}" must specify a non-empty workDir`)
+      }
       addProtected('bot', botKey, bot.name, [
         bot.workDir,
         bot.archivePath,
@@ -903,10 +909,14 @@ function assertNoPrivacyOverlaps(state) {
   }
 
   // Check every bot's workDir, archivePath, extraDirs & task dirs against all other protected folders.
+  // Non-private Bots without an explicit workDir inherit the team workspace (folders.js).
   for (const [botKey, bot] of Object.entries(bots)) {
     if (!bot) continue
+    const effectiveWorkDir = (typeof bot.workDir === 'string' && bot.workDir.trim() !== '')
+      ? bot.workDir
+      : (bot.private !== true ? resolvedTeamWorkspace : null)
     const dirs = [
-      bot.workDir,
+      effectiveWorkDir,
       bot.archivePath,
       ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
       ...collectTaskDirs(bot.tasks),
@@ -924,10 +934,15 @@ function assertNoPrivacyOverlaps(state) {
   }
 
   // Check every room's workDir, extraDirs, memberDirs & task dirs against all protected folders.
+  // Rooms without an explicit workDir (or with a null memberDir) inherit the team workspace.
   for (const room of Object.values(rooms)) {
     if (!room) continue
+    const hasExplicitRoomWorkDir = typeof room.workDir === 'string' && room.workDir.trim() !== ''
+    const hasNullMemberDir = room.memberDirs && typeof room.memberDirs === 'object'
+      && Object.values(room.memberDirs).some(v => v === null)
     const roomDirs = [
-      room.workDir,
+      hasExplicitRoomWorkDir ? room.workDir : resolvedTeamWorkspace,
+      ...(hasNullMemberDir && resolvedTeamWorkspace ? [resolvedTeamWorkspace] : []),
       ...(Array.isArray(room.extraDirs) ? room.extraDirs : []),
       ...Object.values(room.memberDirs ?? {}).filter(Boolean),
       ...collectTaskDirs(room.tasks),
@@ -989,7 +1004,7 @@ function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
  * whose IDs already exist; merges `privateArchives` and `deletedBots`; validates private
  * folder overlap invariants; and reconciles `rooms.members` and `mainBotIds` references.
  */
-export function mergeStates(localState, incomingState) {
+export function mergeStates(localState, incomingState, { teamWorkspace = null } = {}) {
   const base = localState && typeof localState === 'object' ? structuredClone(localState) : {
     version: 1,
     mainBotIds: [],
@@ -1133,7 +1148,7 @@ export function mergeStates(localState, incomingState) {
   }
 
   // Validate privacy folder overlap invariants across merged bots, rooms, and privateArchives.
-  assertNoPrivacyOverlaps(base)
+  assertNoPrivacyOverlaps(base, { teamWorkspace })
 
   // Copy per-session state maps (exchangeTurns, contextParts, closedCards, closedCardSeqs)
   // for sessions belonging to newly merged Bots and rooms (after private/missing member pruning).
@@ -1396,6 +1411,9 @@ function validateIncomingState(state) {
     if (typeof bot.id !== 'string' || bot.id !== key) {
       throw new Error(`Invalid backup archive: bot-home/state.json "bots.${key}" has mismatched id "${String(bot.id)}" (expected "${key}")`)
     }
+    if (bot.private === true && (typeof bot.workDir !== 'string' || bot.workDir.trim() === '')) {
+      throw new Error(`Invalid backup archive: private Bot "${bot.name || key}" must specify a non-empty workDir`)
+    }
   }
   if (state.rooms !== undefined) {
     for (const [key, room] of Object.entries(state.rooms)) {
@@ -1468,6 +1486,7 @@ export async function restoreBackupArchive({
   encryptVaultSecrets = null,
   liveHost = false,
   ownLockToken = null,
+  teamWorkspace = null,
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
@@ -1507,6 +1526,7 @@ export async function restoreBackupArchive({
       encryptVaultSecrets,
       liveHost,
       ownLockToken,
+      teamWorkspace,
       ensureWorkspace,
       reloadHost,
       withSecretsLock,
@@ -1573,6 +1593,7 @@ async function restoreBackupArchiveUnlocked({
   encryptVaultSecrets = null,
   liveHost = false,
   ownLockToken = null,
+  teamWorkspace = null,
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
@@ -1988,9 +2009,13 @@ async function restoreBackupArchiveUnlocked({
         }
       }
 
+      const resolvedTeamWorkspace = (typeof teamWorkspace === 'function' ? teamWorkspace() : teamWorkspace)?.trim?.()
+        || process.env.DS_BOT_WORKSPACE?.trim()
+        || join(resolvedHome, 'workspace')
+
       let finalState
       if (mode === 'merge' && existingState !== null) {
-        const merged = mergeStates(existingState, incomingState)
+        const merged = mergeStates(existingState, incomingState, { teamWorkspace: resolvedTeamWorkspace })
         finalState = merged.state
         report.addedBots = merged.report.addedBots
         report.skippedBots = merged.report.skippedBots
@@ -2010,7 +2035,7 @@ async function restoreBackupArchiveUnlocked({
       }
 
       // Enforce unified privacy invariants across ALL restore modes (merge, fresh merge, and replace).
-      assertNoPrivacyOverlaps(finalState)
+      assertNoPrivacyOverlaps(finalState, { teamWorkspace: resolvedTeamWorkspace })
 
       await writeFileFlushed(join(stageBotDir, 'state.json'), `${JSON.stringify(finalState, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
       report.restoredFiles += 1
@@ -2032,7 +2057,7 @@ async function restoreBackupArchiveUnlocked({
       let hadExistingSessionsDir = false
       let attemptedReplaceSessionsMove = false
       let movedSessionsIntoTarget = false
-      let movedBackupsByRename = false
+      const movedByRenameDirs = []
       const rollbackLog = []
       const rollbackBackupDir = join(stageDir, 'merge-rollback')
 
@@ -2090,14 +2115,19 @@ async function restoreBackupArchiveUnlocked({
           await rename(resolvedHome, backupOldDir)
         }
         try {
-          // Move existing <home>/backups into stageBotDir/backups via same-filesystem rename
-          // (falling back to cp only on EXDEV) so replace restore avoids duplicating multi-GB
-          // historical backup archives before swap.
-          const oldBackupsDir = join(backupOldDir, 'backups')
-          const stageBackupsDir = join(stageBotDir, 'backups')
-          if (existsSync(oldBackupsDir) && !existsSync(stageBackupsDir)) {
-            const moveRes = await moveDirWithExdevFallback(oldBackupsDir, stageBackupsDir)
-            movedBackupsByRename = !moveRes.fallbackUsed
+          // Move existing unbacked-up <home>/backups and <home>/workspace into stageBotDir
+          // via same-filesystem rename (falling back to cp only on EXDEV) so replace restore
+          // preserves both historical backups and the default team workspace without duplicating
+          // multi-GB directories before swap.
+          for (const dirName of REPLACE_SWAP_PRESERVE_DIRS) {
+            const oldDir = join(backupOldDir, dirName)
+            const stageDirEntry = join(stageBotDir, dirName)
+            if (existsSync(oldDir) && !existsSync(stageDirEntry)) {
+              const moveRes = await moveDirWithExdevFallback(oldDir, stageDirEntry)
+              if (!moveRes.fallbackUsed) {
+                movedByRenameDirs.push(dirName)
+              }
+            }
           }
           if (typeof afterBackupOldHomeHook === 'function') {
             await afterBackupOldHomeHook({ stageDir, stageBotDir, stageDshDir, backupOldDir })
@@ -2105,24 +2135,27 @@ async function restoreBackupArchiveUnlocked({
           await rename(stageBotDir, resolvedHome)
         } catch (swapError) {
           if (existsSync(backupOldDir)) {
-            const oldBackupsDir = join(backupOldDir, 'backups')
-            const stageBackupsDir = join(stageBotDir, 'backups')
-            if (movedBackupsByRename && existsSync(stageBackupsDir) && !existsSync(oldBackupsDir)) {
-              try {
-                await moveDirWithExdevFallback(stageBackupsDir, oldBackupsDir, { removeSrc: true })
-                movedBackupsByRename = false
-              } catch (backupsRbErr) {
-                preserveStageForRecovery = true
-                await rm(join(stageDir, RESTORE_STAGE_MARK), { force: true }).catch(() => {})
-                throw Object.assign(
-                  new Error(`Replace restore swap failed (${swapError?.message ?? swapError}) and restoring backups directory failed (${backupsRbErr?.message ?? backupsRbErr}). Original data is preserved at ${backupOldDir} and backups at ${stageBackupsDir}.`),
-                  {
-                    cause: swapError,
-                    rollbackError: backupsRbErr,
-                    rollbackBackupDir: backupOldDir,
-                  },
-                )
+            while (movedByRenameDirs.length > 0) {
+              const dirName = movedByRenameDirs[movedByRenameDirs.length - 1]
+              const oldDir = join(backupOldDir, dirName)
+              const stageDirEntry = join(stageBotDir, dirName)
+              if (existsSync(stageDirEntry) && !existsSync(oldDir)) {
+                try {
+                  await moveDirWithExdevFallback(stageDirEntry, oldDir, { removeSrc: true })
+                } catch (dirRbErr) {
+                  preserveStageForRecovery = true
+                  await rm(join(stageDir, RESTORE_STAGE_MARK), { force: true }).catch(() => {})
+                  throw Object.assign(
+                    new Error(`Replace restore swap failed (${swapError?.message ?? swapError}) and restoring ${dirName} directory failed (${dirRbErr?.message ?? dirRbErr}). Original data is preserved at ${backupOldDir} and ${dirName} at ${stageDirEntry}.`),
+                    {
+                      cause: swapError,
+                      rollbackError: dirRbErr,
+                      rollbackBackupDir: backupOldDir,
+                    },
+                  )
+                }
               }
+              movedByRenameDirs.pop()
             }
             if (!existsSync(resolvedHome)) {
               try {
@@ -2270,11 +2303,14 @@ async function restoreBackupArchiveUnlocked({
               if (existsSync(resolvedHome)) {
                 await rename(resolvedHome, failedSwapDir)
               }
-              const failedBackupsDir = join(failedSwapDir, 'backups')
-              const oldBackupsDir = join(backupOldDir, 'backups')
-              if (movedBackupsByRename && existsSync(failedBackupsDir) && !existsSync(oldBackupsDir)) {
-                await moveDirWithExdevFallback(failedBackupsDir, oldBackupsDir, { removeSrc: true })
-                movedBackupsByRename = false
+              while (movedByRenameDirs.length > 0) {
+                const dirName = movedByRenameDirs[movedByRenameDirs.length - 1]
+                const failedDir = join(failedSwapDir, dirName)
+                const oldDir = join(backupOldDir, dirName)
+                if (existsSync(failedDir) && !existsSync(oldDir)) {
+                  await moveDirWithExdevFallback(failedDir, oldDir, { removeSrc: true })
+                }
+                movedByRenameDirs.pop()
               }
               await rename(backupOldDir, resolvedHome)
               await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
@@ -2383,15 +2419,22 @@ async function restoreBackupArchiveUnlocked({
               liveState.workspaceId = boundWorkspaceId
               tmp = `${liveStatePath}.ws-${process.pid}-${Date.now()}.tmp`
               await writeFileFlushed(tmp, `${JSON.stringify(liveState, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-              if (typeof beforeSwapHook === 'function') await beforeSwapHook()
-              await replaceFile(tmp, liveStatePath, typeof beforeSwapHook === 'function'
-                ? () => {
-                    const maybePromise = beforeSwapHook()
-                    if (maybePromise && typeof maybePromise.then === 'function') {
-                      maybePromise.catch(() => {})
+              let syncSwapGuard
+              if (typeof beforeSwapHook === 'function') {
+                const preCheck = beforeSwapHook()
+                if (preCheck && typeof preCheck.then === 'function') {
+                  await preCheck
+                } else {
+                  syncSwapGuard = () => {
+                    const res = beforeSwapHook()
+                    if (res && typeof res.then === 'function') {
+                      res.catch(() => {})
+                      throw new Error('beforeSwapHook must remain synchronous during atomic replace')
                     }
                   }
-                : undefined)
+                }
+              }
+              await replaceFile(tmp, liveStatePath, syncSwapGuard)
               tmp = ''
               if (typeof reloadHost === 'function') await reloadHost({ secretsRestored: false })
             }
@@ -2432,9 +2475,14 @@ const REPLACE_PRESERVE_BOT_ENTRIES = Object.freeze([
   'backup-config.json',
 ])
 
+const REPLACE_SWAP_PRESERVE_DIRS = Object.freeze([
+  'backups',
+  'workspace',
+])
+
 async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   // Never copy live lock files (state.lock, secrets.lock); offline replace runs without live locks.
-  // Skip `backups` here — it is moved via same-filesystem rename during the replace swap window.
+  // Skip `backups` and `workspace` here — they are moved via same-filesystem rename during the replace swap window.
   // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env/config are never lost.
   for (const name of REPLACE_PRESERVE_BOT_ENTRIES) {
     const src = join(existingHome, name)

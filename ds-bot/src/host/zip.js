@@ -668,6 +668,10 @@ export async function readZipFile(
       if (localHeader.length < 30 || localHeader.readUInt32LE(0) !== LOCAL_FILE_HEADER_SIG) {
         throw new Error(`Invalid ZIP archive: bad local header for ${name}`)
       }
+      const localFlags = localHeader.readUInt16LE(6)
+      if ((flags & ENCRYPTED_FLAG) !== 0 || (localFlags & ENCRYPTED_FLAG) !== 0) {
+        throw new Error(`Unsupported encrypted ZIP entry: ${name}`)
+      }
       const localNameLen = localHeader.readUInt16LE(26)
       const localExtraLen = localHeader.readUInt16LE(28)
       const dataStart = localOffset + 30 + localNameLen + localExtraLen
@@ -680,7 +684,7 @@ export async function readZipFile(
       if (uncompSize > remainingBudget) {
         throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
       }
-      if (method === METHOD_STORE && (flags & ENCRYPTED_FLAG) === 0 && compSize !== uncompSize) {
+      if (method === METHOD_STORE && compSize !== uncompSize) {
         throw new Error(`ZIP entry size mismatch for ${name}`)
       }
       const entryLimit = Math.min(uncompSize, remainingBudget)
@@ -1020,6 +1024,10 @@ export function readZipBuffer(
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOCAL_FILE_HEADER_SIG) {
       throw new Error(`Invalid ZIP archive: bad local header for ${name}`)
     }
+    const localFlags = buf.readUInt16LE(localOffset + 6)
+    if ((flags & ENCRYPTED_FLAG) !== 0 || (localFlags & ENCRYPTED_FLAG) !== 0) {
+      throw new Error(`Unsupported encrypted ZIP entry: ${name}`)
+    }
     const localNameLen = buf.readUInt16LE(localOffset + 26)
     const localExtraLen = buf.readUInt16LE(localOffset + 28)
     const dataStart = localOffset + 30 + localNameLen + localExtraLen
@@ -1032,7 +1040,7 @@ export function readZipBuffer(
     if (uncompSize > remainingBudget) {
       throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
     }
-    if (method === METHOD_STORE && (flags & ENCRYPTED_FLAG) === 0 && compSize !== uncompSize) {
+    if (method === METHOD_STORE && compSize !== uncompSize) {
       throw new Error(`ZIP entry size mismatch for ${name}`)
     }
     const entryLimit = Math.min(uncompSize, remainingBudget)
