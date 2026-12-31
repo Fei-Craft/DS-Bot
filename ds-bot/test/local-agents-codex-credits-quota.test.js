@@ -219,7 +219,7 @@ async function host(t, now) {
   const engine = adapter.engine(route)
   const update = fields => engine.onQuotaUpdate(route, { rateLimits: fields })
   const read = () => rt.localAgentsEndpoint('local-agent-quota', { route, refresh: true })
-  return { bots, proxy, engine, update, read, deps: adapter.deps }
+  return { bots, proxy, engine, update, read, deps: adapter.deps, rt }
 }
 
 const block = (at, workDir, code = 'LOCAL_AGENT_QUOTA') => ({ workDir, blocked: { provider: route, code, at } })
@@ -321,4 +321,51 @@ test('zero or capped credits stay non-stale past 60s and keep passive and 429 co
   assert.equal(view.creditsAvailable, false)
   assert.equal(tracker.cooldownOf(route, { quotaView: view })?.cooldownUntil, primary.resetsAt * 1000)
   assert.equal(tracker.markExhausted(route, { quotaView: view }).cooldownUntil, primary.resetsAt * 1000)
+})
+
+
+// R5: findings from the 02:30 Auto-Review.
+
+test('R5: spendControlReached false without a credits field is not read as reported zero credits', () => {
+  const view = parse({ ...exhausted, spendControlReached: false })
+  assert.equal(Object.hasOwn(view, 'creditsAvailable'), false)
+})
+
+test('R5: readRouteQuota falls back to view.fetchedAt when creditsAt is invalidated across the await', async t => {
+  let time = start
+  const { bots, engine, read } = await host(t, () => time)
+  engine.readRateLimits = async () => ({ rateLimitsByLimitId: { codex: { primary, secondary, credits: paid } } })
+  bots.main = block(time + 5)
+  const originalRead = QuotaProbes.prototype.read
+  t.mock.method(QuotaProbes.prototype, 'read', async function (...args) {
+    const view = await originalRead.apply(this, args)
+    this.invalidate(args[0], { dropLastGood: true })
+    return view
+  })
+  const view = await read()
+  assert.equal(view.creditsAvailable, true)
+  assert.ok(bots.main.blocked, 'a Bot blocked after the probe must stay blocked when creditsAt was cleared')
+})
+
+test('R5: a healthy credit-only update releases Bots blocked after the older meter snapshot', async t => {
+  let time = start
+  const { bots, engine, update, rt } = await host(t, () => time)
+  engine.readRateLimits = async () => ({
+    rateLimitsByLimitId: {
+      codex: {
+        primary: { ...primary, usedPercent: 10 },
+        secondary: { ...secondary, usedPercent: 10 },
+        credits: paid,
+      },
+    },
+  })
+  const first = await rt.localAgentsEndpoint('local-agent-quota', { route, refresh: true })
+  assert.equal(first.creditsAvailable, true)
+  assert.equal(first.stale, undefined)
+  time += 1000
+  update({ credits: paid })
+  bots.main = block(first.fetchedAt + 500)
+  const view = await rt.localAgentsEndpoint('local-agent-quota', { route, refresh: false })
+  assert.equal(view.creditsAvailable, true)
+  assert.equal(bots.main.blocked, undefined, 'a Bot blocked before the newer credit-only reading must be released')
 })

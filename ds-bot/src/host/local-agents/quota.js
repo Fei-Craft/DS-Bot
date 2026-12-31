@@ -2249,6 +2249,7 @@ function parseCodexCreditsAvailable(snapshot) {
   if (!Object.hasOwn(snapshot, 'credits') && !Object.hasOwn(snapshot, 'spendControlReached')) return undefined
   const { credits } = snapshot
   if (snapshot.spendControlReached === true || credits?.spendControlReached === true) return false
+  if (!Object.hasOwn(snapshot, 'credits')) return undefined
   return credits?.hasCredits === true && (credits.unlimited === true || hasPositiveCreditBalance(credits.balance))
 }
 

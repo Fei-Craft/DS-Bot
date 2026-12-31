@@ -1367,9 +1367,12 @@ export function install(rt, {
     }
     const healthy = quotaViewProvesHealthy(view, 0)
     const available = view.status === 'ok' && !view.stale && view.creditsAvailable === true
+    const creditsAt = quotaProbes.creditsAt(route)
     const unblockOpts = {
       officialOnly: true,
-      minBlockedBeforeMs: available && !healthy ? quotaProbes.creditsAt(route) : view.fetchedAt,
+      minBlockedBeforeMs: available && !healthy
+        ? (creditsAt ?? view.fetchedAt)
+        : (available && healthy ? Math.max(view.fetchedAt ?? 0, creditsAt ?? 0) : view.fetchedAt),
     }
     if (quotaCooldown.observeQuota(route, view)) {
       pruneProjectOfficialCooldown(route, view)
