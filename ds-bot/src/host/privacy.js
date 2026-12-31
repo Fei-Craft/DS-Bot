@@ -5080,7 +5080,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       && events.length === 1 && !inPipeline && !flowMeta.unclosedQuote && !flowMeta.unquotedBackslash
       && cmdIdx === 0 && tokens.length === rawTokens.length
       && LITERAL_BRACE_SAFE_COMMANDS.has(tokens[0].value.toLowerCase())
-      && !tokens.some(t => t.redir)
+      && !tokens.some(t => t.redir) && !rawTokens.some(t => t.unquotedHash) && !rawText.includes("$'")
 
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]

@@ -337,5 +337,41 @@ test('R4: backslash and quote flow-flag tracking stays linear on large single-to
   }
   const used = process.cpuUsage(t0)
   const cpuMs = (used.user + used.system) / 1000
-  assert.ok(cpuMs < 600, `${cpuMs} CPU milliseconds for 24000-char quoted-backslash token`)
+  assert.ok(cpuMs < 600, `${cpuMs} CPU milliseconds for ${s.length}-char quoted-backslash token`)
+})
+
+test('R4b M1-A: ANSI-C dollar-quote sequences cannot spoof allowLiteralBrace on host and API files', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  const bs = String.fromCharCode(92)
+  const ansiPrefix = 'echo $' + "'" + bs + "'$'"
+  await assert.rejects(run('bash', ansiPrefix + ' ; echo s | xargs -I {} cat "' + H + '/{}ecrets.json" #' + bs + "'", outside), REFUSED_RE)
+  await assert.rejects(run('bash', ansiPrefix + ' ; echo a | xargs -I {} cat "' + H + '/{}pi-tokens.json" #' + bs + "'", outside), REFUSED_RE)
+  await assert.rejects(run('bash', ansiPrefix + ' ; echo s | xargs -I {} cat "' + H + '/{}ecret-refs/x" #' + bs + "'", outside), SECRET_REFUSED_RE)
+})
+
+test('R4b M1-A: ANSI-C dollar-quote sequence with xargs -I {} cannot bypass Private Bot guardFiles isolation', async (t) => {
+  const { wsRoot, outside, run } = makeGuard(t, { privateBot: true })
+  const bs = String.fromCharCode(92)
+  const ansiPrefix = 'echo $' + "'" + bs + "'$'"
+  await assert.rejects(run('bash', ansiPrefix + ' ; echo p | xargs -I {} cat "' + wsRoot + '/{}riv/secret.txt" #' + bs + "'", outside), PRIVATE_REFUSED_RE)
+})
+
+test('R4b M1-B: hash-comment single-quote inversion without backslashes cannot spoof allowLiteralBrace', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', "echo # '\necho s | xargs -I {} cat \"" + H + '/{}ecrets.json" #\'', outside), REFUSED_RE)
+  await assert.rejects(run('bash', "echo # '\necho a | xargs -I {} cat \"" + H + '/{}pi-tokens.json" #\'', outside), REFUSED_RE)
+  await assert.rejects(run('bash', "echo # 'comment\necho s | xargs -I {} cat \"" + H + '/{}ecrets.json" #\'', outside), REFUSED_RE)
+})
+
+test('R4b M1-B: hash-comment double-quote inversion without backslashes cannot spoof allowLiteralBrace', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', 'echo # "\necho a | xargs -I {} cat \'' + H + '/{}pi-tokens.json\' "', outside), REFUSED_RE)
+  await assert.rejects(run('bash', 'echo # "\necho s | xargs -I {} cat \'' + H + '/{}ecret-refs/x\' "', outside), SECRET_REFUSED_RE)
+})
+
+test('R4b M1 benign: quoted hash literals and unquoted hash without braces stay allowed', async (t) => {
+  const { outside, run } = makeGuard(t)
+  await assert.doesNotReject(run('bash', "echo 'a#b{c}'", outside))
+  await assert.doesNotReject(run('bash', "echo '#note {c}'", outside))
+  await assert.doesNotReject(run('bash', 'echo a#b', outside))
 })
