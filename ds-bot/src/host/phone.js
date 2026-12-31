@@ -1482,10 +1482,11 @@ export function install(rt, {
       const ts = tailscaleConfig()
       if (ts.publicUrl) return ts.publicUrl
       const detected = probeSnapshot?.tailscale
-      if (ts.useServe && detected?.dnsName) {
+      const dnsName = detected?.dnsName || serveBridge?.currentDnsName
+      if (ts.useServe && dnsName) {
         return ts.servePort === 443
-          ? `wss://${detected.dnsName}${LINK_PATH}`
-          : `wss://${detected.dnsName}:${ts.servePort}${LINK_PATH}`
+          ? `wss://${dnsName}${LINK_PATH}`
+          : `wss://${dnsName}:${ts.servePort}${LINK_PATH}`
       }
       if (!ts.useServe && detected?.ip) {
         const port = link?.listeningPort ?? ts.localPort
@@ -1557,7 +1558,8 @@ export function install(rt, {
     if (mode === 'custom-relay') return `custom-relay:${data.server || ''}`
     if (mode === 'tailscale') {
       const ts = tailscaleConfig()
-      return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}:${ts.useServe ? discoveredTailscaleDnsName() : ''}`
+      const dnsName = ts.useServe ? discoveredTailscaleDnsName() || serveBridge?.currentDnsName || '' : ''
+      return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}:${dnsName}`
     }
     if (mode === 'ssh') {
       const ssh = sshConfig()
@@ -2755,12 +2757,14 @@ export function install(rt, {
           if (!info.cliPath) {
             transportStatus = 'offline'
             transportError = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
+            scheduleDirectRetry(myGen)
             rt.notifyLive?.('phone')
             return
           }
           if (!info.dnsName) {
             transportStatus = 'offline'
             transportError = 'Tailscale MagicDNS is not enabled on this Tailnet'
+            scheduleDirectRetry(myGen)
             rt.notifyLive?.('phone')
             return
           }

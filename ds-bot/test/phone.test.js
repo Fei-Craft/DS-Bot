@@ -1251,6 +1251,33 @@ test('tailscale serve fails fast with actionable error when tailnet HTTPS certif
   assert.ok(paired?.pairing?.uri && parsePairingUri(paired.pairing.uri))
 })
 
+test('Tailscale Serve retries an interface-only startup probe and keeps serving across a later fallback', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-probe-fallback-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  let hasDns = false
+  const { rt } = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, ip: '100.77.8.9', cliPath: 'tailscale',
+      dnsName: hasDns ? fake.state.hostKey : null,
+    }),
+  })
+  await until(async () => rt.phoneView(), view => /MagicDNS/.test(view.error))
+  hasDns = true
+  const online = await until(async () => rt.phoneView(), view => view.status === 'online')
+  assert.equal(fake.state.calls.filter(([, args]) => args.includes('--bg')).length, 1)
+
+  hasDns = false
+  const afterFallback = await rt.phoneEndpoint('phone-probe')
+  assert.equal(afterFallback.probe.tailscale.dnsName, null)
+  assert.equal(afterFallback.status, 'online')
+  assert.equal(afterFallback.server, online.server)
+  assert.deepEqual(afterFallback.listening, online.listening)
+  assert.equal(afterFallback.tailscale.renamed, undefined)
+  assert.equal(fake.state.calls.filter(([, args]) => args.includes('--bg')).length, 1)
+})
+
 test('tailscale serve recovers via phone-probe after tailnet HTTPS certificates are enabled (#4520)', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-ts-https-recover-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
