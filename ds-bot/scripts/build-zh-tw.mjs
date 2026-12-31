@@ -35,8 +35,10 @@ const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
 // For `通过`, pass/approve compounds (`已通过`/`全部通过`/`未通过`/`通过的`/etc.) are
 // converted to `通過` before the remaining via/through `通过 → 透過` rule runs.
 const PRE_PHRASES = [
+  ['默认 Agent 预设集合', '預設的 Agent 預設集合'],
   ['默认 Agent 预设集', '預設的 Agent 預設集'],
   ['默认 Agent 预设', '預設的 Agent 預設集'],
+  ['默认预设集合', '預設的預設集合'],
   ['默认预设集', '預設的預設集'],
   ['默认预设', '預設的預設集'],
   ['配置文件', '設定檔'],
@@ -435,7 +437,7 @@ const RUNTIME_CHAR_OVERRIDES = {
 // Phrases whose trailing character may begin a stronger following compound at `i + len - 1`
 // (e.g. `无干部` -> `无` + `干部`, `求签名` -> `求` + `签名`, `全局性能` -> `全局` + `性能`,
 // `粘贴板子` -> `粘贴` + `板子`, `粘贴板块` -> `粘贴` + `板块`, `许可权限` -> `许可` + `权限`,
-// `默认预设集合` -> `默认预设` + `集合`), while standalone occurrences (`与我无干`, `需要求签`,
+// `默认预设集成` -> `默认预设` + `集成`), while standalone occurrences (`与我无干`, `需要求签`,
 // `全局性设置`, `粘贴板`, `许可权`, `默认预设集`) still match.
 const RIGHT_YIELD_PHRASES = ['求签', '无干', '全局性', '粘贴板', '许可权', '默认预设集', '默认 Agent 预设集']
 

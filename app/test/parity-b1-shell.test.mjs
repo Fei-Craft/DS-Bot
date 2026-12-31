@@ -134,10 +134,16 @@ test('createBuiltinPresetLocalesLoader retries transient failures, stays retryab
     assert.equal(loader.isRegistered(), false)
 
     // Subsequent retry (e.g. on locale change or online event) fails attempt 2, recovers on attempt 3.
+    const registeredDuringNotify = []
+    const offSub = locale.subscribe(() => {
+      registeredDuringNotify.push(loader.isRegistered())
+    })
     const ok = await loader.ensure(locale)
+    offSub()
     assert.equal(ok, true)
     assert.deepEqual(attempts, [0, 1, 2, 3])
     assert.equal(loader.isRegistered(), true)
+    assert.ok(registeredDuringNotify.length > 0 && registeredDuringNotify.every(Boolean))
 
     // Once registered, further calls resolve immediately without re-importing.
     assert.equal(await loader.ensure(locale), true)

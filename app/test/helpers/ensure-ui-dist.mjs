@@ -42,6 +42,7 @@ function isDistStale() {
   const builtAt = statSync(htmlPath).mtimeMs
   const inputs = [
     join(APP_DIR, 'vite.config.js'),
+    join(APP_DIR, 'src'),
     join(APP_DIR, 'ui/index.html'),
     join(APP_DIR, 'ui/src'),
     join(REPO_DIR, 'ds-bot/src/client'),

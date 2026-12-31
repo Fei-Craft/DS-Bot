@@ -43,20 +43,25 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
-const loadPresetLocales = () => ensureBuiltinPresetLocales(appLocale).catch((err) => {
+let offPresetLocaleRetry = () => {}
+const cleanupPresetRetry = () => {
+  offPresetLocaleRetry()
+  window.removeEventListener('online', onOnlinePresetRetry)
+}
+const loadPresetLocales = () => ensureBuiltinPresetLocales(appLocale).then(cleanupPresetRetry, (err) => {
   console.error('ds-bot: failed to load builtin preset locales', err)
   noteClientError('preset-locales-load', err)
 })
-void loadPresetLocales()
 const onOnlinePresetRetry = () => {
-  if (isBuiltinPresetLocalesRegistered()) window.removeEventListener('online', onOnlinePresetRetry)
+  if (isBuiltinPresetLocalesRegistered()) cleanupPresetRetry()
   else void loadPresetLocales()
 }
-const offPresetLocaleRetry = appLocale.subscribe(() => {
-  if (isBuiltinPresetLocalesRegistered()) offPresetLocaleRetry()
+offPresetLocaleRetry = appLocale.subscribe(() => {
+  if (isBuiltinPresetLocalesRegistered()) cleanupPresetRetry()
   else void loadPresetLocales()
 })
 window.addEventListener('online', onOnlinePresetRetry)
+void loadPresetLocales()
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
@@ -193,7 +198,6 @@ void initialSystemLanguage.then(async () => {
     })
     return dshServicesReady
   })
-  document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.

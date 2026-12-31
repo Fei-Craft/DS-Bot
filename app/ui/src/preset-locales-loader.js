@@ -31,8 +31,13 @@ export function createBuiltinPresetLocalesLoader(options = {}) {
           if (typeof mod?.registerBuiltinPresetLocales !== 'function') {
             throw new Error('preset-locales chunk did not export registerBuiltinPresetLocales')
           }
-          mod.registerBuiltinPresetLocales(locale)
           registered = true
+          try {
+            mod.registerBuiltinPresetLocales(locale)
+          } catch (err) {
+            registered = false
+            throw err
+          }
           return true
         } catch (err) {
           lastErr = err
