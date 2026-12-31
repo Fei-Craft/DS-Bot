@@ -243,13 +243,27 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       .then(() => { if (mounted.current) setError(''); return true })
       .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
   }, [trackSave])
-  const pageTrackSave = useCallback((promise) => {
-    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise)
-    return pending.then((value) => {
-      if (mounted.current) setError('')
-      return value
-    })
-  }, [trackSave])
+  const pageTrackSave = useCallback((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise)
+    return pending.then(
+      (value) => {
+        if (mounted.current) {
+          setError('')
+          clearSaveFeedback?.('default')
+        }
+        return value
+      },
+      (failure) => {
+        if (mounted.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === 'function'
+            ? options.formatError(failure)
+            : (failure?.message ?? String(failure))
+          setError(message)
+        }
+        throw failure
+      },
+    )
+  }, [trackSave, clearSaveFeedback])
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
@@ -854,7 +868,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, trackSave: pageTrackSave, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'), dismissTour, onLocalSubviewChange: setLocalSubview,
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, trackSave: pageTrackSave, clearSaveFeedback, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'), dismissTour, onLocalSubviewChange: setLocalSubview,
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

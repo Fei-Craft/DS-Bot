@@ -573,24 +573,46 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const [saveFailed, setSaveFailed] = useState(false)
   const [saveSeq, setSaveSeq] = useState(0)
   const inFlightRef = useRef(0)
-  const batchFailedRef = useRef(false)
+  const sourceStateRef = useRef(new Map())
+  const failedSourcesRef = useRef(new Set())
   const saveFailedRef = useRef(false)
+  const previewWishRef = useRef('')
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const saving = phase === 'saving' || inFlight > 0
   const hasLocalFeedback = Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0
   const saveFeedback = saveFailed || hasLocalFeedback
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
-  const clearSaveFeedback = useCallback(() => {
-    batchFailedRef.current = false
-    saveFailedRef.current = false
-    setSaveFailed(false)
+  const clearSaveFeedback = useCallback((source) => {
+    let changed = false
+    if (typeof source === 'string' && source !== '') {
+      if (failedSourcesRef.current.delete(source)) changed = true
+      const state = sourceStateRef.current.get(source)
+      if (state?.batchFailed) { state.batchFailed = false; changed = true }
+    } else {
+      if (failedSourcesRef.current.size > 0) { failedSourcesRef.current.clear(); changed = true }
+      for (const state of sourceStateRef.current.values()) {
+        if (state.batchFailed) { state.batchFailed = false; changed = true }
+      }
+    }
+    const anyFailed = failedSourcesRef.current.size > 0
+    if (saveFailedRef.current !== anyFailed) {
+      saveFailedRef.current = anyFailed
+      changed = true
+    }
+    if (!changed || !mounted.current) return
+    setSaveFailed(anyFailed)
+    setSaveSeq(count => count + 1)
   }, [])
-  const trackSave = useCallback((promise) => {
+  const trackSave = useCallback((promise, options) => {
     if (!mounted.current || latest.current.leaving) return Promise.resolve(promise)
+    const startSource = typeof options?.source === 'string' && options.source !== '' ? options.source : 'default'
     inFlightRef.current += 1
+    const state = sourceStateRef.current.get(startSource) ?? { inFlight: 0, batchFailed: false }
+    state.inFlight += 1
+    if (state.inFlight === 1) state.batchFailed = false
+    sourceStateRef.current.set(startSource, state)
     if (inFlightRef.current === 1) {
-      batchFailedRef.current = false
       actionsRef.current?.setSettingsSaving?.(true)
     }
     setInFlight(count => count + 1)
@@ -608,15 +630,21 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     ).finally(() => {
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
+      state.inFlight = Math.max(0, state.inFlight - 1)
       if (rejected || commitFailed) {
-        batchFailedRef.current = true
-        saveFailedRef.current = true
-        setSaveFailed(true)
-      } else if (inFlightRef.current === 0 && !batchFailedRef.current) {
-        saveFailedRef.current = false
-        setSaveFailed(false)
+        const failedSource = typeof options?.getFailureSource === 'function'
+          ? (options.getFailureSource() || startSource)
+          : startSource
+        if (failedSource === startSource) state.batchFailed = true
+        failedSourcesRef.current.add(failedSource)
+      } else if (state.inFlight === 0 && !state.batchFailed) {
+        failedSourcesRef.current.delete(startSource)
       }
-      const hasFeedback = saveFailedRef.current || batchFailedRef.current || rejected || commitFailed
+      if (state.inFlight === 0) sourceStateRef.current.delete(startSource)
+      const anyFailed = failedSourcesRef.current.size > 0
+      saveFailedRef.current = anyFailed
+      setSaveFailed(anyFailed)
+      const hasFeedback = anyFailed
         || Object.keys(latest.current.failures ?? {}).length > 0
         || (latest.current.done?.undo?.length ?? 0) > 0
       if (inFlightRef.current === 0 && latest.current.phase !== 'saving') {
@@ -632,7 +660,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // briefly unlock ui.settingsSaving or wipe feedback while a newer tracked save is already in flight.
   useLayoutEffect(() => {
     const liveSaving = phase === 'saving' || inFlightRef.current > 0
-    const liveFeedback = saveFailedRef.current || batchFailedRef.current || hasLocalFeedback
+    const liveFeedback = saveFailedRef.current || hasLocalFeedback
     actions.setSettingsSaving?.(liveSaving, liveFeedback)
   }, [phase, saving, saveFeedback, hasLocalFeedback, saveSeq, actions])
   useLayoutEffect(() => {
@@ -640,7 +668,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     return () => {
       mounted.current = false
       inFlightRef.current = 0
-      batchFailedRef.current = false
+      sourceStateRef.current.clear()
+      failedSourcesRef.current.clear()
       saveFailedRef.current = false
       actionsRef.current?.setSettingsSaving?.(false, false)
     }
@@ -696,6 +725,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }, [leaving, toInput, pagesRef])
 
   const show = (nextPhase, nextRows = [], nextNote = '') => {
+    if (nextPhase !== 'preview') previewWishRef.current = ''
     setFailures({})
     if (!isSaving()) clearSaveFeedback()
     setRows(nextRows)
@@ -719,11 +749,27 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   useEffect(() => {
     if (phase !== 'idle' && phase !== 'preview') return undefined
     const wish = text.trim()
-    if (wish === '') { if (phase === 'preview' && !isSaving()) show('idle'); return undefined }
+    if (wish === '') {
+      previewWishRef.current = ''
+      if (phase === 'preview' && !isSaving()) show('idle')
+      return undefined
+    }
     const timer = setTimeout(() => {
       // The request went out before the pause ended: its answer decides what shows.
       if ((latest.current.phase !== 'idle' && latest.current.phase !== 'preview') || isSaving()) return
       const hits = previewRows(wish, latest.current.context, latest.current.catalog, latest.current.paged ? PAGE_ROWS : undefined)
+      const hydratingSameWish = latest.current.phase === 'preview' && previewWishRef.current === wish && hits.length > 0
+      previewWishRef.current = hits.length > 0 ? wish : ''
+      if (hydratingSameWish) {
+        const hitIds = new Set(hits.map(row => row.id))
+        setFailures((prev) => {
+          const kept = Object.entries(prev).filter(([id]) => hitIds.has(id))
+          return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept)
+        })
+        setRows(hits)
+        setNote('')
+        return
+      }
       show(hits.length > 0 ? 'preview' : 'idle', hits)
     }, PREVIEW_DELAY)
     return () => clearTimeout(timer)

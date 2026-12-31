@@ -119479,7 +119479,7 @@ function SecondsField({ label, value, save, disabled = false }) {
     if (event.key === "Enter") event.target.blur();
   } });
 }
-function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0, trackSave }) {
+function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0, trackSave, clearSaveFeedback }) {
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
@@ -119582,7 +119582,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       )
     ),
     (0, import_react119.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),
-    (0, import_react119.createElement)(NetworkSection, { key: `network:${deviceSaves}`, trackSave }),
+    (0, import_react119.createElement)(NetworkSection, { key: `network:${deviceSaves}`, trackSave, clearSaveFeedback }),
     actions.setSurface && !inAgentMode ? (0, import_react119.createElement)(
       SettingSection,
       { key: "classic-mode", settingId: "surface-mode" },
@@ -119746,7 +119746,12 @@ var PROXY_OPTIONS = [
   ["custom", "Custom"],
   ["direct", "No proxy"]
 ];
-function NetworkSection({ trackSave }) {
+var NETWORK_PROXY_FEEDBACK_SOURCE = "network-proxy";
+function proxyErrorMessage(err) {
+  const msg = String(err?.message ?? "");
+  return /invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg) ? t("Invalid proxy address") : t("Could not save. Try again.");
+}
+function NetworkSection({ trackSave, clearSaveFeedback }) {
   const proxyApi = globalThis.dsBotApp?.proxy;
   const [saved, setSaved] = (0, import_react119.useState)(null);
   const [mode, setMode] = (0, import_react119.useState)("system");
@@ -119757,10 +119762,19 @@ function NetworkSection({ trackSave }) {
   const urlInputRef = (0, import_react119.useRef)(null);
   const epochRef = (0, import_react119.useRef)(0);
   const mounted2 = (0, import_react119.useRef)(true);
+  const hasTrackedErrorRef = (0, import_react119.useRef)(false);
+  const clearFeedbackRef = (0, import_react119.useRef)(clearSaveFeedback);
+  clearFeedbackRef.current = clearSaveFeedback;
+  const clearTrackedError = () => {
+    if (!hasTrackedErrorRef.current) return;
+    hasTrackedErrorRef.current = false;
+    clearFeedbackRef.current?.(NETWORK_PROXY_FEEDBACK_SOURCE);
+  };
   (0, import_react119.useEffect)(() => {
     mounted2.current = true;
     return () => {
       mounted2.current = false;
+      clearTrackedError();
     };
   }, []);
   (0, import_react119.useEffect)(() => {
@@ -119788,9 +119802,15 @@ function NetworkSection({ trackSave }) {
     const seq = ++epochRef.current;
     setBusy(true);
     setError("");
-    const pending = trackSave ? trackSave(proxyApi.set(next)) : Promise.resolve(proxyApi.set(next));
+    const pending = trackSave ? trackSave(proxyApi.set(next), {
+      source: NETWORK_PROXY_FEEDBACK_SOURCE,
+      getFailureSource: () => mounted2.current ? NETWORK_PROXY_FEEDBACK_SOURCE : "default",
+      shouldReportError: () => !mounted2.current,
+      formatError: proxyErrorMessage
+    }) : Promise.resolve(proxyApi.set(next));
     void pending.then((result) => {
       if (!mounted2.current || seq !== epochRef.current) return;
+      clearTrackedError();
       const clean = {
         mode: result?.mode === "custom" || result?.mode === "direct" ? result.mode : "system",
         url: typeof result?.url === "string" ? result.url : next.url,
@@ -119802,10 +119822,9 @@ function NetworkSection({ trackSave }) {
       setBypass(clean.bypass);
     }, (err) => {
       if (!mounted2.current || seq !== epochRef.current) return;
+      hasTrackedErrorRef.current = true;
       if (next.mode !== "custom") setMode(saved?.mode ?? "system");
-      const msg = String(err?.message ?? "");
-      if (/invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)) setError(t("Invalid proxy address"));
-      else setError(t("Could not save. Try again."));
+      setError(proxyErrorMessage(err));
     }).finally(() => {
       if (mounted2.current && seq === epochRef.current) setBusy(false);
     });
@@ -119813,6 +119832,7 @@ function NetworkSection({ trackSave }) {
   const pickMode = (nextMode) => {
     setMode(nextMode);
     setError("");
+    clearTrackedError();
     if (nextMode === "custom") {
       if (url.trim() !== "") {
         apply2({ mode: "custom", url: url.trim(), bypass: bypass.trim() });
@@ -119859,7 +119879,10 @@ function NetworkSection({ trackSave }) {
           value: url,
           onChange: (event) => {
             setUrl(event.target.value);
-            if (error) setError("");
+            if (error) {
+              setError("");
+              clearTrackedError();
+            }
           }
         })
       ),
@@ -119876,7 +119899,10 @@ function NetworkSection({ trackSave }) {
           value: bypass,
           onChange: (event) => {
             setBypass(event.target.value);
-            if (error) setError("");
+            if (error) {
+              setError("");
+              clearTrackedError();
+            }
           }
         })
       ),
@@ -120070,7 +120096,7 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   };
 }
 function settingsPage(page, id, env) {
-  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0, trackSave } = env;
+  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0, trackSave, clearSaveFeedback } = env;
   const readOnly = Boolean(roster?.readOnly);
   const parts = { Section: SettingSection, Row: SettingRow };
   const enginePlugins = hasSection(dsh, "plugins") ? () => actions.openSettings("plugins", "dsh") : null;
@@ -120081,7 +120107,7 @@ function settingsPage(page, id, env) {
         hasSection(dsh, "account") ? (0, import_react119.createElement)("div", { key: "engine", className: "bt-dsh-section", "data-tour": "account-dsh" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null
       ];
     case "general":
-      return (0, import_react119.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave });
+      return (0, import_react119.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave, clearSaveFeedback });
     case "voice":
       return (0, import_react119.createElement)(VoiceSettingsPage, { key: roster.modelsKey ?? "", roster, actions, run: run2, ...parts, Segmented, SelectMenu, readOnly });
     case "shortcuts":
@@ -120259,13 +120285,25 @@ function useLive2({ env, start }) {
       return false;
     });
   }, [env.trackSave]);
-  const trackSave = (0, import_react120.useCallback)((promise) => {
-    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
-    return pending.then((value) => {
-      if (mounted2.current) setError("");
-      return value;
-    });
-  }, [env.trackSave]);
+  const trackSave = (0, import_react120.useCallback)((promise, options) => {
+    const pending = env.trackSave ? env.trackSave(promise, options) : Promise.resolve(promise);
+    return pending.then(
+      (value) => {
+        if (mounted2.current) {
+          setError("");
+          env.clearSaveFeedback?.("default");
+        }
+        return value;
+      },
+      (failure) => {
+        if (mounted2.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
+          setError(message);
+        }
+        throw failure;
+      }
+    );
+  }, [env.trackSave, env.clearSaveFeedback]);
   return {
     at: at3,
     moved: trail.length > 1,
@@ -120617,13 +120655,25 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       return false;
     });
   }, [trackSave]);
-  const pageTrackSave = (0, import_react121.useCallback)((promise) => {
-    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise);
-    return pending.then((value) => {
-      if (mounted2.current) setError("");
-      return value;
-    });
-  }, [trackSave]);
+  const pageTrackSave = (0, import_react121.useCallback)((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise);
+    return pending.then(
+      (value) => {
+        if (mounted2.current) {
+          setError("");
+          clearSaveFeedback?.("default");
+        }
+        return value;
+      },
+      (failure) => {
+        if (mounted2.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
+          setError(message);
+        }
+        throw failure;
+      }
+    );
+  }, [trackSave, clearSaveFeedback]);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasVoice = actions.voiceStatus !== void 0;
@@ -121205,6 +121255,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     close,
     deviceSaves,
     trackSave: pageTrackSave,
+    clearSaveFeedback,
     jump,
     pluginsView,
     connectorStateRef,
@@ -123451,24 +123502,55 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [saveFailed, setSaveFailed] = (0, import_react123.useState)(false);
   const [saveSeq, setSaveSeq] = (0, import_react123.useState)(0);
   const inFlightRef = (0, import_react123.useRef)(0);
-  const batchFailedRef = (0, import_react123.useRef)(false);
+  const sourceStateRef = (0, import_react123.useRef)(/* @__PURE__ */ new Map());
+  const failedSourcesRef = (0, import_react123.useRef)(/* @__PURE__ */ new Set());
   const saveFailedRef = (0, import_react123.useRef)(false);
+  const previewWishRef = (0, import_react123.useRef)("");
   const actionsRef = (0, import_react123.useRef)(actions);
   actionsRef.current = actions;
   const saving = phase === "saving" || inFlight > 0;
   const hasLocalFeedback = Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0;
   const saveFeedback = saveFailed || hasLocalFeedback;
   const isSaving = (0, import_react123.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
-  const clearSaveFeedback = (0, import_react123.useCallback)(() => {
-    batchFailedRef.current = false;
-    saveFailedRef.current = false;
-    setSaveFailed(false);
+  const clearSaveFeedback = (0, import_react123.useCallback)((source) => {
+    let changed = false;
+    if (typeof source === "string" && source !== "") {
+      if (failedSourcesRef.current.delete(source)) changed = true;
+      const state = sourceStateRef.current.get(source);
+      if (state?.batchFailed) {
+        state.batchFailed = false;
+        changed = true;
+      }
+    } else {
+      if (failedSourcesRef.current.size > 0) {
+        failedSourcesRef.current.clear();
+        changed = true;
+      }
+      for (const state of sourceStateRef.current.values()) {
+        if (state.batchFailed) {
+          state.batchFailed = false;
+          changed = true;
+        }
+      }
+    }
+    const anyFailed = failedSourcesRef.current.size > 0;
+    if (saveFailedRef.current !== anyFailed) {
+      saveFailedRef.current = anyFailed;
+      changed = true;
+    }
+    if (!changed || !mounted2.current) return;
+    setSaveFailed(anyFailed);
+    setSaveSeq((count) => count + 1);
   }, []);
-  const trackSave = (0, import_react123.useCallback)((promise) => {
+  const trackSave = (0, import_react123.useCallback)((promise, options) => {
     if (!mounted2.current || latest.current.leaving) return Promise.resolve(promise);
+    const startSource = typeof options?.source === "string" && options.source !== "" ? options.source : "default";
     inFlightRef.current += 1;
+    const state = sourceStateRef.current.get(startSource) ?? { inFlight: 0, batchFailed: false };
+    state.inFlight += 1;
+    if (state.inFlight === 1) state.batchFailed = false;
+    sourceStateRef.current.set(startSource, state);
     if (inFlightRef.current === 1) {
-      batchFailedRef.current = false;
       actionsRef.current?.setSettingsSaving?.(true);
     }
     setInFlight((count) => count + 1);
@@ -123486,15 +123568,19 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     ).finally(() => {
       if (!mounted2.current) return;
       inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      state.inFlight = Math.max(0, state.inFlight - 1);
       if (rejected || commitFailed) {
-        batchFailedRef.current = true;
-        saveFailedRef.current = true;
-        setSaveFailed(true);
-      } else if (inFlightRef.current === 0 && !batchFailedRef.current) {
-        saveFailedRef.current = false;
-        setSaveFailed(false);
+        const failedSource = typeof options?.getFailureSource === "function" ? options.getFailureSource() || startSource : startSource;
+        if (failedSource === startSource) state.batchFailed = true;
+        failedSourcesRef.current.add(failedSource);
+      } else if (state.inFlight === 0 && !state.batchFailed) {
+        failedSourcesRef.current.delete(startSource);
       }
-      const hasFeedback = saveFailedRef.current || batchFailedRef.current || rejected || commitFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
+      if (state.inFlight === 0) sourceStateRef.current.delete(startSource);
+      const anyFailed = failedSourcesRef.current.size > 0;
+      saveFailedRef.current = anyFailed;
+      setSaveFailed(anyFailed);
+      const hasFeedback = anyFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
       if (inFlightRef.current === 0 && latest.current.phase !== "saving") {
         actionsRef.current?.setSettingsSaving?.(false, hasFeedback);
       }
@@ -123504,7 +123590,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, []);
   (0, import_react123.useLayoutEffect)(() => {
     const liveSaving = phase === "saving" || inFlightRef.current > 0;
-    const liveFeedback = saveFailedRef.current || batchFailedRef.current || hasLocalFeedback;
+    const liveFeedback = saveFailedRef.current || hasLocalFeedback;
     actions.setSettingsSaving?.(liveSaving, liveFeedback);
   }, [phase, saving, saveFeedback, hasLocalFeedback, saveSeq, actions]);
   (0, import_react123.useLayoutEffect)(() => {
@@ -123512,7 +123598,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     return () => {
       mounted2.current = false;
       inFlightRef.current = 0;
-      batchFailedRef.current = false;
+      sourceStateRef.current.clear();
+      failedSourcesRef.current.clear();
       saveFailedRef.current = false;
       actionsRef.current?.setSettingsSaving?.(false, false);
     };
@@ -123564,6 +123651,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [leaving, toInput, pagesRef]);
   const show2 = (nextPhase, nextRows = [], nextNote = "") => {
+    if (nextPhase !== "preview") previewWishRef.current = "";
     setFailures({});
     if (!isSaving()) clearSaveFeedback();
     setRows(nextRows);
@@ -123587,12 +123675,25 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (phase !== "idle" && phase !== "preview") return void 0;
     const wish = text.trim();
     if (wish === "") {
+      previewWishRef.current = "";
       if (phase === "preview" && !isSaving()) show2("idle");
       return void 0;
     }
     const timer3 = setTimeout(() => {
       if (latest.current.phase !== "idle" && latest.current.phase !== "preview" || isSaving()) return;
       const hits = previewRows(wish, latest.current.context, latest.current.catalog, latest.current.paged ? PAGE_ROWS : void 0);
+      const hydratingSameWish = latest.current.phase === "preview" && previewWishRef.current === wish && hits.length > 0;
+      previewWishRef.current = hits.length > 0 ? wish : "";
+      if (hydratingSameWish) {
+        const hitIds = new Set(hits.map((row) => row.id));
+        setFailures((prev) => {
+          const kept = Object.entries(prev).filter(([id]) => hitIds.has(id));
+          return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+        });
+        setRows(hits);
+        setNote("");
+        return;
+      }
       show2(hits.length > 0 ? "preview" : "idle", hits);
     }, PREVIEW_DELAY);
     return () => clearTimeout(timer3);

@@ -92,13 +92,27 @@ function useLive({ env, start }) {
       .then(() => { if (mounted.current) setError(''); return true })
       .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
   }, [env.trackSave])
-  const trackSave = useCallback((promise) => {
-    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
-    return pending.then((value) => {
-      if (mounted.current) setError('')
-      return value
-    })
-  }, [env.trackSave])
+  const trackSave = useCallback((promise, options) => {
+    const pending = env.trackSave ? env.trackSave(promise, options) : Promise.resolve(promise)
+    return pending.then(
+      (value) => {
+        if (mounted.current) {
+          setError('')
+          env.clearSaveFeedback?.('default')
+        }
+        return value
+      },
+      (failure) => {
+        if (mounted.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === 'function'
+            ? options.formatError(failure)
+            : (failure?.message ?? String(failure))
+          setError(message)
+        }
+        throw failure
+      },
+    )
+  }, [env.trackSave, env.clearSaveFeedback])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); env.clearSaveFeedback?.(); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, trackSave, pluginsView, connectorStateRef, jump: trail.length },

@@ -3008,5 +3008,207 @@ test('ComputerPage provider Retry passes { lock: false } so Settings can still c
   await act(async () => { resolveRetry?.() })
 })
 
+test('late async pluginsList arrival in preview mode preserves inline ControlRow save error and settingsSaveFeedback', async () => {
+  let resolvePlugins
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => new Promise((resolve) => { resolvePlugins = resolve }),
+      setPrefs: async () => { throw new Error('Theme save failed') },
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+    },
+  })
+
+  // 1. Type a query that matches a direct ControlRow while pluginsList is still pending.
+  await ui.type('color mode')
+  await ui.wait(220)
+  assert.equal(ui.phase(), 'preview')
+  const darkButton = [...window.document.querySelectorAll('.bt-intent-item button')]
+    .find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkButton, 'direct color-mode ControlRow renders in preview mode')
+
+  // 2. Toggle the control and let the save fail.
+  await act(async () => {
+    darkButton.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed preview ControlRow save sets settingsSaveFeedback=true')
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), ['Theme save failed'])
+
+  // 3. Resolve pluginsList in the background and wait past PREVIEW_DELAY.
+  await act(async () => {
+    resolvePlugins({
+      plugins: [{ id: 'demo-plugin', name: 'Demo Plugin', enabled: true }],
+    })
+    await new Promise(done => setTimeout(done, 220))
+  })
+  assert.equal(feedbackState, true, 'background pluginsList hydration preserves settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), ['Theme save failed'], 'background pluginsList hydration preserves inline save error')
+
+  // 4. Changing the query explicitly clears the stale failure and feedback.
+  await ui.type('language')
+  await ui.wait(220)
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), [])
+  assert.equal(feedbackState, false, 'explicit new query clears previous preview save feedback')
+
+  await ui.close()
+})
+
+test('switching Settings pages mid-save reports NetworkSection proxy save rejection in SettingsPages error banner', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  let rejectProxySet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: () => new Promise((_, reject) => { rejectProxySet = reject }),
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => ({ ok: true }),
+    },
+  })
+
+  // 1. Start a proxy save on General via NetworkSection.
+  const noProxyBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(savingState, true, 'proxy.set acquires settingsSaving')
+
+  // 2. Switch to another Settings page in the rail while proxy.set is still in flight.
+  const appearanceNav = [...window.document.querySelectorAll('.bt-settings-nav button')]
+    .find(btn => /appearance/i.test(btn.textContent ?? ''))
+  assert.ok(appearanceNav, 'Appearance nav button rendered')
+  await act(async () => {
+    appearanceNav.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(ui.$('.bt-settings-page [data-setting="network-proxy"]'), null, 'NetworkSection unmounted after switching pages')
+
+  // 3. Reject proxy.set after NetworkSection unmounted -> SettingsPages shows top-level error alert.
+  await act(async () => {
+    rejectProxySet(new Error('network write failed'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false, 'settingsSaving releases after proxy.set rejects')
+  assert.equal(feedbackState, true, 'settingsSaveFeedback remains true for the reported error')
+  assert.deepEqual(
+    ui.text('.bt-settings-page > .bt-error[role="alert"]'),
+    ['Could not save. Try again.'],
+    'unmounted NetworkSection rejection surfaces in SettingsPages top-level error banner',
+  )
+
+  // 4. A subsequent clean page save clears both the top-level error banner and settingsSaveFeedback.
+  const darkChoice = [...window.document.querySelectorAll('.bt-settings-page [data-setting="color-mode"] button')]
+    .find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkChoice, 'Appearance theme button rendered')
+  await act(async () => {
+    darkChoice.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [])
+  assert.equal(feedbackState, false, 'subsequent clean page save clears top-level error feedback')
+
+  await ui.close()
+})
+
+test('subsequent successful save keeps settingsSaveFeedback true while NetworkSection error alert remains visible', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  let failProxy = true
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: async (next) => {
+        if (failProxy) throw new Error('disk full')
+        return next
+      },
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => ({ ok: true }),
+    },
+  })
+
+  // 1. Trigger a failing proxy save in NetworkSection.
+  const noProxyBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => {
+    noProxyBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed NetworkSection save sets settingsSaveFeedback=true')
+  assert.deepEqual(
+    ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'),
+    ['Could not save. Try again.'],
+  )
+
+  // 2. Save another setting on General cleanly while NetworkSection error alert is still displayed.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.deepEqual(
+    ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'),
+    ['Could not save. Try again.'],
+    'NetworkSection local error alert remains visible after unrelated General save',
+  )
+  assert.equal(
+    feedbackState,
+    true,
+    'unrelated successful save does not clear settingsSaveFeedback while NetworkSection error alert is visible',
+  )
+
+  // 3. Retrying proxy save cleanly clears both NetworkSection error alert and settingsSaveFeedback.
+  failProxy = false
+  await act(async () => {
+    noProxyBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+  assert.equal(feedbackState, false, 'clean NetworkSection proxy save clears settingsSaveFeedback')
+
+  await ui.close()
+})
+
 
 

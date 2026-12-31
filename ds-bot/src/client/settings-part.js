@@ -87,7 +87,7 @@ function SecondsField({ label, value, save, disabled = false }) {
   return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
-export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0, trackSave }) {
+export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0, trackSave, clearSaveFeedback }) {
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
@@ -145,7 +145,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         }),
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
-    h(NetworkSection, { key: `network:${deviceSaves}`, trackSave }),
+    h(NetworkSection, { key: `network:${deviceSaves}`, trackSave, clearSaveFeedback }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Classic Agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,
@@ -245,7 +245,16 @@ const PROXY_OPTIONS = [
   ['direct', 'No proxy'],
 ]
 
-function NetworkSection({ trackSave }) {
+const NETWORK_PROXY_FEEDBACK_SOURCE = 'network-proxy'
+
+function proxyErrorMessage(err) {
+  const msg = String(err?.message ?? '')
+  return /invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)
+    ? t('Invalid proxy address')
+    : t('Could not save. Try again.')
+}
+
+function NetworkSection({ trackSave, clearSaveFeedback }) {
   const proxyApi = globalThis.dsBotApp?.proxy
   const [saved, setSaved] = useState(null)
   const [mode, setMode] = useState('system')
@@ -256,10 +265,21 @@ function NetworkSection({ trackSave }) {
   const urlInputRef = useRef(null)
   const epochRef = useRef(0)
   const mounted = useRef(true)
+  const hasTrackedErrorRef = useRef(false)
+  const clearFeedbackRef = useRef(clearSaveFeedback)
+  clearFeedbackRef.current = clearSaveFeedback
+  const clearTrackedError = () => {
+    if (!hasTrackedErrorRef.current) return
+    hasTrackedErrorRef.current = false
+    clearFeedbackRef.current?.(NETWORK_PROXY_FEEDBACK_SOURCE)
+  }
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      clearTrackedError()
+    }
   }, [])
 
   useEffect(() => {
@@ -286,9 +306,17 @@ function NetworkSection({ trackSave }) {
     const seq = ++epochRef.current
     setBusy(true)
     setError('')
-    const pending = trackSave ? trackSave(proxyApi.set(next)) : Promise.resolve(proxyApi.set(next))
+    const pending = trackSave
+      ? trackSave(proxyApi.set(next), {
+        source: NETWORK_PROXY_FEEDBACK_SOURCE,
+        getFailureSource: () => (mounted.current ? NETWORK_PROXY_FEEDBACK_SOURCE : 'default'),
+        shouldReportError: () => !mounted.current,
+        formatError: proxyErrorMessage,
+      })
+      : Promise.resolve(proxyApi.set(next))
     void pending.then((result) => {
       if (!mounted.current || seq !== epochRef.current) return
+      clearTrackedError()
       const clean = {
         mode: result?.mode === 'custom' || result?.mode === 'direct' ? result.mode : 'system',
         url: typeof result?.url === 'string' ? result.url : next.url,
@@ -300,10 +328,9 @@ function NetworkSection({ trackSave }) {
       setBypass(clean.bypass)
     }, (err) => {
       if (!mounted.current || seq !== epochRef.current) return
+      hasTrackedErrorRef.current = true
       if (next.mode !== 'custom') setMode(saved?.mode ?? 'system')
-      const msg = String(err?.message ?? '')
-      if (/invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)) setError(t('Invalid proxy address'))
-      else setError(t('Could not save. Try again.'))
+      setError(proxyErrorMessage(err))
     }).finally(() => {
       if (mounted.current && seq === epochRef.current) setBusy(false)
     })
@@ -312,6 +339,7 @@ function NetworkSection({ trackSave }) {
   const pickMode = (nextMode) => {
     setMode(nextMode)
     setError('')
+    clearTrackedError()
     if (nextMode === 'custom') {
       if (url.trim() !== '') {
         apply({ mode: 'custom', url: url.trim(), bypass: bypass.trim() })
@@ -353,7 +381,13 @@ function NetworkSection({ trackSave }) {
           placeholder: 'http://127.0.0.1:7890',
           'aria-label': t('Proxy address'),
           value: url,
-          onChange: (event) => { setUrl(event.target.value); if (error) setError('') },
+          onChange: (event) => {
+            setUrl(event.target.value)
+            if (error) {
+              setError('')
+              clearTrackedError()
+            }
+          },
         })),
       h(SetRow, { label: t('Bypass') },
         h('input', {
@@ -364,7 +398,13 @@ function NetworkSection({ trackSave }) {
           placeholder: 'localhost, 127.0.0.1, .local',
           'aria-label': t('Bypass'),
           value: bypass,
-          onChange: (event) => { setBypass(event.target.value); if (error) setError('') },
+          onChange: (event) => {
+            setBypass(event.target.value)
+            if (error) {
+              setError('')
+              clearTrackedError()
+            }
+          },
         })),
       h('div', { className: 'bt-set-proxy-foot' },
         error ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, error) : h('span'),
@@ -538,7 +578,7 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
  * @param {any} env - roster, actions, run, dsh, useUpdate, close and the page requests that go with a search hit
  */
 export function settingsPage(page, id, env) {
-  const { roster, actions, run, dsh, useUpdate, close, deviceSaves = 0, trackSave } = env
+  const { roster, actions, run, dsh, useUpdate, close, deviceSaves = 0, trackSave, clearSaveFeedback } = env
   const readOnly = Boolean(roster?.readOnly)
   const parts = { Section: SetSection, Row: SetRow }
   const enginePlugins = hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null
@@ -547,7 +587,7 @@ export function settingsPage(page, id, env) {
       typeof actions.cloudAuthStatus === 'function' ? h(CloudAccountPage, { key: 'cloud', roster, actions, ...parts }) : null,
       hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section', 'data-tour': 'account-dsh' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
     ]
-    case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave })
+    case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave, clearSaveFeedback })
     case 'voice': return h(VoiceSettingsPage, { key: roster.modelsKey ?? '', roster, actions, run, ...parts, Segmented, SelectMenu, readOnly })
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })
