@@ -895,6 +895,7 @@ export function install(rt) {
   // mutating the LLM surface or violating DSH V4 event vocabularies.
   function recordLocalAgentTool(sessionId, record) {
     if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
+    if (groupVaultLocked(sessionId)) return
     if (record === null || typeof record !== 'object') return
     const redact = redactForSession(sessionId)
     const rawName = String(record.name ?? '')

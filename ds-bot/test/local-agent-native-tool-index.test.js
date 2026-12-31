@@ -2462,6 +2462,25 @@ test('#3821 locked group vault does not poison the native tool index or advance 
   } finally { db.close() }
 })
 
+test('#3821 recordLocalAgentTool skips the append-only sidecar while a group vault is locked', async t => {
+  const { rt, save, read, file } = await nativeHistory(t)
+  let locked = true
+  rt.groupVaultUnavailable = () => locked
+  rt.groupVaultMask = () => (locked
+    ? value => (typeof value !== 'string' || value === '' ? value : '[hidden until vault unlocks]')
+    : value => value)
+
+  save({ seq: 2, callId: 'locked-sidecar-1', name: 'shell', arguments: { command: 'cat VAULT_MARKER' }, output: 'VAULT_MARKER output' })
+  assert.equal(existsSync(file), false, 'locked vault must not append placeholder rows to the native tool sidecar')
+
+  locked = false
+  save({ seq: 2, callId: 'locked-sidecar-1', name: 'shell', arguments: { command: 'cat VAULT_MARKER' }, output: 'VAULT_MARKER output' })
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1, 'only the unlocked record is written to the sidecar')
+  const view = await read({ view: 'tools' })
+  assert.match(view, /cli-locked-sidecar-1/)
+  assert.match(view, /VAULT_MARKER output/)
+})
+
 test('#3821 ACP post-terminal update cannot bypass own-tool guards after a placeholder finished', async t => {
   const { read, save, file } = await nativeHistory(t)
   const records = []
