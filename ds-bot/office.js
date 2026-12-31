@@ -7302,25 +7302,75 @@ function hasIdAnywhere(doc, tag, id) {
 
 // src/office/docx.js
 var RUN_MARKS = { "w:tab": "	", "w:br": "\n", "w:cr": "\n" };
+var TEXT_ELEMENTS = /* @__PURE__ */ new Set(["w:t", "m:t", "a:t"]);
+var MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+var isMc = (el, local) => el.tagName === `mc:${local}` || el.namespaceURI === MC_NS && el.localName === local;
+function alternateBranch(node) {
+  let fallback;
+  for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) {
+    if (child2.nodeType !== 1) continue;
+    if (isMc(child2, "Choice")) return child2;
+    if (!fallback && isMc(child2, "Fallback")) fallback = child2;
+  }
+  return fallback;
+}
+function elementText(el) {
+  let out = "";
+  for (let child2 = el.firstChild; child2; child2 = child2.nextSibling) {
+    if (child2.nodeType === 3 || child2.nodeType === 4) out += child2.data;
+  }
+  return out;
+}
+var isRunChild = (node) => {
+  let p = node.parentNode;
+  while (p && (isMc(p, "Choice") || isMc(p, "Fallback") || isMc(p, "AlternateContent"))) p = p.parentNode;
+  return p?.tagName === "w:r";
+};
+function paragraphsOf(root) {
+  const found = [];
+  const walk = (node) => {
+    if (node.nodeType !== 1) return;
+    if (isMc(node, "AlternateContent")) {
+      const branch = alternateBranch(node);
+      if (branch) walk(branch);
+      return;
+    }
+    if (node.tagName === "w:p") {
+      found.push(node);
+      return;
+    }
+    for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2);
+  };
+  walk(root);
+  return found;
+}
 var parts = (pkg) => [...pkg.parts.keys()].filter((name) => name === "word/document.xml" || /^word\/(header|footer)\d+\.xml$/.test(name) || /^word\/(footnotes|endnotes|comments)\.xml$/.test(name));
 function blockText(el, changes = false) {
   let out = "";
   const walk = (node, inside) => {
-    if (node.nodeType === 3 || node.nodeType === 4) {
-      if (!inside.del) out += node.data;
-      return;
-    }
     if (node.nodeType !== 1) return;
     const tag = node.tagName;
+    if (isMc(node, "AlternateContent")) {
+      const branch = alternateBranch(node);
+      if (branch) walk(branch, inside);
+      return;
+    }
+    if (tag === "w:instrText" || tag === "w:delInstrText") return;
+    if (TEXT_ELEMENTS.has(tag)) {
+      out += elementText(node);
+      return;
+    }
+    if (tag === "w:delText") {
+      if (changes && inside.del) out += elementText(node);
+      return;
+    }
     if (tag in RUN_MARKS) {
-      if (node.parentNode?.tagName === "w:r") out += RUN_MARKS[tag];
+      if (isRunChild(node)) out += RUN_MARKS[tag];
       return;
     }
     if (!changes) {
-      for (const child2 of [...node.childNodes]) {
-        if (tag === "w:del" || tag === "w:moveFrom") continue;
-        walk(child2, inside);
-      }
+      if (tag === "w:del" || tag === "w:moveFrom" || tag === "w:rPrChange" || tag === "w:pPrChange") return;
+      for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2, inside);
       return;
     }
     let mark = inside;
@@ -7329,19 +7379,17 @@ function blockText(el, changes = false) {
     if (tag === "w:ins") {
       pre = `{+`;
       post = ` (${author})+}`;
-      mark = { ...inside, del: false };
     } else if (tag === "w:del") {
       pre = `{-`;
       post = ` (${author})-}`;
-      mark = { ...inside, del: false };
+      mark = { ...inside, del: true };
     } else if (tag === "w:moveFrom") {
       pre = `{<`;
       post = ` (${author})<}`;
-      mark = { ...inside, del: false };
+      mark = { ...inside, del: true };
     } else if (tag === "w:moveTo") {
       pre = `{>`;
       post = ` (${author})>}`;
-      mark = { ...inside, del: false };
     } else if (tag === "w:rPrChange" || tag === "w:pPrChange") {
       out += "{~fmt~}";
       return;
@@ -7356,7 +7404,7 @@ function blockText(el, changes = false) {
       return;
     }
     out += pre;
-    for (const child2 of [...node.childNodes]) walk(child2, mark);
+    for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2, mark);
     out += post;
   };
   walk(el, { del: false });
@@ -7401,7 +7449,7 @@ function docxRead(pkg, { changes = false } = {}) {
       kind: ref.tagName === "w:headerReference" ? "header" : "footer",
       type: ref.getAttribute("w:type"),
       part: target,
-      text: elementsOf(part.documentElement, "w:p").map((p) => blockText(p, changes)).filter(Boolean).join("\n")
+      text: paragraphsOf(part.documentElement).map((p) => blockText(p, changes)).filter(Boolean).join("\n")
     });
   }
   const notes = [];
@@ -7410,7 +7458,7 @@ function docxRead(pkg, { changes = false } = {}) {
     for (const note of elementsOf(pkg.xml(part).documentElement, `w:${kind}`)) {
       const id = note.getAttribute("w:id");
       if (id === "-1" || id === "0") continue;
-      notes.push({ kind, id, text: elementsOf(note, "w:p").map((p) => blockText(p, changes)).join(" ") });
+      notes.push({ kind, id, text: paragraphsOf(note).map((p) => blockText(p, changes)).join(" ") });
     }
   }
   return { blocks, sections, notes, comments: commentsList(pkg, changes) };
@@ -7437,7 +7485,7 @@ function commentsList(pkg, changes) {
     author: c.getAttribute("w:author"),
     initials: c.getAttribute("w:initials"),
     date: c.getAttribute("w:date"),
-    text: elementsOf(c, "w:p").map((p) => blockText(p, changes)).join(" "),
+    text: paragraphsOf(c).map((p) => blockText(p, changes)).join(" "),
     anchorsTo: anchors.get(c.getAttribute("w:id"))
   }));
 }
@@ -7458,7 +7506,7 @@ function tableRows(tbl, changes) {
     const gridSpan = firstOf(firstOf(tc, "w:tcPr") ?? tc, "w:gridSpan")?.getAttribute("w:val");
     const vMerge = firstOf(firstOf(tc, "w:tcPr") ?? tc, "w:vMerge");
     return {
-      text: elementsOf(tc, "w:p").map((p) => blockText(p, changes)).join(" "),
+      text: paragraphsOf(tc).map((p) => blockText(p, changes)).join(" "),
       ...gridSpan ? { gridSpan: Number(gridSpan) } : {},
       ...vMerge ? { vMerge: vMerge.getAttribute("w:val") ?? "continue" } : {}
     };
