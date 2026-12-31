@@ -47,11 +47,11 @@ export const SESSION_RECOVERY_CSS = `
 .bt-sr-toggle svg{width:14px;height:14px;flex:none;opacity:.75}
 .bt-sr-drawer{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--bt-q-rule,var(--bt-line))}
 .bt-sr-card .dsb-tool-sec{margin:0}
-.bt-sr-note{margin:0;font-size:12.5px;line-height:1.45;color:var(--bt-ink-2)}
+.bt-sr-note{margin:0;font-size:12px;line-height:1.45;color:var(--bt-ink-2)}
 .bt-sr-meta{margin:0;font-size:12px;line-height:1.4;color:var(--bt-ink-3);word-break:break-word}
 .bt-sr-path{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.4;color:var(--bt-ink-2)}
 .bt-sr-path-label{flex:none;font-weight:500;color:var(--bt-ink-3)}
-.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:11.5px;word-break:break-all;user-select:all;color:var(--bt-ink)}
+.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:12px;word-break:break-all;user-select:all;color:var(--bt-ink)}
 .bt-sr-drawer-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:2px}
 .bt-sr-drawer-btns{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .bt-sr-btn{height:28px;padding:0 11px;font-size:12px}

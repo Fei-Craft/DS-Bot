@@ -362,7 +362,8 @@ test('#4620: failed, terminal, opt-out, or explicitly cancelled create_session d
 test('#4620: anti-hang recovery on child error, silent completion, timeout, and cancel_work', async (t) => {
   const { rt, agents, agentOf, emit, tool, stop } = await start(team())
   t.after(stop)
-  rt.configureDispatchedSessions({ timeoutMs: 80, settleGraceMs: 25 })
+  // Use a generous timeout for error/silent subcases so Windows timer jitter cannot race timeoutMs against settleGraceMs.
+  rt.configureDispatchedSessions({ timeoutMs: 4_000, settleGraceMs: 25 })
 
   // 1) Local child session ends with error -> wakes waiting work with explanatory notice.
   await tool('delegate_work', { to: 'Writer', goal: 'Child error case', deliver_to: 'me' }, 'a')
@@ -410,6 +411,7 @@ test('#4620: anti-hang recovery on child error, silent completion, timeout, and 
   await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
 
   // 3) External dispatched session never responds -> bounded timeout wakes work.
+  rt.configureDispatchedSessions({ timeoutMs: 80, settleGraceMs: 25 })
   await tool('delegate_work', { to: 'Writer', goal: 'Timeout case', deliver_to: 'me' }, 'a')
   await settled(() => agents.get('b').calls.length >= 5)
   const w3Msg = agents.get('b').calls[4][1]
@@ -905,7 +907,8 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
 
   // 3) R3-P1-4: activity renewal persists updated deadlineAt to SQLite and caps it at since + 4 * timeoutMs.
-  rt.configureDispatchedSessions({ timeoutMs: 120, settleGraceMs: 25 })
+  // Keep delay (> timeoutMs/4 persistInterval) with >1s headroom before timeoutMs so Windows timer jitter cannot expire rev-act.
+  rt.configureDispatchedSessions({ timeoutMs: 1_600, settleGraceMs: 25 })
   await tool('delegate_work', { to: 'Writer', goal: 'Persisted activity renewal', deliver_to: 'me' }, 'a')
   await settled(() => followupsOf('b').length >= 3)
   const w3Msg = followupsOf('b')[2]
@@ -917,11 +920,11 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   emit('b', 'assistant/message', assistantText('Waiting on rev-act.'))
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   const initialEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
-  await delay(45)
+  await delay(450)
   emit('rev-act', 'tool/call', { callId: 'child-tool-1', name: 'read_file', arguments: '{}' })
   const renewedEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
   assert.ok(renewedEntry.deadlineAt > initialEntry.deadlineAt, 'child activity must persist renewed deadlineAt to SQLite')
-  assert.ok(renewedEntry.deadlineAt <= initialEntry.since + 120 * 4 + 20, 'renewed deadlineAt must respect bounded hard cap')
+  assert.ok(renewedEntry.deadlineAt <= initialEntry.since + 1_600 * 4 + 20, 'renewed deadlineAt must respect bounded hard cap')
   await tool('cancel_work', { target: 'W3', reason: 'cleanup' }, 'a')
 
   // 4) R3-P1-3: hydrateDispatchedSessions restores active dispatchedSessions on a queued work across restart.

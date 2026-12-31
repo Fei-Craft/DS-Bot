@@ -45,16 +45,19 @@ try {
   rt.workView = () => jobs
   const activity = Object.fromEntries(ids.map(id => [id, 'working']))
   rt.activityView = () => activity
-  const request = { since: initial.revision, models: initial.modelsKey, patchTails: true }
+  rt.bumpLive('botTails', 'work', 'activity')
+  const request = { liveVersions: {}, since: initial.revision, models: initial.modelsKey, patchTails: true }
   const [full] = await poll(request)
   assert.equal(Object.keys(full.botTails).length, count)
   request.live = full.liveKey
+  request.liveVersions = full.liveVersions
   for (const mode of ['quiet', 'work', 'tail']) {
     const times = []
     let bytes = 0
     for (let i = -40; i < samples; i++) {
       if (mode === 'work') jobs['job-0'].since++
       if (mode === 'tail') rows[ids[0]].lastAt++
+      if (mode !== 'quiet') rt.bumpLive(mode === 'work' ? 'work' : 'botTails')
       const start = performance.now()
       const [value, length] = await poll(request)
       const elapsed = performance.now() - start
@@ -62,6 +65,7 @@ try {
       if (mode !== 'quiet') assert.notEqual(value.liveKey, request.live)
       if (mode === 'work') assert.equal(value.work.bots['job-0'].since, jobs['job-0'].since)
       if (mode === 'tail') assert.equal((value.botTails ?? value.tailPatch)[ids[0]].lastAt, rows[ids[0]].lastAt)
+      Object.assign(request.liveVersions, value.liveVersions)
       request.live = value.liveKey
       if (i >= 0) { times.push(elapsed); bytes += length }
     }

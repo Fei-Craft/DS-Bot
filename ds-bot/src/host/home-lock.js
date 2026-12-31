@@ -118,6 +118,9 @@ export function homeLock(path, {
   const statSig = (filePath) => {
     try {
       const st = statSync(filePath, { bigint: true })
+      // Filesystems without stable inodes (e.g. FAT32/exFAT/SMB/WinFsp report ino === 0)
+      // also have coarse timestamp granularity; skip stat caching and read the small lock directly.
+      if (!st.ino) return undefined
       // Guard against same-tick in-place overwrites on coarse-granularity filesystems
       // (e.g. Windows 15.6ms ticks, Linux jiffies, or 1s-resolution mounts): only trust
       // the stat fingerprint once the file's latest metadata/content timestamp is at least
@@ -161,7 +164,9 @@ export function homeLock(path, {
   }
   const startOf = (target) => {
     try {
-      const start = processStart(platform, target)
+      const start = processStart === processStartDefault
+        ? processStart(platform, target, { isAlive })
+        : processStart(platform, target)
       if (start === null) return null
       return typeof start === 'string' && start !== '' ? start : undefined
     } catch {
@@ -196,12 +201,14 @@ export function homeLock(path, {
     // load, a machine just woken), it is dead and an unrelated process now owns the pid,
     // or it exited and sits unreaped as a zombie (where kill(pid, 0) still succeeds).
     // Only the process identity can tell them apart, and when the lock records one the
-    // probe decides fully: null means confirmed exited (zombie), a match means the very
-    // process is still running, a mismatch a reused pid. An identity that cannot be read
-    // at all (undefined — a machine so loaded that ps or PowerShell times out, restricted
-    // permissions) is no evidence of death either, so the probe stays conservative and
-    // never takes the lock from a live pid: a truly dead holder fails the pid check above,
-    // freeing the lock at once without deadlock.
+    // probe decides fully: null means confirmed exited (zombie, ESRCH on recheck, Windows
+    // elevated-service reuse, or missing `/proc/<pid>/stat` inside an Android/proot sandbox
+    // with matching `/proc/self/stat`), a match means the very process is still running, a
+    // mismatch a reused pid. An identity that cannot be read at all (undefined — a machine
+    // so loaded that ps or PowerShell times out, or Linux `hidepid`/LSM/non-dumpable hiding
+    // a live PID) is no evidence of death either, so the probe stays conservative and never
+    // takes the lock from a live pid: a truly dead holder fails the pid check above, freeing
+    // the lock at once without deadlock.
     if (typeof holder.pidStart === 'string' && holder.pidStart !== '') {
       const start = startOf(holder.pid)
       if (start === null) return false
@@ -210,7 +217,7 @@ export function homeLock(path, {
     }
     // Reclaim guards are always short-lived files written by current code: if the
     // creator's pidStart probe timed out under load, never declare a live same-host
-    // reclaimer dead while its PID is still alive (only confirmed exited/zombie frees it).
+    // reclaimer dead while its PID is still alive (only confirmed exit frees it).
     if (isGuard) {
       const start = startOf(holder.pid)
       if (start === null) return false
@@ -290,9 +297,10 @@ export function homeLock(path, {
       }
     }
     // Fallback for filesystems without hard-link support: write exclusively and
-    // verify our own token + (dev, ino) remain at `filePath` before succeeding.
+    // verify our own token + file identity remain at `filePath` before succeeding.
     // Never unlink `filePath` on write error (stat+unlink is not atomic; an
     // incomplete file is safely reclaimed by the stale-lock path).
+    const expectedBytes = Buffer.byteLength(serialized, 'utf8')
     let fd
     let createdStat
     try {
@@ -307,15 +315,31 @@ export function homeLock(path, {
     }
     const sameCreatedFile = () => {
       const cur = statAt(filePath)
-      if (!cur || !createdStat || !createdStat.ino || !cur.ino) return false
-      return cur.dev === createdStat.dev && cur.ino === createdStat.ino
+      if (!cur || !createdStat) return false
+      if (typeof createdStat.isFile === 'function' && !createdStat.isFile()) return false
+      if (typeof cur.isFile === 'function' && !cur.isFile()) return false
+      if (cur.size !== expectedBytes) return false
+      const createdHasIno = Boolean(createdStat.ino)
+      const curHasIno = Boolean(cur.ino)
+      if (createdHasIno && curHasIno) {
+        return cur.dev === createdStat.dev && cur.ino === createdStat.ino
+      }
+      if (createdHasIno !== curHasIno) return false
+      // Volumes without stable inodes (Windows FAT32/exFAT/SMB/WinFsp report ino === 0)
+      // cannot identify files by (dev, ino); verify device when present and rely on exact
+      // size + unique token verification below (matching `sameLockTarget`).
+      if (createdStat.dev && cur.dev && cur.dev !== createdStat.dev) return false
+      return true
     }
     try {
       writeSync(fd, serialized, undefined, 'utf8')
     } finally {
       try { closeSync(fd) } catch {}
     }
-    return sameCreatedFile() && readAt(filePath)?.token === payload?.token
+    return sameCreatedFile()
+      && typeof payload?.token === 'string'
+      && payload.token !== ''
+      && readAt(filePath)?.token === payload.token
   }
 
   const tryCreateLock = () => {

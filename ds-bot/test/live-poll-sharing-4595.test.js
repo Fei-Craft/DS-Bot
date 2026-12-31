@@ -249,42 +249,89 @@ test('Issue #4595: noteMemoryNews avoids redundant broadcasts on equal data and 
   assert.equal(snap2['bot-b'].summary, 'beta updated')
 })
 
-test('tail patches apply to the requested snapshot and preserve unrelated previews (#4595)', async () => {
+test('tail patches preserve other rows, and reset invalidates in-flight replies (#4595)', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })
-  const first = makeRosterResponse('one')
-  const calls = []
-  const responses = [first, { unchanged: true, liveKey: 'two', tailPatch: { 'bot-a': { lastAt: 999, preview: 'new' } } },
-    { unchanged: true, liveKey: 'three', botTails: {} }]
-  const { pull } = createTeamPull({ call: async (_, payload) => { calls.push(payload); return responses.shift() }, store, storage })
+  const slow = Promise.withResolvers()
+  const requests = []
+  const replies = [
+    makeRosterResponse('one', { liveDelta: true, liveVersions: { botTails: 'tails:1' } }),
+    { unchanged: true, liveKey: 'two', liveDelta: true, liveVersions: { botTails: 'tails:2' },
+      tailPatch: { 'bot-a': { lastAt: 999, preview: 'new' } } },
+    slow.promise, makeRosterResponse('restart'),
+  ]
+  const { pull, reset } = createTeamPull({ call: async (_, payload) => { requests.push(payload); return replies.shift() }, store, storage })
   await pull()
   const old = store.roster.getSnapshot().botTails
   assert.equal(await pull(), false)
-  assert.equal(calls[1].patchTails, true)
+  assert.equal(requests[1].patchTails, true)
   const current = store.roster.getSnapshot().botTails
   assert.equal(current['bot-a'].preview, 'new')
   assert.notEqual(old['bot-a'].preview, 'new')
   assert.equal(current['bot-b'], old['bot-b'])
+  const pending = pull()
+  reset()
+  slow.resolve({ unchanged: true, liveKey: 'late', liveDelta: true, liveVersions: { botTails: 'late' }, botTails: {} })
+  await pending
+  assert.equal(store.roster.getSnapshot().botTails, current)
   await pull()
-  assert.deepEqual(store.roster.getSnapshot().botTails, {})
+  assert.equal(requests.at(-1).patchTails, undefined)
+  assert.deepEqual(requests.at(-1).liveVersions, {})
 })
 
-test('out-of-order patches cannot replace the newer preview, and reset does not offer an old base (#4595)', async () => {
+test('inverted host order cannot pair a key-only reply with another tail snapshot (#4595)', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })
-  const slow = Promise.withResolvers()
+  const a = Promise.withResolvers()
+  const b = Promise.withResolvers()
+  const c = Promise.withResolvers()
+  const requests = []
+  const replies = [
+    makeRosterResponse('K0', { liveDelta: true, liveVersions: { botTails: 'v0' } }),
+    a.promise, b.promise, c.promise,
+    { unchanged: true, liveKey: 'K3', liveDelta: true, liveVersions: { botTails: 'v3' },
+      tailPatch: { 'bot-b': { lastAt: 300, preview: 'B3' } } },
+  ]
+  const { pull } = createTeamPull({ call: async (_, body) => { requests.push(body); return replies.shift() }, store, storage })
+  await pull()
+  const first = pull()
+  const second = pull()
+  const snapshot = n => ({
+    unchanged: true, liveDelta: true, liveKey: 'K' + n, liveVersions: { botTails: 'v' + n },
+    botTails: { 'bot-a': { lastAt: n, preview: 'A' + n } },
+  })
+  // Both queried K0; B was evaluated first but A returns first.
+  a.resolve(snapshot(2))
+  await first
+  const third = pull()
+  b.resolve(snapshot(1))
+  await second
+  c.resolve({ unchanged: true, liveKey: 'K2' })
+  await third
+  assert.equal(store.roster.getSnapshot().botTails['bot-a'].preview, 'A2')
+  await pull()
+  assert.equal(requests.at(-1).liveVersions.botTails, 'v2')
+  assert.equal(store.roster.getSnapshot().botTails['bot-a'].preview, 'A2')
+  assert.equal(store.roster.getSnapshot().botTails['bot-b'].preview, 'B3')
+})
+
+test('the last overlapping delta re-polls on its new base rather than losing an update (#4595)', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
   const calls = []
-  const responses = [makeRosterResponse('initial'), slow.promise,
-    { unchanged: true, liveKey: 'new', tailPatch: { 'bot-a': { lastAt: 300, preview: 'new' } } },
-    makeRosterResponse('restart')]
-  const { pull, reset } = createTeamPull({ call: async (_, payload) => { calls.push(payload); return responses.shift() }, store, storage })
+  const replies = [
+    makeRosterResponse('one', { liveDelta: true, liveVersions: { botTails: 'v1' } }),
+    { unchanged: true, liveKey: 'two', liveDelta: true, liveVersions: { botTails: 'v2' },
+      tailPatch: { 'bot-a': { lastAt: 301, preview: 'A2' } } },
+    { unchanged: true, liveKey: 'one' },
+    { unchanged: true, liveKey: 'three', liveDelta: true, liveVersions: { botTails: 'v3' },
+      tailPatch: { 'bot-b': { lastAt: 302, preview: 'B3' } } },
+  ]
+  const { pull } = createTeamPull({ call: async (_, body) => { calls.push(body); return replies.shift() }, store, storage })
   await pull()
-  const pending = pull()
-  await pull()
-  slow.resolve({ unchanged: true, liveKey: 'old', tailPatch: { 'bot-a': { lastAt: 200, preview: 'old' } } })
-  await pending
-  assert.equal(store.roster.getSnapshot().botTails['bot-a'].preview, 'new')
-  reset()
-  await pull()
-  assert.equal(calls.at(-1).patchTails, undefined)
+  await Promise.all([pull(), pull()])
+  assert.equal(calls.length, 4)
+  assert.equal(calls[3].liveVersions.botTails, 'v2')
+  assert.equal(store.roster.getSnapshot().botTails['bot-a'].preview, 'A2')
+  assert.equal(store.roster.getSnapshot().botTails['bot-b'].preview, 'B3')
 })

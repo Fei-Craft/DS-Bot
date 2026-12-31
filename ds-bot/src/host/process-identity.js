@@ -168,20 +168,124 @@ function powershellFileTime(pid, execFile = execFileSync) {
   return undefined
 }
 
+const PROOT_BIN_NAME = /^(?:lib)?proot(?:$|[-_.])/i
+const LINUX_LOADER_NAME = /^(?:linker(?:64)?|ld-linux[^\s/]*|ld-musl[^\s/]*)$/i
+const LINUX_LOADER_VALUE_FLAGS = new Set([
+  '--library-path', '--inhibit-rpath', '--preload', '--argv0', '--audit',
+  '--glibc-hwcaps-prepend', '--glibc-hwcaps-mask',
+])
+
+function basenameOf(value) {
+  const slash = value.lastIndexOf('/')
+  return slash === -1 ? value : value.slice(slash + 1)
+}
+
+function isProotExecutableName(value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (trimmed === '') return false
+  return PROOT_BIN_NAME.test(basenameOf(trimmed))
+}
+
+function isProotCmdline(cmdline) {
+  if (typeof cmdline !== 'string' || cmdline === '') return false
+  let end = cmdline.length
+  while (end > 0 && cmdline.charCodeAt(end - 1) === 0) end -= 1
+  if (end === 0) return false
+  const argv = cmdline.slice(0, end).split('\0')
+  if (isProotExecutableName(argv[0])) return true
+  if (!LINUX_LOADER_NAME.test(basenameOf(argv[0]))) return false
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--') return i + 1 < argv.length && isProotExecutableName(argv[i + 1])
+    if (arg.startsWith('-')) {
+      if (LINUX_LOADER_VALUE_FLAGS.has(arg)) i += 1
+      continue
+    }
+    return isProotExecutableName(arg)
+  }
+  return false
+}
+
+function parseTracerPid(status) {
+  if (typeof status !== 'string') return 0
+  const match = /^TracerPid:\s*(\d+)\s*$/m.exec(status)
+  if (match === null) return 0
+  const tracerPid = Number(match[1])
+  return Number.isSafeInteger(tracerPid) && tracerPid > 0 && tracerPid <= 0x7fffffff ? tracerPid : 0
+}
+
+// Detect whether the current Linux process is actively ptrace-traced by `proot`
+// (e.g. Android `dsh-go` bundling `libproot.so`, or Termux `proot-distro`).
+// Reads only `/proc/self/status` and, when `TracerPid > 0`, the tracer's own
+// `comm`/`cmdline` executable name — never matching debuggers such as `gdb`/`strace`.
+function isProotTraced() {
+  try {
+    const tracerPid = parseTracerPid(readFileSync('/proc/self/status', 'utf8'))
+    if (tracerPid === 0) return false
+    try {
+      if (isProotExecutableName(readFileSync(`/proc/${tracerPid}/comm`, 'utf8'))) return true
+    } catch {}
+    try {
+      if (isProotCmdline(readFileSync(`/proc/${tracerPid}/cmdline`, 'utf8'))) return true
+    } catch {}
+  } catch {}
+  return false
+}
+
 // The kernel identity of `pid` on this machine: a non-empty string for a live process,
-// null when the kernel confirms the process has exited (an unreaped zombie) or belongs to
-// a higher-privilege service on Windows, or undefined where it cannot be known (an
-// unsupported platform, a timed-out probe, no /proc). Linux reads one pure-memory file;
-// macOS forks ps once per claim and per rare stale-lock probe — never on a fresh
-// heartbeat path; Windows reads kernel32 GetProcessTimes directly via koffi when
-// available and falls back to PowerShell otherwise. The pid must be a positive integer:
-// it ends up in a file path and a shell command line. The `execFile` and `winNative`
-// seams exist for tests; callers pass nothing.
-export function processStartDefault(platform, pid, { execFile, winNative } = {}) {
+// null when the kernel confirms the process has exited (an unreaped zombie, a `kill(pid, 0)`
+// `ESRCH` on Linux/Android, a missing `/proc/<pid>/stat` with a PID-namespace-matching
+// `/proc/self/stat` inside an Android or `proot`-traced single-app sandbox, or an exited or
+// foreign higher-privilege service on Windows), or undefined where identity cannot be checked
+// (an unsupported platform, a timed-out probe, unmounted or mismatched-PID-namespace `/proc`,
+// permission denials such as `EACCES`/`EPERM` under Linux `hidepid=1`/LSM, or missing
+// `/proc/<pid>/stat` while `kill(pid, 0)` still reports alive on regular Linux where
+// `hidepid=2`/`invisible` or `prctl(PR_SET_DUMPABLE, 0)` hides live processes with `ENOENT`).
+// Linux normally reads one pure-memory file; macOS forks ps once per claim and per rare
+// stale-lock probe — never on a fresh heartbeat path; Windows reads kernel32 GetProcessTimes
+// directly via koffi when available and falls back to PowerShell otherwise. The pid must be
+// a positive integer: it ends up in a file path and a shell command line. The `execFile`,
+// `winNative`, and `isAlive` seams exist for tests and caller liveness alignment; direct
+// callers pass nothing.
+export function processStartDefault(platform, pid, { execFile, winNative, isAlive = pidAlive } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
   try {
     if (platform === 'linux' || platform === 'android') {
-      return procStatStart(readFileSync(`/proc/${pid}/stat`, 'utf8'), pid)
+      let stat
+      try {
+        stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      } catch (error) {
+        // Permission denials (EACCES/EPERM, e.g. Linux hidepid=1/noaccess or LSM) and
+        // transient I/O errors mean the process may still be alive, so stay fail-closed.
+        if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') return undefined
+        // If kill(pid, 0) now reports ESRCH, the kernel confirms the PID does not exist
+        // (including exit-during-probe races), regardless of hidepid configuration.
+        if (!isAlive(pid)) return null
+        // Close the narrow race where `pid` exited just before readFileSync and was reused
+        // before `isAlive`: on non-hidepid Linux the new process's stat is now readable.
+        try {
+          return procStatStart(readFileSync(`/proc/${pid}/stat`, 'utf8'), pid)
+        } catch (retryError) {
+          if (retryError?.code !== 'ENOENT' && retryError?.code !== 'ESRCH') return undefined
+        }
+        // On Linux with hidepid=2/invisible (or hidepid=4/ptraceable), the kernel returns
+        // ENOENT — not EACCES/EPERM — for live processes that are non-dumpable
+        // (`prctl(PR_SET_DUMPABLE, 0)`, where `kill(pid, 0)` succeeds) or owned by another
+        // UID (where `kill(pid, 0)` throws `EPERM`), even while `/proc/self/stat` is readable.
+        // Stay fail-closed (`undefined`) on regular Linux so a live holder's lock is never
+        // stolen. Only inside Android's single-UID app sandbox (native `android`, or a Linux
+        // rootfs actively ptrace-traced by `proot`, #4600) — where Android mounts `/proc` with
+        // `hidepid=2` and reuses PIDs aggressively across unrelated apps/system services and
+        // non-dumpable Zygote threads while sibling execve'd Node hosts stay mutually readable
+        // — does ENOENT/ESRCH alongside a PID-namespace-matching `/proc/self/stat` confirm the
+        // PID no longer belongs to a live holder in this sandbox.
+        const selfStat = readFileSync('/proc/self/stat', 'utf8')
+        if (typeof procStatStart(selfStat, process.pid) !== 'string') return undefined
+        if (platform !== 'android' && !isProotTraced()) return undefined
+        return null
+      }
+      return procStatStart(stat, pid)
     }
     if (platform === 'darwin') {
       const output = (execFile ?? execFileSync)('ps', ['-o', 'state=,lstart=', '-p', String(pid)], {

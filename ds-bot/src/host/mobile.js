@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isPassSentinelText, isTakenBack, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -17,9 +17,11 @@ import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
 import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
-import { serviceOf } from './services.js'
+import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
-import { textOf } from './text.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
+import { stripReasoning, textOf } from './text.js'
+import { executionRoomId } from './threads.js'
 import { hourKeys } from './usage.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -275,7 +277,7 @@ const liveThroughSeqOf = (agent) => {
 const ROOM_SIGNAL_MS = 150
 // Non-revision pending items (approvals, browser holds) coalesce briefly into one `live` signal.
 const LIVE_SIGNAL_MS = 50
-const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
+const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut', 'worker'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
 // Distinguishes user items projected from DSH session `user/message` events from
 // user rows projected from the group ledger (`rowsOf(range)` -> `replyItem`), without
@@ -339,6 +341,8 @@ function replyItem(reply, id, extra = {}) {
   const time = Number.isFinite(reply.time) ? reply.time : null
   const mentions = reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }
   if (reply.kind === 'user') {
+    const rawText = String(reply.text ?? '')
+    const text = stripLiveVoiceHeader(rawText)
     const requestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
       ? reply.requestId.trim()
       : (typeof reply.rpcId === 'string' && reply.rpcId.trim() !== '' ? reply.rpcId.trim() : '')
@@ -346,9 +350,9 @@ function replyItem(reply, id, extra = {}) {
     return {
       id,
       kind: 'user',
-      text: String(reply.text ?? ''),
+      text,
       time,
-      ...mentions,
+      ...(text === rawText ? mentions : {}),
       ...(requestId !== '' ? { requestId } : {}),
       ...(durable ? { durable: true } : {}),
       ...extra,
@@ -365,6 +369,7 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.code ? { code: reply.code } : {}),
     ...(reply.status !== undefined ? { status: reply.status } : {}),
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
+    ...(reply.workerId ? { workerId: reply.workerId } : {}),
     time, ...extra,
   }
 }
@@ -452,11 +457,13 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
         const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
         const requestId = typeof source.rpcId === 'string' && source.rpcId.trim() !== '' ? source.rpcId.trim() : ''
+        const rawText = textOf(content)
+        const text = stripLiveVoiceHeader(rawText)
         const userItem = {
-          id: `${seq}`, kind: 'user', text: textOf(content),
+          id: `${seq}`, kind: 'user', text,
           ...(requestId !== '' ? { requestId } : {}),
           ...(requestId !== '' && event.durable === true ? { durable: true } : {}),
-          ...mentions,
+          ...(text === rawText ? mentions : {}),
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),
           time: event.time ?? null,
@@ -638,14 +645,30 @@ export function install(rt) {
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
     const text = item.kind === 'approval' ? item.tool ?? '' : item.text ?? ''
-    const entry = { kind, ...(item.sessionId ? { sessionId: item.sessionId } : {}), ...(room ? { roomId: room.id, title: room.name } : {}), text }
+    const entry = {
+      kind,
+      ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+      ...(room ? { roomId: room.id, title: room.name } : {}),
+      ...(item.kind === 'secret' && typeof item.need === 'string' ? { need: item.need } : {}),
+      text,
+    }
     if (item.botId !== undefined && rt.botOf(item.botId) !== undefined) botNotice(item.botId, entry)
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
+  // What a Bot said last in a turn it started by itself. One that comes to nothing is hidden as a
+  // whole when it ends (turns.js), and one that is tried again says it then, so it is no news before.
+  const heldNotices = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (event.type === 'turn/end') {
+      const held = heldNotices.get(id)
+      heldNotices.delete(id)
+      const { turn, reason } = event.data ?? {}
+      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && rt.live?.get(id)?.retrying !== true && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
+      return
+    }
     const room = rt.roomOf(id)
     if (room !== undefined) {
       // A round starts or ends, or a user message enters/leaves the room's pending inbox.
@@ -666,8 +689,11 @@ export function install(rt) {
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff'].includes(info.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff', 'own-time', 'come-back'].includes(info.role)
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const said = stripReasoning(textOf(content))
+    // Nothing for the user after all, also not what it said on the way.
+    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) return void heldNotices.delete(id)
     const text = content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)
@@ -675,7 +701,13 @@ export function install(rt) {
       .join('\n')
       .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
+    if (text === '' || text === HANDOFF_ACK) return
+    const notice = [botId, { kind: 'message', sessionId: id, text }]
+    if (botTriggered && (info.role === 'own-time' || info.role === 'come-back')) heldNotices.set(id, notice)
+    else {
+      heldNotices.delete(id)
+      botNotice(...notice)
+    }
   })
 
   let liveTimer
@@ -683,6 +715,7 @@ export function install(rt) {
     if (liveTimer !== undefined) return
     liveTimer = setTimeout(() => {
       liveTimer = undefined
+      rt.bumpLive?.('inbox')
       rt.publishFeed?.('live', {})
     }, LIVE_SIGNAL_MS)
   }
@@ -847,7 +880,7 @@ export function install(rt) {
         out.push({
           id: `inbox:${inboxId ?? (requestId || i)}`,
           kind: 'user',
-          text: textOf(content),
+          text: stripLiveVoiceHeader(textOf(content)),
           ...(requestId !== '' ? { requestId } : {}),
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),
@@ -926,7 +959,7 @@ export function install(rt) {
       } else if (openCompatible && currentSeq > after.seq && prevCallIds.length === 0) {
         const seqGap = currentSeq - after.seq
         if (seqGap <= ROOM_PAGE) {
-          const deltaPage = await ctx.sessionController.page({
+          const deltaPage = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: headPart.sessionId },
             ...(headThroughSeq !== undefined ? { throughSeq: headThroughSeq } : {}),
             maxMessages: Math.min(ROOM_PAGE, seqGap + 4),
@@ -1001,7 +1034,7 @@ export function install(rt) {
       if (curThrough === undefined || curThrough >= 0) {
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: curPart.sessionId },
             ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
             ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
@@ -1111,11 +1144,12 @@ export function install(rt) {
     const bot = rt.botOf(String(body.botId ?? ''))
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     const timeZone = typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined
-    const view = await rt.usageView({ timeZone })
+    const now = Date.now()
+    const view = await rt.usageView({ timeZone, sinceMs: now - 30 * 86_400_000, ownerKey: bot.id })
     const owner = view.owners.findIndex(entry => entry.kind === 'bot' && entry.id === bot.id)
     const rows = owner < 0 ? [] : view.rows.filter(row => row[1] === owner)
     const hourOf = hourKeys(timeZone)
-    const since = hours => hourOf(Date.now() - (hours - 1) * 3_600_000)
+    const since = hours => hourOf(now - (hours - 1) * 3_600_000)
     const within = hours => rows.filter(row => row[0] >= since(hours))
     const month = within(24 * 30)
     const models = view.models.map((model, index) => ({ key: model.key, name: model.name, ...totals(month.filter(row => row[2] === index)) }))
@@ -1267,7 +1301,7 @@ export function install(rt) {
       const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
       let page
       try {
-        page = await ctx.sessionController.page({
+        page = await readSessionEventsPage(ctx.sessionController, {
           address,
           ...(throughSeq !== undefined ? { throughSeq } : {}),
           ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -1330,7 +1364,7 @@ export function install(rt) {
     for (let i = 1; i < hops.length; i += 1) {
       const hopAddr = addressOf({ sessionId: hops[i].sessionId, parent: hops[i - 1].sessionId, mode: hops[i].mode })
       try {
-        await ctx.sessionController.page({ address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        await readSessionEventsPage(ctx.sessionController, { address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
       } catch {
         return false
       }
@@ -1531,7 +1565,7 @@ export function install(rt) {
         const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: targetId },
             ...(throughSeq !== undefined ? { throughSeq } : {}),
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -1638,7 +1672,7 @@ export function install(rt) {
     const matchingResults = new Set()
     let beforeSeq
     do {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
         maxMessages: ROOM_PAGE,
@@ -1687,6 +1721,7 @@ export function install(rt) {
     }
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
+    const sourceRoomId = executionRoomId(rt, sessionId, { includePast: true })
     const room = rt.roomOf(sessionId) ?? rt.roomOf(groupOwner?.roomId ?? pastOwner?.roomId)
     const botId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
       ?? (room === undefined ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? rt.botOf(sessionId)?.id : undefined)
@@ -1764,7 +1799,7 @@ export function install(rt) {
           }
           return undefined
         }
-        const extraRoomId = roomId ?? groupOwner?.roomId ?? pastOwner?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId
+        const extraRoomId = roomId ?? sourceRoomId
         const roomGrant = await approvedImageRoot(rt.extraDirsOf({ botId: extraRoomId === undefined ? botId : undefined, roomId: extraRoomId }))
         if (roomGrant !== undefined) {
           openPath = roomGrant.rooted
@@ -1827,10 +1862,7 @@ export function install(rt) {
     // behalf of every reader, not of its author, so no Bot is `self` there — and
     // that holds for archived parts of a deleted group and for group task Sessions
     // too, whose room is already gone or never directly resolvable.
-    const isGroup = room !== undefined
-      || groupOwner?.roomId !== undefined
-      || pastOwner?.roomId !== undefined
-      || rt.taskOwners?.get(sessionId)?.roomId !== undefined
+    const isGroup = room !== undefined || sourceRoomId !== undefined
     const self = isGroup ? undefined : authorId ?? botId
     const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
       ? async (target, base) => rt.privateOwnerOf(target, { self, base })
@@ -1953,7 +1985,7 @@ export function install(rt) {
           }
         }
       }
-      if (typeof ctx.sessionController?.page !== 'function') continue
+      if (!hasSessionEventsReader(ctx.sessionController)) continue
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
@@ -1965,7 +1997,7 @@ export function install(rt) {
         const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: targetId },
             ...(throughSeq !== undefined ? { throughSeq } : {}),
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),

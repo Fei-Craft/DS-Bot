@@ -30,7 +30,7 @@ function grantKinds(grant) {
   return ACTIONS.filter(([kind]) => grant.kinds.includes(kind)).map(([, label]) => t(label))
 }
 
-export function BrowserPage({ roster, actions, run, Section, Row }) {
+export function BrowserPage({ roster, actions, run, Section, Row, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const bots = roster.bots ?? []
   const [botId, setBotId] = useState(bots[0]?.id ?? '')
@@ -40,6 +40,11 @@ export function BrowserPage({ roster, actions, run, Section, Row }) {
   const [kinds, setKinds] = useState(['post'])
   const [duration, setDuration] = useState('hour')
   const [adding, setAdding] = useState(false)
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('browser', adding)
+    return () => onLocalSubview('browser', false)
+  }, [onLocalSubview, adding])
   const [busy, setBusy] = useState(false)
   const selectedBot = bots.find(bot => bot.id === botId)
   const selectedImportBotIds = importBotIds.filter(id => bots.some(bot => bot.id === id))
@@ -120,7 +125,7 @@ export function BrowserPage({ roster, actions, run, Section, Row }) {
   }
 
   const addBtn = adding || bots.length === 0 ? null
-    : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'browser-allow', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Allow action'))
+    : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'browser-allow', disabled: readOnly, onClick: () => { if (!readOnly) { onDismissTour?.(); setAdding(true) } } }, h(PlusIcon), t('Allow action'))
   const paneMode = browserPaneMode(roster.plugins?.slots?.browser)
   const activeBrowserLabel = paneMode.isExternal ? `${paneMode.activeLabel} · ${t('External window')}` : paneMode.activeLabel
 
@@ -247,9 +252,7 @@ export function BrowserPage({ roster, actions, run, Section, Row }) {
             disabled: busy || !selectedBot || kinds.length === 0,
           }, busy ? t('Saving…') : t('Add'))))) : null,
     h(Section, { title: t('Allowed actions'), action: addBtn, settingId: 'browser-grants' },
-      grants.length === 0
-        ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Nothing allowed yet.')))
-        : grants.map(({ bot, grant, index, expired }) => h('div', {
+      grants.map(({ bot, grant, index, expired }) => h('div', {
           key: `${bot.id}:${index}`,
           className: `bt-browser-grant${expired ? ' bt-browser-grant-expired' : ''}`,
         },

@@ -7,7 +7,7 @@ import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/head
 import { hasActiveTodos, TodoIslandPod } from '../../../ds-bot/src/client/todo-island.js'
 import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { SidebarIcon } from '../../../ds-bot/src/client/icons.js'
+import { RightPanelIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { inkText, paintCss } from '../../../ds-bot/src/shared/inks.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { lookOf } from '../../../ds-bot/src/client/mark.js'
@@ -56,8 +56,10 @@ const EMPTY_LIST = Object.freeze([])
 // workspace tab must never read as an empty panel (which flips to Details / closes).
 const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
 function pendingWorkspaceTabs(panel, entries, t) {
-  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
-  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
+  const ids = (Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : []))
+    .filter(id => typeof id === 'string' && id !== '')
+  const collapses = id => panel?.peek === id || (ids.length === 1 && panel?.collapsedPreviewTabs?.includes(id) === true)
+  return ids.map((id) => {
     const key = PENDING_TAB_LABELS[id]
     let label
     if (key) label = t(key)
@@ -66,7 +68,7 @@ function pendingWorkspaceTabs(panel, entries, t) {
       const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
       label = (typeof raw === 'function' ? raw() : raw) ?? id
     }
-    return { id, label }
+    return collapses(id) ? { id, label, collapses: true } : { id, label }
   })
 }
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
@@ -479,7 +481,7 @@ export function App({ initialTeam } = {}) {
   }, [sidebarPanel?.key])
   useEffect(() => {
     const builtInSettingsPages = new Set([
-      'overview', 'general', 'appearance', 'shortcuts', 'models', 'local-agents',
+      'overview', 'general', 'voice', 'appearance', 'shortcuts', 'models', 'local-agents',
       'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors',
       'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities',
       'secrets', 'plugins', 'usage', 'privacy', 'feedback', 'about', 'account',
@@ -563,6 +565,7 @@ export function App({ initialTeam } = {}) {
   useCloseLayer(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   useCloseLayer(closeSidebarPanel, sidebarPanelOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   const closeActiveTerminalRef = useRef(null)
+  const closeActivePanelTabRef = useRef(null)
   const teamSidebarActions = useMemo(() => ({
     ...actions,
     toggleSidebar: undefined,
@@ -718,8 +721,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'right-panel') {
-      if (uiSnap.details) actions.closePanel()
-      else actions.toggleRightPanel?.()
+      actions.toggleRightPanel?.({ anyPage: true })
       return
     }
     if (hit === 'terminal') {
@@ -844,6 +846,7 @@ export function App({ initialTeam } = {}) {
       actions,
       closeTopOverlay: closeTopCloseLayer,
       closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+      closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
       isRecording: isShortcutRecording,
     })
   }, [team, actions])
@@ -1019,18 +1022,95 @@ export function App({ initialTeam } = {}) {
   }, [rightPluginEntries])
   const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
   const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
-  const [rightPanelTabsAttempt, setRightPanelTabsAttempt] = useState(0)
+  const [rightPanelTabsWave, setRightPanelTabsWave] = useState({ attempt: 0, limit: 2, exhausted: false, retryQueued: false })
+  const startedRightPanelAttemptRef = useRef(-1)
+  const rightPanelTab = rightPanel?.tab ?? null
+  const rightPanelTabsCount = Array.isArray(rightPanel?.tabs) ? rightPanel.tabs.length : 0
+  const rightPanelTabsTriggerRef = useRef({
+    needs: needsRightPanelTabs,
+    panelOpen,
+    tab: rightPanelTab,
+    tabsCount: rightPanelTabsCount,
+    refreshNonce: rightPanelRefreshNonce,
+    pluginCount: rightPluginEntries.length,
+  })
   useEffect(() => {
-    if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
+    const prev = rightPanelTabsTriggerRef.current
+    const next = {
+      needs: needsRightPanelTabs,
+      panelOpen,
+      tab: rightPanelTab,
+      tabsCount: rightPanelTabsCount,
+      refreshNonce: rightPanelRefreshNonce,
+      pluginCount: rightPluginEntries.length,
+    }
+    rightPanelTabsTriggerRef.current = next
+    if (rightPanelTabsMod !== null) return
+    if (!needsRightPanelTabs) {
+      setRightPanelTabsWave((wave) => {
+        // If the panel/tabs stopped needing the chunk while an attempt was already started
+        // (e.g. closing mid-final-attempt `attempt === limit`), advance past the detached
+        // `?retry=N` attempt now so reopening immediately starts a fresh wave instead of
+        // reusing a cached/in-flight failed module URL.
+        if (prev.needs && !wave.exhausted && startedRightPanelAttemptRef.current >= wave.attempt) {
+          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
+        }
+        return wave.retryQueued ? { ...wave, retryQueued: false } : wave
+      })
+      return
+    }
+    const openedPanel = next.panelOpen && !prev.panelOpen
+    const closedPanel = !next.panelOpen && prev.panelOpen
+    const becameNeeded = next.needs && !prev.needs
+    const tabChanged = next.panelOpen && next.tab !== prev.tab && next.tab !== null
+    const tabsChanged = next.panelOpen && next.tabsCount > prev.tabsCount
+    const refreshed = next.panelOpen && next.refreshNonce !== prev.refreshNonce
+    const pluginsChanged = next.pluginCount > prev.pluginCount
+    const userTrigger = openedPanel || tabChanged || tabsChanged || refreshed
+    if (closedPanel) {
+      setRightPanelTabsWave(wave => (wave.retryQueued ? { ...wave, retryQueued: false } : wave))
+    } else if (userTrigger || pluginsChanged || becameNeeded) {
+      setRightPanelTabsWave(wave => {
+        if (wave.exhausted) {
+          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
+        }
+        if (becameNeeded && startedRightPanelAttemptRef.current >= wave.attempt) {
+          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
+        }
+        // If an earlier wave was already running in flight (e.g. background plugin registration)
+        // when the user opened the panel or switched tabs, queue one bounded follow-up wave so
+        // the trigger is never silently lost if the in-flight wave fails. Background plugin
+        // registration alone only starts a fresh wave when the previous wave already exhausted.
+        if (prev.needs && userTrigger && next.panelOpen && !wave.retryQueued) {
+          return { ...wave, retryQueued: true }
+        }
+        return wave
+      })
+    }
+  }, [needsRightPanelTabs, rightPanelTabsMod, panelOpen, rightPanelTab, rightPanelTabsCount, rightPanelRefreshNonce, rightPluginEntries.length])
+  useEffect(() => {
+    if (!needsRightPanelTabs || rightPanelTabsMod !== null || rightPanelTabsWave.exhausted) return undefined
     let active = true
-    void loadRightPanelTabs(rightPanelTabsAttempt).then((mod) => {
+    const attempt = rightPanelTabsWave.attempt
+    const limit = rightPanelTabsWave.limit
+    startedRightPanelAttemptRef.current = Math.max(startedRightPanelAttemptRef.current, attempt)
+    void loadRightPanelTabs(attempt).then((mod) => {
       if (active) setRightPanelTabsMod(mod)
     }).catch(() => {
-      // A failed chunk must not read as an empty tab strip: retry a bounded number of times.
-      if (active && rightPanelTabsAttempt < 2) setRightPanelTabsAttempt(attempt => attempt + 1)
+      // A failed chunk must not read as an empty tab strip: retry a bounded number of times per wave,
+      // and consume at most one queued user trigger wave if the panel was interacted with mid-flight.
+      if (!active) return
+      setRightPanelTabsWave(wave => {
+        if (wave.attempt !== attempt) return wave
+        if (attempt < limit) return { ...wave, attempt: attempt + 1 }
+        if (wave.retryQueued) {
+          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
+        }
+        return { ...wave, exhausted: true }
+      })
     })
     return () => { active = false }
-  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsAttempt])
+  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsWave.attempt, rightPanelTabsWave.limit, rightPanelTabsWave.exhausted])
   const workspaceTabs = useMemo(
     () => (rightPanelTabsMod
       ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })
@@ -1061,8 +1141,7 @@ export function App({ initialTeam } = {}) {
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
     onCloseTab: tabId => actions.closeWorkspaceTab(tabId),
-    onCloseOtherTabs: tabId => actions.closeOtherWorkspaceTabs(tabId),
-    onCloseTabsToRight: tabId => actions.closeWorkspaceTabsToRight(tabId),
+    closeActiveRef: closeActivePanelTabRef,
     render: (_activeTabId, visible) => h(Contain, { onError: closeWorkspace },
       h(Suspense, { fallback: null },
         h(LazyWorkspacePaneBody, {
@@ -1214,6 +1293,10 @@ export function App({ initialTeam } = {}) {
       onControlsUpdated: updateSessionControls,
       classic: Boolean(shownAgent) && !sidebarPanelOpen,
     }) : null,
+    chat && !sidebarPanelOpen ? h('button', {
+      type: 'button', className: 'bt-icon-btn dsb-panel-open', 'aria-label': t('Toggle right panel'), title: t('Toggle right panel'),
+      onClick: () => actions.toggleRightPanel(),
+    }, h(RightPanelIcon)) : null,
     isNarrow && !drawerOpen ? h('button', {
       ref: mobileMenuRef,
       type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': false,
