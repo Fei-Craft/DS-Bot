@@ -6,7 +6,7 @@
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { compactSessionRows, transcriptOf, visibleTurnTailSet, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
-import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, SELF_START_ROLES, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
+import { contentText, isHiddenTurn, isScheduleChangeText, isWorkerResultSource, reminderPrompts, SELF_START_ROLES, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 export { compactSessionRows, visibleTurnTailSet }
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { closedOutcome } from '../../../ds-bot/src/shared/closed-cards.js'
@@ -217,11 +217,11 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     const skillNames = Array.isArray(data.skillNames)
       ? data.skillNames.filter(name => typeof name === 'string' && name.trim() !== '')
       : []
-    const domIdent = inboxMessageIdentity(data)
+    const domKey = userDomKey(data)
     return {
       kind: 'user',
       key: `user:${event.seq}`,
-      ...(domIdent !== null ? { domKey: `u:${domIdent}` } : {}),
+      ...(domKey !== null ? { domKey } : {}),
       seq: event.seq,
       time: event.time,
       turn,
@@ -253,7 +253,7 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
   if (source.kind === 'bot') {
     if (source.handoff === true) return { kind: 'part-start', key: `part:${event.seq}`, seq: event.seq, time: event.time, turn }
     if (source.role === 'update') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'update' }
-    if (HIDDEN_BOT_ROLES.has(source.role) || source.deferred === true || source.silent === true || source.role === 'note' || source.role === 'cancelled') return null
+    if (HIDDEN_BOT_ROLES.has(source.role) || source.deferred === true || source.silent === true || source.role === 'note' || source.role === 'cancelled' || isWorkerResultSource(source)) return null
     if (source.role === 'resume' || source.resumed === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'resume' }
     if (source.role === 'retry' || source.retried === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'retry' }
     if (source.role === 'continue') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'continue' }
@@ -1536,6 +1536,35 @@ function inboxMessageIdentity(message) {
   return rpc !== null ? `rpc:${rpc}` : null
 }
 
+// The sender knows only the request id, so rows keyed by it keep their DOM from the
+// moment of sending until the committed message lands.
+function userDomKey(message) {
+  const rpc = strOf(message?.source?.rpcId)
+  const ident = rpc !== null ? `rpc:${rpc}` : inboxMessageIdentity(message)
+  return ident !== null ? `u:${ident}` : null
+}
+
+/** A sent message the conversation does not have yet, drawn as the row it will become. */
+// A retry may go out under an id the host chose, so the one in use is the request's.
+export const sendIdOf = entry => entry.request?.requestId ?? entry.requestId
+
+export function pendingSendRow(entry, reconnecting) {
+  const requestId = sendIdOf(entry)
+  return {
+    kind: 'user',
+    key: `inbox-user:${requestId}`,
+    domKey: `u:rpc:${requestId}`,
+    seq: null,
+    time: entry.steer ? null : entry.time,
+    queuedAt: entry.time,
+    text: entry.text,
+    attachments: entry.attachments,
+    pendingClaimed: true,
+    ...(entry.settled || entry.seen ? {} : { sending: reconnecting ? 'waiting' : 'sending' }),
+    requestId,
+  }
+}
+
 const attKey = blk => strOf(blk?.attachment?.attachmentId) ?? `${blk?.type ?? ''}:${blk?.attachment?.name ?? ''}`
 
 function matchesPendingMessage(entryMessage, target) {
@@ -1758,13 +1787,13 @@ function pendingInboxRowsOf(log, roster) {
     const via = viaOf(source, roster)
     const inboxId = strOf(message.id)
     const requestId = strOf(source.rpcId)
-    const domIdent = inboxMessageIdentity(message)
+    const domKey = userDomKey(message)
     const pendingSteering = status === 'steering'
     const pendingClaimed = status === 'claimed'
     const row = {
       kind: 'user',
       key: `inbox-user:${inboxId ?? requestId ?? `${origin}:${i}`}`,
-      ...(domIdent !== null ? { domKey: `u:${domIdent}` } : {}),
+      ...(domKey !== null ? { domKey } : {}),
       seq: null,
       time: pendingSteering ? null : (Number.isFinite(time) ? time : null),
       turn: undefined,

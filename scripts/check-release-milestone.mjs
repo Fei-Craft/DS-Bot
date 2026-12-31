@@ -951,28 +951,46 @@ export function collectPrTouchedPaths(prFiles = []) {
  * explicitly carries the maintainer `ui-slot-approved` label (and read/truncation errors fail
  * closed regardless of label).
  */
-export function evaluateUiGuardChanges({
-  changedFiles = [],
-  truncatedFileList = false,
-  baseAllowlist = null,
-  baseAllowlistError = false,
-  headAllowlist = null,
-  allowlistTouched = false,
-  baseDebt = null,
-  baseDebtError = false,
-  headDebt = null,
-  debtTouched = false,
-  baseStyleDebt = null,
-  baseStyleDebtError = false,
-  headStyleDebt = null,
-  styleDebtTouched = false,
-  baseRtContractBaseline = null,
-  baseRtContractBaselineError = false,
-  headRtContractBaseline = null,
-  rtContractBaselineTouched = false,
-  uiSlotApprovedVerified = null,
-  labels = [],
-} = {}) {
+export function evaluateUiGuardChanges(options = {}) {
+  const {
+    changedFiles = [],
+    truncatedFileList = false,
+    baseAllowlist = null,
+    baseAllowlistError = false,
+    headAllowlist = null,
+    allowlistTouched = false,
+    baseDebt = null,
+    baseDebtError = false,
+    headDebt = null,
+    debtTouched = false,
+    baseStyleDebt = null,
+    baseStyleDebtError = false,
+    headStyleDebt = null,
+    styleDebtTouched = false,
+    baseRtContractBaseline = null,
+    baseRtContractBaselineError = false,
+    headRtContractBaseline = null,
+    rtContractBaselineTouched = false,
+    uiSlotApprovedVerified = null,
+    labels = [],
+  } = options
+  // Older `pull_request_target` workflows on `main` may import `dev`'s guard
+  // module before `main` knows to fetch newly added baseline JSON files. Only
+  // apply the `files.has(...)` fallback when the caller actually inspected that
+  // baseline family; modern callers always pass the corresponding `*Touched`
+  // boolean and stay fail-closed.
+  const styleDebtInspected = (
+    options.styleDebtTouched !== undefined
+    || options.baseStyleDebt !== undefined
+    || options.baseStyleDebtError !== undefined
+    || options.headStyleDebt !== undefined
+  )
+  const rtContractBaselineInspected = (
+    options.rtContractBaselineTouched !== undefined
+    || options.baseRtContractBaseline !== undefined
+    || options.baseRtContractBaselineError !== undefined
+    || options.headRtContractBaseline !== undefined
+  )
   const normalizedLabels = labels.map(l => (typeof l === 'string' ? l : String(l?.name ?? ''))).filter(Boolean)
   const hasUiSlotLabel = normalizedLabels.some(name => name.toLowerCase() === UI_SLOT_APPROVED_LABEL)
   // When the workflow verifies label actor permissions (`uiSlotApprovedVerified` is boolean),
@@ -1134,7 +1152,7 @@ export function evaluateUiGuardChanges({
     bucket: increasedDebt,
   })
   checkDebtBaseline({
-    touched: styleDebtTouched || files.has(STYLE_DEBT_FILE),
+    touched: styleDebtTouched || (styleDebtInspected && files.has(STYLE_DEBT_FILE)),
     baseErr: baseStyleDebtError,
     baseObj: baseStyleDebt,
     headObj: headStyleDebt,
@@ -1144,7 +1162,7 @@ export function evaluateUiGuardChanges({
     bucket: increasedStyleDebt,
   })
 
-  if (rtContractBaselineTouched || files.has(RT_CONTRACT_BASELINE_FILE)) {
+  if (rtContractBaselineTouched || (rtContractBaselineInspected && files.has(RT_CONTRACT_BASELINE_FILE))) {
     if (baseRtContractBaselineError) {
       reasons.push({
         code: 'ui-guard-read-error',
