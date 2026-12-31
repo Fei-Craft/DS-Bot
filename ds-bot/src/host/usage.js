@@ -17,7 +17,7 @@ import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
-import { directoryMetaOf, isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
+import { isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
 import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { defaultPrefixTracker } from './cache-prefix.js'
 import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
@@ -1880,7 +1880,6 @@ export function install(rt) {
           ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
           ...(pMeta.customRoute ? { customRoute: true } : {}),
           ...(pMeta.local ? { local: true } : {}),
-          ...(pMeta.localBaseUrl ? { localBaseUrl: true } : {}),
         })
       }
       return modelIndex.get(key)
@@ -2170,18 +2169,13 @@ export function install(rt) {
     const rawLocal = isLocalBaseUrl(baseURL)
     const managedSubscriptionRelay = (provider === 'openai-chatgpt' || provider === 'xai-plan') && rawLocal
     const preset = presetOf(provider)
-    const knownCloudProvider = Boolean(preset || directoryMetaOf(provider))
     const officialPreset = preset ? isOfficialPresetRoute(provider, { declared, baseURL }) : false
-    // Do not classify loopback/private baseURLs on known cloud providers (e.g. LiteLLM/OneAPI/SSH tunnels)
-    // as $0 local inference unless the user explicitly marks the model local in usagePricing.
-    const localBaseUrl = rawLocal && !managedSubscriptionRelay && !knownCloudProvider
     const customRoute = Boolean(declared && baseURL && !managedSubscriptionRelay && (preset ? !officialPreset : true))
     const meta = providerMeta(provider, { declared, baseURL })
     return {
       ...(isLocalAgent ? { isLocalAgent: true } : {}),
       ...(meta?.billing ? { billing: meta.billing } : {}),
       ...(customRoute ? { customRoute: true } : {}),
-      ...(localBaseUrl ? { localBaseUrl: true } : {}),
     }
   }
 
@@ -2399,21 +2393,31 @@ export function install(rt) {
   // Resolve every session id that belongs to an active conversation (foreground direct chat + parts,
   // an individual background task + its parts, group chat + member sessions + parts, and any
   // subagent/forked child sessions). Foreground direct chat and background tasks stay isolated.
-  function conversationSessionsOf(sessionId, book = ledger) {
+  // `foreground` tracks only the top-level conversation parts (excluding nested subagents and
+  // concurrent room member sessions) so turn counts and wall-clock duration are not inflated.
+  function conversationSessionGroupsOf(sessionId, book = ledger) {
     const ids = new Set()
-    if (typeof sessionId !== 'string' || sessionId === '') return ids
+    const foreground = new Set()
+    if (typeof sessionId !== 'string' || sessionId === '') return { all: ids, foreground }
     ids.add(sessionId)
+    foreground.add(sessionId)
     for (const bot of Object.values(state.bots)) {
       const foregroundIds = [bot.id, rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId)].filter(Boolean)
       if (foregroundIds.includes(sessionId)) {
-        for (const id of foregroundIds) ids.add(id)
+        for (const id of foregroundIds) {
+          ids.add(id)
+          foreground.add(id)
+        }
         break
       }
       let matchedTask = false
       for (const task of bot.tasks ?? []) {
         const taskIds = taskSessionIds(task)
         if (taskIds.includes(sessionId)) {
-          for (const id of taskIds) ids.add(id)
+          for (const id of taskIds) {
+            ids.add(id)
+            foreground.add(id)
+          }
           matchedTask = true
           break
         }
@@ -2421,10 +2425,13 @@ export function install(rt) {
       if (matchedTask) break
     }
     for (const room of Object.values(state.rooms)) {
-      const roomIds = [
+      const roomTopIds = [
         room.id,
         rt.sessionOfRoom(room),
         ...(room.parts ?? []).map(segment => segment.sessionId),
+      ].filter(Boolean)
+      const roomIds = [
+        ...roomTopIds,
         ...Object.values(room.sessions ?? {}),
         ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
         ...(formerRoomSessions.get(room.id) ?? []),
@@ -2432,6 +2439,9 @@ export function install(rt) {
       ].filter(Boolean)
       if (roomIds.includes(sessionId)) {
         for (const id of roomIds) ids.add(id)
+        if (roomTopIds.includes(sessionId)) {
+          for (const id of roomTopIds) foreground.add(id)
+        }
         break
       }
     }
@@ -2446,7 +2456,11 @@ export function install(rt) {
         }
       }
     }
-    return ids
+    return { all: ids, foreground }
+  }
+
+  function conversationSessionsOf(sessionId, book = ledger) {
+    return conversationSessionGroupsOf(sessionId, book).all
   }
 
   const endedSegments = () => {
@@ -2832,9 +2846,12 @@ export function install(rt) {
       excluded = agentSessionsFor(book)
       if (excluded.has(sessionId)) return emptySummary(book, excluded)
     }
-    const sessionIds = conversationSessionsOf(sessionId, book)
+    const { all: sessionIds, foreground: foregroundSessionIds } = conversationSessionGroupsOf(sessionId, book)
     if (excluded && excluded.size > 0) {
-      for (const id of excluded) sessionIds.delete(id)
+      for (const id of excluded) {
+        sessionIds.delete(id)
+        foregroundSessionIds.delete(id)
+      }
     }
     const catalog = rt.cachedCatalog()
     const customPricing = state.prefs?.usagePricing ?? null
@@ -2925,7 +2942,9 @@ export function install(rt) {
     )
     // Pre-upgrade v5 marks lack `fold.turns`/`fold.durationMs` (deliberate v5 compatibility);
     // count() reads missing fields as 0 and HeaderSpendPopover omits zero turns/duration gracefully.
-    for (const id of sessionIds) {
+    // Aggregate turns/duration only across foreground conversation parts so concurrent subagents
+    // and multi-Bot group members do not inflate conversation turn counts or wall-clock duration.
+    for (const id of foregroundSessionIds) {
       const mark = book.mark(id)
       const fold = mark?.fold
       if (!fold || typeof fold !== 'object') continue

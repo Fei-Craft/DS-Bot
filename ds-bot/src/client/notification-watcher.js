@@ -30,7 +30,15 @@ const listeners = new Set()
 let current = prefsNow()
 let budgetSeen = undefined
 const sessionBudgetSeen = new Set()
-let budgetDispatchingKey = null
+const budgetDispatchingKeys = new Set()
+const isSupersededBySeen = (seen, day, level, rev) => {
+  if (typeof seen !== 'string') return false
+  const [seenDay, seenLevel, seenRev] = seen.split(':')
+  if (seenDay === day && seenLevel === 'exceeded' && level === 'warn') {
+    if (rev === '' || seenRev === undefined || Number(seenRev) >= Number(rev)) return true
+  }
+  return false
+}
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
@@ -106,15 +114,16 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     if (stored !== undefined) budgetSeen = stored
     const seen = budgetSeen
     if (seen === key || sessionBudgetSeen.has(key)) return
-    if (typeof seen === 'string') {
-      const [seenDay, seenLevel, seenRev] = seen.split(':')
-      if (seenDay === day && seenLevel === 'exceeded' && level === 'warn') {
-        if (rev === '' || seenRev === undefined || Number(seenRev) >= Number(rev)) return
-      }
-    }
+    if (isSupersededBySeen(seen, day, level, rev)) return
     if (enabledRef.current !== true) return
-    if (budgetDispatchingKey === key) return
+    if (budgetDispatchingKeys.has(key)) return
     const markBudgetSeen = () => {
+      const latest = readBudgetSeen()
+      const currentSeen = latest !== undefined ? latest : budgetSeen
+      if (isSupersededBySeen(currentSeen, day, level, rev)) {
+        if (latest !== undefined) budgetSeen = latest
+        return
+      }
       budgetSeen = key
       try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
     }
@@ -130,7 +139,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     const copy = budgetNoticeText(alert)
     const shell = bridge()
     if (typeof shell?.notify === 'function') {
-      budgetDispatchingKey = key
+      budgetDispatchingKeys.add(key)
       void Promise.resolve()
         .then(() => shell.notify({ settingsPage: 'usage', ...copy }))
         .then((delivered) => {
@@ -145,7 +154,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
           else sessionBudgetSeen.add(key)
         })
         .finally(() => {
-          if (budgetDispatchingKey === key) budgetDispatchingKey = null
+          budgetDispatchingKeys.delete(key)
         })
       return
     }

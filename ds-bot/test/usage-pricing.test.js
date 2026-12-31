@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_MODEL_PRICING,
+  isLocalBaseUrl,
   isLocalProvider,
   matchDefaultPricing,
   resolveModelPricing,
@@ -244,14 +245,17 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.equal(xaiPlan.subscription, true)
   assert.equal(xaiPlan.source, 'subscription')
 
-  // Custom-named local providers & LAN/loopback baseURL (including IPv4-mapped IPv6)
+  // Custom-named local engine providers vs. loopback/private baseURLs (including IPv4-mapped IPv6)
   assert.equal(isLocalProvider('home-ollama'), true)
-  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://192.168.1.42:11434/v1' }), true)
-  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://127.0.0.1:8080/v1' }), true)
-  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://[::ffff:127.0.0.1]:8686/v1' }), true)
-  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://[::ffff:192.168.1.5]:11434/v1' }), true)
-  assert.equal(isLocalProvider('my-cloud', { baseURL: 'http://[::ffff:8.8.8.8]/v1' }), false)
-  assert.equal(isLocalProvider('my-cloud', { baseURL: 'https://api.example.com/v1' }), false)
+  assert.equal(isLocalProvider('my-mac', { local: true }), true)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://192.168.1.42:11434/v1' }), false)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://127.0.0.1:8080/v1' }), false)
+  assert.equal(isLocalBaseUrl('http://192.168.1.42:11434/v1'), true)
+  assert.equal(isLocalBaseUrl('http://127.0.0.1:8080/v1'), true)
+  assert.equal(isLocalBaseUrl('http://[::ffff:127.0.0.1]:8686/v1'), true)
+  assert.equal(isLocalBaseUrl('http://[::ffff:192.168.1.5]:11434/v1'), true)
+  assert.equal(isLocalBaseUrl('http://[::ffff:8.8.8.8]/v1'), false)
+  assert.equal(isLocalBaseUrl('https://api.example.com/v1'), false)
 
   // Custom gateway on a subscription preset must not be silently billed as $0.00 subscription,
   // even if metadata also carries billing: 'subscription' or 'token-plan'.
@@ -275,12 +279,25 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   })
   assert.equal(localWithToStringRef.referenceRates, null)
 
-  const lanModel = resolveModelPricing('my-mac/qwen3-32b', {}, { baseURL: 'http://192.168.1.42:11434/v1' })
-  assert.equal(lanModel.local, true)
-  assert.equal(lanModel.source, 'local')
+  // Unknown provider ID with loopback/private baseURL calling an unlisted model must stay unpriced
+  // (not silently $0 local) unless explicitly marked local or matching a local engine name.
+  const customProxyUnlisted = resolveModelPricing('litellm/claude-opus-4-6', {}, { baseURL: 'http://127.0.0.1:4000/v1' })
+  assert.equal(customProxyUnlisted.priced, false)
+  assert.equal(customProxyUnlisted.local, false)
+  assert.equal(customProxyUnlisted.source, 'unpriced')
 
-  // Loopback/private proxy calling a known default cloud model must not silently become $0 local inference.
-  const loopbackCloudProxy = resolveModelPricing('litellm/gpt-4o', {}, { baseURL: 'http://127.0.0.1:4000/v1', localBaseUrl: true })
+  const lanUnmarked = resolveModelPricing('my-mac/qwen3-32b', {}, { baseURL: 'http://192.168.1.42:11434/v1' })
+  assert.equal(lanUnmarked.priced, false)
+  assert.equal(lanUnmarked.local, false)
+  assert.equal(lanUnmarked.source, 'unpriced')
+
+  const lanExplicitLocal = resolveModelPricing('my-mac/qwen3-32b', { 'my-mac/qwen3-32b': { local: true } }, { baseURL: 'http://192.168.1.42:11434/v1' })
+  assert.equal(lanExplicitLocal.priced, true)
+  assert.equal(lanExplicitLocal.local, true)
+  assert.equal(lanExplicitLocal.source, 'custom')
+
+  // Loopback/private proxy calling a known default cloud model keeps cloud list pricing.
+  const loopbackCloudProxy = resolveModelPricing('litellm/gpt-4o', {}, { baseURL: 'http://127.0.0.1:4000/v1' })
   assert.equal(loopbackCloudProxy.local, false)
   assert.equal(loopbackCloudProxy.source, 'default')
   assert.equal(loopbackCloudProxy.rates.input, 2.5)

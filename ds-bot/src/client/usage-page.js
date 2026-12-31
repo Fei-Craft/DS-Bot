@@ -1362,7 +1362,6 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
         ...(model.isLocalAgent ? { isLocalAgent: true } : {}),
         ...(model.customRoute ? { customRoute: true } : {}),
         ...(model.local ? { local: true } : {}),
-        ...(model.localBaseUrl ? { localBaseUrl: true } : {}),
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: size => h(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size }),
       }

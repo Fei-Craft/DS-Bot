@@ -1795,10 +1795,14 @@ test('providerMetaOf classifies custom non-preset local baseURLs as local while 
     return origGet(name)
   }
 
+  // Unknown provider ID on a loopback/LAN URL with an unlisted model stays unpriced (not silently $0 local)
+  // until the user explicitly marks it local or uses a known local inference engine name.
   const localSummary = await host.rt.sessionUsage('bot-local', { timeZone: 'UTC' })
   assert.equal(localSummary.cloudSpend, 0)
-  assert.equal(localSummary.localTokens, 1_100_000)
-  assert.equal(localSummary.models[0]?.local, true)
+  assert.equal(localSummary.localTokens, 0)
+  assert.equal(localSummary.unpricedCount, 1)
+  assert.equal(localSummary.models[0]?.local, false)
+  assert.equal(localSummary.models[0]?.priced, false)
 
   // Known cloud preset routed via a loopback proxy must not silently become $0 local inference.
   const proxySummary = await host.rt.sessionUsage('bot-proxy', { timeZone: 'UTC' })
@@ -1814,11 +1818,10 @@ test('providerMetaOf classifies custom non-preset local baseURLs as local while 
 
   const view = await host.rt.usageView({ timeZone: 'UTC' })
   const localModel = view.models.find(m => m.key === 'my-mac/qwen3-32b')
-  assert.equal(localModel?.localBaseUrl, true)
+  assert.equal(localModel?.local, undefined)
   assert.equal(localModel?.baseURL, undefined)
   const proxyModel = view.models.find(m => m.key === 'openai/gpt-4o')
   assert.equal(proxyModel?.local, undefined)
-  assert.equal(proxyModel?.localBaseUrl, undefined)
   await host.ctx.dispose()
 })
 
@@ -1873,8 +1876,10 @@ test('providerMetaOf detects custom local endpoints via launchEnvironment baseUR
 
   const localSummary = await host.rt.sessionUsage('bot-env-local', { timeZone: 'UTC' })
   assert.equal(localSummary.cloudSpend, 0)
-  assert.equal(localSummary.localTokens, 1_100_000)
-  assert.equal(localSummary.models[0]?.local, true)
+  assert.equal(localSummary.localTokens, 0)
+  assert.equal(localSummary.unpricedCount, 1)
+  assert.equal(localSummary.models[0]?.local, false)
+  assert.equal(localSummary.models[0]?.priced, false)
 
   const dsSummary = await host.rt.sessionUsage('bot-ds-proxy', { timeZone: 'UTC' })
   assert.ok(dsSummary.cloudSpend > 0, 'loopback DEEPSEEK_BASE_URL proxy should keep cloud list pricing')
@@ -1882,10 +1887,9 @@ test('providerMetaOf detects custom local endpoints via launchEnvironment baseUR
   assert.equal(dsSummary.models[0]?.local, false)
 
   const view = await host.rt.usageView({ timeZone: 'UTC' })
-  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.localBaseUrl, true)
+  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.local, undefined)
   assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.baseURL, undefined)
   assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, undefined)
-  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.localBaseUrl, undefined)
 
   await host.ctx.dispose()
 })
@@ -4215,6 +4219,100 @@ test('set-prefs usagePricing update re-evaluates daily USD budget and clears sta
   assert.equal(afterLocal.value.dailyBudget.exceeded, false)
   assert.equal(afterLocal.value.dailyBudget.alertedToday, false, 'stale usageBudgetAlert must be cleared when model is marked local')
   assert.equal(afterLocal.value.dailyBudget.alertLevel, null)
+})
+
+test('sessionUsage computes turns and durationMs from foreground conversation parts only (excluding subagents and room members)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-fg-turns-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-main': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 10_000 },
+        message(1, 0, usage(100_000, 10_000), now - 7_000),
+        { type: 'turn/end', time: now - 4_000, data: { durationMs: 6_000 } },
+      ],
+    },
+    'bot-sub-1': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      parentSessionId: 'bot-main',
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 9_000 },
+        message(1, 0, usage(200_000, 20_000), now - 6_000),
+        { type: 'turn/end', time: now - 5_000, data: { durationMs: 4_000 } },
+      ],
+    },
+    'bot-sub-2': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      parentSessionId: 'bot-main',
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 9_000 },
+        message(1, 0, usage(300_000, 30_000), now - 6_000),
+        { type: 'turn/end', time: now - 5_000, data: { durationMs: 4_000 } },
+      ],
+    },
+    'room-top': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 12_000 },
+        { type: 'turn/end', time: now - 7_000, data: { durationMs: 5_000 } },
+      ],
+    },
+    'room-mem-a': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 11_000 },
+        message(1, 0, usage(50_000, 5_000), now - 9_000),
+        { type: 'turn/end', time: now - 8_000, data: { durationMs: 3_000 } },
+      ],
+    },
+    'room-mem-b': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 11_000 },
+        message(1, 0, usage(50_000, 5_000), now - 9_000),
+        { type: 'turn/end', time: now - 8_000, data: { durationMs: 3_000 } },
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rooms: {
+      'room-1': {
+        id: 'room-1',
+        name: 'Team',
+        sessionId: 'room-top',
+        sessions: { a: 'room-mem-a', b: 'room-mem-b' },
+      },
+    },
+  })
+  host.rt.state.bots['bot-main'] = { id: 'bot-main', name: 'Main' }
+  t.after(() => host.ctx.dispose())
+
+  const botSummary = await host.rt.sessionUsage('bot-main', { timeZone: 'UTC' })
+  assert.equal(botSummary.calls, 3, 'subagent calls must still be aggregated')
+  assert.equal(botSummary.totalTokens, 660_000, 'subagent tokens must still be aggregated')
+  assert.equal(botSummary.turns, 1, 'turns must count only foreground bot session, not nested subagents')
+  assert.equal(botSummary.durationMs, 6_000, 'durationMs must reflect foreground bot session only')
+
+  const roomSummary = await host.rt.sessionUsage('room-top', { timeZone: 'UTC' })
+  assert.equal(roomSummary.calls, 2, 'group member calls must still be aggregated')
+  assert.equal(roomSummary.totalTokens, 110_000, 'group member tokens must still be aggregated')
+  assert.equal(roomSummary.turns, 1, 'room turns must count top-level room session only, not concurrent members')
+  assert.equal(roomSummary.durationMs, 5_000, 'room durationMs must not sum parallel member durations')
 })
 
 

@@ -114219,7 +114219,6 @@ function isSubscriptionProvider(provider, meta = {}) {
 }
 function isLocalProvider(provider, meta = {}) {
   if (meta?.local === true) return true;
-  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true;
   if (typeof provider !== "string" || provider.trim() === "") return false;
   const clean = provider.trim().toLowerCase();
   if (LOCAL_PROVIDERS.has(clean)) return true;
@@ -114342,8 +114341,7 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       updatedAt: null
     };
   }
-  const hasExplicitOrNamedLocal = meta?.local === true || isLocalProvider(provider, { local: false });
-  if (hasExplicitOrNamedLocal) {
+  if (isLocalProvider(provider, meta)) {
     return {
       priced: true,
       local: true,
@@ -114366,18 +114364,6 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       referenceModel: null,
       referenceRates: null,
       updatedAt: DEFAULT_PRICING_UPDATED_AT
-    };
-  }
-  if (meta?.localBaseUrl === true || isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) {
-    return {
-      priced: true,
-      local: true,
-      billing: "local",
-      source: "local",
-      rates: ZERO_RATES,
-      referenceModel: null,
-      referenceRates: null,
-      updatedAt: null
     };
   }
   return {
@@ -117861,7 +117847,6 @@ ${normalizedFocusId ?? ""}`;
         ...model.isLocalAgent ? { isLocalAgent: true } : {},
         ...model.customRoute ? { customRoute: true } : {},
         ...model.local ? { local: true } : {},
-        ...model.localBaseUrl ? { localBaseUrl: true } : {},
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: (size) => (0, import_react115.createElement)(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size })
       };
@@ -122964,7 +122949,15 @@ var listeners5 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 var budgetSeen = void 0;
 var sessionBudgetSeen = /* @__PURE__ */ new Set();
-var budgetDispatchingKey = null;
+var budgetDispatchingKeys = /* @__PURE__ */ new Set();
+var isSupersededBySeen = (seen, day, level, rev) => {
+  if (typeof seen !== "string") return false;
+  const [seenDay, seenLevel, seenRev] = seen.split(":");
+  if (seenDay === day && seenLevel === "exceeded" && level === "warn") {
+    if (rev === "" || seenRev === void 0 || Number(seenRev) >= Number(rev)) return true;
+  }
+  return false;
+};
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key === BUDGET_SEEN_KEY) {
@@ -123037,15 +123030,16 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     if (stored !== void 0) budgetSeen = stored;
     const seen = budgetSeen;
     if (seen === key || sessionBudgetSeen.has(key)) return;
-    if (typeof seen === "string") {
-      const [seenDay, seenLevel, seenRev] = seen.split(":");
-      if (seenDay === day && seenLevel === "exceeded" && level === "warn") {
-        if (rev === "" || seenRev === void 0 || Number(seenRev) >= Number(rev)) return;
-      }
-    }
+    if (isSupersededBySeen(seen, day, level, rev)) return;
     if (enabledRef.current !== true) return;
-    if (budgetDispatchingKey === key) return;
+    if (budgetDispatchingKeys.has(key)) return;
     const markBudgetSeen = () => {
+      const latest = readBudgetSeen();
+      const currentSeen = latest !== void 0 ? latest : budgetSeen;
+      if (isSupersededBySeen(currentSeen, day, level, rev)) {
+        if (latest !== void 0) budgetSeen = latest;
+        return;
+      }
       budgetSeen = key;
       try {
         if (typeof localStorage !== "undefined") localStorage.setItem(BUDGET_SEEN_KEY, key);
@@ -123064,7 +123058,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const copy2 = budgetNoticeText(alert);
     const shell = bridge();
     if (typeof shell?.notify === "function") {
-      budgetDispatchingKey = key;
+      budgetDispatchingKeys.add(key);
       void Promise.resolve().then(() => shell.notify({ settingsPage: "usage", ...copy2 })).then((delivered) => {
         if (delivered !== false) {
           markBudgetSeen();
@@ -123076,7 +123070,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
         if (showInAppNotice()) markBudgetSeen();
         else sessionBudgetSeen.add(key);
       }).finally(() => {
-        if (budgetDispatchingKey === key) budgetDispatchingKey = null;
+        budgetDispatchingKeys.delete(key);
       });
       return;
     }

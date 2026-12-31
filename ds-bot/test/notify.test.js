@@ -336,4 +336,77 @@ test('NotificationWatcher falls back to in-app notice and prevents IPC loops whe
   assert.equal(notifyCalls.length, 3, 'failed OS delivery without actions.notice must not loop IPC on roster refresh')
 })
 
+test('NotificationWatcher tracks in-flight keys in a Set and refuses to overwrite exceeded with delayed warn', async (t) => {
+  const code = await loadClientBundle("export { NotificationWatcher } from './src/client/notification-watcher.js'; export { emitBudgetAlert } from './src/client/notify.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevStorage = globalThis.localStorage
+  const store = new Map([[NOTIFY_KEY, JSON.stringify({ enabled: true, mode: 'all' })]])
+  const pending = []
+  globalThis.document = { hasFocus: () => true, visibilityState: 'visible' }
+  globalThis.window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dsBotApp: {
+      notify: (payload) => new Promise((resolve) => { pending.push({ payload, resolve }) }),
+    },
+  }
+  globalThis.localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, val) => { store.set(key, String(val)) },
+    removeItem: (key) => { store.delete(key) },
+    clear: () => { store.clear() },
+  }
+  t.after(() => {
+    harness.unmount()
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+  const { NotificationWatcher, emitBudgetAlert: emitAlert } = mod.exports
+
+  const hook = value => select => select(value)
+  harness.render(harness.React.createElement(NotificationWatcher, {
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useRoster: hook({ ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }),
+    actions: { notice: () => {}, openSettings: () => {} },
+  }))
+
+  const warnAlert = { day: '2026-12-30', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 100 }
+  const exceededAlert = { day: '2026-12-30', level: 'exceeded', unit: 'usd', used: 10.5, limit: 10, pct: 105, at: 101 }
+
+  // 1. Warn starts in flight.
+  emitAlert(warnAlert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pending.length, 1)
+
+  // 2. Exceeded arrives while warn is still pending; duplicate warn while both are in flight is deduplicated.
+  emitAlert(exceededAlert)
+  emitAlert(warnAlert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pending.length, 2, 'duplicate in-flight warn must be suppressed even after exceeded starts')
+
+  // 3. Exceeded resolves first and writes exceeded to localStorage.
+  pending[1].resolve(true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-12-30:exceeded:101')
+
+  // 4. Delayed warn resolves later — must NOT overwrite exceeded in localStorage.
+  pending[0].resolve(true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(store.get('ds-bot:budget-alert-seen'), '2026-12-30:exceeded:101', 'delayed warn must not clobber exceeded')
+
+  // 5. Subsequent warn on the same day remains suppressed.
+  emitAlert(warnAlert)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pending.length, 2, 'warn must remain suppressed after exceeded was recorded')
+})
+
 
