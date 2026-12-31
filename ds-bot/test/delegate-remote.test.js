@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime, defineBotPlugin } from '../index.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { fakeContext } from './fake-ctx.js'
 
 const textOf = content => (Array.isArray(content) ? content.map(block => block?.text ?? '').join('\n') : String(content ?? ''))
@@ -119,8 +120,13 @@ function startRemoteStub() {
         if (body.stream === true) {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' })
           subscribe(run, res)
-          emit(run, 'run.started', { runId, sessionId: `remote-session-${botId}` })
-          scheduleMode(run)
+          const start = () => {
+            if (run.finished) return
+            emit(run, 'run.started', { runId, sessionId: `remote-session-${botId}` })
+            scheduleMode(run)
+          }
+          if (run.text.includes('[delaystart]')) run.startTimer = setTimeout(start, 300)
+          else start()
         } else {
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ runId }))
@@ -204,6 +210,8 @@ function startRemoteStub() {
 
 function createProvider(baseUrl, providerCalls) {
   const streams = new Map()
+  const progressByWork = new Map()
+  let disposed = false
   const decoder = new TextDecoder()
   const parseFrame = raw => {
     let event = 'message'
@@ -264,6 +272,7 @@ function createProvider(baseUrl, providerCalls) {
       return (name === TARGET.name || name === TARGET.remoteBotId || name === TARGET.serverId) ? { ...TARGET } : undefined
     },
     async submit({ workId, target, text }) {
+      if (disposed) throw new Error('provider disposed')
       providerCalls.submits.push({ workId, target, text })
       const response = await fetch(`${baseUrl}/v1/bots/${target.remoteBotId}/messages`, {
         method: 'POST',
@@ -298,6 +307,8 @@ function createProvider(baseUrl, providerCalls) {
     },
     async watch({ workId, runId, resume, lastEventId, onEvent }) {
       providerCalls.watches.push({ workId, runId, resume: resume === true, lastEventId })
+      if (disposed) throw new Error('provider disposed')
+      if (typeof onEvent === 'function') progressByWork.set(workId, onEvent)
       let state
       if (resume === true) {
         if (typeof runId !== 'string' || runId === '') throw new Error('cannot resume without runId')
@@ -330,6 +341,15 @@ function createProvider(baseUrl, providerCalls) {
         body: JSON.stringify({ reason }),
       })
       if (!response.ok) throw new Error(`remote cancel returned ${response.status}`)
+    },
+    emitProgress(workId, event) {
+      progressByWork.get(workId)?.(event)
+    },
+    dispose() {
+      disposed = true
+      for (const state of streams.values()) {
+        try { state.reader?.cancel?.().catch?.(() => {}) } catch { /* ignore */ }
+      }
     },
   }
 }
@@ -460,18 +480,31 @@ async function createRig(t, providerCalls, baseUrl, { home: givenHome } = {}) {
   })
   assert.equal(listBotsBare.includes('远程 ·'), false, 'no remote targets before a provider registers')
 
-  const provider = createProvider(baseUrl, providerCalls)
+  let provider = createProvider(baseUrl, providerCalls)
   let mounted = false
-  const unregister = rt.plugins.registerNative(defineBotPlugin({
-    id: 'ext:remote-delegate',
-    name: 'Remote Delegate',
-    category: 'tools',
-    mount(host) {
-      host.registerDelegateProvider(provider)
-      mounted = true
-    },
-  }))
-  await rt.reconcilePlugins()
+  let unregister = null
+  const mountPlugin = async () => {
+    const current = createProvider(baseUrl, providerCalls)
+    provider = current
+    mounted = true
+    unregister = rt.plugins.registerNative(defineBotPlugin({
+      id: 'ext:remote-delegate',
+      name: 'Remote Delegate',
+      category: 'tools',
+      mount(host) {
+        host.registerDelegateProvider(current)
+        host.onDispose(() => { try { current.dispose?.() } catch { /* ignore */ } })
+      },
+    }))
+    await rt.reconcilePlugins()
+  }
+  const unmountPlugin = async () => {
+    try { unregister?.() } catch { /* ignore */ }
+    unregister = null
+    mounted = false
+    await rt.reconcilePlugins()
+  }
+  await mountPlugin()
 
   const delegate = (args, fromSessionId = 'dm-a', callId = 'call-1') => {
     const fn = rt.teamTools.find(item => item.name === 'delegate_work')
@@ -500,7 +533,12 @@ async function createRig(t, providerCalls, baseUrl, { home: givenHome } = {}) {
   }
   t.after(stop)
 
-  return { home, rt, agents, delegate, cancelWorkTool, listBots, listBotsBare, stopBotTool, stop, mounted, provider }
+  return {
+    home, rt, agents, delegate, cancelWorkTool, listBots, listBotsBare, stopBotTool, stop,
+    mountPlugin, unmountPlugin,
+    get mounted() { return mounted },
+    get provider() { return provider },
+  }
 }
 
 const remoteWorkOf = (rig, workId) => rig.rt.coordDb.listWorks({ limit: 100 }).find(work => work.executionKind === 'remote' && (workId === undefined || work.workId === workId))
@@ -861,6 +899,7 @@ test('restart recovery closes a remote W# without a remoteRunId as failed withou
   await settle(() => rig2.rt.coordDb.getWork('w_orphan').status === 'failed', 3000, 'orphan remote work is closed failed on recovery')
   const failed = rig2.rt.coordDb.getWork('w_orphan')
   assert.equal(failed.error?.code, 'remote/not_started')
+  assert.equal(failed.meta.remote.state, 'failed', 'recovery persists the failed remote state on a never-started work')
   assert.match(String(failed.error?.message ?? ''), /not sent again/)
   assert.ok(hasResultInbox(rig2, 'fg:a', 'not sent again'), 'parent receives the failed outcome on restart recovery')
   assert.equal(providerCalls.submits.length, 0, 'restart recovery never calls submit for a work without remoteRunId')
@@ -936,7 +975,366 @@ test('a remote-reported stopped terminal settles stopped without calling cancel'
   assert.equal(stopped.meta.remote.state, 'stopped')
   assert.match(String(stopped.resultSummary ?? ''), /Remote run stopped\./)
   assert.ok(rig.rt.coordDb.listInbox('fg:a', { includeNotes: false }).some(msg => msg.kind === 'result' && msg.payload?.outcome === 'stopped'), 'parent receives the stopped outcome')
-  await delay(80)
   assert.equal(providerCalls.cancels.length, 0, 'a provider-reported stop is not echoed back to cancel')
   assert.equal(stub.calls.cancels.length, 0)
+})
+
+test('host.resolveSecret enforces plugin lifecycle and authorized secret names', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+  const secretMap = { PLUGIN_A_SECRET: 'secret-a', DYN_SECRET: 'secret-dyn', UNLISTED_SECRET: 'secret-u' }
+  rig.rt.secretValue = name => secretMap[name]
+
+  let hostA
+  const unregisterA = rig.rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:secret-a',
+    name: 'Secret A',
+    category: 'tools',
+    secretRefs: ['PLUGIN_A_SECRET'],
+    mount(host) { hostA = host },
+  }))
+  await rig.rt.reconcilePlugins()
+  assert.ok(hostA, 'plugin A mounted')
+  assert.equal(await hostA.resolveSecret('PLUGIN_A_SECRET'), 'secret-a')
+  await assert.rejects(
+    () => hostA.resolveSecret('UNLISTED_SECRET'),
+    error => error?.code === 'bot/forbidden' && /not authorized/.test(error.message),
+  )
+  await assert.rejects(
+    () => hostA.resolveSecret('not-a-secret-name'),
+    error => error?.code === 'bot/invalid',
+  )
+
+  // remote-bot-connector style: the secret reference is dynamic and lives in its own config.json
+  const configDir = join(rig.home, 'plugin-data', 'remote-bot-connector')
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+    servers: [{ serverId: 'stub-server', secretRef: 'DYN_SECRET', targets: [] }],
+  }))
+  let hostC
+  const unregisterC = rig.rt.plugins.registerNative(defineBotPlugin({
+    id: 'remote-bot-connector',
+    name: 'Remote Bot Connector',
+    category: 'tools',
+    mount(host) { hostC = host },
+  }))
+  await rig.rt.reconcilePlugins()
+  assert.ok(hostC, 'remote-bot-connector style plugin mounted')
+  assert.equal(await hostC.resolveSecret('DYN_SECRET'), 'secret-dyn', 'a dynamic secretRef in the plugin own config.json is authorized')
+  await assert.rejects(
+    () => hostC.resolveSecret('UNLISTED_SECRET'),
+    error => error?.code === 'bot/forbidden',
+  )
+
+  unregisterA()
+  await rig.rt.reconcilePlugins()
+  await assert.rejects(
+    () => hostA.resolveSecret('PLUGIN_A_SECRET'),
+    error => error?.code === 'bot/unavailable' && /no longer mounted/.test(error.message),
+  )
+  await assert.rejects(
+    () => hostC.resolveSecret('UNLISTED_SECRET'),
+    error => error?.code === 'bot/forbidden',
+  )
+  unregisterC()
+})
+
+test('host.resolveSecret rejects reads after the plugin is disposed', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+  rig.rt.secretValue = name => ({ PLUGIN_A_SECRET: 'secret-a' })[name]
+  let hostA
+  const unregisterA = rig.rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:secret-dispose',
+    name: 'Secret Dispose',
+    category: 'tools',
+    secretRefs: ['PLUGIN_A_SECRET'],
+    mount(host) { hostA = host },
+  }))
+  await rig.rt.reconcilePlugins()
+  assert.equal(await hostA.resolveSecret('PLUGIN_A_SECRET'), 'secret-a')
+  unregisterA()
+  await rig.rt.reconcilePlugins()
+  await assert.rejects(
+    () => hostA.resolveSecret('PLUGIN_A_SECRET'),
+    error => error?.code === 'bot/unavailable' && /no longer mounted/.test(error.message),
+  )
+})
+
+test('cancelling while submit is in flight preserves stopped state and records late runId', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  await rig.delegate({ to: TARGET.name, goal: '[delaystart] submit cancel', deliver_to: 'me' })
+  const work = remoteWorkOf(rig)
+  assert.ok(work)
+  await settle(() => providerCalls.submits.length === 1, 1500, 'submit started')
+  assert.equal(rig.rt.coordDb.getWork(work.workId).meta.remote.remoteRunId, undefined, 'run not assigned yet')
+
+  const cancelReceipt = await rig.cancelWorkTool({ target: work.workRef, reason: 'cancel during submit' })
+  assert.match(cancelReceipt, /^Cancelled #W\d+ silently/)
+  await settle(() => rig.rt.coordDb.getWork(work.workId).meta.remote.remoteRunId === 'run_001', 3000, 'late submit runId recorded')
+  await settle(() => stub.calls.cancels.some(entry => entry.runId === 'run_001'), 2000, 'late run cancelled at the stub')
+  const after = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(after.status, 'stopped')
+  assert.equal(after.meta.remote.state, 'stopped', 'late submit must not restore state running')
+  assert.ok(providerCalls.cancels.some(entry => entry.workId === work.workId && entry.runId === 'run_001'))
+  assert.equal(stub.calls.messages.length, 1)
+})
+
+test('a stopping work is never moved by late remote progress', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+  const db = rig.rt.coordDb
+  db.createWork({
+    workId: 'w_stopping',
+    botId: 'remote:stub-server:remote-bot-1',
+    kind: 'task',
+    logicalAddress: 'task:w_stopping',
+    status: 'stopping',
+    priority: 'interactive',
+    executionKind: 'remote',
+    meta: {
+      remote: {
+        providerId: 'ext:remote-delegate', serverId: 'stub-server', remoteBotId: 'remote-bot-1',
+        name: TARGET.name, state: 'waiting', lastEventId: 'run_000:1',
+      },
+    },
+  })
+  const res = db.updateRemoteWorkState('w_stopping', { state: 'running', lastEventId: 'run_000:2' })
+  assert.equal(res.updated, false)
+  const after = db.getWork('w_stopping')
+  assert.equal(after.status, 'stopping')
+  assert.equal(after.meta.remote.state, 'waiting')
+  assert.equal(after.meta.remote.lastEventId, 'run_000:1')
+})
+
+test('a paused remote chain is not reverted by late progress events and still resumes', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  await rig.delegate({ to: TARGET.name, goal: '[human] pause chain PONG', deliver_to: 'me' })
+  const work = remoteWorkOf(rig)
+  assert.ok(work)
+  await settle(() => rig.rt.coordDb.getWork(work.workId).status === 'waiting', 3000, 'remote work waits')
+
+  const paused = rig.rt.pauseWork(work.workId, { reason: 'chain pause', detail: { marker: 'keep-me' }, pauseChain: true })
+  assert.equal(paused.paused, true)
+  const afterPause = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(afterPause.status, 'paused')
+  assert.equal(afterPause.pauseReason, 'chain pause')
+  assert.deepEqual(afterPause.pauseDetail, { marker: 'keep-me' })
+  assert.equal(afterPause.meta.pauseCount, 1)
+  const remoteStateBefore = afterPause.meta.remote.state
+  const lastEventBefore = afterPause.meta.remote.lastEventId
+  const pendingBefore = afterPause.meta.remote.pendingAction
+
+  rig.provider.emitProgress(work.workId, { state: 'running', lastEventId: 'run_001:9' })
+  rig.provider.emitProgress(work.workId, { state: 'waiting', pendingAction: { summary: 'late wait' }, lastEventId: 'run_001:10' })
+  rig.provider.emitProgress(work.workId, { state: 'running', delta: 'late delta' })
+  await delay(40)
+
+  const still = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(still.status, 'paused')
+  assert.equal(still.pauseReason, 'chain pause')
+  assert.deepEqual(still.pauseDetail, { marker: 'keep-me' })
+  assert.equal(still.meta.pauseCount, 1)
+  assert.equal(still.meta.remote.state, remoteStateBefore)
+  assert.equal(still.meta.remote.lastEventId, lastEventBefore)
+  assert.deepEqual(still.meta.remote.pendingAction, pendingBefore, 'late waiting event must not replace the paused pending action')
+
+  const resumed = rig.rt.resumeWork(work.workId, { resumeChain: true, resetProgress: true, reason: 'resume chain' })
+  assert.equal(resumed.resumed, true)
+  assert.ok(resumed.resumedWorkIds.includes(work.workId))
+  const afterResume = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(afterResume.status, 'waiting', 'resumed remote work stays out of the local ready queue')
+  assert.equal(afterResume.pauseReason, null)
+  assert.equal(rig.rt.coordDb.peekReady({ limit: 10 }).some(row => row.workId === work.workId), false)
+})
+
+test('unmounting a provider during watch leaves the remote W# active and remount resumes it', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  await rig.delegate({ to: TARGET.name, goal: '[human] reload PONG', deliver_to: 'me' })
+  const work = remoteWorkOf(rig)
+  assert.ok(work)
+  await settle(() => rig.rt.coordDb.getWork(work.workId).status === 'waiting', 3000, 'remote work waits before unload')
+  assert.equal(rig.rt.coordDb.getWork(work.workId).meta.remote.lastEventId, 'run_001:2')
+
+  await rig.unmountPlugin()
+  await delay(80)
+  const afterUnmount = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(afterUnmount.status, 'waiting', 'provider unload must not settle the remote W# failed')
+  assert.equal(afterUnmount.meta.remote.state, 'waiting')
+
+  await rig.mountPlugin()
+  await settle(() => stub.calls.events.length >= 1, 3000, 'remounted provider resumes the run')
+  assert.equal(stub.calls.events[0].runId, 'run_001')
+  assert.equal(stub.calls.events[0].lastEventId, 'run_001:2')
+  assert.equal(providerCalls.submits.length, 1, 'remount never resubmits')
+  assert.ok(providerCalls.watches.some(watch => watch.resume === true && watch.runId === 'run_001'), 'resume watch used after remount')
+
+  stub.resumeRun('run_001')
+  await settle(() => rig.rt.coordDb.getWork(work.workId).status === 'done', 3000, 'work settles done after remount')
+  assert.match(String(rig.rt.coordDb.getWork(work.workId).resultSummary ?? ''), /PONG remote: \[human\] reload PONG/)
+  assert.ok(hasResultInbox(rig, 'fg:a', 'PONG remote: [human] reload PONG'))
+})
+
+function seedRemoteChild(rig, { parentId, childId, runId }) {
+  const db = rig.rt.coordDb
+  db.createWork({
+    workId: parentId, botId: 'b', kind: 'task', logicalAddress: `task:${parentId}`,
+    status: 'waiting', priority: 'interactive', meta: { callerBotId: 'a' },
+  })
+  db.createWork({
+    workId: childId, botId: 'remote:stub-server:remote-bot-1', kind: 'task',
+    logicalAddress: `task:${childId}`, status: 'waiting', priority: 'interactive', executionKind: 'remote',
+    meta: {
+      callerBotId: 'b',
+      remote: {
+        providerId: 'ext:remote-delegate', serverId: 'stub-server', remoteBotId: 'remote-bot-1',
+        name: TARGET.name, state: 'waiting', remoteRunId: runId,
+      },
+    },
+  })
+  db.createCall({
+    callId: `c_${childId}`, parentWorkId: parentId, childWorkId: childId,
+    callerBotId: 'b', calleeBotId: 'remote:stub-server:remote-bot-1',
+  })
+}
+
+test('stopWork and abortWorkExecution cascades notify provider.cancel once for remote children', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  seedRemoteChild(rig, { parentId: 'w_parent_stop', childId: 'w_remote_stop', runId: 'run_stop' })
+  rig.rt.coordDb.stopWork('w_parent_stop', { cascadeChildren: true, reason: 'user stop', by: 'user' })
+  await settle(() => providerCalls.cancels.length === 1 && stub.calls.cancels.length === 1, 2000, 'stopWork cascade notifies provider.cancel once')
+  assert.equal(providerCalls.cancels[0].workId, 'w_remote_stop')
+  assert.equal(providerCalls.cancels[0].runId, 'run_stop')
+  assert.equal(rig.rt.coordDb.getWork('w_remote_stop').status, 'stopped')
+  assert.equal(rig.rt.coordDb.getWork('w_remote_stop').meta.remote.state, 'stopped')
+  rig.rt.coordDb.stopWork('w_remote_stop', { cascadeChildren: true, reason: 'again' })
+  await delay(60)
+  assert.equal(providerCalls.cancels.length, 1, 'already-stopped remote child is not cancelled again')
+
+  seedRemoteChild(rig, { parentId: 'w_parent_abort', childId: 'w_remote_abort', runId: 'run_abort' })
+  await rig.rt.abortWorkExecution('w_parent_abort', { reason: 'abort cascade', cascadeChildren: true })
+  await settle(() => providerCalls.cancels.length === 2 && stub.calls.cancels.length === 2, 2000, 'abortWorkExecution cascade notifies provider.cancel once')
+  assert.equal(providerCalls.cancels[1].workId, 'w_remote_abort')
+  assert.equal(providerCalls.cancels[1].runId, 'run_abort')
+  assert.equal(rig.rt.coordDb.getWork('w_remote_abort').status, 'stopped')
+})
+
+test('deleting a Bot cascade cancels remote work it started and notifies provider once', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  await rig.delegate({ to: TARGET.name, goal: '[human] roster delete PONG', deliver_to: 'me' }, 'dm-b', 'call-del-b')
+  const work = remoteWorkOf(rig)
+  assert.ok(work)
+  await settle(() => rig.rt.coordDb.getWork(work.workId).status === 'waiting', 3000, 'remote work waits')
+
+  rig.rt.forgetBotWork('b')
+  await settle(() => providerCalls.cancels.length === 1 && stub.calls.cancels.length === 1, 2000, 'Bot delete cascade notifies provider.cancel once')
+  assert.equal(providerCalls.cancels[0].workId, work.workId)
+  assert.equal(providerCalls.cancels[0].runId, 'run_001')
+  assert.equal(rig.rt.coordDb.getWork(work.workId).status, 'stopped')
+  await delay(80)
+  assert.equal(providerCalls.cancels.length, 1)
+})
+
+test('repeated cancel after terminal cleanup never calls the provider twice', async t => {
+  const stub = await startRemoteStub()
+  t.after(() => stub.close())
+  const providerCalls = { submits: [], watches: [], cancels: [] }
+  const rig = await createRig(t, providerCalls, stub.baseUrl)
+
+  await rig.delegate({ to: TARGET.name, goal: '[human] dedupe cancel PONG', deliver_to: 'me' })
+  const work = remoteWorkOf(rig)
+  assert.ok(work)
+  await settle(() => rig.rt.coordDb.getWork(work.workId).status === 'waiting', 3000, 'remote work waits')
+  await rig.cancelWorkTool({ target: work.workRef, reason: 'first cancel' })
+  await settle(() => providerCalls.cancels.length === 1 && stub.calls.cancels.length === 1, 2000, 'first cancel notified')
+  await delay(100)
+  const terminal = rig.rt.coordDb.getWork(work.workId)
+  assert.equal(terminal.status, 'stopped')
+  assert.equal(terminal.meta.remote.state, 'stopped')
+  rig.rt.notifyRemoteCancelled([terminal], { reason: 'second cancel attempt' })
+  await delay(60)
+  assert.equal(providerCalls.cancels.length, 1, 'persisted terminal remote state prevents a duplicate cancel after cleanup')
+})
+
+test('opening an old v4 coordination database keeps its indexes and allows remote execution', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-remote-migrate-'))
+  try {
+    const dbPath = join(dir, 'coordination.sqlite')
+    const first = openCoordinationDb({ path: dbPath })
+    first.createWork({
+      workId: 'w_legacy', botId: 'bot-a', kind: 'task', logicalAddress: 'task:w_legacy',
+      status: 'idle', executionKind: 'dsh', meta: { keep: 'yes' },
+    })
+    first.close()
+
+    const { DatabaseSync } = await import('node:sqlite')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('PRAGMA foreign_keys = OFF')
+    const sqlRow = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'").get()
+    assert.match(sqlRow.sql, /'dsh', 'local_cli', 'remote'/)
+    const indexSql = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'works' AND sql IS NOT NULL").all().map(row => row.sql)
+    assert.ok(indexSql.some(sql => /idx_works_active_status/.test(sql)))
+    assert.ok(indexSql.some(sql => /idx_works_api_run/.test(sql)))
+    const columns = raw.prepare('PRAGMA table_info(works)').all().map(col => `"${col.name}"`).join(', ')
+    const oldSql = sqlRow.sql
+      .replace(/CREATE TABLE (?:IF NOT EXISTS )?works/i, 'CREATE TABLE works__old')
+      .replace("'dsh', 'local_cli', 'remote'", "'dsh', 'local_cli'")
+    raw.exec('BEGIN')
+    raw.exec(oldSql)
+    raw.exec(`INSERT INTO works__old (${columns}) SELECT ${columns} FROM works`)
+    raw.exec('DROP TABLE works')
+    raw.exec('ALTER TABLE works__old RENAME TO works')
+    for (const sql of indexSql) raw.exec(sql)
+    raw.exec('COMMIT')
+    raw.close()
+
+    const reopened = openCoordinationDb({ path: dbPath })
+    assert.equal(reopened.schemaVersion(), 4)
+    assert.equal(reopened.getWork('w_legacy')?.meta?.keep, 'yes')
+    const remote = reopened.createWork({
+      workId: 'w_remote_migrated', botId: 'remote:stub:bot', kind: 'task',
+      logicalAddress: 'task:w_remote_migrated', status: 'idle', executionKind: 'remote', meta: { remote: true },
+    })
+    assert.equal(remote.work.executionKind, 'remote')
+    reopened.close()
+
+    const verify = new DatabaseSync(dbPath)
+    const worksSql = verify.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'").get().sql
+    assert.match(worksSql, /'remote'/)
+    const indexes = new Set(verify.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name))
+    for (const name of [
+      'idx_works_bot_foreground', 'idx_works_bot_status', 'idx_works_room_status', 'idx_works_session',
+      'idx_works_logical_address', 'idx_works_root', 'idx_works_active_status', 'idx_works_api_run',
+      'idx_calls_open_status', 'idx_inbox_idempotency',
+    ]) assert.equal(indexes.has(name), true, `missing index ${name}`)
+    verify.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
 })

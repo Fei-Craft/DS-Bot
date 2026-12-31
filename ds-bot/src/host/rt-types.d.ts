@@ -504,6 +504,8 @@ export interface HostRuntime {
   defaultTeamFolder: any
   /** @owner src/host/plugins/index.js */
   delegateProviderById: any
+  /** @owner src/host/plugins/index.js */
+  delegateProviderRegistrationById: any
   /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
@@ -628,6 +630,8 @@ export interface HostRuntime {
   ensureGroupMemberSession: any
   /** @owner src/host/local-agents/index.js */
   ensureLocalAgentForkCapability: any
+  /** @owner src/host/tools.js */
+  ensureRemoteSettledHook: any
   /** @owner src/host/groups.js */
   ensureRoomLog: any
   /** @owner src/host/handoffs.js */
@@ -1320,6 +1324,8 @@ export interface HostRuntime {
   onCapabilityDelete: any
   /** @owner src/host/store.js */
   onCardClosed: any
+  /** @owner src/host/tools.js */
+  onDelegateProviderUnregistered: any
   /** @owner src/host/dsh-adapter.js */
   onDispatchedSessionEnded: any
   /** @owner src/host/inbox.js */

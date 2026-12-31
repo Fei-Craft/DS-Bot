@@ -1128,12 +1128,67 @@ export function install(rt) {
   // immediate async receipt, progress/waiting transitions, cancellation and restart recovery.
   // No remote event ever triggers a local model turn: only a terminal result settles closeWork.
   const REMOTE_TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
-  const activeRemoteWatches = new Set()
+  const REMOTE_PROGRESS_STATUSES = new Set(['idle', 'queued', 'running', 'waiting'])
+  const activeRemoteWatches = new Map() // workId -> provider registration token
   const remoteCancelNotified = new Set()
+  let remoteSettledHookDb = null
+  let remoteSettledHookOff = null
 
   const isTerminalWork = work => work === undefined || work === null || REMOTE_TERMINAL_STATUSES.has(work.status)
+  const isProgressableWork = work => work !== undefined && work !== null && REMOTE_PROGRESS_STATUSES.has(work.status)
   const workNow = workId => {
     try { return rt.coordDb?.getWork?.(workId) } catch { return undefined }
+  }
+
+  const registrationIsCurrent = registration => {
+    if (registration === undefined || registration === null) return true
+    if (registration.active === false) return false
+    if (typeof rt.delegateProviderRegistrationById === 'function') {
+      return rt.delegateProviderRegistrationById(registration.pluginId) === registration
+    }
+    return true
+  }
+
+  const watchToken = registration => registration ?? null
+
+  function providerForRemote(remote) {
+    const registration = typeof rt.delegateProviderRegistrationById === 'function'
+      ? rt.delegateProviderRegistrationById(remote?.providerId)
+      : undefined
+    const provider = registration?.provider ?? rt.delegateProviderById?.(remote?.providerId)
+    return { provider, registration }
+  }
+
+  // A plugin unmount/reload retires the old provider registration; pending watches are
+  // detached from activeRemoteWatches so a remount can resume them. A stale watcher that
+  // later rejects/returns is ignored by registrationIsCurrent (the work stays active).
+  function retireRemoteWatches(pluginId, registration) {
+    for (const [workId, token] of [...activeRemoteWatches.entries()]) {
+      if (registration !== undefined ? token === registration : token?.pluginId === pluginId) {
+        activeRemoteWatches.delete(workId)
+      }
+    }
+  }
+
+  function onRemoteWorkSettled(payload) {
+    if (payload?.outcome !== 'stopped') return
+    const work = payload.work
+    if (!work || work.executionKind !== 'remote') return
+    const state = work.meta?.remote?.state
+    if (state === 'done' || state === 'failed' || state === 'stopped' || state === 'cancelled') return
+    void notifyRemoteCancel(work, { reason: work.error?.message ?? payload.summary ?? 'Work was stopped' })
+  }
+
+  // Unified stop settlement hook: catches remote work stopped by any local path (user Stop,
+  // abortWorkExecution cascade, stopWork cascade, Bot/group deletion, ...). Attached to the
+  // live coordDb handle lazily and re-attached if the handle is reopened.
+  function ensureRemoteSettledHook() {
+    const db = rt.coordDb
+    if (!db || db.isClosed?.() || typeof db.onWorkSettled !== 'function') return
+    if (remoteSettledHookDb === db) return
+    try { remoteSettledHookOff?.() } catch { /* ignore */ }
+    remoteSettledHookDb = db
+    remoteSettledHookOff = db.onWorkSettled(onRemoteWorkSettled)
   }
 
   function remoteTargetOf(work) {
@@ -1172,11 +1227,12 @@ export function install(rt) {
 
   // Progress events only touch metadata/status. Deltas and progress snapshots are not written
   // to SQLite unless the provider supplies a sparse checkpoint cursor.
-  function recordRemoteProgress(workId, event) {
+  function recordRemoteProgress(workId, event, registration) {
     if (!event || typeof event !== 'object') return
+    if (!registrationIsCurrent(registration)) return
     try {
       const work = workNow(workId)
-      if (isTerminalWork(work)) return
+      if (!isProgressableWork(work)) return
       const lastEventId = typeof event.lastEventId === 'string' && event.lastEventId !== '' ? event.lastEventId : undefined
       if (event.state === 'waiting') {
         rt.coordDb?.updateRemoteWorkState?.(workId, {
@@ -1211,7 +1267,8 @@ export function install(rt) {
     rt.closeWork?.(workId, name, `${label} failed: ${message}`, { failed: true, error: failure })
   }
 
-  async function watchRemoteToTerminal(workId, provider, { runId, resume = false, lastEventId } = {}) {
+  async function watchRemoteToTerminal(workId, provider, { runId, resume = false, lastEventId, registration } = {}) {
+    if (!registrationIsCurrent(registration)) return
     const work = workNow(workId)
     if (isTerminalWork(work)) return
     const target = remoteTargetOf(work)
@@ -1224,12 +1281,16 @@ export function install(rt) {
         runId,
         resume: resume === true,
         ...(typeof lastEventId === 'string' && lastEventId !== '' ? { lastEventId } : {}),
-        onEvent: event => recordRemoteProgress(workId, event),
+        onEvent: event => recordRemoteProgress(workId, event, registration),
       })
     } catch (error) {
+      // A provider unload/reload aborts the in-flight watch: leave the W# active so the
+      // remounted provider's recovery can resume it instead of marking remote/watch_failed.
+      if (!registrationIsCurrent(registration)) return
       finishRemoteFailure(workId, error, { code: 'remote/watch_failed' })
       return
     }
+    if (!registrationIsCurrent(registration)) return
     const latest = workNow(workId)
     if (isTerminalWork(latest)) return
     const outcome = remoteTerminalStatusOf(terminal)
@@ -1269,34 +1330,45 @@ export function install(rt) {
     const work = workNow(workId)
     if (isTerminalWork(work)) return
     const remote = work?.meta?.remote
-    const provider = remote ? rt.delegateProviderById?.(remote.providerId) : undefined
+    const { provider, registration } = providerForRemote(remote)
     if (provider === undefined) {
       finishRemoteFailure(workId, { code: 'remote/provider_missing', message: 'The remote delegate provider is not available.' })
       return
     }
     const target = remoteTargetOf(work)
     if (target === undefined) return
-    activeRemoteWatches.add(workId)
+    const token = watchToken(registration)
+    activeRemoteWatches.set(workId, token)
     try {
       let runId
       try {
         const submitted = await provider.submit({ workId, target, text, priority })
         if (typeof submitted?.runId === 'string' && submitted.runId !== '') runId = submitted.runId
       } catch (error) {
+        if (!registrationIsCurrent(registration)) return
         finishRemoteFailure(workId, error, { code: 'remote/submit_failed', label: 'Remote submit' })
         return
       }
+      const latest = workNow(workId)
+      const stoppedNow = isTerminalWork(latest) || latest?.status === 'stopping'
+      const lockedNow = stoppedNow || latest?.status === 'paused' || latest?.status === 'needs_verification'
       if (typeof runId === 'string') {
         try {
           rt.coordDb?.updateWorkMeta?.(workId, meta => ({
             ...meta,
-            remote: { ...meta?.remote, remoteRunId: runId, ...(meta?.remote?.state === 'waiting' ? {} : { state: 'running' }) },
+            remote: {
+              ...meta?.remote,
+              remoteRunId: runId,
+              ...(lockedNow
+                ? {}
+                : { state: meta?.remote?.state === 'waiting' ? meta.remote.state : 'running' }),
+            },
           }))
         } catch { /* watch below still carries runId */ }
       }
-      const latest = workNow(workId)
-      if (isTerminalWork(latest)) {
-        // Cancelled while submit was in flight: cancel the run that just appeared and never watch it.
+      if (stoppedNow) {
+        // Cancelled while submit was in flight: record the run id only (never restore running)
+        // and cancel the run that just appeared; do not watch it.
         if (typeof runId === 'string' && provider.cancel !== undefined) {
           try {
             await provider.cancel({ workId, target: remoteTargetOf(latest) ?? target, runId, reason: 'work stopped while submitting' })
@@ -1306,26 +1378,30 @@ export function install(rt) {
         }
         return
       }
-      await watchRemoteToTerminal(workId, provider, { runId, resume: false })
+      await watchRemoteToTerminal(workId, provider, { runId, resume: false, registration })
     } finally {
-      activeRemoteWatches.delete(workId)
+      if (activeRemoteWatches.get(workId) === token) activeRemoteWatches.delete(workId)
+      if (isTerminalWork(workNow(workId))) remoteCancelNotified.delete(workId)
     }
   }
 
-  async function resumeRemoteWatch(provider, work) {
+  async function resumeRemoteWatch(provider, work, registration) {
     const workId = work.workId
     if (activeRemoteWatches.has(workId)) return
     if (isTerminalWork(work)) return
-    activeRemoteWatches.add(workId)
+    const token = watchToken(registration)
+    activeRemoteWatches.set(workId, token)
     try {
       const remote = work.meta?.remote
       await watchRemoteToTerminal(workId, provider, {
         runId: remote?.remoteRunId,
         resume: true,
         lastEventId: typeof remote?.lastEventId === 'string' ? remote.lastEventId : undefined,
+        registration,
       })
     } finally {
-      activeRemoteWatches.delete(workId)
+      if (activeRemoteWatches.get(workId) === token) activeRemoteWatches.delete(workId)
+      if (isTerminalWork(workNow(workId))) remoteCancelNotified.delete(workId)
     }
   }
 
@@ -1335,6 +1411,7 @@ export function install(rt) {
   async function recoverRemoteWorks(providerId) {
     await rt.load?.()
     if (rt.readOnly?.() !== undefined) return
+    ensureRemoteSettledHook()
     if (typeof rt.coordDb?.listWorks !== 'function') return
     let works
     try { works = rt.coordDb.listWorks({ activeOnly: true, limit: null }) } catch { return }
@@ -1343,17 +1420,23 @@ export function install(rt) {
       const remote = work.meta?.remote
       if (!remote || typeof remote !== 'object') continue
       if (providerId !== undefined && remote.providerId !== providerId) continue
-      const provider = rt.delegateProviderById?.(remote.providerId)
+      const { provider, registration } = providerForRemote(remote)
       if (provider === undefined) continue
       if (activeRemoteWatches.has(work.workId)) continue
       const runId = typeof remote.remoteRunId === 'string' && remote.remoteRunId !== '' ? remote.remoteRunId : undefined
       if (runId === undefined) {
+        try {
+          rt.coordDb?.updateWorkMeta?.(work.workId, meta => ({
+            ...meta,
+            remote: { ...meta?.remote, state: 'failed' },
+          }))
+        } catch { /* closeWork records the failed outcome */ }
         rt.closeWork?.(work.workId, remote.name ?? work.title ?? work.botId,
           'DS Bot restarted before the remote run was recorded; the task was not sent again.',
           { failed: true, error: { code: 'remote/not_started', message: 'DS Bot restarted before the remote run was recorded; the task was not sent again.' } })
         continue
       }
-      void resumeRemoteWatch(provider, work)
+      void resumeRemoteWatch(provider, work, registration)
     }
   }
 
@@ -1372,7 +1455,8 @@ export function install(rt) {
       if (request !== undefined) request.unsent = true
       refuse('Remote Bot targets cannot be delegated from an IM-originated turn yet.')
     }
-    const provider = typeof rt.delegateProviderById === 'function' ? rt.delegateProviderById(target.providerId) : undefined
+    ensureRemoteSettledHook()
+    const { provider } = providerForRemote({ providerId: target.providerId })
     if (provider === undefined) {
       if (request !== undefined) request.unsent = true
       refuse(`Remote delegate provider "${target.providerId}" is not available.`)
@@ -1491,7 +1575,27 @@ export function install(rt) {
     if (remote.state === 'done' || remote.state === 'failed' || remote.state === 'stopped' || remote.state === 'cancelled') return false
     const provider = rt.delegateProviderById?.(remote.providerId)
     if (provider === undefined || typeof provider.cancel !== 'function') return false
+    ensureRemoteSettledHook()
     remoteCancelNotified.add(work.workId)
+    // Bound the dedupe set for long-lived hosts; terminal cleanup also deletes entries.
+    if (remoteCancelNotified.size > 2048) {
+      const excess = remoteCancelNotified.size - 2048
+      let removed = 0
+      for (const id of remoteCancelNotified) {
+        if (removed >= excess) break
+        remoteCancelNotified.delete(id)
+        removed += 1
+      }
+    }
+    // Persist the local-stop terminal state before the provider POST so a replay, cascade or
+    // restart sees a terminal remote state and never sends a second cancel. A provider-reported
+    // stop sets `meta.remote.state = 'stopped'` before closeWork and is filtered out above.
+    try {
+      rt.coordDb?.updateWorkMeta?.(work.workId, meta => ({
+        ...meta,
+        remote: { ...meta?.remote, state: 'stopped' },
+      }))
+    } catch { /* best effort; the in-memory Set still dedupes this runtime */ }
     try {
       await provider.cancel({
         workId: work.workId,
@@ -1507,6 +1611,7 @@ export function install(rt) {
   }
 
   function notifyRemoteCancelled(works, { reason = '' } = {}) {
+    ensureRemoteSettledHook()
     for (const work of Array.isArray(works) ? works : []) {
       if (work?.executionKind === 'remote') void notifyRemoteCancel(work, { reason })
     }
@@ -6040,5 +6145,7 @@ export function install(rt) {
     cancelWorkByUser,
     recoverRemoteWorks,
     notifyRemoteCancelled,
+    ensureRemoteSettledHook,
+    onDelegateProviderUnregistered: (pluginId, registration) => retireRemoteWatches(pluginId, registration),
   })
 }

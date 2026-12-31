@@ -1147,13 +1147,15 @@ export function openCoordinationDb({
         if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='workers_history'").get()) {
           schemaTransaction(() => conn.exec(WORKER_SCHEMA))
         }
+        // Widen the works CHECK on pre-remote v4 databases BEFORE any additive works-index
+        // migration, so rebuilding the works table cannot drop indexes created just above.
+        ensureWorksRemoteKind()
         // Additive partial indexes for already-initialized v4 databases so periodic
         // reconciliation, inbox idempotency lookups, and API run queries stay indexed
         // without bumping SCHEMA_VERSION.
         if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 4) {
           schemaTransaction(() => conn.exec(ACTIVE_STATUS_INDEXES_SQL))
         }
-        ensureWorksRemoteKind()
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
           // while preserving full atomic crash-safe transactions. Switch only after
@@ -2137,6 +2139,13 @@ export function openCoordinationDb({
       const existing = stmt.getWork.get(workId)
       if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       if (TERMINAL_WORK_STATUSES.has(existing.status)) return { work: mapWork(existing), updated: false }
+      // Progress events may only move an ordinary active remote work. A paused chain,
+      // needs_verification hold, or stopping work must keep its status, pauseReason/detail/
+      // pauseCount, claim/gate fields and remote.state: late provider frames cannot undo them.
+      if (existing.status !== 'idle' && existing.status !== 'queued'
+        && existing.status !== 'running' && existing.status !== 'waiting') {
+        return { work: mapWork(existing), updated: false }
+      }
       const meta = fromJson(existing.meta_json) ?? {}
       const previous = meta.remote && typeof meta.remote === 'object' ? meta.remote : {}
       const remote = { ...previous }
@@ -2179,7 +2188,7 @@ export function openCoordinationDb({
       }
       if (!changed) return { work: mapWork(existing), updated: false }
       const ts = now()
-      prepareCached("UPDATE works SET status = ?, meta_json = ?, updated_at = ? WHERE work_id = ? AND status NOT IN ('done', 'failed', 'stopped')")
+      prepareCached("UPDATE works SET status = ?, meta_json = ?, updated_at = ? WHERE work_id = ? AND status IN ('idle', 'queued', 'running', 'waiting')")
         .run(nextStatus, toJson({ ...meta, remote }), ts, workId)
       return { work: mapWork(stmt.getWork.get(workId)), updated: true }
     })
@@ -4661,9 +4670,9 @@ export function openCoordinationDb({
         stmt.cancelStaleRequiredCallWaits.run(ts, ts, target.work_id)
         const openReqWaits = stmt.countOpenRequiredWaits.get(target.work_id).n
         const hasDispatched = hasActiveDispatchedSessions(target)
-        const shouldQueue = (openReqWaits === 0 && !hasDispatched)
+        const shouldQueue = target.execution_kind !== 'remote' && ((openReqWaits === 0 && !hasDispatched)
           || ((target.kind === 'foreground' || blockingRequiredWaitsFor(target) === 0)
-            && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined)
+            && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined))
         if (shouldQueue) {
           markQueued.run(ts, target.work_id)
           const refreshed = stmt.getWork.get(target.work_id)

@@ -447,7 +447,7 @@ For browser slot providers, use `defineBrowserProvider(...)` and register on `ct
 | `host.resolveSessionContext(execOrSessionId)` | Resolve `{ sessionId, botId, botName, roomId, roomName }` |
 | `host.deliver({ text, botId \| roomId \| sessionId, mode?, silent?, requestId? })` | Deliver a message to a team Bot or group (`mode: 'queue' \| 'steer'`, `silent: true` for Bot notes only); strictly confined to sessions owned by the current Bot team |
 | `host.registerDelegateProvider(provider)` | Register a remote delegate target provider (`listTargets`, `resolve`, `submit`, `watch`, `cancel`) so `delegate_work` can resolve and track remote targets as remote W# work; returns a disposer and is removed when the plugin unmounts |
-| `host.resolveSecret(name)` | Read a saved secret's value for the plugin's own outbound requests (never log or return it to a Bot); returns `undefined` when absent |
+| `host.resolveSecret(name)` | Read a saved secret's value for the plugin's own outbound requests (never log or return it to a Bot); returns `undefined` when absent. Requires the plugin to still be mounted and the name to be authorized by `descriptor.secretRefs` or referenced in its own `pluginDataDir()/config.json` (`secretRef`/`secretRefs`/`tokenRef` fields or `$DSH_SECRET_*` placeholders); unauthorized names reject with `bot/forbidden` |
 
 ### 4.2.1 Remote delegate provider contract
 
@@ -489,6 +489,8 @@ provider = {
 - Cancellation is reported once per stopped remote work. A provider-reported `stopped` terminal is not echoed back to `cancel()`.
 - Provider errors should be already sanitized (never include tokens/Authorization headers); the core stores `error.message`/`error.code` on the W# and the parent result inbox. Errors from `submit`/`watch` or a missing terminal settle the W# `failed` without retry.
 - Remote targets are only valid for Bot private chat `delegate_work(..., deliver_to: 'me')`; group chats, `deliver_to: 'user'`, IM-originated turns and attachments remain unsupported.
+- Provider lifecycle: a plugin unmount/reload retires the old registration. An in-flight `watch` aborted by that unload is ignored (it does not settle the W# failed); the W# stays active and the next provider registration resumes it with `resume: true`. Remote W# stopped by any local cascade path (`stopWork`/`abortWorkExecution`/Bot deletion/...) calls `cancel()` once; a provider-reported `stopped` terminal is not echoed back to `cancel()`.
+- Secret authorization: `host.resolveSecret(name)` rejects after the plugin is unmounted and rejects names not declared in `descriptor.secretRefs` or referenced by the plugin's own `pluginDataDir()/config.json` (`secretRef`/`tokenRef` fields or `$DSH_SECRET_*`). This lets connectors read dynamically configured token references without exposing the rest of the vault.
 
 ### 4.3 Pairing Host + Side App in One Package
 

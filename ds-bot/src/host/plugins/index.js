@@ -3,7 +3,7 @@
 // Supports exclusive slots (e.g. `browser` hot-swappable team backend), per-Bot toggles for
 // general plugins, remote plugin registry catalogs, and clean rollback on failed mounts.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1628,7 +1628,53 @@ export function install(rt) {
   // provider so `delegate_work` can resolve targets outside the local roster; every remote
   // detail (transport, tokens, reconnect, audit) stays with the provider. The core only keeps a
   // synthetic target id, a remote W# and settled results.
-  const delegateProviders = new Map()
+  const delegateProviders = new Map() // pluginId -> { pluginId, provider, active: true }
+  const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/
+  const SECRET_CONFIG_MAX_BYTES = 256 * 1024
+
+  // Collect explicit secret references from a plugin's own JSON config (`secretRef`/
+  // `secretRefs`/`tokenRef` fields and `$DSH_SECRET_*` placeholders). This is the allowlist
+  // that lets native host plugins read dynamically configured secrets (e.g.
+  // remote-bot-connector's `secretRef` in pluginDataDir()/config.json) without granting
+  // access to every vault entry.
+  function collectSecretRefsFromConfig(value, into, depth = 0) {
+    if (depth > 8) return
+    if (typeof value === 'string') {
+      for (const match of value.matchAll(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g)) into.add(match[1])
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collectSecretRefsFromConfig(item, into, depth + 1)
+      return
+    }
+    if (!value || typeof value !== 'object') return
+    for (const [key, child] of Object.entries(value)) {
+      if (/^(?:secretRef|secretRefs|secretName|secretNames|tokenRef|tokenRefs)$/i.test(key)) {
+        if (typeof child === 'string' && SECRET_NAME_RE.test(child.trim())) into.add(child.trim())
+        else if (Array.isArray(child)) {
+          for (const item of child) {
+            if (typeof item === 'string' && SECRET_NAME_RE.test(item.trim())) into.add(item.trim())
+          }
+        }
+      }
+      collectSecretRefsFromConfig(child, into, depth + 1)
+    }
+  }
+
+  function pluginSecretAllowlist(descriptor, dir) {
+    const allowed = new Set()
+    for (const name of Array.isArray(descriptor.secretRefs) ? descriptor.secretRefs : []) {
+      if (typeof name === 'string' && SECRET_NAME_RE.test(name.trim())) allowed.add(name.trim())
+    }
+    try {
+      const file = join(dir, 'config.json')
+      const info = statSync(file)
+      if (info.isFile() && info.size > 0 && info.size <= SECRET_CONFIG_MAX_BYTES) {
+        collectSecretRefsFromConfig(JSON.parse(readFileSync(file, 'utf8')), allowed)
+      }
+    } catch { /* no readable config: only descriptor.secretRefs are authorized */ }
+    return allowed
+  }
 
   function normaliseDelegateTarget(providerId, target) {
     if (!target || typeof target !== 'object') return undefined
@@ -1653,7 +1699,14 @@ export function install(rt) {
         throw new TypeError(`Delegate provider requires a ${method}() function.`)
       }
     }
-    delegateProviders.set(pluginId, provider)
+    const previous = delegateProviders.get(pluginId)
+    if (previous !== undefined && previous.provider !== provider) {
+      previous.active = false
+      try { rt.onDelegateProviderUnregistered?.(pluginId, previous) } catch { /* ignore */ }
+    }
+    const registration = { pluginId, provider, active: true }
+    delegateProviders.set(pluginId, registration)
+    try { rt.ensureRemoteSettledHook?.() } catch { /* ignore */ }
     // Mount/restart recovery: resume unfinished remote W# for this provider (core watches with
     // `resume:true`; never resubmits) and close ones that never recorded a remoteRunId.
     if (typeof rt.recoverRemoteWorks === 'function') {
@@ -1664,14 +1717,19 @@ export function install(rt) {
       })
     }
     return () => {
-      if (delegateProviders.get(pluginId) === provider) delegateProviders.delete(pluginId)
+      if (delegateProviders.get(pluginId) === registration) delegateProviders.delete(pluginId)
+      if (!registration.active) return
+      registration.active = false
+      try { rt.onDelegateProviderUnregistered?.(pluginId, registration) } catch { /* ignore */ }
     }
   }
 
   async function resolveDelegateTarget(name) {
     const wanted = String(name ?? '').trim()
     if (wanted === '') return undefined
-    for (const [providerId, provider] of delegateProviders.entries()) {
+    for (const [providerId, entry] of delegateProviders.entries()) {
+      const provider = entry?.provider
+      if (provider === undefined) continue
       let hit
       try { hit = await provider.resolve(wanted) } catch { continue }
       const target = normaliseDelegateTarget(providerId, hit)
@@ -1682,8 +1740,9 @@ export function install(rt) {
 
   async function listDelegateTargets() {
     const targets = []
-    for (const [providerId, provider] of delegateProviders.entries()) {
-      if (typeof provider.listTargets !== 'function') continue
+    for (const [providerId, entry] of delegateProviders.entries()) {
+      const provider = entry?.provider
+      if (provider === undefined || typeof provider.listTargets !== 'function') continue
       let raw
       try { raw = await provider.listTargets() } catch { continue }
       for (const item of Array.isArray(raw) ? raw : []) {
@@ -1760,11 +1819,26 @@ export function install(rt) {
         return remove
       },
       async resolveSecret(name) {
+        if (stopped || pluginDisposed) {
+          throw Object.assign(new Error(`Plugin "${descriptor.id}" is no longer mounted.`), { code: 'bot/unavailable' })
+        }
         if (typeof name !== 'string' || name.trim() === '') {
           throw Object.assign(new Error('Secret name required.'), { code: 'bot/invalid' })
         }
+        const secretName = name.trim()
+        if (!SECRET_NAME_RE.test(secretName)) {
+          throw Object.assign(new Error(`Invalid secret name "${secretName}".`), { code: 'bot/invalid' })
+        }
+        const safePlugin = descriptor.id.replace(/[^a-z0-9._-]/gi, '_')
+        const allowed = pluginSecretAllowlist(descriptor, join(rt.home, 'plugin-data', safePlugin))
+        if (!allowed.has(secretName)) {
+          throw Object.assign(
+            new Error(`Plugin "${descriptor.id}" is not authorized to read secret "${secretName}".`),
+            { code: 'bot/forbidden' },
+          )
+        }
         await rt.loadSecrets?.()
-        return rt.secretValue?.(name.trim())
+        return rt.secretValue?.(secretName)
       },
       resolveSessionContext(execOrSessionId) {
         const sid = typeof execOrSessionId === 'string'
@@ -10853,7 +10927,8 @@ function oversizedConsentMessage(hashError) {
   rt.registerDelegateProvider = (pluginId, provider) => registerDelegateProvider(pluginId, provider)
   rt.resolveDelegateTarget = resolveDelegateTarget
   rt.listDelegateTargets = listDelegateTargets
-  rt.delegateProviderById = id => delegateProviders.get(id)
+  rt.delegateProviderById = id => delegateProviders.get(id)?.provider
+  rt.delegateProviderRegistrationById = id => delegateProviders.get(id)
   lastAppliedMaskSignature = effectivePluginMaskSignature()
   offStoreSync = rt.onStoreSync?.(() => rt.onPluginsStoreSync?.())
 }
