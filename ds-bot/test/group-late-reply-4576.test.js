@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
 import { createRuntime } from '../index.js'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { HANDOFF_ACK, ROOM_WORK_GRACE_MS, SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 
 const settle = async (check, ms = 3000, label = 'condition') => {
@@ -131,6 +132,10 @@ async function startHost(t, { room, bots, extra } = {}) {
     }
   }
   const tool = (name, args, sessionId, exec = {}) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId }, ...exec })
+  const emitScoped = (id, name, ...args) => {
+    const carrier = scopeTarget({}, agentOf(id))
+    for (const listener of ctx.listeners.get(name) ?? []) listener.call(carrier, ...args)
+  }
   const beginWithSource = (sessionId, source, text = 'task') => {
     const turn = (turns.get(sessionId) ?? 0) + 1
     turns.set(sessionId, turn)
@@ -171,7 +176,7 @@ async function startHost(t, { room, bots, extra } = {}) {
     return { content: post.content, source: post.source }
   }
   await tool('list_bots', {}, 'a')
-  return { home, ctx, rt, warnings, agentOf, emit, tool, begin, beginWithSource, finish, round, say, takePost }
+  return { home, ctx, rt, warnings, agentOf, emit, emitScoped, tool, begin, beginWithSource, finish, round, say, takePost }
 }
 
 async function openLongDelegation(t, opts = {}) {
@@ -1534,4 +1539,87 @@ test('R8: archived part events preserve in-flight room delivery and allow turn/s
   host.emit('gb-2', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   await settle(() => rt.coordDb.getWork(work.workId).status === 'done', 3000, 'archived retry turn settles done')
   assert.equal(rt.live.has('gb-2'), false, 'release idle archived part after retried turn completes')
+})
+
+
+// R9: findings from the 19:55 Auto-Review.
+
+test('R9: a standalone subagent-settled notice settles the room work and keeps its presented files', async t => {
+  const { host, work } = await openLongDelegation(t)
+  const { rt } = host
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r9-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'report.txt')
+  writeFileSync(path, 'report')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true })
+  host.finish('gb', 'Waiting for the subagent')
+  await settle(() => rt.roomOf('r1').log.some(line => line.text?.includes('Waiting for the subagent')), 3000, 'turn 1 progress')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+  host.emitScoped('gb', 'subagent/end', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'reviewed' }] })
+  host.beginWithSource('gb', { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub1 finished.', senderSessionId: 'sub1' })
+  host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+  host.finish('gb', 'Subagent reviewed the report')
+  await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'notice settles the work')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+  const line = rt.roomOf('r1').log.find(l => l.text?.includes('Subagent reviewed the report'))
+  assert.ok(line, 'the notice reply must reach the room')
+  assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the notice reply')
+})
+
+test('R9: a standalone tool-jobs notice settles the room work and keeps its presented files', async t => {
+  const { host, work } = await openLongDelegation(t)
+  const { rt } = host
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r9-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'report.txt')
+  writeFileSync(path, 'report')
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'j1', toolCall: { callId: 'k1' } })
+  host.finish('gb', undefined, { kind: 'aborted', reason: { kind: 'user' } })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+  host.beginWithSource('gb', { kind: 'tool-jobs', form: 'notice', jobId: 'j1' })
+  host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+  host.finish('gb', 'Background job finished')
+  await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'notice settles the work')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+  const line = rt.roomOf('r1').log.find(l => l.text?.includes('Background job finished'))
+  assert.ok(line, 'the notice reply must reach the room')
+  assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the notice reply')
+})
+
+for (const mode of ['aborted', 'suppressed']) {
+  test('R9: an ' + mode + ' handoffNotice turn records and flushes its orphaned handoff exchange', async t => {
+    const { host, bare, work } = await switchedCall(t)
+    const { rt } = host
+    host.beginWithSource('gb-2', { ...bare, handoffNotice: true, handoff: undefined })
+    if (mode === 'suppressed') rt.live.get('gb-2').suppressedSubagent = true
+    host.finish('gb-2', undefined, { kind: 'aborted', reason: { kind: 'user' } })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification')
+  })
+}
+
+test('R9: effort replay fails a forwarded room waiter', async t => {
+  const { host, rt, exchangeId, waiter, workId } = await waitingWriter(t, { acknowledge: false })
+  const source = host.agentOf('gb').calls.at(-1).source
+  assert.equal(source.exchangeId, exchangeId)
+  const failed = t.mock.method(waiter, 'fail')
+  rt.settleEffortReplay('gb-2', 1, [source], new Error('replay cancelled'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failed.mock.callCount(), 1)
+  assert.equal(rt.roomWaiters.has(exchangeId), false)
+  assert.equal(rt.coordDb.getWork(workId).status, 'failed')
+})
+
+test('R9: effort replay on an archived part settles its room reports', async t => {
+  const { host, rt, exchangeId, waiter } = await waitingWriter(t, { acknowledge: false })
+  const source = host.agentOf('gb').calls.at(-1).source
+  const reports = t.mock.method(rt, 'settleRoomReports')
+  rt.settleEffortReplay('gb', 1, [source], new Error('replay cancelled'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.roomWaiters.has(exchangeId), false)
+  assert.equal(waiter === undefined, false)
+  assert.ok(reports.mock.callCount() > 0, 'an archived part must settle its room reports after effort replay')
 })

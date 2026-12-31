@@ -599,6 +599,8 @@ export function install(rt) {
   const subagentsByParent = createTrackedMap(bumpSubagentWork)
   const stoppedRoomBackgroundTurns = new Map()
   const roomJobTurns = new Map()
+  /** @type {Map<string, string>} jobId -> the room work its registering turn owned */
+  const roomJobWorks = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
   const subagentParent = new Map()
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
@@ -673,6 +675,7 @@ export function install(rt) {
   // The settlement notice can arrive before subagent/end, so the label must outlive the
   // active entry; it is spent when the ending is read (#973).
   const endedSubagentLabels = new Map()
+  const endedSubagentWorks = new Map()
   const noteSubagentEnd = (childId) => {
     if (typeof childId !== 'string' || childId === '') return
     const parentId = subagentParent.get(childId)
@@ -684,6 +687,11 @@ export function install(rt) {
       subagentJobParents.delete(childId)
     }
     const map = subagentsByParent.get(parentId)
+    const endedWork = map?.get(childId)?.workId
+    if (typeof endedWork === 'string' && endedWork !== '') {
+      endedSubagentWorks.set(childId, endedWork)
+      while (endedSubagentWorks.size > 100) endedSubagentWorks.delete(endedSubagentWorks.keys().next().value)
+    }
     const label = map?.get(childId)?.label
     if (typeof label === 'string' && label !== '') {
       endedSubagentLabels.set(childId, label)
@@ -2525,11 +2533,28 @@ export function install(rt) {
   const backgroundNotice = source => source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
     || (source?.kind === 'tool-jobs' && source.form === 'notice')
 
+  // A standalone background notice continues the member's active room work only when
+  // the settled subagent or job was started for that work. Any other notice keeps the
+  // handoffNotice marker so it cannot settle the work or take its presented files.
+  const noticeWorkIdFor = (id, source, event) => {
+    const workId = rt.activeRoomBatchKey?.(id)
+    if (workId === undefined) return undefined
+    if (source?.kind === 'subagent-settled') {
+      return endedSubagentWorks.get(source.senderSessionId) === workId ? workId : undefined
+    }
+    if (source?.kind === 'tool-jobs') {
+      const jobId = extractToolJobId(source, event.data?.content)
+      return jobId !== undefined && roomJobWorks.get(jobId) === workId ? workId : undefined
+    }
+    return undefined
+  }
+
   // A committed human message owns the reply and its files. A notice may
   // have borrowed a handoff exchange for cleanup, never for the reply.
   function takeOverNotice(id, entry) {
     if (!entry.backgroundNotice) return
     entry.backgroundNotice = false
+    entry.backgroundWorkId = undefined
     if (entry.info?.handoffNotice) {
       rt.noteOrphanedHandoffExchange?.(id, entry.info)
       entry.info = undefined
@@ -3197,8 +3222,9 @@ export function install(rt) {
       if (key === undefined || settled.has(key)) continue
       settled.add(key)
       if (source.role === 'room') {
+        const owner = groupMemberOwner(id, source)
         const waiter = roomWaiters.get(source.exchangeId)
-        if (waiter?.sessionId === id) {
+        if (ownsRoomWaiter(waiter, id, owner)) {
           roomWaiters.delete(source.exchangeId)
           if (failure === undefined) waiter.resolve(null)
           else waiter.fail(failure)
@@ -3217,8 +3243,9 @@ export function install(rt) {
         else tellSender(id, source, `${name} could not answer your message: its model call failed (${failureLine(failure)}).`, undefined, { failure })
       }
     }
-    if ((forgot || settled.size > 0) && rt.groupOwners.has(id)) {
-      void rt.settleRoomReports?.(rt.groupOwners.get(id).roomId).catch(err => rt.warn('ds-bot: group report settle in %s failed: %s', id, err))
+    const owner = groupMemberOwner(id)
+    if ((forgot || settled.size > 0) && owner !== undefined) {
+      void rt.settleRoomReports?.(owner.roomId).catch(err => rt.warn('ds-bot: group report settle in %s failed: %s', id, err))
     }
   }
 
@@ -4373,6 +4400,11 @@ export function install(rt) {
     if (jobTurns === undefined) roomJobTurns.set(id, jobTurns = new Map())
     jobTurns.set(jobId, entry.turn)
     if (jobTurns.size > STOPPED_KEPT) jobTurns.delete(jobTurns.keys().next().value)
+    const workId = resolveActiveWorkId(id, entry)
+    if (typeof workId === 'string' && workId !== '') {
+      roomJobWorks.set(jobId, workId)
+      if (roomJobWorks.size > STOPPED_KEPT) roomJobWorks.delete(roomJobWorks.keys().next().value)
+    }
   }
 
   function handleSubagentCatalog({ id, event }) {
@@ -4655,6 +4687,7 @@ export function install(rt) {
     entry.retrying = false
     entry.answers = false
     entry.backgroundNotice = false
+    entry.backgroundWorkId = undefined
     entry.opened = false
     entry.userInput = entry.pendingUserInput === true
     entry.pendingUserInput = false
@@ -4827,7 +4860,7 @@ export function install(rt) {
         setActivity(id, undefined)
       } else {
         entry.answers = true
-        if (!opened) entry.backgroundNotice = false
+        if (!opened) { entry.backgroundNotice = false; entry.backgroundWorkId = undefined }
         else if (isHumanUserInput) takeOverNotice(id, entry)
         if (!opened && isBareHandoff(entry.info)) {
           rt.noteOrphanedHandoffExchange?.(id, entry.info)
@@ -4844,6 +4877,9 @@ export function install(rt) {
       entry.backgroundNotice = !entry.answers || entry.backgroundNotice
       entry.opened = true
       entry.answers = true
+      if (entry.info === undefined && entry.backgroundWorkId === undefined) {
+        entry.backgroundWorkId = noticeWorkIdFor(id, source, event)
+      }
       if (isBareHandoff(entry.info)) {
         unmarkExchangeTurn(id, entry.turn)
         entry.info = { ...entry.info, handoffNotice: true }
@@ -5390,7 +5426,7 @@ export function install(rt) {
       }
     }
     // Even a standalone notice must not claim a member's active work or files.
-    const info = entry.info ?? (entry.backgroundNotice ? { handoffNotice: true } : undefined)
+    const info = entry.info ?? (entry.backgroundNotice && entry.backgroundWorkId === undefined ? { handoffNotice: true } : undefined)
     const given = rt.givenBy?.(id)
     const byItself = given?.duty === true
     if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
@@ -5431,6 +5467,7 @@ export function install(rt) {
     }
     entry.turn = undefined
     entry.info = undefined
+    entry.backgroundWorkId = undefined
     entry.dispatchedWorkId = undefined
     entry.dispatchedAdopted = undefined
     entry.texts = []
@@ -6239,7 +6276,9 @@ export function install(rt) {
     }
     const suppressed = snap.suppressedSubagent || snap.suppressedToolJobs
     // Aborted and suppressed turns bypass the late reply and failure handlers.
-    if (!snap.switched && isBareHandoff(snap.info) && (suppressed || reason?.kind === 'aborted') && reason?.reason?.kind !== 'disposed') {
+    // A notice that borrowed a handoff exchange is an orphan too: register it here so
+    // the turn-end flush below can settle the waiter and its room work.
+    if (!snap.switched && isNoticeOrHandoff(snap.info) && (suppressed || reason?.kind === 'aborted') && reason?.reason?.kind !== 'disposed') {
       rt.noteOrphanedHandoffExchange?.(id, snap.info)
     }
     if (suppressed && handleSuppressedTurnEnd(id, groupOwner, snap, reason, failure, claimedRoomSources)) return
