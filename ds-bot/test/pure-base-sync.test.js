@@ -737,4 +737,44 @@ describe('checkPureBaseSync', () => {
       repo.cleanup()
     }
   })
+
+  it('rejects zh-tw locale edits when only release-notes.json changed on one side', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/src/shared/release-notes.json', '[]\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// v0\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/scripts/build-zh-tw.mjs', '// pr tweak\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr build script tweak'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/shared/release-notes.json', '[{"version":"0.5.0"}]\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev release notes'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// tampered\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// tampered\n')
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js'])
+      repo.git(['commit', '-m', 'Unexpected zh-tw edit after release-notes merge'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, false)
+    } finally {
+      repo.cleanup()
+    }
+  })
 })

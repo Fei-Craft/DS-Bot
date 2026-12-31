@@ -1403,3 +1403,16 @@ test('every SettingsTour step copy string translates across all 7 non-English lo
     }
   }
 })
+
+test('ds-bot/package.json files excludes raw non-runtime locale catalogs while keeping zh-tw generated files', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const files = pkg.files ?? []
+  const sharedIdx = files.indexOf('src/shared/')
+  const excludeIdx = files.indexOf('!src/shared/locales/*.js')
+  const zhTwRuntimeIdx = files.indexOf('src/shared/locales/zh-tw-runtime.js')
+  const zhTwIdx = files.indexOf('src/shared/locales/zh-tw.js')
+  assert.ok(sharedIdx >= 0, 'expected src/shared/ in package.json files')
+  assert.ok(excludeIdx > sharedIdx, 'expected !src/shared/locales/*.js after src/shared/ in package.json files')
+  assert.ok(zhTwRuntimeIdx > excludeIdx, 'expected src/shared/locales/zh-tw-runtime.js re-included after exclusion for alpha-release')
+  assert.ok(zhTwIdx > excludeIdx, 'expected src/shared/locales/zh-tw.js re-included after exclusion for alpha-release')
+})

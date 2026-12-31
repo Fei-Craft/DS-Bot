@@ -43,7 +43,6 @@ const DEFAULT_GENERATED_SPECS = {
   'ds-bot/src/shared/locales/zh-tw-runtime.js': [
     /^ds-bot\/src\/shared\/locales\/zh-tw-runtime\.js$/,
     /^ds-bot\/src\/shared\/locales\/zh\.js$/,
-    /^ds-bot\/src\/shared\/release-notes\.json$/,
     /^ds-bot\/package\.json$/,
     /^ds-bot\/package-lock\.json$/,
     /^ds-bot\/scripts\/build-client\.mjs$/,
@@ -52,7 +51,6 @@ const DEFAULT_GENERATED_SPECS = {
   'ds-bot/src/shared/locales/zh-tw.js': [
     /^ds-bot\/src\/shared\/locales\/zh-tw\.js$/,
     /^ds-bot\/src\/shared\/locales\/zh\.js$/,
-    /^ds-bot\/src\/shared\/release-notes\.json$/,
     /^ds-bot\/package\.json$/,
     /^ds-bot\/package-lock\.json$/,
     /^ds-bot\/scripts\/build-client\.mjs$/,
