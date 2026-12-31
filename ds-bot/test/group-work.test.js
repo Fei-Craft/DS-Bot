@@ -1161,15 +1161,16 @@ test('read_group_chat reads textless events among messages and keeps seq reads c
     [{ kind: 'cut' }, "[Writer's work here was cut off by a restart again, so it stopped; ask it to go on if it still matters]"],
     [{ kind: 'stopped' }, "[The user stopped Writer's work here]"],
     [{ kind: 'done' }, '[Writer finished the work it was asked for]'],
+    [{ kind: 'worker', text: 'Draft' }, '[Writer started the Worker Session "Draft"]'],
   ]
   const log = [
     { who: 'User', text: 'Before the events', seq: 1 },
     ...events.map(([event], i) => ({ who: 'Writer', botId: 'b', ...event, seq: i + 2 })),
-    { who: 'Writer', botId: 'b', text: '', seq: 10 },
-    { who: 'Writer', botId: 'b', kind: 'lookup', text: 'release notes', seq: 11 },
-    { who: 'User', text: 'After the events', seq: 12 },
+    { who: 'Writer', botId: 'b', text: '', seq: 11 },
+    { who: 'Writer', botId: 'b', kind: 'lookup', text: 'release notes', seq: 12 },
+    { who: 'User', text: 'After the events', seq: 13 },
   ]
-  const host = await start(t, { log, seq: 12 })
+  const host = await start(t, { log, seq: 13 })
   const read = await host.tool('read_group_chat', { group: 'Ops' }, 'a')
   assert.equal(read, `Latest in "Ops" (oldest first):\n${[
     'User: Before the events',
