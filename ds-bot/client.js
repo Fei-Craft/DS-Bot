@@ -99905,6 +99905,14 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       setBusy("");
     }
   };
+  const activeTargetFields = (kind) => {
+    if (kind === "webdav") return ["target", "webdavUrl", "webdavUser", "webdavPassword"];
+    if (kind === "s3") return ["target", "s3Endpoint", "s3Bucket", "s3Region", "s3Prefix", "s3AccessKey", "s3SecretKey"];
+    return ["target", "localDir"];
+  };
+  const hasTargetDraftChanged = (kind, snapshotVersions) => activeTargetFields(kind).some(
+    (field) => (draftVersionRef.current[field] ?? 0) !== (snapshotVersions[field] ?? 0)
+  );
   const onTestConnection = async () => {
     setError("");
     setNotice("");
@@ -99913,22 +99921,24 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     try {
       await saveQueueRef.current.catch(() => {
       });
-      const latest = draftRef.current;
-      await call("backup-test", buildConfigPatchFrom(latest));
+      const testedVersions = { ...draftVersionRef.current };
+      const testedDraft = { ...draftRef.current };
+      await call("backup-test", buildConfigPatchFrom(testedDraft));
       const saveRun = saveQueueRef.current.catch(() => {
       }).then(async () => {
-        const sentVersions = { ...draftVersionRef.current };
-        const current2 = draftRef.current;
-        const patch = buildActiveTargetPatchFrom(current2);
+        if (hasTargetDraftChanged(testedDraft.target, testedVersions)) return { saved: false };
+        const patch = buildActiveTargetPatchFrom(testedDraft);
         const next = await call("backup-config", patch);
-        applyStatus(next, sentVersions);
-        clearSavedCredentials(patch, sentVersions);
-        return next;
+        applyStatus(next, testedVersions);
+        clearSavedCredentials(patch, testedVersions);
+        return { saved: true, next };
       });
       saveQueueRef.current = saveRun.catch(() => {
       });
-      await saveRun;
-      setTestResult(t("Connection verified"));
+      const res = await saveRun;
+      if (res?.saved && !hasTargetDraftChanged(testedDraft.target, testedVersions)) {
+        setTestResult(t("Connection verified"));
+      }
     } catch (err) {
       setError(err?.message ?? String(err));
     } finally {

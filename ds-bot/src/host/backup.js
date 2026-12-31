@@ -4,7 +4,7 @@
 // and secrets.json (unless explicitly opted in with an archive encryption passphrase).
 // Uses SQLite VACUUM INTO for consistent WAL-safe snapshots and streaming file-backed ZIP I/O.
 import { randomBytes } from 'node:crypto'
-import { createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -452,7 +452,7 @@ function snapshotSqliteDatabase(srcDbPath, snapshotPath, { allowRecovery = false
     runVacuum(true)
   } catch (err) {
     if (!allowRecovery || !isSqliteReadonlyError(err)) throw err
-    try { rm(snapshotPath, { force: true }).catch(() => {}) } catch {}
+    try { rmSync(snapshotPath, { force: true }) } catch {}
     runVacuum(false)
   }
 }

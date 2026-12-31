@@ -455,3 +455,115 @@ test('BackupPage: onBackupNow displays error and warning instead of Backup compl
     }
   })
 })
+
+test('BackupPage: onTestConnection skips auto-save and verified badge when target URL/credentials change while backup-test is in flight', async (t) => {
+  await withDom(t, async (win) => {
+    let currentStatus = makeStatusResponse({
+      config: {
+        target: 'webdav',
+        webdav: { url: 'https://dav.provider-a.example/ds-bot', username: 'alice' },
+      },
+    })
+    const testCalls = []
+    const configCalls = []
+
+    const fetchMock = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.endpoint === 'backup-status') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      if (body.endpoint === 'backup-test') {
+        const d = deferred()
+        testCalls.push({ payload: structuredClone(body.payload), deferred: d })
+        await d.promise
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: { ok: true } }) }
+      }
+      if (body.endpoint === 'backup-config') {
+        configCalls.push(structuredClone(body.payload))
+        currentStatus = {
+          ...currentStatus,
+          config: {
+            ...currentStatus.config,
+            ...(body.payload.target ? { target: body.payload.target } : {}),
+            ...(body.payload.webdav ? { webdav: { ...currentStatus.config.webdav, ...body.payload.webdav } } : {}),
+            ...(body.payload.includeSecrets !== undefined ? { includeSecrets: body.payload.includeSecrets } : {}),
+          },
+          credentials: {
+            ...currentStatus.credentials,
+            ...(body.payload.webdavPassword ? { hasWebdavPassword: true } : {}),
+          },
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: structuredClone(currentStatus) }) }
+      }
+      throw new Error(`unexpected endpoint: ${body.endpoint}`)
+    }
+
+    const BackupPage = loadBackupPage(fetchMock)
+    const rootEl = win.document.getElementById('root')
+    const root = createRoot(rootEl)
+
+    try {
+      await act(async () => {
+        root.render(h(BackupPage, { roster: { byId: {}, roomsById: {} }, readOnly: false }))
+      })
+
+      const urlInput = () => rootEl.querySelector('input[aria-label="Server URL"]')
+      const passInput = () => rootEl.querySelector('input[aria-label="Password"]')
+      const testBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Test connection')
+      const saveBtn = () => Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent === 'Save')
+      const secretsSwitch = () => rootEl.querySelector('button[role="switch"][aria-label="Include encrypted secrets"]')
+
+      // 1. Enter URL B + password and start Test connection.
+      await act(async () => {
+        getReactProps(urlInput()).onChange({ target: { value: 'https://dav.provider-b.example/ds-bot' } })
+        getReactProps(passInput()).onChange({ target: { value: 'pw-b' } })
+      })
+      await act(async () => {
+        getReactProps(testBtn()).onClick()
+      })
+      assert.equal(testCalls.length, 1)
+      assert.equal(testCalls[0].payload.webdav.url, 'https://dav.provider-b.example/ds-bot')
+      assert.equal(testCalls[0].payload.webdavPassword, 'pw-b')
+
+      // 2. While backup-test is in flight, user edits URL to unverified URL C and password to pw-c.
+      await act(async () => {
+        getReactProps(urlInput()).onChange({ target: { value: 'https://dav.unverified-c.example/ds-bot' } })
+        getReactProps(passInput()).onChange({ target: { value: 'pw-c' } })
+      })
+
+      // 3. Resolve backup-test -> must NOT persist unverified URL C / pw-c and must NOT show Connection verified.
+      await act(async () => {
+        testCalls[0].deferred.resolve()
+      })
+      assert.equal(configCalls.length, 0, 'Unverified in-flight target edits must not be auto-saved after backup-test resolves')
+      assert.doesNotMatch(rootEl.textContent, /Connection verified/)
+      assert.equal(urlInput().value, 'https://dav.unverified-c.example/ds-bot')
+      assert.equal(passInput().value, 'pw-c')
+      assert.equal(saveBtn().disabled, false, 'Save button must remain enabled for unsaved edits')
+
+      // 4. Test connection again and toggle an unrelated setting while backup-test is in flight -> verified target IS saved.
+      await act(async () => {
+        getReactProps(testBtn()).onClick()
+      })
+      assert.equal(testCalls.length, 2)
+      await act(async () => {
+        getReactProps(secretsSwitch()).onClick()
+      })
+      await act(async () => {
+        testCalls[1].deferred.resolve()
+      })
+      const targetSaves = configCalls.filter(c => c.target === 'webdav')
+      assert.equal(targetSaves.length, 1, 'Verified target should persist when only unrelated settings changed in flight')
+      assert.deepEqual(targetSaves[0], {
+        target: 'webdav',
+        webdav: { url: 'https://dav.unverified-c.example/ds-bot', username: 'alice' },
+        webdavPassword: 'pw-c',
+      })
+      assert.equal(passInput().value, '', 'Verified saved password should clear when unchanged')
+      assert.match(rootEl.textContent, /Connection verified/)
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+  })
+})
+
