@@ -855,6 +855,8 @@ test('recovering a rollback intent forgets the in-memory cutoff row of this proc
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(reply.value.memoryCleared, false)
+  assert.equal(reply.value.memoryArchived, true)
+  assert.equal(reply.value.memoryClearFailure, 'rollback', 'the uncancelled rollback intent is reported in the result')
   const intentDir = join(memoryDir, 'archive-rollbacks')
   assert.equal(readdirSync(intentDir).filter(name => name.endsWith('.json')).length, 1, 'the intent stays when it cannot be cancelled')
   assert.ok(warnings.some(line => line.includes('could not be cancelled')), warnings.join('\n'))

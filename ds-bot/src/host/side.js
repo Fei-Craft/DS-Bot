@@ -120,6 +120,23 @@ export function install(rt) {
     return list
   }
 
+  // An 'answering' entry this process holds no flight for came from a previous host:
+  // fail it so the chat does not stay permanently busy.
+  const recoverStaleAnswering = (list) => {
+    const now = Date.now()
+    let touched = false
+    for (const chat of list) {
+      for (const entry of chat.entries ?? []) {
+        if (entry?.status !== 'answering' || flights.has(entry.id)) continue
+        entry.status = 'failed'
+        entry.error = entry.error ?? RESTART_ERROR
+        entry.finishedAt = entry.finishedAt ?? now
+        touched = true
+      }
+    }
+    return touched
+  }
+
   // A Bot's chat list, reading its file once. The owning host records the
   // restart a previous process left behind: an 'answering' entry that is not
   // one of this process's flights failed with it, and the file is written
@@ -133,17 +150,7 @@ export function install(rt) {
     const job = (async () => {
       const list = await readBotFile(botId)
       if (writes()) {
-        const now = Date.now()
-        let touched = false
-        for (const chat of list) {
-          for (const entry of chat.entries) {
-            if (entry?.status !== 'answering' || flights.has(entry.id)) continue
-            entry.status = 'failed'
-            entry.error = entry.error ?? RESTART_ERROR
-            entry.finishedAt = entry.finishedAt ?? now
-            touched = true
-          }
-        }
+        const touched = recoverStaleAnswering(list)
         chats.set(botId, list)
         if (touched) await writeBot(botId).catch(error => rt.warn('ds-bot: side chats of %s not saved: %s', botId, error))
       } else {
@@ -486,7 +493,11 @@ export function install(rt) {
     let list = chats.get(botId)
     // The Bot's clear holds isClearingBot, which makes readBot() return an empty list;
     // read the saved file directly so the on-disk chats are still filtered and removed.
-    if (list === undefined && sideDir !== undefined) list = await readBotFile(botId)
+    if (list === undefined && sideDir !== undefined) {
+      list = await readBotFile(botId)
+      // Match readBot's restart recovery before this list is cached and written.
+      if (writes()) recoverStaleAnswering(list)
+    }
     if (!Array.isArray(list)) return true
     const removedEntries = []
     for (const chat of list) {

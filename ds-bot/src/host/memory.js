@@ -2203,6 +2203,7 @@ export function install(rt) {
           }
           if (leaseHeld) inJournal = await journalHasArchiveRow(archiveRow)
           let rolledBack = false
+          let intentPending = false
           if (leaseHeld && inJournal === false && !await existsAsync(dir)) {
             const intent = await writeArchiveRollbackIntent(archiveRow, archivePath, dir, lease, { private: privateBot })
             if (intent !== undefined) {
@@ -2212,7 +2213,12 @@ export function install(rt) {
                 rolledBack = true
               } catch (rollbackError) {
                 rt.warn('ds-bot: memory of %s moved to archive but could not be moved back: %s', bot?.name ?? botId, rollbackError)
-                await cancelArchiveRollbackIntent(archiveRow.id, lease)
+                let cancelled = await cancelArchiveRollbackIntent(archiveRow.id, lease)
+                if (!cancelled) cancelled = await cancelArchiveRollbackIntent(archiveRow.id, lease)
+                if (!cancelled) {
+                  intentPending = true
+                  rt.warn('ds-bot: rollback intent for the memory of %s could not be cancelled; recovery will move the memory back: %s', bot?.name ?? botId, rollbackError)
+                }
               }
             }
           }
@@ -2250,8 +2256,9 @@ export function install(rt) {
             rt.warn('ds-bot: archive of the memory of %s not logged and the cutoff row could not be saved; the memory stays in place: %s', bot?.name ?? botId, error)
             return
           }
-          onCutoffLost?.(archiveRow, inJournal === true ? 'journal' : 'pending')
-          if (inJournal === true) rt.warn('ds-bot: archive of the memory of %s not logged cleanly; its cutoff row is already in the change log, so the archive is kept and reported uncleared: %s', bot?.name ?? botId, error)
+          onCutoffLost?.(archiveRow, intentPending ? 'rollback' : inJournal === true ? 'journal' : 'pending')
+          if (intentPending) rt.warn('ds-bot: archive of the memory of %s not logged and its rollback intent stays pending for recovery: %s', bot?.name ?? botId, error)
+          else if (inJournal === true) rt.warn('ds-bot: archive of the memory of %s not logged cleanly; its cutoff row is already in the change log, so the archive is kept and reported uncleared: %s', bot?.name ?? botId, error)
           else rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
         } else {
           rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)

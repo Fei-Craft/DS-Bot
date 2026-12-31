@@ -264,7 +264,9 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
       ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.")
       : partial === 'journal'
         ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.")
-        : partial === 'cutoff'
+        : partial === 'rollback'
+          ? t("The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.")
+          : partial === 'cutoff'
           ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.")
           : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
     : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },

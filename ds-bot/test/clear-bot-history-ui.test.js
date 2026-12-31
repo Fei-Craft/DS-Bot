@@ -339,3 +339,24 @@ test('a cleared chat whose archive registration was lost explains the registrati
     hooks.restore()
   }
 })
+
+test('a cleared chat with a pending memory rollback says it will return on recovery', async () => {
+  const { hooks, actions, render, closed } = setupDialog()
+  actions.sideCall = () => Promise.resolve({ sessionId: 'fresh-14', memoryCleared: false, memoryArchived: true, memoryClearFailure: 'rollback' })
+  try {
+    let nodes = render()
+    switchRowOf(nodes).props.onChange(true)
+    nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.equal(closed(), 0)
+    nodes = render()
+    const paragraph = nodes.find(node => node.type === 'p')
+    assert.match(textOf(paragraph), /rollback is still pending/)
+    assert.match(textOf(paragraph), /return to the Bot on recovery/)
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.equal(closed(), 1)
+  } finally {
+    hooks.restore()
+  }
+})

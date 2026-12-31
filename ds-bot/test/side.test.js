@@ -1011,3 +1011,23 @@ test('sideNew refuses a Session that stops being current while its chat is persi
   }
   assert.deepEqual(chatsFile(home), [], 'the orphan chat is removed from disk')
 })
+
+test('a scoped side-chat clear recovers stale answering entries before caching the remaining chats', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2fresh', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2fresh', 'b2')
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'old', botId: 'b2', sessionId: 's-b2old', createdAt: 1, updatedAt: 2, entries: [] },
+    { id: 'fresh', botId: 'b2', sessionId: 's-b2fresh', createdAt: 1, updatedAt: 3, entries: [{ id: 'stale-entry', question: 'q', answer: '', status: 'answering', createdAt: 4 }] },
+  ]))
+  const ok = await rt.clearBotSideChats('b2', ['s-b2old'])
+  assert.equal(ok, true)
+  const file = chatsFile(home, 'b2')
+  assert.deepEqual(file.map(chat => chat.id), ['fresh'])
+  assert.equal(file[0].entries[0].status, 'failed', 'the stale answering entry is failed on disk')
+  assert.equal(file[0].entries[0].error, 'DS Bot restarted before this answer finished.')
+  assert.equal(chatsOf(rt, 'b2')[0].entries[0].status, 'failed', 'the cached list holds the recovered entry')
+})

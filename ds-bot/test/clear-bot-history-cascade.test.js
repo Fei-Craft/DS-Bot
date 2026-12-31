@@ -808,3 +808,34 @@ test('a heldBack replay whose scoped sweep fails retries before archiving', asyn
   assert.ok(archived.includes('part-1'))
   assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the retried sweep removes the old side chats')
 })
+
+test('a cleared record with late inbox input stays cleanup-only during heldBack', async (t) => {
+  const team = baseTeam({
+    switching: { 'old-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['old-1']
+  const h = openHost(t, {
+    team,
+    events: { 'old-1': dmEvents('o1', 100), 'fresh-2': dmEvents('f2', 200), 'dm-b2': dmEvents('b2', 300) },
+  })
+  const { rt, agents, archived } = h
+  await rt.load()
+  agents.get('old-1').inbox.nextStep.push({ id: 'late-1', source: { kind: 'im' }, content: [{ type: 'text', text: 'late arrival' }] })
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let fail = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (fail && id === 'old-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  await rt.heldBack()
+  const entry = rt.state.switching['old-1']
+  assert.ok(entry, 'the record stays pending after the failed archive')
+  assert.equal(entry.archiveOnly, true, 'the cleared record is not promoted back into a normal forwarding source')
+  assert.equal(entry.cleared, true)
+  fail = false
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('old-1'))
+})

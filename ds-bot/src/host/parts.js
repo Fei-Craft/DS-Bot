@@ -5239,10 +5239,14 @@ export function install(rt) {
             // The record's Bot is gone: migrating schedules to it would arm tasks on a
             // dead target, and the cold inbox of a deleted Bot's part is unreadable.
             const ownerBotGone = owner.botId !== undefined && rt.botOf(owner.botId) === undefined
+            // A cleared record stays cleanup-only: its Session is retired for good, so
+            // late inbox arrivals from an old part must not turn it back into a normal
+            // forwarding source.
             const skipArchiveOnlyInbox = !hasLiveCleanupTarget
               || owner.missing === true
               || owner.sourceCorrupt === true
               || ownerBotGone
+              || isClearRetiredSwitching(sessionId, owner)
             if (hasActivePastForwards(sessionId)) {
               noteDeferredPastForward(sessionId, { retryStalled })
               retryNeeded = true
@@ -5323,7 +5327,7 @@ export function install(rt) {
               if (!hasPending) {
                 hasPending = pendingForwardableInbox(ctx.get?.('agents')?.get?.(sessionId), owner).length > 0
               }
-              if (hasPending && hasLiveCleanupTarget) {
+              if (hasPending && hasLiveCleanupTarget && !isClearRetiredSwitching(sessionId, owner)) {
                 delete owner.archiveOnly
                 delete owner.stalled
                 delete owner.stalledAt
@@ -12623,7 +12627,7 @@ export function install(rt) {
             : !registrationSaved
               ? 'registration'
               : cutoffLost
-                ? (cutoffLostReason === 'journal' ? 'journal' : 'cutoff')
+                ? (cutoffLostReason === 'journal' ? 'journal' : cutoffLostReason === 'rollback' ? 'rollback' : 'cutoff')
                 : 'in-place'
         }
         if (clearMemory === true && !moved) {
