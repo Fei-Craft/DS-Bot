@@ -3,11 +3,18 @@
 import { lazy, createElement as h, Suspense } from 'react'
 
 let modPromise = null
-const loadActivityRow = () => (modPromise ??= import('./activity-row.js'))
+const loadActivityRow = () => (modPromise ??= import('./activity-row.js').catch((err) => {
+  modPromise = null
+  LazyActivityIndicator = makeLazy()
+  throw err
+}))
 
 export { reducedMotion } from './motion.js'
 
-const LazyActivityIndicator = lazy(() => loadActivityRow().then(mod => ({ default: mod.ActivityIndicator })))
+function makeLazy() {
+  return lazy(() => loadActivityRow().then(mod => ({ default: mod.ActivityIndicator })))
+}
+let LazyActivityIndicator = makeLazy()
 export function ActivityIndicator(props) {
   return h(Suspense, { fallback: null }, h(LazyActivityIndicator, props))
 }
