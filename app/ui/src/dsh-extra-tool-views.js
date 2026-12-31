@@ -416,6 +416,9 @@ const GOAL_WORKFLOW_LABELS = {
   workflow: 'Workflow',
 }
 
+// Shared tone for both the row StatusIndicator and its adjacent status pill so
+// the icon and badge never communicate conflicting severities. `.dsb-tool-pill`
+// only styles `ok`, `warn`, and `danger`; `muted` renders as the default neutral pill.
 function workflowStatusTone(status) {
   const s = String(status ?? '').trim().toLowerCase()
   if (s === 'completed' || s === 'done') return 'ok'
@@ -423,6 +426,10 @@ function workflowStatusTone(status) {
   if (s === 'paused') return 'warn'
   if (s === 'running' || s === 'active' || s === 'in_progress' || s === 'pending' || s === 'cancelled' || s === 'canceled') return 'muted'
   return undefined
+}
+
+function workflowPillTone(tone) {
+  return tone === 'ok' || tone === 'warn' || tone === 'danger' ? tone : undefined
 }
 
 function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
@@ -442,10 +449,7 @@ function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
   const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
-    const pillTone = status === 'completed' || status === 'done' ? 'ok'
-      : status === 'failed' ? 'danger'
-        : status === 'paused' || status === 'cancelled' ? 'warn' : undefined
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': pillTone }, status))
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': workflowPillTone(statusTone) }, status))
   }
   if (action && action !== status) badges.push(h('span', { key: 'act', className: 'dsb-tool-pill' }, action))
 
@@ -505,10 +509,7 @@ function TeamTaskToolView({ toolName, block, phase, useDisclosure }) {
   const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
-    const pillTone = status === 'completed' || status === 'done' ? 'ok'
-      : status === 'failed' || status === 'blocked' ? 'danger'
-        : status === 'in_progress' ? 'warn' : undefined
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': pillTone }, status))
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': workflowPillTone(statusTone) }, status))
   }
   if (owner) badges.push(h('span', { key: 'own', className: 'dsb-tool-pill' }, owner))
 

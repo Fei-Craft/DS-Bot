@@ -1448,23 +1448,26 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
     assert.match(exitTxt, /\.worktrees\/feat-x/)
     exitInst.unmount()
 
-    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, prefer result JSON status over request args when phase === 'result', and keep frozen active/running/in_progress snapshots non-spinning ('muted') while in-flight calls still show 'working'.
+    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, align row dot and status pill tones case-insensitively, prefer result JSON status over request args when phase === 'result', and keep frozen active/running/in_progress snapshots non-spinning ('muted') while in-flight calls still show 'working'.
     const extraCases = [
       ['get_goal', {}, { status: 'failed' }, 'error', 'danger'],
+      ['get_goal', {}, { status: 'blocked' }, 'error', 'danger'],
       ['get_goal', {}, { status: 'running' }, 'muted', undefined],
       ['create_goal', {}, { status: 'active' }, 'muted', undefined],
       ['get_goal', {}, { status: 'paused' }, 'alert', 'warn'],
       ['get_goal', {}, { status: 'pending' }, 'muted', undefined],
-      ['get_goal', {}, { status: 'cancelled' }, 'muted', 'warn'],
+      ['get_goal', {}, { status: 'cancelled' }, 'muted', undefined],
       ['get_goal', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['get_goal', {}, { status: 'COMPLETED' }, 'ok', 'ok'],
       ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert', 'warn'],
       ['team_task_get', {}, { status: 'failed' }, 'error', 'danger'],
       ['team_task_get', {}, { status: 'blocked' }, 'error', 'danger'],
-      ['team_task_get', {}, { status: 'in_progress' }, 'muted', 'warn'],
-      ['team_task_get', {}, { status: 'paused' }, 'alert', undefined],
+      ['team_task_get', {}, { status: 'in_progress' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'paused' }, 'alert', 'warn'],
       ['team_task_get', {}, { status: 'pending' }, 'muted', undefined],
       ['team_task_get', {}, { status: 'cancelled' }, 'muted', undefined],
       ['team_task_get', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['team_task_get', {}, { status: 'COMPLETED' }, 'ok', 'ok'],
       ['team_task_update', { status: 'completed' }, { status: 'blocked' }, 'error', 'danger'],
     ]
     for (const [toolName, args, payload, expectedState, expectedPillTone] of extraCases) {
