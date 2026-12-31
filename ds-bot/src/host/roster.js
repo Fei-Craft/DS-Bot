@@ -4444,26 +4444,30 @@ export function install(rt) {
     return { purged: purgedCount, skipped, staged }
   }
 
-  const deletedBotsView = () => [...(state.deletedBots ?? [])]
-    .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
-    .map((entry) => {
-      const extraDirs = Array.isArray(entry.extraDirs)
-        ? entry.extraDirs.filter(dir => typeof dir === 'string' && dir !== '')
-        : []
-      return {
-        id: entry.id,
-        name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
-        role: typeof entry.role === 'string' ? entry.role : '',
-        deletedAt: entry.deletedAt,
-        ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
-        ...(entry.color === undefined ? {} : { color: entry.color }),
-        ...(entry.private === true ? { private: true } : {}),
-        ...(entry.workDir === undefined ? {} : { workDir: entry.workDir }),
-        ...(extraDirs.length > 0 ? { extraDirs } : {}),
-        hasMemory: Boolean(entry.archivePath),
-        hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
-      }
-    })
+  // What the settings list and client privacy checks show.
+  // Host archive paths, session ids, pending cleanup state, and instructions stay on the host.
+  function deletedBotsView() {
+    return [...(state.deletedBots ?? [])]
+      .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+      .map((entry) => {
+        const extraDirs = Array.isArray(entry.extraDirs)
+          ? entry.extraDirs.filter(dir => typeof dir === 'string' && dir !== '')
+          : []
+        return {
+          id: entry.id,
+          name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
+          role: typeof entry.role === 'string' ? entry.role : '',
+          deletedAt: entry.deletedAt,
+          ...(entry.avatar === undefined ? {} : { avatar: structuredClone(entry.avatar) }),
+          ...(entry.color === undefined ? {} : { color: entry.color }),
+          ...(entry.private === true ? { private: true } : {}),
+          ...(typeof entry.workDir === 'string' && entry.workDir !== '' ? { workDir: entry.workDir } : {}),
+          ...(extraDirs.length > 0 ? { extraDirs } : {}),
+          hasMemory: Boolean(entry.archivePath),
+          hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
+        }
+      })
+  }
 
   async function bootstrap() {
     await rt.load()

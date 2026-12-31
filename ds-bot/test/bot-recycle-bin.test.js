@@ -5914,9 +5914,14 @@ test('deletedBotsView strips internal persistence fields and non-finite deletedA
         name: 'Internal',
         role: 'Ops',
         instructions: 'Secret prompt',
+        private: true,
+        workDir: '/tmp/internal-work',
+        extraDirs: ['/tmp/internal-extra'],
+        avatar: { kind: 'emoji', value: '🤖' },
         deletedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
         archivePath: '/tmp/fake-archive',
         avatarImageFile: '0123456789abcdef0123456789abcdef.txt',
+        sessionId: 'internal-1',
         sessionIds: ['internal-1'],
         segments: [{ sessionId: 'internal-0', from: 1, to: 2 }],
         tasks: [{ id: 't1', status: 'stopped' }],
@@ -5933,10 +5938,30 @@ test('deletedBotsView strips internal persistence fields and non-finite deletedA
   const projected = view[0]
   assert.equal(projected.id, 'internal')
   assert.equal(projected.name, 'Internal')
+  assert.equal(projected.private, true)
+  assert.equal(projected.workDir, '/tmp/internal-work')
+  assert.deepEqual(projected.extraDirs, ['/tmp/internal-extra'])
+  assert.deepEqual(projected.avatar, { kind: 'emoji', value: '🤖' })
   assert.equal(projected.hasMemory, true)
   assert.equal(projected.hasSessions, true)
-  for (const forbidden of ['archivePath', 'pendingCleanup', 'segments', 'tasks', 'sessionIds', 'sessionState', 'avatarImageFile', 'instructions']) {
+  const forbiddenFields = ['archivePath', 'pendingCleanup', 'segments', 'tasks', 'sessionId', 'sessionIds', 'sessionState', 'avatarImageFile', 'instructions']
+  for (const forbidden of forbiddenFields) {
     assert.equal(Object.hasOwn(projected, forbidden), false, `deletedBotsView must strip internal field ${forbidden}`)
+  }
+
+  // Mutating projected nested objects/arrays must not mutate host state.deletedBots.
+  projected.avatar.value = 'mutated'
+  projected.extraDirs.push('/tmp/mutated')
+  assert.equal(host.rt.state.deletedBots[0].avatar.value, '🤖')
+  assert.deepEqual(host.rt.state.deletedBots[0].extraDirs, ['/tmp/internal-extra'])
+
+  // The channel `state` endpoint (ch.view()) must serve the same host-safe projection.
+  const stateRes = await host.call('state', {})
+  assert.equal(stateRes.ok, true)
+  const viewFromChannel = (stateRes.value?.deletedBots ?? []).find(item => item.id === 'internal')
+  assert.ok(viewFromChannel)
+  for (const forbidden of forbiddenFields) {
+    assert.equal(Object.hasOwn(viewFromChannel, forbidden), false, `ch.view().deletedBots must strip internal field ${forbidden}`)
   }
 
   // Non-finite deletedAt in memory must NOT be flagged as expiring by set-prefs or purgeExpiredDeletedBots.
