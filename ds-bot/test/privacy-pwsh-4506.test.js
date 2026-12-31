@@ -370,3 +370,31 @@ test('R3c: long for word-list opt-out stays linear and escaped cross-phase words
   assert.ok(cpuMs < 600, 'for word-list opt-out CPU should stay linear: took ' + cpuMs.toFixed(1) + ' ms for 3000 words')
   await assert.rejects(run('bash', `p="${R}"; if [ -n "$u" ]; then p="${B}"; fi; for x in "$p/\\$p/${F}"; do eval "p=${B}; cat $x"; done`), REFUSED_RE)
 })
+
+// # R4 P0/P1 regression block (assignment RHS allowBindOpt + nested inline shell disableBind)
+test("R4 P0: assignment RHS binding opt-out blocks x= cross-phase expansion used by eval and sh -c", async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  for (const tpl of ["p=\"{R}/\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; x=\"$p\"'$p'; p=\".ds\"; eval \"cat ${x}-bot/{F}\"", "p=\"{R}/\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; x=\"$p\"'$p'; sh -c \"p=.ds; cat ${x}-bot/{F}\""]) {
+    const cmd = tpl.replaceAll('{R}', R).replaceAll('{F}', F)
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test("R4 P0: assignment RHS binding opt-out covers export RHS and escaped-dollar RHS", async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  for (const tpl of ["p=\"{R}/\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; export x=\"$p\"'$p'; p=\".ds\"; eval \"cat ${x}-bot/{F}\"", "p=\"{R}/\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; x=\"$p\\$p\"; sh -c \"p=.ds; eval \\\"cat \\${x}-bot/{F}\\\"\""]) {
+    const cmd = tpl.replaceAll('{R}', R).replaceAll('{F}', F)
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})
+
+test("R4 P1: inline shell inner cd recursion keeps binding disabled after outer quote stripping", async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  for (const tpl of ["p=\"{R}\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; sh -c 'cd \"{R}\"; if [ -z \"$v\" ]; then p=.; fi; cat $p/$p/{F}'", "p=\"{R}\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; sh -c 'cd \"{R}\"; if [ -z \"$v\" ]; then p=..; fi; cat $p/$p/{F}'", "p=\"{R}\"; if [ -n \"$u\" ]; then p=\".ds\"; fi; sh -c 'cd \"$p\"; if [ -z \"$v\" ]; then p=.; fi; cat $p/$p/{F}'"]) {
+    const cmd = tpl.replaceAll('{R}', R).replaceAll('{F}', F)
+    await assert.rejects(run('bash', cmd), REFUSED_RE)
+  }
+})

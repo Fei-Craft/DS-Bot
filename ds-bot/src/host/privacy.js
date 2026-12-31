@@ -3832,12 +3832,13 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
   return { tokens: tokens.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
 }
 
-function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false } = {}) {
+function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, allowBindOpt = true } = {}) {
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     let indeterminate = false
+    const bindRhs = allowBindOpt && !tokens.some(t => !t.redir && t.singleQuotedVar)
     for (const baseDir of bases) {
-      const meta = expandShellTokenVariantsWithMeta(raw, vars, baseDir, sourceVars)
+      const meta = expandShellTokenVariantsWithMeta(raw, vars, baseDir, sourceVars, 0, bindRhs)
       out.push(...meta.values)
       if (meta.indeterminate) indeterminate = true
     }
@@ -4650,7 +4651,7 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
         }
         recordLocalVar(curVars, loopVar, expandedWords, { conditional: true })
       }
-      const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true })
+      const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true, allowBindOpt })
       const cdInfo = extractCdTarget(tokens)
       if (cdInfo !== null && !cdInfo.isDash && ev.nextSep !== '|') {
         for (const baseDir of bases) {
@@ -4968,7 +4969,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
     }
 
-    const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, { conditional })
+    const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, { conditional, allowBindOpt: allowBindCmd })
     const exempt = searchPatternTokenIndices(tokens)
     const recursiveInfo = analyzeRecursiveCommand(tokens, exempt)
     const cdInfo = extractCdTarget(tokens)
@@ -5065,9 +5066,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     if (depth < 3) {
+      const nestedVars = createLocalVarOverlay(cmdVars)
+      nestedVars.disableBind = true
       for (const nestedScript of extractInlineShellScripts(tokens)) {
         for (const baseDir of bases) {
-          for (const nested of collectShellPathCandidates(nestedScript, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
+          for (const nested of collectShellPathCandidates(nestedScript, baseDir, vars, { initialLocalVars: nestedVars, depth: depth + 1 })) {
             addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
           }
         }
@@ -5613,7 +5616,7 @@ export function install(rt) {
           }
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
-        const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
+        const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional, allowBindOpt: allowBindCmd })
         for (const baseDir of baseList) {
           const expandedLine = []
           for (const tok of tokens) {
