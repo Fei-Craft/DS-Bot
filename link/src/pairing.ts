@@ -30,6 +30,7 @@ export type PairingProtocol = 'link' | 'dsh-remote'
 export interface PairingOffer {
   device?: 'browser'
   protocol?: 'dsh-remote'
+  minVersion?: string
   server: string
   hostDeviceId: string
   hostKey: string
@@ -37,10 +38,38 @@ export interface PairingOffer {
   name: string
 }
 
+export class PairingCompatibilityError extends Error {
+  readonly code: 'unsupported-version' | 'unsupported-protocol' | 'app-too-old'
+  readonly minVersion?: string
+
+  constructor(
+    code: PairingCompatibilityError['code'],
+    message: string,
+    minVersion?: string,
+  ) {
+    super(message)
+    this.name = 'PairingCompatibilityError'
+    this.code = code
+    if (minVersion !== undefined) this.minVersion = minVersion
+  }
+}
+
 const MAX_NAME = 64
 const MAX_CODE = 128
 const PAIRING_SCHEME = 'dsbot:'
+const UPDATE_APP = 'This DS Bot app is too old for this pairing code. Update the app and try again.'
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+function versionParts(version: string | undefined): number[] | undefined {
+  return version?.match(/^\d+\.\d+\.\d+/)?.[0].split('.').map(Number)
+}
+
+function isOlderVersion(appVersion: number[], minVersion: number[]): boolean {
+  for (const [index, minimum] of minVersion.entries()) {
+    if (appVersion[index] !== minimum) return appVersion[index] < minimum
+  }
+  return false
+}
 
 function isAllowedDshServer(server: string): boolean {
   let parsed: URL
@@ -97,12 +126,20 @@ export function pairingUri(offer: PairingOffer): string {
     name: offer.name,
   })
   if (offer.device !== undefined) query.set('device', offer.device)
+  if (offer.minVersion !== undefined) query.set('minv', offer.minVersion)
   return `${PAIRING_SCHEME}//pair?${query}`
 }
 
-export function parsePairingUri(uri: string): PairingOffer {
+export function parsePairingUri(uri: string, options?: { appVersion?: string }): PairingOffer {
   const url = new URL(uri)
-  if (url.protocol !== PAIRING_SCHEME || url.host !== 'pair' || url.searchParams.get('v') !== '1') {
+  if (url.protocol !== PAIRING_SCHEME || url.host !== 'pair') {
+    throw new Error('This is not a DS Bot pairing code.')
+  }
+  const version = url.searchParams.get('v')
+  if (version !== '1') {
+    if (version !== null && /^\d+$/.test(version) && Number(version) > 1) {
+      throw new PairingCompatibilityError('unsupported-version', UPDATE_APP)
+    }
     throw new Error('This is not a DS Bot pairing code.')
   }
   const field = (name: string): string => {
@@ -112,7 +149,7 @@ export function parsePairingUri(uri: string): PairingOffer {
   }
   const proto = url.searchParams.get('proto')
   if (proto !== null && proto !== 'dsh') {
-    throw new Error('The pairing code uses an unsupported protocol.')
+    throw new PairingCompatibilityError('unsupported-protocol', UPDATE_APP)
   }
   const server = field('server')
   if (proto === 'dsh') {
@@ -134,6 +171,17 @@ export function parsePairingUri(uri: string): PairingOffer {
   if (device === 'browser') offer.device = device
   const expectedHostId = proto === 'dsh' ? dshDeviceIdFor(offer.hostKey) : deviceIdFor(offer.hostKey)
   if (expectedHostId !== offer.hostDeviceId) throw new Error('The pairing code does not match its computer.')
+  const minVersion = url.searchParams.get('minv')
+  if (minVersion !== null) {
+    const minimum = versionParts(minVersion)
+    if (minimum !== undefined) {
+      const app = versionParts(options?.appVersion)
+      if (app !== undefined && isOlderVersion(app, minimum)) {
+        throw new PairingCompatibilityError('app-too-old', UPDATE_APP, minVersion)
+      }
+      offer.minVersion = minVersion
+    }
+  }
   return offer
 }
 

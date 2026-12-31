@@ -1581,6 +1581,7 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
 
     let tree = draw()
     assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
+    assert.doesNotMatch(textOf(tree), /Requires DS Bot App/)
     // Official mode keeps custom relay input hidden and renders dsh.r2049.cn + Sign in action.
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
     assert.match(textOf(tree), /dsh\.r2049\.cn/)
@@ -1774,10 +1775,23 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     const pairTree = draw()
     assert.match(textOf(pairTree), /Phone online/)
     assert.match(textOf(pairTree), /Only use a Server you trust/)
+    assert.doesNotMatch(textOf(pairTree), /Requires DS Bot App/)
     const download = findAll(pairTree, n => n.type === 'a' && textOf(n) === 'Download')
     assert.equal(download.length, 1)
     assert.equal(download[0].props.href, 'https://github.com/Fei-Craft/DS-Bot/releases/latest')
     assert.equal(findAll(pairTree, n => n.props?.['aria-label'] === 'Pairing QR code').length, 1)
+    harness.unmount()
+
+    phone = {
+      ...phone,
+      mode: 'official',
+      server: 'https://dsh.r2049.cn',
+      webSupported: false,
+      pairing: { uri: 'dsbot://pair?v=1&proto=dsh', expiresAt: Date.now() + 60_000 },
+    }
+    const officialPairTree = draw()
+    assert.equal(findAll(officialPairTree, n => n.props?.['aria-label'] === 'Pairing QR code').length, 1)
+    assert.equal(findAll(officialPairTree, n => n.props?.className === 'bt-set-hint' && textOf(n) === 'Requires DS Bot App 0.5.0 or later.').length, 1)
     harness.unmount()
   })
 })

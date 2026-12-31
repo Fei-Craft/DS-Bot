@@ -441,6 +441,7 @@ export const KO = {
   "Phone app": "휴대폰 앱",
   "Phones": "휴대폰",
   "Scan this code with the DS Bot app on your phone.": "휴대폰의 DS Bot 앱으로 이 코드를 스캔하세요.",
+  "Requires DS Bot App {version} or later.": "DS Bot 앱 {version} 이상이 필요합니다.",
   "Server": "서버",
   "Show a QR code": "QR 코드 표시",
   "Open in a browser": "브라우저에서 열기",

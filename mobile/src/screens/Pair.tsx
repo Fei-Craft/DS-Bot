@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { currentAppVersion } from '../team/app-version.ts'
 import { parsePhonePairingInput, parseWebPairingInput, resolvePairSignInCard } from '../team/pair-input.ts'
 import {
   beginCloudSignIn,
@@ -89,7 +90,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
     let parsedServer: string | undefined
     let parsedIsDsh = false
     try {
-      const parsedOffer = Platform.OS === 'web' ? parseWebPairingInput(uri) : parsePhonePairingInput(uri)
+      const parsedOffer = Platform.OS === 'web' ? parseWebPairingInput(uri) : parsePhonePairingInput(uri, { appVersion: currentAppVersion() })
       parsedServer = parsedOffer.server
       parsedIsDsh = isDshComputer(parsedOffer)
       lastOfferRef.current = uri

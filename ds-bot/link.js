@@ -13239,10 +13239,30 @@ function constantTimeEqual(left, right) {
 
 // src/pairing.ts
 var BINARY_RPC_FEATURE = "binary-rpc";
+var PairingCompatibilityError = class extends Error {
+  code;
+  minVersion;
+  constructor(code, message, minVersion) {
+    super(message);
+    this.name = "PairingCompatibilityError";
+    this.code = code;
+    if (minVersion !== void 0) this.minVersion = minVersion;
+  }
+};
 var MAX_NAME = 64;
 var MAX_CODE = 128;
 var PAIRING_SCHEME = "dsbot:";
+var UPDATE_APP = "This DS Bot app is too old for this pairing code. Update the app and try again.";
 var LOOPBACK_HOSTS2 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function versionParts(version) {
+  return version?.match(/^\d+\.\d+\.\d+/)?.[0].split(".").map(Number);
+}
+function isOlderVersion(appVersion, minVersion) {
+  for (const [index, minimum] of minVersion.entries()) {
+    if (appVersion[index] !== minimum) return appVersion[index] < minimum;
+  }
+  return false;
+}
 function isAllowedDshServer(server) {
   let parsed;
   try {
@@ -13298,11 +13318,19 @@ function pairingUri(offer) {
     name: offer.name
   });
   if (offer.device !== void 0) query.set("device", offer.device);
+  if (offer.minVersion !== void 0) query.set("minv", offer.minVersion);
   return `${PAIRING_SCHEME}//pair?${query}`;
 }
-function parsePairingUri(uri) {
+function parsePairingUri(uri, options) {
   const url = new URL(uri);
-  if (url.protocol !== PAIRING_SCHEME || url.host !== "pair" || url.searchParams.get("v") !== "1") {
+  if (url.protocol !== PAIRING_SCHEME || url.host !== "pair") {
+    throw new Error("This is not a DS Bot pairing code.");
+  }
+  const version = url.searchParams.get("v");
+  if (version !== "1") {
+    if (version !== null && /^\d+$/.test(version) && Number(version) > 1) {
+      throw new PairingCompatibilityError("unsupported-version", UPDATE_APP);
+    }
     throw new Error("This is not a DS Bot pairing code.");
   }
   const field = (name) => {
@@ -13312,7 +13340,7 @@ function parsePairingUri(uri) {
   };
   const proto = url.searchParams.get("proto");
   if (proto !== null && proto !== "dsh") {
-    throw new Error("The pairing code uses an unsupported protocol.");
+    throw new PairingCompatibilityError("unsupported-protocol", UPDATE_APP);
   }
   const server = field("server");
   if (proto === "dsh") {
@@ -13334,6 +13362,17 @@ function parsePairingUri(uri) {
   if (device === "browser") offer.device = device;
   const expectedHostId = proto === "dsh" ? dshDeviceIdFor(offer.hostKey) : deviceIdFor(offer.hostKey);
   if (expectedHostId !== offer.hostDeviceId) throw new Error("The pairing code does not match its computer.");
+  const minVersion = url.searchParams.get("minv");
+  if (minVersion !== null) {
+    const minimum = versionParts(minVersion);
+    if (minimum !== void 0) {
+      const app = versionParts(options?.appVersion);
+      if (app !== void 0 && isOlderVersion(app, minimum)) {
+        throw new PairingCompatibilityError("app-too-old", UPDATE_APP, minVersion);
+      }
+      offer.minVersion = minVersion;
+    }
+  }
   return offer;
 }
 var DeviceRegistry = class {
@@ -19250,6 +19289,7 @@ export {
   NoiseSessionError,
   PROTOCOL_VERSION,
   PUSH_ENVELOPE_VERSION,
+  PairingCompatibilityError,
   RELAY_BINARY_CAPABILITY,
   RELAY_CAPABILITY,
   RELAY_ERROR_MESSAGES,
