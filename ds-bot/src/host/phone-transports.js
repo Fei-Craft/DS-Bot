@@ -518,6 +518,12 @@ export class TailscaleServeBridge {
     return parseServeStatusJson(stdout, stderr)
   }
 
+  async hasCurrentRoute() {
+    const config = await this.readServeConfig()
+    const { slashHandlers } = analyzeServePort(config, this.servePort, this.ownTarget(), [], this.currentDnsName)
+    return slashHandlers.some(entry => entry.matchesCurrent && !isStaleServeHost(entry.hostKey, this.currentDnsName))
+  }
+
   async start() {
     if (!this.cliPath) throw new Error('Tailscale CLI not found')
     this.stopped = false

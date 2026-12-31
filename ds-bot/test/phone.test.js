@@ -964,6 +964,34 @@ test('read-only Tailscale refresh does not change the saved phone configuration'
   assert.deepEqual(phoneJson(home), ownerConfig)
 })
 
+test('Tailscale refresh restores an active Serve bridge after its route is removed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-reset-refresh-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  const { rt } = tailscaleHarness(t, home, fake.execFileFn)
+  const isOnline = view => view.status === 'online'
+  await until(async () => rt.phoneView(), isOnline)
+  const key = 'desk.tail99.ts.net:8443'
+  const firstRoute = fake.state.config.Web[key].Handlers['/']
+  const writes = () => fake.state.calls.filter(([, args]) => args.includes('--bg')).length
+
+  await rt.phoneEndpoint('phone-probe')
+  assert.equal(writes(), 1, 'a healthy route should not restart on refresh')
+  fake.state.failStatus = true
+  await rt.phoneEndpoint('phone-probe')
+  assert.equal(writes(), 1, 'an unreadable Serve config is not evidence the route disappeared')
+  assert.deepEqual(fake.state.config.Web[key].Handlers['/'], firstRoute)
+  fake.state.failStatus = false
+
+  await fake.execFileFn('tailscale', ['serve', 'reset'])
+  assert.equal(rt.phoneView().status, 'online', 'the listener does not notice the external reset')
+  await rt.phoneEndpoint('phone-probe')
+  await until(async () => rt.phoneView(), isOnline)
+  assert.equal(writes(), 2)
+  assert.match(fake.state.config.Web[key].Handlers['/'].Proxy, /^http:\/\/127\.0\.0\.1:\d+$/)
+})
+
 test('Tailscale hostname refresh restarts Serve, replaces old QR codes, and clears the warning on re-pair or removal', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-'))
   const fake = makeFakeTailscale()

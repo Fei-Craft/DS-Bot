@@ -3219,6 +3219,10 @@ export function install(rt, {
         const mode = effectiveMode()
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
           void stop()
+        } else if (mode === 'tailscale' && data.on && rt.readOnly() === undefined && serveBridge?.active) {
+          const bridge = serveBridge
+          const routePresent = await bridge.hasCurrentRoute().catch(() => undefined)
+          if (routePresent === false && serveBridge === bridge && rt.readOnly() === undefined) void stop()
         }
         rt.bumpLive?.('phone')
         break
