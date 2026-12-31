@@ -631,10 +631,10 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
       state.inFlight = Math.max(0, state.inFlight - 1)
-      if (rejected || commitFailed) {
-        const failedSource = typeof options?.getFailureSource === 'function'
-          ? (options.getFailureSource() || startSource)
-          : startSource
+      const failedSource = (rejected || commitFailed)
+        ? (typeof options?.getFailureSource === 'function' ? options.getFailureSource() : startSource)
+        : null
+      if (failedSource) {
         if (failedSource === startSource) state.batchFailed = true
         failedSourcesRef.current.add(failedSource)
       } else if (state.inFlight === 0 && !state.batchFailed) {

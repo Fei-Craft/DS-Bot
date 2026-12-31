@@ -1,7 +1,7 @@
 // What the settings pages show, page by page, apart from the window around it. The rail's
 // pages (settings.js) and the input's own rows (settings-live.js) draw from here, so a
 // setting is the same control with the same save wherever it is met.
-import { Component, createElement as h, useEffect, useRef, useState } from 'react'
+import { Component, createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
@@ -245,6 +245,59 @@ const PROXY_OPTIONS = [
   ['direct', 'No proxy'],
 ]
 
+/**
+ * Shared save-tracking channel for SettingsPages and LiveSettings (useLive):
+ * - `run(promise, options)` locks by default (`options?.lock !== false`), clears the page error
+ *   and `'default'` save feedback on success, and reports errors to the page banner on failure.
+ * - `trackSave(promise, options)` forwards per-source options to `SettingsIntent.trackSave`,
+ *   clears the page banner and `'default'` feedback on success, and reports errors to the page
+ *   banner when `options?.shouldReportError?.()` is true (e.g. a section unmounted mid-save).
+ */
+export function useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError }) {
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const run = useCallback((promise, options) => {
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise)
+    return pending
+      .then(() => {
+        if (mounted.current) {
+          setError('')
+          clearSaveFeedback?.('default')
+        }
+        return true
+      })
+      .catch((failure) => {
+        if (mounted.current) setError(failure?.message ?? String(failure))
+        return false
+      })
+  }, [trackSave, clearSaveFeedback, setError])
+  const pageTrackSave = useCallback((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise)
+    return pending.then(
+      (value) => {
+        if (mounted.current) {
+          setError('')
+          clearSaveFeedback?.('default')
+        }
+        return value
+      },
+      (failure) => {
+        if (mounted.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === 'function'
+            ? options.formatError(failure)
+            : (failure?.message ?? String(failure))
+          setError(message)
+        }
+        throw failure
+      },
+    )
+  }, [trackSave, clearSaveFeedback, setError])
+  return { run, trackSave: pageTrackSave }
+}
+
 const NETWORK_PROXY_FEEDBACK_SOURCE = 'network-proxy'
 
 function proxyErrorMessage(err) {
@@ -309,8 +362,8 @@ function NetworkSection({ trackSave, clearSaveFeedback }) {
     const pending = trackSave
       ? trackSave(proxyApi.set(next), {
         source: NETWORK_PROXY_FEEDBACK_SOURCE,
-        getFailureSource: () => (mounted.current ? NETWORK_PROXY_FEEDBACK_SOURCE : 'default'),
-        shouldReportError: () => !mounted.current,
+        getFailureSource: () => (seq !== epochRef.current ? null : (mounted.current ? NETWORK_PROXY_FEEDBACK_SOURCE : 'default')),
+        shouldReportError: () => !mounted.current && seq === epochRef.current,
         formatError: proxyErrorMessage,
       })
       : Promise.resolve(proxyApi.set(next))

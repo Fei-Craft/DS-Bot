@@ -2,11 +2,11 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage, useSettingsSaveChannel } from './settings-part.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -81,38 +81,7 @@ function useLive({ env, start }) {
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  const run = useCallback((promise, options) => {
-    const pending = options?.lock !== false && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
-    return pending
-      .then(() => { if (mounted.current) setError(''); return true })
-      .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
-  }, [env.trackSave])
-  const trackSave = useCallback((promise, options) => {
-    const pending = env.trackSave ? env.trackSave(promise, options) : Promise.resolve(promise)
-    return pending.then(
-      (value) => {
-        if (mounted.current) {
-          setError('')
-          env.clearSaveFeedback?.('default')
-        }
-        return value
-      },
-      (failure) => {
-        if (mounted.current && options?.shouldReportError?.()) {
-          const message = typeof options.formatError === 'function'
-            ? options.formatError(failure)
-            : (failure?.message ?? String(failure))
-          setError(message)
-        }
-        throw failure
-      },
-    )
-  }, [env.trackSave, env.clearSaveFeedback])
+  const { run, trackSave } = useSettingsSaveChannel({ trackSave: env.trackSave, clearSaveFeedback: env.clearSaveFeedback, setError })
   return {
     at, moved: trail.length > 1, back: () => { setError(''); env.clearSaveFeedback?.(); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, trackSave, pluginsView, connectorStateRef, jump: trail.length },

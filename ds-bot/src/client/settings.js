@@ -14,7 +14,7 @@ import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
-import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage, useSettingsSaveChannel } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
 // The settings pages: a nav rail beside the page, under the window's one input
@@ -232,38 +232,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     queryList.addEventListener?.('change', sync)
     return () => queryList.removeEventListener?.('change', sync)
   }, [])
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  const run = useCallback((promise, options) => {
-    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise)
-    return pending
-      .then(() => { if (mounted.current) setError(''); return true })
-      .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
-  }, [trackSave])
-  const pageTrackSave = useCallback((promise, options) => {
-    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise)
-    return pending.then(
-      (value) => {
-        if (mounted.current) {
-          setError('')
-          clearSaveFeedback?.('default')
-        }
-        return value
-      },
-      (failure) => {
-        if (mounted.current && options?.shouldReportError?.()) {
-          const message = typeof options.formatError === 'function'
-            ? options.formatError(failure)
-            : (failure?.message ?? String(failure))
-          setError(message)
-        }
-        throw failure
-      },
-    )
-  }, [trackSave, clearSaveFeedback])
+  const { run, trackSave: pageTrackSave } = useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError })
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined

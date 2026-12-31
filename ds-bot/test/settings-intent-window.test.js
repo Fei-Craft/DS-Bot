@@ -3210,5 +3210,250 @@ test('subsequent successful save keeps settingsSaveFeedback true while NetworkSe
   await ui.close()
 })
 
+test('concurrent same-source NetworkSection proxy saves clear settingsSaveFeedback when an older request fails and a newer request succeeds', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  const pendingSets = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: (next) => new Promise((resolve, reject) => {
+        pendingSets.push({ next, resolve, reject })
+      }),
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+    },
+  })
+
+  const findProxyBtn = label => [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => label.test(btn.textContent ?? ''))
+  const noProxyBtn = findProxyBtn(/no proxy/i)
+  const systemBtn = findProxyBtn(/system/i)
+  assert.ok(noProxyBtn && systemBtn, 'NetworkSection mode buttons are rendered')
+
+  // Order 1: Request 1 rejects first (already superseded by Request 2), then Request 2 resolves.
+  await act(async () => { noProxyBtn.click() })
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingSets.length, 2, 'two concurrent proxy saves started')
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[0].reject(new Error('stale failure'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true, 'still saving while second proxy save is in flight')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  await act(async () => {
+    pendingSets[1].resolve({ mode: 'system', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'settingsSaveFeedback does not stay stuck after superseded failure + newer success')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  // Order 2: Request 4 resolves first, then superseded Request 3 rejects later.
+  await act(async () => { noProxyBtn.click() })
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingSets.length, 4, 'second concurrent pair started')
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[3].resolve({ mode: 'system', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[2].reject(new Error('late stale failure'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'late rejection of superseded proxy save does not latch settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  await ui.close()
+})
+
+test('concurrent SettingsPages.run saves clear settingsSaveFeedback when an older save fails and a newer save succeeds', async () => {
+  const pendingPrefs = []
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: () => new Promise((resolve, reject) => {
+        pendingPrefs.push({ resolve, reject })
+      }),
+    },
+  })
+
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+
+  await act(async () => {
+    enterSwitch.click()
+    enterSwitch.click()
+  })
+  assert.equal(pendingPrefs.length, 2, 'two overlapping SettingsPages.run saves started')
+  assert.equal(savingState, true)
+
+  // First save fails while second save is still in flight.
+  await act(async () => {
+    pendingPrefs[0].reject(new Error('First prefs write failed'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true)
+  assert.equal(feedbackState, true)
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), ['First prefs write failed'])
+
+  // Second save succeeds, clearing the error banner and releasing 'default' save feedback.
+  await act(async () => {
+    pendingPrefs[1].resolve({ ok: true })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'newer succeeding SettingsPages.run clears default feedback along with error banner')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [])
+
+  await ui.close()
+})
+
+test('LiveSettings useLive trackSave forwards options, clears default feedback on clean save, and reports formatted proxy error', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  const pendingProxySets = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: (next) => new Promise((resolve, reject) => {
+        pendingProxySets.push({ next, resolve, reject })
+      }),
+    },
+  }
+
+  const forwardedOptions = []
+  const clearedSources = []
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  let failPrefs = true
+  const liveEnv = {
+    roster: { bots: [], groups: [], models: [], prefs: {}, features: {} },
+    actions: {
+      openSettings() {},
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => {
+        if (failPrefs) throw new Error('Live prefs failed')
+        return { ok: true }
+      },
+    },
+    close() {},
+    trackSave: (promise, options) => {
+      forwardedOptions.push(options)
+      return Promise.resolve(promise)
+    },
+    clearSaveFeedback: (source) => {
+      clearedSources.push(source ?? null)
+    },
+  }
+
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'network-proxy' }],
+    env: liveEnv,
+  })))
+
+  // 1. Trigger a failing save via useLive.run (enter-send switch inside GeneralPage), then verify clean proxy save clears it.
+  const enterSwitch = host.querySelector('[data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered inside LiveSettings GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    ['Live prefs failed'],
+  )
+
+  const noProxyBtn = [...host.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy button rendered inside LiveSettings')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(pendingProxySets.length, 1)
+  const proxyOpts = forwardedOptions.at(-1)
+  assert.equal(proxyOpts?.source, 'network-proxy', 'LiveSettings trackSave forwards options.source')
+  assert.equal(typeof proxyOpts?.shouldReportError, 'function', 'LiveSettings trackSave forwards options.shouldReportError')
+  assert.equal(typeof proxyOpts?.formatError, 'function', 'LiveSettings trackSave forwards options.formatError')
+
+  await act(async () => {
+    pendingProxySets[0].resolve({ mode: 'direct', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    [],
+    'clean NetworkSection proxy save clears LiveSettings error banner',
+  )
+  assert.ok(clearedSources.includes('default'), 'clean LiveSettings trackSave invokes clearSaveFeedback("default")')
+
+  // 2. Start a second proxy save, remount NetworkSection (deviceSaves bump) so the in-flight instance unmounts,
+  //    then reject with an invalid-address error and verify useLive reports the formatted error in its banner.
+  const systemBtn = [...host.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /system/i.test(btn.textContent ?? ''))
+  assert.ok(systemBtn, 'NetworkSection System button rendered inside LiveSettings')
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingProxySets.length, 2)
+
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'network-proxy' }],
+    env: { ...liveEnv, deviceSaves: 1 },
+  })))
+  await act(async () => {
+    pendingProxySets[1].reject(new Error('invalid proxy port'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    ['Invalid proxy address'],
+    'LiveSettings trackSave formats and displays error in useLive banner when NetworkSection unmounts mid-save',
+  )
+
+  // 3. Subsequent clean useLive.run clears both the banner and default feedback.
+  failPrefs = false
+  clearedSources.length = 0
+  await act(async () => {
+    host.querySelector('[data-setting="enter-send"] [role="switch"]').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), [])
+  assert.ok(clearedSources.includes('default'), 'clean useLive.run clears default save feedback')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
 
 

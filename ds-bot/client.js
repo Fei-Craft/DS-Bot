@@ -119746,6 +119746,48 @@ var PROXY_OPTIONS = [
   ["custom", "Custom"],
   ["direct", "No proxy"]
 ];
+function useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError }) {
+  const mounted2 = (0, import_react119.useRef)(true);
+  (0, import_react119.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
+  const run2 = (0, import_react119.useCallback)((promise, options) => {
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise);
+    return pending.then(() => {
+      if (mounted2.current) {
+        setError("");
+        clearSaveFeedback?.("default");
+      }
+      return true;
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+      return false;
+    });
+  }, [trackSave, clearSaveFeedback, setError]);
+  const pageTrackSave = (0, import_react119.useCallback)((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise);
+    return pending.then(
+      (value) => {
+        if (mounted2.current) {
+          setError("");
+          clearSaveFeedback?.("default");
+        }
+        return value;
+      },
+      (failure) => {
+        if (mounted2.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
+          setError(message);
+        }
+        throw failure;
+      }
+    );
+  }, [trackSave, clearSaveFeedback, setError]);
+  return { run: run2, trackSave: pageTrackSave };
+}
 var NETWORK_PROXY_FEEDBACK_SOURCE = "network-proxy";
 function proxyErrorMessage(err) {
   const msg = String(err?.message ?? "");
@@ -119804,8 +119846,8 @@ function NetworkSection({ trackSave, clearSaveFeedback }) {
     setError("");
     const pending = trackSave ? trackSave(proxyApi.set(next), {
       source: NETWORK_PROXY_FEEDBACK_SOURCE,
-      getFailureSource: () => mounted2.current ? NETWORK_PROXY_FEEDBACK_SOURCE : "default",
-      shouldReportError: () => !mounted2.current,
+      getFailureSource: () => seq !== epochRef.current ? null : mounted2.current ? NETWORK_PROXY_FEEDBACK_SOURCE : "default",
+      shouldReportError: () => !mounted2.current && seq === epochRef.current,
       formatError: proxyErrorMessage
     }) : Promise.resolve(proxyApi.set(next));
     void pending.then((result) => {
@@ -120268,42 +120310,7 @@ function useLive2({ env, start }) {
   const actions = (0, import_react120.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
   }), [env.actions, go]);
-  const mounted2 = (0, import_react120.useRef)(true);
-  (0, import_react120.useEffect)(() => {
-    mounted2.current = true;
-    return () => {
-      mounted2.current = false;
-    };
-  }, []);
-  const run2 = (0, import_react120.useCallback)((promise, options) => {
-    const pending = options?.lock !== false && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
-    return pending.then(() => {
-      if (mounted2.current) setError("");
-      return true;
-    }).catch((failure) => {
-      if (mounted2.current) setError(failure?.message ?? String(failure));
-      return false;
-    });
-  }, [env.trackSave]);
-  const trackSave = (0, import_react120.useCallback)((promise, options) => {
-    const pending = env.trackSave ? env.trackSave(promise, options) : Promise.resolve(promise);
-    return pending.then(
-      (value) => {
-        if (mounted2.current) {
-          setError("");
-          env.clearSaveFeedback?.("default");
-        }
-        return value;
-      },
-      (failure) => {
-        if (mounted2.current && options?.shouldReportError?.()) {
-          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
-          setError(message);
-        }
-        throw failure;
-      }
-    );
-  }, [env.trackSave, env.clearSaveFeedback]);
+  const { run: run2, trackSave } = useSettingsSaveChannel({ trackSave: env.trackSave, clearSaveFeedback: env.clearSaveFeedback, setError });
   return {
     at: at3,
     moved: trail.length > 1,
@@ -120638,42 +120645,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync);
     return () => queryList.removeEventListener?.("change", sync);
   }, []);
-  const mounted2 = (0, import_react121.useRef)(true);
-  (0, import_react121.useEffect)(() => {
-    mounted2.current = true;
-    return () => {
-      mounted2.current = false;
-    };
-  }, []);
-  const run2 = (0, import_react121.useCallback)((promise, options) => {
-    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise);
-    return pending.then(() => {
-      if (mounted2.current) setError("");
-      return true;
-    }).catch((failure) => {
-      if (mounted2.current) setError(failure?.message ?? String(failure));
-      return false;
-    });
-  }, [trackSave]);
-  const pageTrackSave = (0, import_react121.useCallback)((promise, options) => {
-    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise);
-    return pending.then(
-      (value) => {
-        if (mounted2.current) {
-          setError("");
-          clearSaveFeedback?.("default");
-        }
-        return value;
-      },
-      (failure) => {
-        if (mounted2.current && options?.shouldReportError?.()) {
-          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
-          setError(message);
-        }
-        throw failure;
-      }
-    );
-  }, [trackSave, clearSaveFeedback]);
+  const { run: run2, trackSave: pageTrackSave } = useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError });
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasVoice = actions.voiceStatus !== void 0;
@@ -123569,8 +123541,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       if (!mounted2.current) return;
       inFlightRef.current = Math.max(0, inFlightRef.current - 1);
       state.inFlight = Math.max(0, state.inFlight - 1);
-      if (rejected || commitFailed) {
-        const failedSource = typeof options?.getFailureSource === "function" ? options.getFailureSource() || startSource : startSource;
+      const failedSource = rejected || commitFailed ? typeof options?.getFailureSource === "function" ? options.getFailureSource() : startSource : null;
+      if (failedSource) {
         if (failedSource === startSource) state.batchFailed = true;
         failedSourcesRef.current.add(failedSource);
       } else if (state.inFlight === 0 && !state.batchFailed) {
