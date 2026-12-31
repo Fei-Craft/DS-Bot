@@ -639,6 +639,13 @@ test('Linux reconcile() does not overwrite externally altered desktop entry when
     assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/other-wrapper' })
 
+    // Updating the custom wrapper to a different external path must also stay backed off without overwriting.
+    const updatedCustomEntry = '[Desktop Entry]\nType=Application\nExec=/opt/other-wrapper-v2\n'
+    writeFileSync(desktopPath, updatedCustomEntry)
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), updatedCustomEntry)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/other-wrapper-v2' })
+
     // Deleting the custom .desktop entry clears ignoredExecPath on the next reconcile().
     rmSync(desktopPath)
     assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })

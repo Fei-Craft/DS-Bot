@@ -1234,6 +1234,7 @@ export const DE = {
   'Show thinking': 'Denkprozess anzeigen',
   'Launch at login': 'Bei Anmeldung starten',
   'Available in the installed desktop app.': 'In der installierten Desktop-App verfügbar.',
+  'Unavailable when running with an isolated data folder.': 'Bei Ausführung mit einem isolierten Datenordner nicht verfügbar.',
   'Launch at login is not supported on this platform.': 'Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.',
   'Approve DS Bot in System Settings → Login Items to finish enabling.': 'Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.',
   'Could not update launch at login. Try again.': 'Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.',

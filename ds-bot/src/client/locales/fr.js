@@ -1239,6 +1239,7 @@ export const FR = {
   "Show thinking": "Afficher la réflexion",
   "Launch at login": "Lancer à la connexion",
   "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
+  "Unavailable when running with an isolated data folder.": "Indisponible lors de l’exécution avec un dossier de données isolé.",
   "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
   "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
   "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",

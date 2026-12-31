@@ -1239,6 +1239,7 @@ export const JA = {
   "Show thinking": "思考プロセスを表示",
   "Launch at login": "ログイン時に起動",
   "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+  "Unavailable when running with an isolated data folder.": "独立したデータフォルダで実行している場合は利用できません。",
   "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
   "Approve DS Bot in System Settings → Login Items to finish enabling.": "有効化を完了するには、システム設定 → ログイン項目で DS Bot を許可してください。",
   "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",

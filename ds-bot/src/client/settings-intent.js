@@ -415,7 +415,7 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       onSaved()
     } } : null,
     loginItem: bridge?.loginItem && li?.loaded && li.supported !== false ? {
-      value: li.enabled === true,
+      value: li.enabled === true || li.reason === 'requires-approval',
       busy: li.busy === true,
       reason: li.reason ?? null,
       save: async (enabled) => {

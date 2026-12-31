@@ -1640,18 +1640,22 @@ test('SettingsIntent surfaces macOS requires-approval guidance instead of report
     assert.match(row.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
     await ui2.close()
 
-    // When a plan proposes turning Launch at login ON while reason is already requires-approval,
-    // the status hint takes precedence over "Now Off".
+    // When a plan proposes turning Launch at login OFF while reason is requires-approval,
+    // the status hint takes precedence over "Now On", and Apply calls set(false) to unregister.
     const ui3 = await open({
-      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: false }] }),
     })
     await ui3.wait(10)
-    await ui3.type('turn on launch at login')
+    await ui3.type('turn off launch at login')
     await ui3.enter()
     await ui3.wait(10)
     const planStatus = ui3.$('[data-setting="intent:launch-at-login"] [role="status"]')
-    assert.ok(planStatus, 'status hint is not masked by "Now Off" on a planned row')
+    assert.ok(planStatus, 'status hint is not masked by "Now On" on a planned row')
     assert.match(planStatus.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui3.click('.bt-intent-apply')
+    await ui3.wait(10)
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'done', 'turning off from requires-approval unregisters and completes')
+    assert.deepEqual(current, { enabled: false, supported: true, reason: null })
     await ui3.close()
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp

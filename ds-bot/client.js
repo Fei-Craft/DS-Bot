@@ -1192,6 +1192,7 @@ var init_zh = __esm({
       "Show thinking": "显示思考过程",
       "Launch at login": "开机自启动",
       "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
+      "Unavailable when running with an isolated data folder.": "使用独立数据目录运行时不可用。",
       "Launch at login is not supported on this platform.": "当前系统不支持开机自启动。",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "请在系统设置 → 登录项中批准 DS Bot 以完成启用。",
       "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
@@ -6049,6 +6050,7 @@ var init_ja = __esm({
       "Show thinking": "思考プロセスを表示",
       "Launch at login": "ログイン時に起動",
       "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+      "Unavailable when running with an isolated data folder.": "独立したデータフォルダで実行している場合は利用できません。",
       "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "有効化を完了するには、システム設定 → ログイン項目で DS Bot を許可してください。",
       "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
@@ -11234,6 +11236,7 @@ var init_ko = __esm({
       "Show thinking": "사고 과정 표시",
       "Launch at login": "로그인 시 자동 실행",
       "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
+      "Unavailable when running with an isolated data folder.": "독립된 데이터 폴더로 실행 중일 때는 사용할 수 없습니다.",
       "Launch at login is not supported on this platform.": "이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "활성화를 완료하려면 시스템 설정 → 로그인 항목에서 DS Bot을 허용해 주세요.",
       "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
@@ -16445,6 +16448,7 @@ var init_es = __esm({
       "Show thinking": "Mostrar razonamiento",
       "Launch at login": "Iniciar al iniciar sesión",
       "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
+      "Unavailable when running with an isolated data folder.": "No disponible al ejecutarse con una carpeta de datos aislada.",
       "Launch at login is not supported on this platform.": "El inicio al iniciar sesión no es compatible con esta plataforma.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Aprueba DS Bot en Ajustes del Sistema → Ítems de inicio de sesión para completar la activación.",
       "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
@@ -21637,6 +21641,7 @@ var init_fr = __esm({
       "Show thinking": "Afficher la réflexion",
       "Launch at login": "Lancer à la connexion",
       "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
+      "Unavailable when running with an isolated data folder.": "Indisponible lors de l’exécution avec un dossier de données isolé.",
       "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
       "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
@@ -26822,6 +26827,7 @@ var init_de = __esm({
       "Show thinking": "Denkprozess anzeigen",
       "Launch at login": "Bei Anmeldung starten",
       "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
+      "Unavailable when running with an isolated data folder.": "Bei Ausführung mit einem isolierten Datenordner nicht verfügbar.",
       "Launch at login is not supported on this platform.": "Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.",
       "Approve DS Bot in System Settings → Login Items to finish enabling.": "Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.",
       "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
@@ -119784,9 +119790,10 @@ function setLoginItemEnabled(next) {
     return Promise.reject(new Error("DS Bot: loginItem update already in progress"));
   }
   const prev = loginItemState.enabled;
+  const prevReason = loginItemState.reason;
   const seq = loginItemState.seq + 1;
   loginItemRefresh = null;
-  loginItemState = { ...loginItemState, seq, enabled: next, busy: true, error: "" };
+  loginItemState = { ...loginItemState, seq, enabled: next, reason: null, busy: true, error: "" };
   notifyLoginItem();
   return Promise.resolve(api.set(next)).then((result) => {
     if (loginItemState.api !== api || loginItemState.seq !== seq) return result;
@@ -119800,6 +119807,7 @@ function setLoginItemEnabled(next) {
         ...loginItemState,
         seq: seq + 1,
         enabled: prev,
+        reason: prevReason,
         busy: false,
         error: t("Could not update launch at login. Try again.")
       };
@@ -119830,12 +119838,13 @@ function useLoginItem() {
 function LaunchAtLoginRow({ readOnly = false }) {
   const { api, enabled, loaded, supported, reason, busy, error } = useLoginItem();
   if (!api) return null;
+  const registered = enabled || reason === "requires-approval";
   const toggle = (next) => {
     if (busy || readOnly || !loaded || !supported) return;
     void setLoginItemEnabled(next).catch(() => {
     });
   };
-  const statusHint2 = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Launch at login is not supported on this platform.") : reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : void 0;
+  const statusHint2 = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : reason === "isolated" ? t("Unavailable when running with an isolated data folder.") : t("Launch at login is not supported on this platform.") : reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : void 0;
   const hint = error ? (0, import_react119.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : statusHint2;
   return (0, import_react119.createElement)(
     SettingRow,
@@ -119846,7 +119855,7 @@ function LaunchAtLoginRow({ readOnly = false }) {
     },
     (0, import_react119.createElement)(Switch, {
       label: t("Launch at login"),
-      on: enabled,
+      on: registered,
       disabled: readOnly || busy || !loaded || !supported,
       onChange: toggle
     })
@@ -123391,7 +123400,7 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       onSaved();
     } } : null,
     loginItem: bridge3?.loginItem && li?.loaded && li.supported !== false ? {
-      value: li.enabled === true,
+      value: li.enabled === true || li.reason === "requires-approval",
       busy: li.busy === true,
       reason: li.reason ?? null,
       save: async (enabled) => {

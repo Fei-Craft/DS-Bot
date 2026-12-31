@@ -1234,6 +1234,7 @@ export const ES = {
   'Show thinking': 'Mostrar razonamiento',
   'Launch at login': 'Iniciar al iniciar sesión',
   'Available in the installed desktop app.': 'Disponible en la aplicación de escritorio instalada.',
+  'Unavailable when running with an isolated data folder.': 'No disponible al ejecutarse con una carpeta de datos aislada.',
   'Launch at login is not supported on this platform.': 'El inicio al iniciar sesión no es compatible con esta plataforma.',
   'Approve DS Bot in System Settings → Login Items to finish enabling.': 'Aprueba DS Bot en Ajustes del Sistema → Ítems de inicio de sesión para completar la activación.',
   'Could not update launch at login. Try again.': 'No se pudo actualizar el inicio automático. Inténtalo de nuevo.',

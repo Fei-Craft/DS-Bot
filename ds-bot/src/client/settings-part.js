@@ -284,9 +284,10 @@ export function setLoginItemEnabled(next) {
     return Promise.reject(new Error('DS Bot: loginItem update already in progress'))
   }
   const prev = loginItemState.enabled
+  const prevReason = loginItemState.reason
   const seq = loginItemState.seq + 1
   loginItemRefresh = null
-  loginItemState = { ...loginItemState, seq, enabled: next, busy: true, error: '' }
+  loginItemState = { ...loginItemState, seq, enabled: next, reason: null, busy: true, error: '' }
   notifyLoginItem()
   return Promise.resolve(api.set(next)).then((result) => {
     if (loginItemState.api !== api || loginItemState.seq !== seq) return result
@@ -300,6 +301,7 @@ export function setLoginItemEnabled(next) {
         ...loginItemState,
         seq: seq + 1,
         enabled: prev,
+        reason: prevReason,
         busy: false,
         error: t('Could not update launch at login. Try again.'),
       }
@@ -333,6 +335,11 @@ function LaunchAtLoginRow({ readOnly = false }) {
 
   if (!api) return null
 
+  // On macOS 13+, SMAppService returns enabled: false with reason: 'requires-approval'
+  // while the login item is already registered. Treat it as ON so the user can toggle OFF
+  // in-app to unregister and cancel pending approval.
+  const registered = enabled || reason === 'requires-approval'
+
   const toggle = (next) => {
     if (busy || readOnly || !loaded || !supported) return
     void setLoginItemEnabled(next).catch(() => {})
@@ -341,7 +348,9 @@ function LaunchAtLoginRow({ readOnly = false }) {
   const statusHint = !supported
     ? (reason === 'unpackaged'
       ? t('Available in the installed desktop app.')
-      : t('Launch at login is not supported on this platform.'))
+      : reason === 'isolated'
+        ? t('Unavailable when running with an isolated data folder.')
+        : t('Launch at login is not supported on this platform.'))
     : (reason === 'requires-approval'
       ? t('Approve DS Bot in System Settings → Login Items to finish enabling.')
       : undefined)
@@ -357,7 +366,7 @@ function LaunchAtLoginRow({ readOnly = false }) {
   },
   h(Switch, {
     label: t('Launch at login'),
-    on: enabled,
+    on: registered,
     disabled: readOnly || busy || !loaded || !supported,
     onChange: toggle,
   }))

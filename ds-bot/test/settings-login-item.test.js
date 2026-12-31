@@ -680,14 +680,18 @@ test('setLoginItemEnabled() synchronously guards against overlapping calls witho
   }
 }))
 
-test('Launch at login renders macOS requires-approval hint when supported and pending OS approval', () => withDomGlobals(async () => {
+test('Launch at login renders macOS requires-approval as registered ON so user can cancel in-app', () => withDomGlobals(async () => {
   const prevApp = globalThis.dsBotApp
   let current = { enabled: false, supported: true, reason: null }
+  let failNextSet = false
+  const setCalls = []
   globalThis.dsBotApp = {
     dataLocation: async () => ({ path: '/data', movable: false }),
     loginItem: {
       get: async () => ({ ...current }),
       set: async (next) => {
+        setCalls.push(next)
+        if (failNextSet) throw new Error('OS rejected')
         current = next
           ? { enabled: false, supported: true, reason: 'requires-approval' }
           : { enabled: false, supported: true, reason: null }
@@ -713,22 +717,78 @@ test('Launch at login renders macOS requires-approval hint when supported and pe
       n => n.props?.role === 'switch',
     )[0]
 
-    // Toggling ON on macOS when SMAppService returns requires-approval displays guidance instead of silently snapping back.
+    // Toggling ON on macOS when SMAppService returns requires-approval displays guidance and
+    // treats the registered item as ON so the user can toggle OFF in-app to unregister.
     toggleSwitch.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     tree = render()
-    const row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
-    const sw = collectNodes(row, n => n.props?.role === 'switch')[0]
-    assert.equal(sw.props['aria-checked'], false)
+    let row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    let sw = collectNodes(row, n => n.props?.role === 'switch')[0]
+    assert.equal(sw.props['aria-checked'], true)
     assert.equal(sw.props.disabled, false)
     assert.match(textOf(row), /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+
+    // If cancelling fails, rollback preserves requires-approval and keeps the switch ON with an error alert.
+    failNextSet = true
+    sw.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    sw = collectNodes(row, n => n.props?.role === 'switch')[0]
+    assert.deepEqual(setCalls, [true, false])
+    assert.equal(sw.props['aria-checked'], true, 'failed cancel restores pending-approval registered state')
+    assert.equal(collectNodes(row, n => n.props?.role === 'alert').length, 1)
+
+    // Clicking the switch again calls set(false) and clears the pending registration.
+    failNextSet = false
+    sw.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    sw = collectNodes(row, n => n.props?.role === 'switch')[0]
+    assert.deepEqual(setCalls, [true, false, false])
+    assert.equal(sw.props['aria-checked'], false)
+    assert.equal(collectNodes(row, n => String(n.props?.className ?? '').includes('bt-set-hint')).length, 0)
 
     const control = settingControls({
       roster: baseRoster,
       actions: baseActions,
-      device: { loginItem: { value: false, busy: false, reason: 'requires-approval', save: async () => {} } },
+      device: { loginItem: { value: true, busy: false, reason: 'requires-approval', save: async () => {} } },
     }).get('launch-at-login')
+    assert.equal(control.value, true)
     assert.match(control.hint, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login renders dedicated isolated data folder hint when reason is isolated', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: false, reason: 'isolated' }),
+      set: async () => ({ enabled: false, supported: false, reason: 'isolated' }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+    const row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const sw = collectNodes(row, n => n.props?.role === 'switch')[0]
+    assert.equal(sw.props.disabled, true)
+    assert.match(textOf(row), /Unavailable when running with an isolated data folder\./)
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

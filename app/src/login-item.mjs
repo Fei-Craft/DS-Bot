@@ -519,9 +519,12 @@ export function createLoginItemManager({
       if (platform === 'linux') {
         const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
         if (entry.status === 'enabled-stale') {
-          // If we already backed off from this externally altered entry, stay idempotent
-          // even after future executable path changes (e.g. AppImage version upgrades).
-          if (typeof saved.ignoredExecPath === 'string' && entry.execPath === saved.ignoredExecPath) {
+          // If we already backed off from an externally altered entry, stay idempotent
+          // even if the user later updates their custom wrapper path or upgrades the app.
+          if (typeof saved.ignoredExecPath === 'string') {
+            if (typeof entry.execPath === 'string' && entry.execPath !== saved.ignoredExecPath) {
+              writeLoginItemPrefs(prefsPath, false, null, { ignoredExecPath: entry.execPath })
+            }
             return { enabled: false, supported: true, reason: null }
           }
           applyOs(true)
