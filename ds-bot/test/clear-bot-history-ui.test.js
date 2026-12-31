@@ -288,3 +288,32 @@ test('a cleared chat with a failed memory archive opens the fresh session and cl
     hooks.restore()
   }
 })
+
+test('a cleared chat whose memory moved but lost its cutoff explains the archive result', async () => {
+  const { hooks, calls, actions, render, closed } = setupDialog()
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
+    return Promise.resolve({ sessionId: 'fresh-12', memoryCleared: false, memoryArchived: true })
+  }
+  try {
+    let nodes = render()
+    switchRowOf(nodes).props.onChange(true)
+    nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.deepEqual(plain(calls), [
+      ['clear', 'clear-bot-history', { botId: 'b1', clearMemory: true }],
+      ['openSession', 'fresh-12'],
+    ])
+    assert.equal(closed(), 0)
+    nodes = render()
+    const paragraph = nodes.find(node => node.type === 'p')
+    assert.match(textOf(paragraph), /moved to the archive/)
+    assert.match(textOf(paragraph), /history cutoff could not be saved/)
+    assert.doesNotMatch(textOf(paragraph), /stays in place/)
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.equal(closed(), 1)
+  } finally {
+    hooks.restore()
+  }
+})

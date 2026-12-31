@@ -12515,6 +12515,7 @@ export function install(rt) {
       const forgetSids = oldSids
       try { rt.forgetBotReview?.(forgetSids) } catch (error) { cleanupFailed('memory review', error) }
       let memoryCleared = false
+      let moved = false
       if (clearMemory === true) {
         // A private Bot's memory must never sit unregistered in the shared archive: hold
         // the archive root closed while the move runs, then pin the path on the Bot so the
@@ -12525,7 +12526,6 @@ export function install(rt) {
         const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
           || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
         let cleared = false
-        let moved = false
         let registrationSaved = true
         let guardFailed = false
         let cutoffLost = false
@@ -12610,9 +12610,10 @@ export function install(rt) {
           if (stillEmpty) cleared = true
         }
         memoryCleared = cleared && registrationSaved
-        if (clearMemory === true && !cleared && !moved) {
-          // Nothing was archived: restore the review fence so in-flight reviews are
-          // not dropped by a clear that did not happen, and wake the ones that stopped.
+        if (clearMemory === true && !moved) {
+          // Nothing was archived (including a Bot with no memory to clear): restore the
+          // review fence so in-flight reviews are not dropped by a clear that moved
+          // nothing, and wake the ones that stopped.
           if (memoryClearGenerationBefore === undefined) delete bot.memoryClearGeneration
           else bot.memoryClearGeneration = memoryClearGenerationBefore
           try {
@@ -12747,7 +12748,12 @@ export function install(rt) {
       }
       if (cardsChanged) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       rt.notifyLive?.()
-      return { sessionId: freshId, memoryCleared, clearedParts: oldSids.length }
+      return {
+        sessionId: freshId,
+        memoryCleared,
+        clearedParts: oldSids.length,
+        ...(clearMemory === true ? { memoryArchived: moved } : {}),
+      }
     } finally {
       if (clearingBots.get(requestedId) === token) clearingBots.delete(requestedId)
       for (const sid of markedSids) clearingSessions.delete(sid)

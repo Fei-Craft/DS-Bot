@@ -1057,6 +1057,7 @@ var init_zh = __esm({
       "Also clear long-term memory": "同时清空长期记忆",
       "Chat history cleared": "聊天记录已清空",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "聊天已清空，其长期记忆已移入归档，但记忆历史的截止记录未能保存。重启后已归档的记忆可能会重新出现在历史记录中，可在该 Bot 的记忆页管理。",
       "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
       "Clearing…": "正在清空…",
       "This chat is already being cleared": "这个聊天正在清空",
@@ -5673,6 +5674,7 @@ var init_ja = __esm({
       "Also clear long-term memory": "長期記憶も消去",
       "Chat history cleared": "チャット履歴を消去しました",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、履歴の区切りを保存できませんでした。再起動後、アーカイブされた記憶が履歴に再び表示される可能性があります。この Bot のメモリページから管理できます。",
       "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
       "Clearing…": "消去中…",
       "This chat is already being cleared": "このチャットはすでに消去中です",
@@ -10605,6 +10607,7 @@ var init_ko = __esm({
       "Also clear long-term memory": "장기 기억도 지우기",
       "Chat history cleared": "채팅 기록이 삭제되었습니다",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 기억 기록의 기준점을 저장하지 못했습니다. 재시작 후 보관된 기억이 기록에 다시 나타날 수 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.",
       "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
       "Clearing…": "지우는 중…",
       "This chat is already being cleared": "이 채팅은 이미 지우는 중입니다",
@@ -15571,6 +15574,7 @@ var init_es = __esm({
       "Also clear long-term memory": "Borrar también la memoria a largo plazo",
       "Chat history cleared": "Historial del chat borrado",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "El chat se borró, pero su memoria a largo plazo no se pudo eliminar. La memoria permanece; gestiónala desde la página de memoria de este Bot.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "El chat se borró y su memoria a largo plazo se movió al archivo, pero no se pudo guardar el corte del historial. Tras reiniciar, la memoria archivada puede volver a aparecer en el historial; gestiónala desde la página de memoria de este Bot.",
       "Also delete this Bot's saved notes and long-term memory.": "También elimina las notas guardadas y la memoria a largo plazo de este Bot.",
       "Clearing…": "Borrando…",
       "This chat is already being cleared": "Este chat ya se está borrando",
@@ -20526,6 +20530,7 @@ var init_fr = __esm({
       "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
       "Chat history cleared": "Historique du chat effacé",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais la borne de l’historique n’a pas pu être enregistrée. Après un redémarrage, la mémoire archivée peut réapparaître dans l’historique ; gérez-la depuis la page de mémoire de ce Bot.",
       "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
       "Clearing…": "Effacement…",
       "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",
@@ -25458,6 +25463,7 @@ var init_de = __esm({
       "Also clear long-term memory": "Auch Langzeitgedächtnis löschen",
       "Chat history cleared": "Chatverlauf gelöscht",
       "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber die Trennmarke für den Verlauf konnte nicht gespeichert werden. Nach einem Neustart kann das archivierte Gedächtnis wieder im Verlauf erscheinen; verwalten Sie es über die Gedächtnisseite dieses Bots.",
       "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
       "Clearing…": "Wird gelöscht…",
       "This chat is already being cleared": "Dieser Chat wird bereits gelöscht",
@@ -81488,13 +81494,13 @@ function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
   const [clearMemory, setClearMemory] = (0, import_react65.useState)(false);
   const memoryAvailable = roster?.memory !== false;
   const [error, setError] = (0, import_react65.useState)("");
-  const [partial, setPartial] = (0, import_react65.useState)(false);
+  const [partial, setPartial] = (0, import_react65.useState)(void 0);
   (0, import_react65.useEffect)(() => {
     if (!open) return;
     setBusy(false);
     setClearMemory(false);
     setError("");
-    setPartial(false);
+    setPartial(void 0);
   }, [open]);
   const close = () => {
     if (!busy) onClose?.();
@@ -81508,7 +81514,7 @@ function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
       setBusy(false);
       if (memoryAvailable && clearMemory && result?.memoryCleared === false) {
         actions.openSession?.(result?.sessionId ?? bot.id);
-        setPartial(true);
+        setPartial(result?.memoryArchived === true ? "archived" : "in-place");
         return;
       }
       onClose?.();
@@ -81540,7 +81546,7 @@ function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
         } }, busy ? t("Clearing…") : t("Clear chat history"))
       ]
     },
-    partial ? (0, import_react65.createElement)("p", { style: { margin: 0 } }, t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")) : (0, import_react65.createElement)(
+    partial ? (0, import_react65.createElement)("p", { style: { margin: 0 } }, partial === "archived" ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.") : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")) : (0, import_react65.createElement)(
       "div",
       { style: { padding: "10px 16px 0", display: "flex", flexDirection: "column", gap: 12 } },
       (0, import_react65.createElement)("p", { style: { margin: 0 } }, t("This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.")),

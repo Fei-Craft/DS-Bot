@@ -1014,6 +1014,7 @@ export const ZH = {
   'Also clear long-term memory': '同时清空长期记忆',
   'Chat history cleared': '聊天记录已清空',
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。',
+  "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "聊天已清空，其长期记忆已移入归档，但记忆历史的截止记录未能保存。重启后已归档的记忆可能会重新出现在历史记录中，可在该 Bot 的记忆页管理。",
   "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
   'Clearing…': '正在清空…',
   'This chat is already being cleared': '这个聊天正在清空',

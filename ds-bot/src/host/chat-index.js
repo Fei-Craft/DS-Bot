@@ -1293,9 +1293,8 @@ export function install(rt) {
   }
 
   async function scanBrowsePart(part, parts, { group, maxSeq, beforeSeq, afterSeq, limit, includeTools }) {
-    if (purgedSessions.has(part.sessionId)) {
-      return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, capped: false, failed: false }
-    }
+    const emptyPage = (failed = false, hasLater = false) => ({ part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed })
+    if (purgedSessions.has(part.sessionId)) return emptyPage()
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const allEntries = []
     let failed = false
@@ -1314,14 +1313,17 @@ export function install(rt) {
             ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
             maxMessages: 1,
           }, signal)
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           hasLater = probe.records.length > 0 || probe.hasMore === true
         } catch (error) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           if (error?.code !== 'session/not-found' && error?.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') {
             failed = true
             rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
           }
         }
-        return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
+        return emptyPage(failed, hasLater)
       }
       try {
         const probe = await readSessionEventsPage(ctx.sessionController, {
@@ -1329,15 +1331,15 @@ export function install(rt) {
           ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
           maxMessages: 1,
         }, signal)
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         const probed = Number.isInteger(probe.cursor) ? probe.cursor : probe.records.at(-1)?.event?.seq
         if (Number.isInteger(probed)) {
           realCursor = knownThroughSeq === undefined ? probed : Math.min(knownThroughSeq, probed)
           scanThroughSeq = Math.min(realCursor, beforeSeq)
         }
       } catch (error) {
-        if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-          return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, capped: false, failed: false }
-        }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
+        if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return emptyPage()
         failed = true
         rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
       }
@@ -1347,19 +1349,24 @@ export function install(rt) {
     if (!failed) {
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read: msgRead, throughSeq: scanThroughSeq })) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           allEntries.push({ seq: line.seq, line: `[${parts.length > 1 ? `part ${part.number} ` : ''}#${line.seq} · ${rt.clock(line.time)}] ${excerpt(line.text, '', OWN_CHAT_LINE_MAX)}` })
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         failed = true
         rt.warn('ds-bot: browsing %s without index failed: %s', part.sessionId, error)
       }
+      if (purgedSessions.has(part.sessionId)) return emptyPage()
     }
     if (includeTools && !failed) {
       const events = []
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, toolRead, scanThroughSeq)) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           events.push(event)
         }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         events.reverse()
         const callMeta = new Map()
         for (const event of events) {
@@ -1388,10 +1395,13 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         failed = true
         rt.warn('ds-bot: scanning tool activity for %s failed: %s', part.sessionId, error)
       }
+      if (purgedSessions.has(part.sessionId)) return emptyPage()
     }
+    if (purgedSessions.has(part.sessionId)) return emptyPage()
     allEntries.sort((a, b) => a.seq - b.seq)
     const inRange = allEntries.filter(item =>
       (!Number.isInteger(beforeSeq) || item.seq < beforeSeq)
@@ -1439,13 +1449,16 @@ export function install(rt) {
     // Cleared sessions whose index rows are still present (the purge is pending) must
     // be excluded before the SQL LIMIT: filtering them afterwards lets their rows fill
     // the quota and drop matches from the live sessions in the same scope.
-    const liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
+    let liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
     if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
     await backfillSessionsImVia(index, liveSessions)
     if (disposed || index !== chatIndex) {
       const scanned = await scanOwnChat(botId, query, cappedLimit, askingId, { roomId, taskId, partNumber })
       return { lines: scanned.lines, every: true, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
     }
+    // A clear that landed while the backfill awaited must not leak its rows.
+    liveSessions = liveSessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
     const bounds = scopedParts
       .filter(part => Number.isInteger(part.throughSeq) && !purgedSessions.has(part.sessionId))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
@@ -1500,7 +1513,7 @@ export function install(rt) {
       }
     }
     await backfillImVia(index, rows)
-    return { lines: rows.sort(byTime).map(row => rowLine(parts, row, highlightTerms)), every, failedParts }
+    return { lines: rows.filter(row => !purgedSessions.has(row.session)).sort(byTime).map(row => rowLine(parts, row, highlightTerms)), every, failedParts }
   }
 
   // Searches or filters historical tool calls and outputs across authorized parts,
@@ -1596,10 +1609,12 @@ export function install(rt) {
           events.push(event)
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning tool calls for %s failed: %s', part.sessionId, error)
         failedParts.push(part.number)
         continue
       }
+      if (purgedSessions.has(part.sessionId)) continue
       events.reverse()
       const callMeta = new Map()
       for (const event of events) {
@@ -1624,11 +1639,12 @@ export function install(rt) {
         }
       }
     }
+    const liveCandidates = candidates.filter(row => !purgedSessions.has(row.session))
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const byNewest = (a, b) => (b.time - a.time) || (sessions.indexOf(b.session) - sessions.indexOf(a.session)) || (b.seq - a.seq)
     const rankPartial = (wanted) => {
       const scored = []
-      for (const row of candidates) {
+      for (const row of liveCandidates) {
         let count = 0
         for (const term of wanted) {
           if (row.haystack.includes(term)) count += 1
@@ -1641,9 +1657,9 @@ export function install(rt) {
     let every = true
     let highlightTerms = terms
     if (terms.length === 0) {
-      rows = [...candidates].sort(byNewest).slice(0, limit)
+      rows = [...liveCandidates].sort(byNewest).slice(0, limit)
     } else {
-      rows = candidates.filter(row => terms.every(term => row.haystack.includes(term))).sort(byNewest).slice(0, limit)
+      rows = liveCandidates.filter(row => terms.every(term => row.haystack.includes(term))).sort(byNewest).slice(0, limit)
       if (rows.length === 0 && terms.length > 1) {
         every = false
         rows = rankPartial(terms)
@@ -1729,6 +1745,7 @@ export function install(rt) {
       const row = index.exact.get(part.sessionId, seq)
       if (row === undefined) return { part, exact: false, lines: [], failedParts }
       await backfillImVia(index, [row])
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return { part, exact: false, lines: [], failedParts }
       const full = formatMessageBody(row)
       const header = `[${anchorOf(parts, row)} · ${rt.clock(row.time)}]`
       if (start >= full.length) {
@@ -1903,10 +1920,12 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning tool output %s in %s failed: %s', id, part.sessionId, error)
         if (!mergedFailedParts.includes(part.number)) mergedFailedParts.push(part.number)
         continue
       }
+      if (purgedSessions.has(part.sessionId)) continue
       if (matchedResult !== undefined) {
         return {
           ...formatHit(parts, {
@@ -1934,26 +1953,31 @@ export function install(rt) {
     const parts = Number.isInteger(partNumber) ? allParts.filter(part => part.number === partNumber) : allParts
     const group = isGroupScope(botId, roomId, taskId)
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
-    const lines = []
+    const collected = []
     const failedParts = []
     let capped = false
     for (const part of [...parts].reverse()) {
       if (purgedSessions.has(part.sessionId)) continue
       const read = {}
+      let purged = false
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read, throughSeq: part.throughSeq })) {
+          if (purgedSessions.has(part.sessionId)) { purged = true; break }
           if (wanted !== '' && !line.text.toLowerCase().includes(wanted)) continue
-          lines.push(`[${allParts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(line.text, wanted)}`)
-          if (lines.length >= limit) break
+          collected.push({ session: part.sessionId, text: `[${allParts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(line.text, wanted)}` })
+          if (collected.length >= limit) break
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning %s without index failed: %s', part.sessionId, error)
         failedParts.push(part.number)
         continue
       }
+      if (purged || purgedSessions.has(part.sessionId)) continue
       capped ||= read.capped === true && read.complete !== true
-      if (lines.length >= limit) break
+      if (collected.length >= limit) break
     }
+    const lines = collected.filter(entry => !purgedSessions.has(entry.session)).map(entry => entry.text)
     return { lines: [...lines.reverse(), ...(capped ? ['(Older messages were not searched.)'] : [])], failedParts }
   }
 

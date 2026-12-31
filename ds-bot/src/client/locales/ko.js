@@ -1129,6 +1129,7 @@ export const KO = {
   'Also clear long-term memory': '장기 기억도 지우기',
   'Chat history cleared': '채팅 기록이 삭제되었습니다',
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.',
+  "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 기억 기록의 기준점을 저장하지 못했습니다. 재시작 후 보관된 기억이 기록에 다시 나타날 수 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.",
   "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
   'Clearing…': '지우는 중…',
   'This chat is already being cleared': '이 채팅은 이미 지우는 중입니다',

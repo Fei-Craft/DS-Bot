@@ -1599,21 +1599,16 @@ export function installReview(rt, memory) {
       const sessions = new Set([
         rt.chatOf?.(botId),
         ...(bot.segments ?? []).map(segment => segment?.sessionId),
-        ...(bot.tasks ?? []).map(task => task?.sessionId),
-        ...(bot.tasks ?? []).flatMap(task => (task?.segments ?? []).map(segment => segment?.sessionId)),
-        ...(rt.groupSessionsOf?.(botId) ?? []),
+        ...(bot.tasks ?? []).flatMap(task => [task?.sessionId, ...(task?.segments ?? []).map(segment => segment?.sessionId)]),
       ].filter(id => typeof id === 'string' && id !== ''))
       for (const [sessionId, owner] of rt.taskOwners ?? []) {
-        if (owner?.botId === botId) sessions.add(sessionId)
+        if (owner?.botId === botId && owner.roomId === undefined) sessions.add(sessionId)
       }
       for (const sessionId of sessions) {
         const seen = reviewOf(sessionId)
-        if (seen === undefined) continue
-        if (seen.roomId !== undefined) {
-          if (!groupBusy(seen.roomId)) scheduleReview(seen, 0)
-        } else if (!reviewBusy(seen)) {
-          queueReview(seen)
-        }
+        // Group reviews are not fenced by the Bot's memory clear generation.
+        if (seen === undefined || seen.roomId !== undefined) continue
+        if (!reviewBusy(seen)) queueReview(seen)
       }
     }
   }

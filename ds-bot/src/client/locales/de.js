@@ -1129,6 +1129,7 @@ export const DE = {
   'Also clear long-term memory': 'Auch Langzeitgedächtnis löschen',
   'Chat history cleared': 'Chatverlauf gelöscht',
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": 'Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.',
+  "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber die Trennmarke für den Verlauf konnte nicht gespeichert werden. Nach einem Neustart kann das archivierte Gedächtnis wieder im Verlauf erscheinen; verwalten Sie es über die Gedächtnisseite dieses Bots.",
   "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
   'Clearing…': 'Wird gelöscht…',
   'This chat is already being cleared': 'Dieser Chat wird bereits gelöscht',

@@ -214,13 +214,13 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
   const [clearMemory, setClearMemory] = useState(false)
   const memoryAvailable = roster?.memory !== false
   const [error, setError] = useState('')
-  const [partial, setPartial] = useState(false)
+  const [partial, setPartial] = useState(undefined)
   useEffect(() => {
     if (!open) return
     setBusy(false)
     setClearMemory(false)
     setError('')
-    setPartial(false)
+    setPartial(undefined)
   }, [open])
   const close = () => { if (!busy) onClose?.() }
   const confirm = async () => {
@@ -234,7 +234,7 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
         // The chat is already wiped: land the user in the fresh session and say so,
         // instead of leaving the destructive confirm above the untouched memory.
         actions.openSession?.(result?.sessionId ?? bot.id)
-        setPartial(true)
+        setPartial(result?.memoryArchived === true ? 'archived' : 'in-place')
         return
       }
       onClose?.()
@@ -260,7 +260,9 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     ],
   },
   partial
-    ? h('p', { style: { margin: 0 } }, t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
+    ? h('p', { style: { margin: 0 } }, partial === 'archived'
+      ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.")
+      : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
     : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
       h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
       memoryAvailable ? h(SwitchRow, {

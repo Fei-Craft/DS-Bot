@@ -465,8 +465,14 @@ export function install(rt) {
     let list = chats.get(botId)
     if (list === undefined && sideDir !== undefined && writes()) list = await readBot(botId).catch(() => [])
     if (!Array.isArray(list)) return true
-    const removed = list.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
-    if (removed.length === 0) return true
+    const removedEntries = []
+    for (const chat of list) {
+      if (typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId)) {
+        removedEntries.push({ chat, index: list.indexOf(chat) })
+      }
+    }
+    if (removedEntries.length === 0) return true
+    const removed = removedEntries.map(entry => entry.chat)
     const removedIds = new Set()
     for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)
     for (const id of removedIds) flights.get(id)?.controller.abort()
@@ -479,12 +485,23 @@ export function install(rt) {
     }
     chats.set(botId, list)
     await writing.catch(() => {})
+    // A failed write or delete puts the chats back in memory so a retry sees them again
+    // instead of treating the already-emptied list as done.
+    const restoreRemoved = () => {
+      for (let index = removedEntries.length - 1; index >= 0; index -= 1) {
+        const { chat, index: at } = removedEntries[index]
+        if (list.includes(chat)) continue
+        list.splice(Math.min(at, list.length), 0, chat)
+      }
+      chats.set(botId, list)
+    }
     if (list.length > 0) {
       try {
         await writeBot(botId)
         return true
       } catch (error) {
         rt.warn('ds-bot: side chats of %s not saved: %s', botId, error)
+        restoreRemoved()
         return false
       }
     }
@@ -499,6 +516,7 @@ export function install(rt) {
           await writeBot(botId)
         } catch (writeError) {
           rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError)
+          restoreRemoved()
           return false
         }
       }

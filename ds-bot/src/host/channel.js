@@ -2453,6 +2453,24 @@ export function install(rt) {
     }
     return false
   }
+  // A card answer is a prompt into the Session, so a clear in progress or a part it
+  // retired must refuse it the same way `sendUser` does; the check is repeated after
+  // every await before anything is written to the Session or saved.
+  const answerClearingError = (sessionId) => {
+    const botId = rt.chatOwners?.get?.(sessionId)
+    if (rt.isClearingSession?.(sessionId) === true
+      || (botId !== undefined && rt.isClearingBot?.(botId) === true)) {
+      return Object.assign(new Error('This chat is being cleared. Answer the card again after it finishes.'), { code: 'bot/busy' })
+    }
+    if (retiredByClear(sessionId)) {
+      return Object.assign(new Error('This chat was just cleared. Answer the card again after it finishes.'), { code: 'bot/busy' })
+    }
+    return undefined
+  }
+  const assertAnswerable = (sessionId) => {
+    const error = answerClearingError(sessionId)
+    if (error !== undefined) throw error
+  }
 
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
@@ -2677,6 +2695,7 @@ export function install(rt) {
   // earlier part of its own chat means the current one.
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
+    assertAnswerable(sessionId)
     const question = rt.own(state.questions, sessionId)
     if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
     const reply = questionReply(question, answer)
@@ -2688,6 +2707,7 @@ export function install(rt) {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
+        assertAnswerable(sessionId)
         await rt.sendDirectContinuation({
           sessionId,
           workId: coordinationSource.coordWorkId,
@@ -2699,12 +2719,15 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         const agent = await rt.resolveAgent(sessionId)
+        assertAnswerable(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
+        assertAnswerable(sessionId)
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      state.questions[sessionId] ??= question
+      // A card the clear removed (or is about to remove) must not be written back.
+      if (answerClearingError(sessionId) === undefined) state.questions[sessionId] ??= question
       throw error
     }
     resolveUserQuestionWait({
@@ -2721,6 +2744,7 @@ export function install(rt) {
 
   async function answerView(sessionRef, viewId, action, values, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
+    assertAnswerable(sessionId)
     const pending = rt.own(state.views, sessionId)
     if (pending === undefined || pending.id !== viewId) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
     const checked = validateViewAnswer(pending.view, action, values)
@@ -2735,16 +2759,20 @@ export function install(rt) {
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
+      assertAnswerable(sessionId)
       if (pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true) {
         // Persist the claim before sending a write that cannot be safely retried.
+        assertAnswerable(sessionId)
         await rt.save({ required: true })
         consumed = true
+        assertAnswerable(sessionId)
         issueReportResult = await rt.settleIssueReport(sessionId, pending.issueDraft)
         reply.text = JSON.stringify({ ...JSON.parse(reply.text), issueReportResult })
       }
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
+        assertAnswerable(sessionId)
         await rt.sendDirectContinuation({
           sessionId,
           workId: coordinationSource.coordWorkId,
@@ -2755,11 +2783,12 @@ export function install(rt) {
         })
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
+        assertAnswerable(sessionId)
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      if (!consumed) state.views[sessionId] ??= pending
+      if (!consumed && answerClearingError(sessionId) === undefined) state.views[sessionId] ??= pending
       throw error
     }
     resolveUserQuestionWait({

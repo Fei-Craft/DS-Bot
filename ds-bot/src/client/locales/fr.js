@@ -1112,6 +1112,7 @@ export const FR = {
   "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
   "Chat history cleared": "Historique du chat effacé",
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
+  "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais la borne de l’historique n’a pas pu être enregistrée. Après un redémarrage, la mémoire archivée peut réapparaître dans l’historique ; gérez-la depuis la page de mémoire de ce Bot.",
   "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
   "Clearing…": "Effacement…",
   "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",

@@ -476,3 +476,99 @@ test('cleared chat parts cannot be read back through the mobile image endpoint',
   const other = await rt.mobileEndpoint('image', { sessionId: 'dm-b2', attachmentId: 'att-b2' })
   assert.equal(other.mime, 'image/png', 'another Bot past session stays readable')
 })
+
+test('card answers are refused while a clear is in progress and do not resurrect the cards', async (t) => {
+  const team = baseTeam()
+  team.views['dm-2'] = { id: 'v-2', callId: 'call-v2', view: { type: 'confirm', id: 'go' }, issueDraft: { title: 'Issue' } }
+  const h = openClearingHost(t, { team })
+  const { rt, ctx, agents } = h
+  await rt.load()
+  const followups = []
+  const origFollowup = agents.get('dm-2').followup.bind(agents.get('dm-2'))
+  agents.get('dm-2').followup = (message) => { followups.push(message); return origFollowup(message) }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let entered
+  const started = new Promise(resolve => { entered = resolve })
+  const origCreate = ctx.sessionController.create
+  ctx.sessionController.create = async (request) => { entered(); await gate; return origCreate(request) }
+  const clearing = rt.clearBotHistory('b1')
+  await started
+  assert.equal(rt.isClearingSession('dm-2'), true)
+  const questionError = await rt.answerQuestion('dm-2', 'q-2', { selected: ['Yes'] }).then(() => undefined, error => error)
+  assert.equal(questionError?.code, 'bot/busy', 'a question answer is refused while the chat is clearing')
+  const viewError = await rt.answerView('dm-2', 'v-2', 'go', { confirmed: true }).then(() => undefined, error => error)
+  assert.equal(viewError?.code, 'bot/busy', 'a view answer is refused while the chat is clearing')
+  assert.ok(rt.state.questions['dm-2'], 'the question stays owned by the clear')
+  assert.ok(rt.state.views['dm-2'], 'the view stays owned by the clear')
+  assert.deepEqual(followups, [], 'nothing is written into the old Session')
+  release()
+  await clearing
+  assert.equal(rt.state.questions['dm-2'], undefined)
+  assert.equal(rt.state.views['dm-2'], undefined)
+})
+
+test('a card answer that loses the race to a clear drops its claim without restoring the card', async (t) => {
+  const team = baseTeam()
+  team.views['dm-2'] = { id: 'v-2', callId: 'call-v2', view: { type: 'confirm', id: 'go' }, issueDraft: { title: 'Issue' } }
+  const h = openClearingHost(t, { team })
+  const { rt, ctx, agents } = h
+  await rt.load()
+  const followups = []
+  const origFollowup = agents.get('dm-2').followup.bind(agents.get('dm-2'))
+  agents.get('dm-2').followup = (message) => { followups.push(message); return origFollowup(message) }
+  const settledIssues = []
+  rt.settleIssueReport = async (...args) => { settledIssues.push(args); return 'published' }
+  const origResolve = ctx.sessionController.resolveAgent
+  let release
+  let gate = new Promise(resolve => { release = resolve })
+  let entered
+  let started = new Promise(resolve => { entered = resolve })
+  let gated = false
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'dm-2' && !gated) {
+      gated = true
+      entered()
+      await gate
+    }
+    return origResolve(id)
+  }
+  const answering = rt.answerQuestion('dm-2', 'q-2', { selected: ['Yes'] }).then(() => undefined, error => error)
+  await started
+  assert.equal(rt.state.questions['dm-2'], undefined, 'the answer claimed the card before the clear')
+  await rt.clearBotHistory('b1')
+  release()
+  const questionError = await answering
+  assert.equal(questionError?.code, 'bot/busy', 'the late answer is refused after the clear retired the part')
+  assert.equal(rt.state.questions['dm-2'], undefined, 'the refused answer does not write the card back')
+  assert.deepEqual(followups, [], 'the old Session gets no follow-up')
+
+  // The same race for a view with an issue draft must not publish the issue.
+  let releaseView
+  gate = new Promise(resolve => { releaseView = resolve })
+  entered = undefined
+  started = new Promise(resolve => { entered = resolve })
+  gated = false
+  // A fresh clear target: the Bot's fresh session has no pending view, so put one there.
+  const freshId = rt.chatOf('b1')
+  rt.state.views[freshId] = { id: 'v-3', callId: 'call-v3', view: { type: 'confirm', id: 'publish_ds_bot_issue' }, issueDraft: { title: 'Issue' } }
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === freshId && !gated) {
+      gated = true
+      entered()
+      await gate
+    }
+    return origResolve(id)
+  }
+  rt.chatOwners.set(freshId, 'b1')
+  const viewing = rt.answerView(freshId, 'v-3', 'publish_ds_bot_issue', { confirmed: true }).then(() => undefined, error => error)
+  await started
+  assert.equal(rt.state.views[freshId], undefined, 'the view answer claimed the card before the clear')
+  // Retire the fresh part through a second clear commit while the view answer awaits.
+  rt.state.bots.b1.retiredChatSessions = [...(rt.state.bots.b1.retiredChatSessions ?? []), freshId]
+  releaseView()
+  const viewError = await viewing
+  assert.equal(viewError?.code, 'bot/busy', 'the late view answer is refused')
+  assert.equal(rt.state.views[freshId], undefined, 'the refused view answer does not write the card back')
+  assert.deepEqual(settledIssues, [], 'no issue is published for the retired part')
+})

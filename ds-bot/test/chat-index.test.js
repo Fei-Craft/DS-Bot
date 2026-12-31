@@ -883,3 +883,150 @@ test('searchOwnChat does not backfill IM channels for a session whose purge is p
     assert.equal(after.prepare("SELECT count(*) AS n FROM messages WHERE session = 's1' AND via IS NOT NULL").get().n, 0, 'no via backfill touches a purged session')
   } finally { after.close() }
 })
+
+async function midPurgeRuntime(t, { events, partLines }) {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-midpurge-'))
+  const disposers = []
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: {
+        page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+        resolveAgent: async () => ({ session: { seq: events.length } }),
+      },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  if (partLines !== undefined) rt.partLines = partLines
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const purgeNow = async () => {
+    const previous = rt.readOnly
+    rt.readOnly = () => 'locked for the test'
+    try { await rt.purgeChatIndexSessions(['s1']) } finally { rt.readOnly = previous }
+  }
+  return { rt, disposeIndex: async () => { await Promise.all(disposers.splice(0).map(close => close())) }, purgeNow }
+}
+
+test('fallback scans drop a session purged while they await', async (t) => {
+  const baseEvents = [
+    { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_MID_PURGE hello' }] } },
+    { seq: 1, time: 2, type: 'tool/call', data: { callId: 'call-mid', name: 'read_file', arguments: JSON.stringify({ path: 'src/a.js' }) } },
+    { seq: 2, time: 3, type: 'tool/result', data: { message: { toolCallId: 'call-mid', ok: true, content: [{ type: 'text', text: 'CANARY_MID_TOOL_OUTPUT' }] } } },
+  ]
+
+  // scanOwnChat: purge after the first yielded line.
+  {
+    const env = await midPurgeRuntime(t, {
+      events: baseEvents,
+      partLines: async function* () {
+        yield { seq: 0, time: 1, text: 'CANARY_MID_PURGE hello', who: 'user' }
+        await env.purgeNow()
+        yield { seq: 1, time: 2, text: 'CANARY_MID_PURGE late', who: 'user' }
+      },
+    })
+    await env.disposeIndex()
+    const found = await env.rt.searchOwnChat('b', 'CANARY_MID_PURGE')
+    assert.deepEqual(found.lines, [], 'a session purged mid-scan returns no lines')
+  }
+
+  // scanBrowsePart: purge during the log scan.
+  {
+    const env = await midPurgeRuntime(t, {
+      events: baseEvents,
+      partLines: async function* () {
+        yield { seq: 0, time: 1, text: 'CANARY_MID_PURGE hello', who: 'user' }
+        await env.purgeNow()
+        yield { seq: 1, time: 2, text: 'CANARY_MID_PURGE late', who: 'user' }
+      },
+    })
+    await env.disposeIndex()
+    const page = await env.rt.browseOwnChat('b', { limit: 5 })
+    assert.deepEqual(page.lines, [], 'a session purged mid-browse returns an empty page')
+  }
+
+  // scanToolCalls: purge during the page read.
+  {
+    let env
+    env = await midPurgeRuntime(t, {
+      events: baseEvents,
+      partLines: async function* () {},
+    })
+    env.rt.ctx.sessionController.page = async () => {
+      await env.purgeNow()
+      return { records: baseEvents.map(event => ({ event })), hasMore: false }
+    }
+    await env.disposeIndex()
+    const found = await env.rt.searchToolsOwnChat('b', { query: 'CANARY_MID_TOOL_OUTPUT' })
+    assert.deepEqual(found.lines, [], 'a session purged mid-tool-scan returns no lines')
+  }
+
+  // recallToolOutput log fallback: purge during the event scan.
+  {
+    const env = await midPurgeRuntime(t, {
+      events: baseEvents,
+      partLines: async function* () {},
+    })
+    env.rt.ctx.sessionController.page = async () => {
+      await env.purgeNow()
+      return { records: baseEvents.map(event => ({ event })), hasMore: false }
+    }
+    await env.disposeIndex()
+    const recalled = await env.rt.recallToolOutput('b', 'call-mid')
+    assert.equal(recalled.found, false, 'a session purged mid-recall is not returned')
+  }
+})
+
+test('searchOwnChat drops rows purged while the IM backfill awaits', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-backfill-race-'))
+  const disposers = []
+  const events = Array.from({ length: 4 }, (_, seq) => imEvent(seq, 'telegram', `CANARY_BACKFILL_RACE hello ${seq}`))
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.searchOwnChat('b', 'CANARY_BACKFILL_RACE')).lines.length > 0)
+  const raw = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  raw.exec("UPDATE messages SET via = NULL WHERE session = 's1'")
+  raw.close()
+  let purged = false
+  let pageCalls = 0
+  rt.ctx.sessionController.page = async () => {
+    pageCalls += 1
+    // The first read is the index catch-up before liveSessions is chosen; the second
+    // is the IM backfill that awaits after liveSessions was computed.
+    if (pageCalls === 2 && !purged) {
+      purged = true
+      const previous = rt.readOnly
+      rt.readOnly = () => 'locked for the test'
+      try { await rt.purgeChatIndexSessions(['s1']) } finally { rt.readOnly = previous }
+    }
+    return { records: events.map(event => ({ event })), hasMore: false }
+  }
+  const found = await rt.searchOwnChat('b', 'CANARY_BACKFILL_RACE')
+  assert.equal(purged, true, 'the purge ran while the backfill waited')
+  assert.deepEqual(found.lines, [], 'rows purged during the backfill are not returned')
+})

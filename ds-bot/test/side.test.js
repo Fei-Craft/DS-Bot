@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -851,7 +851,55 @@ test('a scoped side-chat clear whose file cannot be removed still rewrites an em
   } finally {
     ctx.logger.warn = origWarn
   }
-  assert.equal(chatsOf(rt, 'b1').length, 0, 'the in-memory chats are gone')
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat is restored in memory so the failed clear can be retried')
   assert.ok(warnings.some(line => line.includes('side chats of b1 not removed')), warnings.join('\n'))
   assert.ok(warnings.some(line => line.includes('side chats of b1 not saved')), `the empty list rewrite was attempted: ${warnings.join('\n')}`)
+})
+
+test('a scoped side-chat clear retries the disk write after a failed save', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 2, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 2)
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const first = await rt.clearBotSideChats('b1', ['s-old'])
+  chmodSync(sideDir, 0o755)
+  assert.equal(first, false, 'the failed write is reported')
+  assert.equal(chatsOf(rt, 'b1').length, 2, 'the removed old chat is put back so a retry sees it')
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'])
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['fresh'], 'the retry removes the old chat from disk')
+})
+
+test('a scoped side-chat clear whose delete fails puts the chats back and retries', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  const file = join(home, 'side', 'b1.json')
+  rmSync(file, { force: true })
+  mkdirSync(file)
+  writeFileSync(join(file, 'keep.txt'), 'blocked')
+  const first = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(first, false, 'the failed delete is reported')
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat is restored for the retry')
+  rmSync(file, { recursive: true, force: true })
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.equal(chatsOf(rt, 'b1').length, 0)
+  assert.equal(existsSync(file), false)
 })

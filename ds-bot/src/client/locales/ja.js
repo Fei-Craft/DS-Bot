@@ -1112,6 +1112,7 @@ export const JA = {
   "Also clear long-term memory": "長期記憶も消去",
   "Chat history cleared": "チャット履歴を消去しました",
   "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
+  "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history; manage it from this Bot's memory page.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、履歴の区切りを保存できませんでした。再起動後、アーカイブされた記憶が履歴に再び表示される可能性があります。この Bot のメモリページから管理できます。",
   "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
   "Clearing…": "消去中…",
   "This chat is already being cleared": "このチャットはすでに消去中です",
